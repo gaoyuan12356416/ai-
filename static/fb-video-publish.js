@@ -33,16 +33,16 @@
   function validateTemplate(text) {
     if(typeof text!=="string" || /[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(text))throw new Error("发布文案包含无效字符。");
   }
-  function expand(template, material) { return template.replace(/\{(name|desc|url)\}/g,(_,k)=>({name:material.drama_name || "",desc:material.drama_description || "",url:LINK_PLACEHOLDER}[k])); }
-  const macroButtons = target => `<div class="macro-list"><span class="helper">插入宏参数</span>${[["name","剧名"],["desc","简介"],["url","短链"]].map(([k,l])=>`<button type="button" class="macro" data-macro="${k}" data-target="${target}">{${k}} ${l}</button>`).join("")}</div>`;
-  function insertMacro(button) { const input=$(button.dataset.target); if (!input || input.disabled) return; const start=input.selectionStart ?? input.value.length,end=input.selectionEnd ?? start; input.setRangeText(`{${button.dataset.macro}}`,start,end,"end"); input.focus(); input.dispatchEvent(new Event("input",{bubbles:true})); }
+  function expand(template, material) { return template.replace(/\{\{(name|desc|url|m_url)\}\}|(?<!\{)\{(name|desc|url)\}(?!\})/g,(_,a,b)=>({name:material.drama_name || "",desc:material.drama_description || "",url:LINK_PLACEHOLDER,m_url:LINK_PLACEHOLDER}[a || b])); }
+  const macroButtons = target => `<div class="macro-list"><span class="helper">插入宏参数</span>${[["name","剧名"],["desc","简介"],["url","短链"],["m_url","Moboreels推广链接"]].map(([k,l])=>`<button type="button" class="macro" data-macro="${k}" data-target="${target}">${k === "m_url" ? "{{m_url}}" : `{${k}}`} ${l}</button>`).join("")}</div>`;
+  function insertMacro(button) { const input=$(button.dataset.target); if (!input || input.disabled) return; const start=input.selectionStart ?? input.value.length,end=input.selectionEnd ?? start; input.setRangeText(button.dataset.macro === "m_url" ? "{{m_url}}" : `{${button.dataset.macro}}`,start,end,"end"); input.focus(); input.dispatchEvent(new Event("input",{bubbles:true})); }
   function dialog(id, title, body, footer) {
     const el=document.createElement("dialog"); el.id=id;
     el.innerHTML=`<header class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="close" data-close aria-label="关闭">×</button></header><div class="dialog-body">${body}</div><footer class="dialog-foot">${footer}</footer>`;
     document.body.appendChild(el); el.addEventListener("close",()=>el.remove()); el.addEventListener("click",e=>{if(e.target.closest("[data-close]"))el.close();const macro=e.target.closest("[data-macro]");if(macro)insertMacro(macro);});el.showModal();return el;
   }
   function shell() {
-    const info={pages:["Page 管理","同租户共用 Page 文案和剧语言；仅显示当前账号有权访问的 Page。","fbPageManagement"],publish:["Facebook 视频发布","多选素材与 Page，按剧语言建立对应关系，逐条核对后提交。","fbVideoPublish"],records:["批量发布记录","查看本模块发布批次、冻结文案、真实链接和执行结果。","fbVideoPublishRecords"]}[view];
+    const info={pages:["Page 管理","同租户共用 Page 配置；授权状态单独核验，发布前再次检查。","fbPageManagement"],publish:["Facebook 视频发布","多选素材与 Page，按剧语言建立对应关系，逐条核对后提交。","fbVideoPublish"],records:["批量发布记录","查看本模块发布批次、冻结文案、真实链接和执行结果。","fbVideoPublishRecords"]}[view];
     $("fbApp").innerHTML=`<div class="fb-shell"><aside class="fb-sidebar" id="sidebar"><div class="fb-brand"><b>AI</b><div><strong>AI自动后台</strong><small>ai.yingliangads.com</small></div></div><nav id="quickNav"></nav><button class="button mobile-nav" id="hideNav" type="button">收起导航</button></aside><main class="fb-main"><header class="topbar"><div><button type="button" class="button small mobile-nav" id="showNav">☰ 导航</button><h1>${info[0]}</h1><p class="muted">${info[1]}</p></div><div class="top-actions"><div id="userCard" class="user-card"></div><button class="button" id="refreshPage">刷新</button><button class="button" id="authButton">登录</button></div></header><nav class="fb-tabs"><a class="${view==="pages"?"active":""}" href="/fb-pages.html">Page 管理</a><a class="${view==="publish"?"active":""}" href="/fb-video-publish.html">视频发布</a><a class="${view==="records"?"active":""}" href="/fb-video-publish-records.html">批量发布记录</a></nav><div id="gate" class="panel gate">正在读取登录状态…</div><div id="pageError" class="error" role="alert" hidden></div><div id="content" hidden></div></main></div><div id="toast" class="fb-toast" role="status" hidden></div>`;
     $("showNav").onclick=()=>$("sidebar").classList.add("open");$("hideNav").onclick=()=>$("sidebar").classList.remove("open");
     return info[2];
@@ -67,20 +67,21 @@
   async function loadLanguages() {
     const result=await api("/languages");
     for(const item of result.items || []) languages.set(String(item.value),item.label);
+    for(const [value,label] of [["ro","罗马尼亚语"],["el","希腊语"],["cs","捷克语"],["sv","瑞典语"]]) if(!languages.has(value))languages.set(value,label);
   }
 
   async function materialPickerDialog(initial, apply, options={}) {
     if($("materialPicker")){$("materialPicker").focus();return;}
-    let staged=new Map(initial),items=[],cursor="",next="",stack=[],generation=0,loading=false,emptyReason="";
+    let staged=new Map(initial),items=[],cursor="",next="",stack=[],generation=0,loading=false,emptyReason="",searchNote="";
     const languageChoices=langOptions("全部剧语言",options.language || "")+(options.language&&!languages.has(options.language)?`<option value="${esc(options.language)}" selected>${esc(lang(options.language))}</option>`:"");
     const modal=dialog("materialPicker",options.title || "选择素材（可多选）",
-      `<div id="pickerError" class="error" role="alert" hidden></div><div class="filters"><input id="materialSearch" placeholder="素材完整ID（精确）、素材名称或剧名" aria-label="搜索素材"><select id="materialLanguage" aria-label="素材语言">${languageChoices}</select><button id="materialSearchButton" class="button">搜索</button></div><div class="row spread"><span class="helper" id="pickerCount" role="status"></span><div class="actions"><button id="pickCurrent" class="button small">全选当前页</button><button id="clearCurrent" class="button small">取消当前页</button></div></div><div id="materialChoices" class="pick-list"></div><div class="pager"><span class="helper">纯数字按完整素材ID精确查询。跨页和搜索保留已选项。</span><div class="actions"><button id="materialsPrev" class="button small">上一页</button><button id="materialsNext" class="button small">下一页</button></div></div>`,
+      `<div id="pickerError" class="error" role="alert" hidden></div><div class="filters"><input id="materialSearch" placeholder="素材ID（可用空格分隔多个）、剧目代码、素材名称或剧名" aria-label="搜索素材"><select id="materialCatalog" aria-label="剧库"><option value="">现有剧库</option><option value="moboreels">Moboreels（使用 {{m_url}}）</option></select><select id="materialLanguage" aria-label="素材语言">${languageChoices}</select><button id="materialSearchButton" class="button">搜索</button></div><div class="row spread"><span class="helper" id="pickerCount" role="status"></span><div class="actions"><button id="pickCurrent" class="button small">全选当前页</button><button id="clearCurrent" class="button small">取消当前页</button></div></div><div id="materialChoices" class="pick-list"></div><div class="pager"><span class="helper" id="materialSearchNote">完整ID、剧目代码和完整名称优先精确匹配。跨页和搜索保留已选项。</span><div class="actions"><button id="materialsPrev" class="button small">上一页</button><button id="materialsNext" class="button small">下一页</button></div></div>`,
       `<button class="button" data-close>取消</button><button id="applyMaterials" class="button primary">${esc(options.applyLabel || "使用所选素材")}</button>`);
     if(options.language)$("materialLanguage").disabled=true;
     const eligible=m=>!options.language || m.language===options.language;
     function lock(){
       if(!modal.isConnected)return;
-      $("materialSearch").disabled=loading;$("materialLanguage").disabled=loading||!!options.language;
+      $("materialCatalog").disabled=loading;$("materialSearch").disabled=loading;$("materialLanguage").disabled=loading||!!options.language;
       $("materialSearchButton").disabled=loading;$("materialSearchButton").textContent=loading?"搜索中…":"搜索";
       $("materialsPrev").disabled=loading||!stack.length;$("materialsNext").disabled=loading||!next;
       $("pickCurrent").disabled=loading||!items.length;$("clearCurrent").disabled=loading||!items.length;
@@ -88,21 +89,26 @@
     }
     function paint(){
       $("materialChoices").innerHTML=items.map(m=>`<label class="pick"><input type="checkbox" data-material="${esc(m.material_id)}"${staged.has(m.material_id)?" checked":""}${eligible(m)?"":" disabled"}><span><strong>${esc(m.material_name)}</strong><small>${esc(m.material_id)} · ${esc(lang(m.language))} · ${Number(m.duration_seconds || 0)} 秒</small><small>${esc(m.drama_name || "")}${eligible(m)?"":" · 剧语言不匹配"}</small></span></label>`).join("") || `<div class="empty">${esc(emptyReason || "没有符合条件的素材")}</div>`;
-      $("pickerCount").textContent=`已选择 ${staged.size} 条素材`;lock();
+      $("pickerCount").textContent=`已选择 ${staged.size} 条素材`;
+      $("materialSearchNote").textContent=searchNote || "完整ID、剧目代码和完整名称优先精确匹配。跨页和搜索保留已选项。";lock();
     }
     async function load(){
       if(loading||!modal.isConnected)return;
       const gen=++generation;errorAt("pickerError","");
-      const query=new URLSearchParams({q:$("materialSearch").value,language:options.language || $("materialLanguage").value,cursor,limit:"50"});
-      loading=true;items=[];next="";emptyReason="";lock();
+      const query=new URLSearchParams({catalog:$("materialCatalog").value,q:$("materialSearch").value,language:options.language || $("materialLanguage").value,cursor,limit:"50"});
+      loading=true;items=[];next="";emptyReason="";searchNote="";lock();
       $("materialChoices").innerHTML='<div class="empty" role="status">正在搜索素材，请稍候…</div>';
       $("pickerCount").textContent=`已选择 ${staged.size} 条素材，正在查询…`;
-      try{const data=await api("/materials?"+query);if(!modal.isConnected||gen!==generation)return;items=data.items || [];next=data.next_cursor || "";emptyReason=data.empty_reason || "";}
+      try{const data=await api("/materials?"+query);if(!modal.isConnected||gen!==generation)return;items=data.items || [];next=data.next_cursor || "";emptyReason=data.empty_reason || "";
+        const modes={content_id:"已按完整剧目代码匹配",drama_name:"已按完整剧名匹配",material_name:"已按完整素材名称匹配",material_ids:"已按多个完整素材ID匹配"};
+        searchNote=modes[data.search_kind] || "";
+        if(data.search_incomplete){searchNote="模糊搜索按新到旧分段查询，点击下一页继续搜索更早素材。";if(!items.length)emptyReason="本段素材未匹配，点击下一页继续搜索更早素材，或输入完整剧名/剧目代码快速查询。";}}
       catch(err){if(modal.isConnected&&gen===generation){emptyReason="搜索未完成，请点击搜索重试。已选素材已保留。";errorAt("pickerError",err);}}
       finally{if(modal.isConnected&&gen===generation){loading=false;paint();}}
     }
     $("materialChoices").onchange=e=>{const id=e.target.dataset.material;if(id){e.target.checked?staged.set(id,items.find(m=>m.material_id===id)):staged.delete(id);$("pickerCount").textContent=`已选择 ${staged.size} 条素材`;}};
     $("materialSearchButton").onclick=()=>{if(loading)return;cursor="";stack=[];load();};$("materialLanguage").onchange=()=>{if(loading)return;cursor="";stack=[];load();};
+    $("materialCatalog").onchange=()=>{if(loading)return;cursor="";stack=[];load();};
     $("materialSearch").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();$("materialSearchButton").click();}};
     $("materialsNext").onclick=()=>{if(loading||!next)return;stack.push(cursor);cursor=next;load();};$("materialsPrev").onclick=()=>{if(loading||!stack.length)return;cursor=stack.pop() || "";load();};
     $("pickCurrent").onclick=()=>{items.filter(eligible).forEach(m=>staged.set(m.material_id,m));paint();};
@@ -265,25 +271,79 @@
   }
 
   async function pageManagement() {
-    let configs=[],page=0,query="",loading=false,loaded=false,languageReady=false;
-    $("content").innerHTML=`<section class="panel"><div class="section-head"><div><h2>已配置 Page</h2><p>创建时可选择多个 Page，保存后每个 Page 独立管理。</p></div><div class="actions"><button id="excelPublishButton" class="button" disabled>Excel 批量发布</button><button id="createPage" class="button primary" disabled>创建</button></div></div><div id="pageLanguageNotice" class="helper" role="status">正在加载剧语言选项…</div><div class="filters"><input id="pageSearch" placeholder="搜索 Page 名称或 ID" aria-label="搜索已配置 Page" disabled><button id="reloadPages" class="button">刷新列表</button></div><div class="table-wrap"><table><thead><tr><th>Page 名称 / ID</th><th>剧语言</th><th>授权状态</th><th>发布文案</th><th>创建人</th><th>更新时间（北京）</th><th>操作</th></tr></thead><tbody id="pageRows"></tbody></table></div><div class="pager"><span class="helper" id="pageTotal"></span><div class="actions"><button class="button small" id="pagePrev" disabled>上一页</button><button class="button small" id="pageNext" disabled>下一页</button></div></div></section>`;
+    let configs=[],page=0,total=0,query="",creator="",loading=false,loaded=false,languageReady=false,listGeneration=0,listController=null,searchTimer=null,sourceController=null,sourceAttempted=new Set();
+    let excelAsset=null;
+    $("content").innerHTML=`<section class="panel"><div class="section-head"><div><h2>已配置 Page</h2><p>创建时可选择多个 Page，保存后每个 Page 独立管理。</p></div><div class="actions"><button id="excelPublishButton" class="button" disabled>Excel 批量发布</button><button id="createPage" class="button primary" disabled>创建</button></div></div><div id="pageLanguageNotice" class="helper" role="status">正在加载剧语言选项…</div><div class="filters"><input id="pageSearch" placeholder="搜索 Page 名称或 ID" aria-label="搜索已配置 Page" disabled><select id="pageCreator" aria-label="按创建人筛选" disabled><option value="">全部创建人</option></select><button id="reloadPages" class="button">刷新列表</button></div><p id="pageAuthorizationNotice" class="helper" role="status" hidden></p><p id="pagePortraitNotice" class="helper">画像按近 7 个完整报告日统计，列表就绪后加载当前页摘要。</p><div class="table-wrap"><table><thead><tr><th>Page 名称 / ID</th><th>剧语言</th><th>近 7 天收入（USD）</th><th>收入画像 / 比例</th><th>授权状态</th><th>发布文案</th><th>创建人</th><th>更新时间（北京）</th><th>操作</th></tr></thead><tbody id="pageRows"></tbody></table></div><div class="pager"><span class="helper" id="pageTotal"></span><div class="actions"><button class="button small" id="pagePrev" disabled>上一页</button><button class="button small" id="pageNext" disabled>下一页</button></div></div></section>`;
+    function authorizationBadge(p) {
+      if(p.authorization_pending||p.authorization_unknown)return `<span class="badge">${p.authorization_pending?"正在核验":"暂未核验"}</span>`;
+      return `<span class="badge ${p.blocked_reason || !p.eligible_token_count?"bad":"good"}">${p.blocked_reason || !p.eligible_token_count?"不可发布":"授权可用"}</span>${p.blocked_reason?`<p class="helper">${esc(p.blocked_reason)}</p>`:""}`;
+    }
     function render() {
       $("createPage").disabled=!languageReady||!loaded;$("excelPublishButton").disabled=!loaded;
-      $("pageSearch").disabled=!loaded;$("reloadPages").disabled=loading;
+      $("pageSearch").disabled=!loaded;$("pageCreator").disabled=!loaded;$("reloadPages").disabled=loading;
       $("pageRows").setAttribute("aria-busy",String(loading));
       if(!loaded){
-        $("pageRows").innerHTML=`<tr><td colspan="7" class="empty">${loading?"正在加载 Page 列表…":"Page 列表加载失败，请点击“刷新列表”重试。"}</td></tr>`;
+        $("pageRows").innerHTML=`<tr><td colspan="9" class="empty">${loading?"正在加载 Page 列表…":"Page 列表加载失败，请点击“刷新列表”重试。"}</td></tr>`;
         $("pageTotal").textContent="";$("pagePrev").disabled=true;$("pageNext").disabled=true;return;
       }
-      const rows=configs.filter(p=>`${p.page_name} ${p.page_id}`.toLowerCase().includes(query.toLowerCase()));
-      page=Math.min(page,Math.max(0,Math.ceil(rows.length/20)-1));
-      $("pageRows").innerHTML=rows.slice(page*20,(page+1)*20).map(p=>`<tr><td><strong>${esc(p.page_name)}</strong><br><span class="mono">${esc(p.page_id)}</span></td><td>${esc(lang(p.language))}</td><td><span class="badge ${p.blocked_reason || !p.eligible_token_count?"bad":"good"}">${p.blocked_reason || !p.eligible_token_count?"不可发布":"授权可用"}</span>${p.blocked_reason?`<p class="helper">${esc(p.blocked_reason)}</p>`:""}</td><td><div class="caption-summary">${esc(p.caption_template)}</div><span class="helper">v${p.version}</span></td><td>${esc(p.created_by_name || p.created_by || "—")}</td><td class="no-break">${esc(atBJ(p.updated_at_utc))}</td><td><div class="actions"><button class="button small" data-pool-page="${esc(p.page_id)}">素材池${poolPending(p)?" · 待核对":""}</button><button class="button small" data-edit-page="${esc(p.page_id)}"${languageReady?"":" disabled"}>编辑</button><button class="button small danger" data-delete-page="${esc(p.page_id)}">删除</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="empty">${query?"没有匹配的 Page":"尚未配置 Page，点击“创建”设置文案、剧语言和 Page。"}</td></tr>`;
-      $("pageTotal").textContent=`共 ${rows.length} 个 Page · 第 ${page+1} 页`;$("pagePrev").disabled=page===0;$("pageNext").disabled=(page+1)*20>=rows.length;
+      const rows=configs;
+      $("pageRows").innerHTML=rows.map(p=>`<tr><td><strong>${esc(p.page_name)}</strong><br><span class="mono">${esc(p.page_id)}</span></td><td>${esc(lang(p.language))}</td>${window.FbPagePortraits?.cells(p.page_id)||'<td>画像组件加载中</td><td>请刷新页面</td>'}<td>${authorizationBadge(p)}</td><td><div class="caption-summary">${esc(p.caption_template)}</div><span class="helper">v${p.version}</span></td><td>${esc(p.created_by_name || p.created_by || "—")}</td><td class="no-break">${esc(atBJ(p.updated_at_utc))}</td><td><div class="actions"><button class="button small" data-pool-page="${esc(p.page_id)}">素材池${poolPending(p)?" · 待核对":""}</button><button class="button small" data-edit-page="${esc(p.page_id)}"${languageReady?"":" disabled"}>编辑</button><button class="button small danger" data-delete-page="${esc(p.page_id)}">删除</button></div></td></tr>`).join("") || `<tr><td colspan="9" class="empty">${query?"没有匹配的 Page":"尚未配置 Page，点击“创建”设置文案、剧语言和 Page。"}</td></tr>`;
+      $("pageTotal").textContent=`共 ${total} 个 Page · 第 ${page+1} 页`;$("pagePrev").disabled=loading||page===0;$("pageNext").disabled=loading||(page+1)*20>=total;
+      window.FbPagePortraits?.load(rows.map(p=>p.page_id));
+      void verifySource(listGeneration);
+    }
+    function setConfigs(data) {
+      configs=data.items||[];total=Number(data.total)||0;page=Math.max(0,Number(data.page_index||1)-1);loaded=true;
+      const names=new Map(configs.map(p=>[p.created_by,p.created_by_name]));
+      const creators=(data.creators||[]).map(c=>[c.value,names.get(c.value)||c.label||c.value]).sort((a,b)=>a[1].localeCompare(b[1],"zh-CN"));
+      if(creator&&!creators.some(([id])=>id===creator))creator="";
+      $("pageCreator").innerHTML='<option value="">全部创建人</option>'+creators.map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join("");$("pageCreator").value=creator;
+    }
+    async function verifySource(generation) {
+      if(sourceController||loading||!loaded)return;
+      const ids=[...document.querySelectorAll("[data-edit-page]")].map(el=>el.dataset.editPage).filter(id=>!sourceAttempted.has(id));
+      if(!ids.length)return;
+      // Claim the displayed page before the first await; renders cannot enqueue
+      // the same IDs again. A refresh creates a new generation and attempt set.
+      ids.forEach(id=>sourceAttempted.add(id));
+      const controller=new AbortController();sourceController=controller;
+      $("pageAuthorizationNotice").hidden=false;$("pageAuthorizationNotice").textContent="Page 已载入，正在核验当前页授权状态…";
+      try {
+        for(let offset=0;offset<ids.length;offset+=8){
+          const batch=ids.slice(offset,offset+8);
+          try {
+            const data=await api("/pages?verify_ids="+encodeURIComponent(batch.join(",")),{signal:controller.signal});
+            if(generation!==listGeneration)return;
+            const verified=new Map((data.items||[]).map(p=>[p.page_id,p]));
+            configs=configs.map(p=>{
+              const v=verified.get(p.page_id);if(!v)return p;
+              return {...p,page_name:v.page_name===p.page_id?p.page_name:v.page_name,eligible_token_count:v.eligible_token_count,blocked_reason:v.blocked_reason,authorization_pending:false,authorization_unknown:false};
+            });
+          } catch(err) {
+            if(generation!==listGeneration||err.name==="AbortError")return;
+            configs=configs.map(p=>batch.includes(p.page_id)?{...p,authorization_pending:false,authorization_unknown:true}:p);
+          }
+          render();
+        }
+      } finally {
+        if(sourceController===controller){
+          sourceController=null;
+          $("pageAuthorizationNotice").textContent="仅核验已显示的 Page；暂未核验项可刷新重试，发布前会实时核验。";
+          if(generation===listGeneration)render();
+        }
+      }
     }
     async function load() {
-      if(loading)return;loading=true;render();errorAt("pageError","");
-      try{const data=await api("/pages");configs=data.items || [];loaded=true;}
-      finally{loading=false;render();}
+      const generation=++listGeneration;listController?.abort();const controller=new AbortController();listController=controller;sourceController?.abort();sourceController=null;sourceAttempted=new Set();
+      loading=true;render();errorAt("pageError","");$("pageAuthorizationNotice").hidden=true;
+      try {
+        const params=new URLSearchParams({page_index:String(page+1),page_size:"20",q:query,created_by:creator});
+        const data=await api("/pages?"+params,{signal:controller.signal});
+        if(generation!==listGeneration)return;
+        setConfigs(data);
+        performance.mark("fb-page-list-ready");
+      } catch(err) {if(generation===listGeneration&&err.name!=="AbortError"){loaded=false;throw err;}}
+      finally {if(generation===listGeneration){loading=false;listController=null;render();}}
     }
     async function loadLanguageOptions() {
       $("pageLanguageNotice").hidden=false;$("pageLanguageNotice").textContent="正在加载剧语言选项…";
@@ -294,17 +354,101 @@
       }
       render();
     }
-    $("pageSearch").oninput=e=>{query=e.target.value;page=0;render();};$("pagePrev").onclick=()=>{page--;render();};$("pageNext").onclick=()=>{page++;render();};
-    $("reloadPages").onclick=e=>busy(e.target,()=>load().catch(err=>errorAt("pageError",err)));
-    async function editor(existing) {
-      let chosen=new Set(),available=[],generation=0,searchTimer;
-      const modal=dialog("pageEditor",existing?"编辑 Page":"创建 Page 配置",`<div class="notice">配置在同租户内共用。其他有权访问此 Page 的用户也会使用保存的语言和文案；已提交的任务保持冻结内容。</div><div id="editorError" class="error" role="alert" hidden></div><div class="form-grid"><label class="field"><span>剧语言</span><select id="editLanguage">${langOptions("请选择剧语言",existing?.language)}</select>${existing?'<span class="helper">更改剧语言会暂停素材池；请处理语言不匹配的待发布项后再启用。</span>':""}</label><div class="field"><span>落地页</span><div class="notice mono">${LANDING}</div></div><label class="field"><span>默认标题（选填）</span><input id="editTitle" value="${esc(existing?.title || "")}" placeholder="本次发布未填标题时使用"></label><div class="field"><label for="editCaption">默认发布文案（选填）</label><textarea id="editCaption" rows="8">${esc(existing?.caption_template || "")}</textarea>${macroButtons("editCaption")}<p class="helper">支持 {name}、{desc}、{url} 替换；其他文本原样保留。缺少剧名或简介时对应宏为空。</p></div><div class="field"><span>示例文案预览</span><div id="editPreview" class="copy-preview"></div><span class="helper">使用示例剧目演示宏替换，不绑定发布素材、不生成真实链接。</span></div>${existing?`<div class="full notice"><strong>${esc(existing.page_name)}</strong> · ${esc(existing.page_id)} · 当前版本 v${existing.version}</div>`:`<div class="full"><div class="filters"><input id="availableSearch" placeholder="搜索可访问的 Page 名称或 ID" aria-label="搜索可访问的 Page"><button class="button" id="searchAvailable">搜索</button></div><div class="helper" id="availableCount"></div><div class="pick-list" id="availablePages"></div></div>`}</div>`,`<button class="button" data-close>取消</button><button class="button primary" id="savePage">${existing?"保存修改":"创建所选 Page"}</button>`);
+    const reload=()=>load().catch(err=>errorAt("pageError",err));
+    $("pageCreator").onchange=e=>{creator=e.target.value;page=0;clearTimeout(searchTimer);void reload();};
+    $("pageSearch").oninput=e=>{query=e.target.value;page=0;clearTimeout(searchTimer);searchTimer=setTimeout(reload,250);};
+    $("pagePrev").onclick=()=>{page--;void reload();};$("pageNext").onclick=()=>{page++;void reload();};
+    $("reloadPages").onclick=e=>busy(e.target,()=>{window.FbPagePortraits?.clear();return load().catch(err=>errorAt("pageError",err));});
+    function editor(existing) {
+      if ($("pageEditor")) return;
+      const chosen = new Set();
+      const picker = existing ? "" : `
+        <div class="field">
+          <label for="availableSearch">选择 Page</label>
+          <div class="filters"><input id="availableSearch" placeholder="搜索可访问的 Page 名称或 ID"><button type="button" class="button" id="searchAvailable">搜索</button></div>
+          <div class="helper" id="availableCount" role="status">已选择 0 个 Page</div>
+          <div id="availableFeedback" class="helper" role="status"></div>
+          <div class="pick-list" id="availablePages" style="max-height:32vh;overflow:auto"></div>
+          <button type="button" class="button small" id="moreAvailable" hidden>显示更多 Page</button>
+        </div>`;
+      const modal=dialog("pageEditor",existing?"编辑 Page":"创建 Page 配置",`<div class="notice">配置在同租户内共用。其他有权访问此 Page 的用户也会使用保存的语言和文案；已提交的任务保持冻结内容。</div><div id="editorError" class="error" role="alert" hidden></div>${picker}<div class="form-grid" style="align-items:start"><label class="field"><span>剧语言</span><select id="editLanguage">${langOptions("请选择剧语言",existing?.language)}</select>${existing?'<span class="helper">更改剧语言会暂停素材池；请处理语言不匹配的待发布项后再启用。</span>':""}</label><div class="field"><span>落地页</span><div class="notice mono">${LANDING}</div></div><label class="field"><span>默认标题（选填）</span><input id="editTitle" value="${esc(existing?.title || "")}" placeholder="本次发布未填标题时使用"></label><div class="field"><label for="editCaption">默认发布文案（选填）</label><textarea id="editCaption" rows="8">${esc(existing?.caption_template || "")}</textarea>${macroButtons("editCaption")}<p class="helper">支持 {name}、{desc}、{url}、{{m_url}} 替换；其他文本原样保留。缺少剧名或简介时对应宏为空。</p></div><div class="field"><span>示例文案预览</span><div id="editPreview" class="copy-preview"></div><span class="helper">使用示例剧目演示宏替换，不绑定发布素材、不生成真实链接。</span></div>${existing?`<div class="full notice"><strong>${esc(existing.page_name)}</strong> · ${esc(existing.page_id)} · 当前版本 v${existing.version}</div>`:""}</div>`,`<button class="button" data-close>取消</button><button class="button primary" id="savePage">${existing?"保存修改":"创建所选 Page"}</button>`);
       function preview(){const example={drama_name:$("editLanguage").value==="en"?"A New Beginning":"她的第二人生",drama_description:$("editLanguage").value==="en"?"An unexpected meeting changes her life.":"她决定重新开始，却意外遇见改变命运的人。"};$("editPreview").textContent=expand($("editCaption").value,example);}
       $("editCaption").oninput=preview;$("editLanguage").onchange=preview;preview();
-      function showAvailable(){const configured=new Set(configs.map(p=>p.page_id));$("availablePages").innerHTML=available.map(p=>`<label class="pick"><input type="checkbox" value="${esc(p.page_id)}"${chosen.has(p.page_id)?" checked":""}${configured.has(p.page_id)?" disabled":""}><span><strong>${esc(p.page_name)}</strong><small>${esc(p.page_id)}</small><small>${configured.has(p.page_id)?"已配置，请在列表单独编辑":esc(p.blocked_reason || "可创建配置")}</small></span></label>`).join("") || '<div class="empty">没有可选 Page</div>';$("availableCount").textContent=`已选择 ${chosen.size} 个 Page`;}
-      async function searchAvailable(){const gen=++generation;const data=await api("/pages/available?q="+encodeURIComponent($("availableSearch").value));if(!modal.isConnected || gen!==generation)return;available=data.items || [];showAvailable();}
-      if(!existing){$("availablePages").onchange=e=>{if(e.target.type==="checkbox"){e.target.checked?chosen.add(e.target.value):chosen.delete(e.target.value);$("availableCount").textContent=`已选择 ${chosen.size} 个 Page`;}};$("availableSearch").oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>searchAvailable().catch(err=>errorAt("editorError",err)),350);};$("searchAvailable").onclick=()=>searchAvailable().catch(err=>errorAt("editorError",err));await searchAvailable().catch(err=>errorAt("editorError",err));}
-      if(!modal.isConnected)return;
+      if (!existing) {
+        const input = $("availableSearch"), button = $("searchAvailable");
+        const list = $("availablePages"), more = $("moreAvailable"), feedback = $("availableFeedback");
+        const configured = new Set(configs.map(p => p.page_id));
+        let results = [], shown = 0, timer, active = null, queued = false;
+
+        function appendResults() {
+          const batch = results.slice(shown, shown + 50);
+          list.insertAdjacentHTML("beforeend", batch.map(p => `<label class="pick"><input type="checkbox" value="${esc(p.page_id)}"${chosen.has(p.page_id) ? " checked" : ""}${(p.configured||configured.has(p.page_id)) ? " disabled" : ""}><span><strong>${esc(p.page_name)}</strong><small>${esc(p.page_id)}</small><small>${(p.configured||configured.has(p.page_id)) ? "已配置，请在列表单独编辑" : esc(p.blocked_reason || "可创建配置")}</small></span></label>`).join(""));
+          shown += batch.length;
+          more.hidden = shown >= results.length;
+          feedback.textContent = results.length ? `已显示 ${shown} / ${results.length} 个 Page`
+            : input.value.trim() ? "当前账号可访问的 Page 中没有匹配项。请核对名称、ID 或 Page 负责人。" : "当前账号的授权范围内没有可显示的 Page。";
+        }
+
+        function pending() {
+          feedback.className = "helper";
+          feedback.textContent = "正在查询可访问的 Page…";
+          list.replaceChildren();
+          more.hidden = true;
+          button.textContent = "搜索";
+        }
+
+        async function searchAvailable() {
+          clearTimeout(timer);
+          if (!modal.open) return;
+          const query = input.value.trim();
+          if (active) {
+            queued = query !== active.query;
+            return;
+          }
+          const controller = new AbortController();
+          active = {query, controller};
+          pending();
+          try {
+            const data = await api("/pages/available?q=" + encodeURIComponent(query), {signal:controller.signal});
+            if (!modal.open || input.value.trim() !== query) return;
+            results = data.items;
+            shown = 0;
+            appendResults();
+          } catch (error) {
+            if (!modal.open || input.value.trim() !== query || controller.signal.aborted) return;
+            feedback.className = "error";
+            const message = [502, 504].includes(error.status) ? `Page 查询服务暂时不可用（HTTP ${error.status}）` : error.message;
+            feedback.textContent = `${message} 可点击“重试搜索”，已填内容会保留。`;
+            button.textContent = "重试搜索";
+          } finally {
+            active = null;
+            if (queued && modal.open) {
+              queued = false;
+              void searchAvailable();
+            }
+          }
+        }
+
+        list.onchange = event => {
+          const box = event.target;
+          if (box.type !== "checkbox") return;
+          if (box.checked) chosen.add(box.value); else chosen.delete(box.value);
+          $("availableCount").textContent = `已选择 ${chosen.size} 个 Page`;
+        };
+        input.oninput = () => {
+          clearTimeout(timer);
+          queued = false;
+          pending();
+          if (active?.query !== input.value.trim()) timer = setTimeout(searchAvailable, 350);
+        };
+        input.onkeydown = event => {
+          if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void searchAvailable(); }
+        };
+        button.onclick = searchAvailable;
+        more.onclick = appendResults;
+        modal.addEventListener("close", () => { clearTimeout(timer); active?.controller.abort(); }, {once:true});
+        void searchAvailable();
+      }
       $("savePage").onclick=e=>busy(e.target,async()=>{
         try {
           const language=$("editLanguage").value,caption_template=$("editCaption").value,title=$("editTitle").value;validateTemplate(caption_template);if(!existing&&!chosen.size)throw new Error("请至少选择一个 Page。");
@@ -314,11 +458,22 @@
       });
     }
     $("createPage").onclick=()=>editor(null);
-    $("excelPublishButton").onclick=()=>{
-      if(!window.FbExcelPublish){errorAt("pageError",new Error("Excel 发布组件尚未加载，请刷新页面后重试。"));return;}
-      window.FbExcelPublish.open({auth,api,post,dialog,esc,atBJ,errorAt,toast,statuses}).catch(err=>errorAt("pageError",err));
-    };
+    $("excelPublishButton").onclick=event=>busy(event.target,async()=>{
+      try {
+        if(!window.FbExcelPublish){
+          if(!excelAsset)excelAsset=new Promise((resolve,reject)=>{
+            const script=document.createElement("script");script.src="/fb-excel-publish.js?v=20261023-manual-gates-v1";
+            script.onload=resolve;script.onerror=()=>{script.remove();reject(new Error("Excel 发布组件加载失败，请点击重试。"));};
+            document.head.append(script);
+          }).catch(error=>{excelAsset=null;throw error;});
+          await excelAsset;
+        }
+        await window.FbExcelPublish.open({auth,api,post,dialog,esc,atBJ,errorAt,toast,statuses});
+      }catch(error){errorAt("pageError",error);}
+    });
     $("pageRows").onclick=e=>{
+      const profile=e.target.closest("[data-fpp-open]");
+      if(profile){const row=configs.find(p=>p.page_id===profile.dataset.fppOpen);window.FbPagePortraits?.open(row.page_id,row.page_name,dialog);return;}
       const edit=e.target.closest("[data-edit-page]"),del=e.target.closest("[data-delete-page]"),pool=e.target.closest("[data-pool-page]");
       if(pool)openPool({...configs.find(p=>p.page_id===pool.dataset.poolPage)},render);
       if(edit)editor({...configs.find(p=>p.page_id===edit.dataset.editPage)});
@@ -330,11 +485,13 @@
   async function publishing() {
     let configs=[],selected=new Map(),pageIds=[],pairs=new Map(),active="",operation=uid(),pending=null,dirty=false,preview=null;
     let processing="original",schedules={},legacyDraft=null;
+    let configById=new Map(),pageFilter=null,pageNumber=0,pageResults=[];
+    const pageSize=50;
     const storageKey=`fb-video-pending:${auth.user?.tenant_key || ""}:${auth.user?.user_id || ""}`;
-    $("content").innerHTML=`<div id="pendingNotice" class="notice warning" hidden><strong>上次提交的受理结果正在核对</strong><p id="pendingText">请查询原操作结果，避免重复发布。</p><div class="actions"><button class="button" id="queryOperation">查询原操作</button><button class="button" id="retryOperation">按原操作重试</button></div></div><div id="legacyDraftNotice" class="notice warning" hidden><strong>发现旧版草稿</strong><p>旧版整批预约和间隔不会自动套用。转换后保留素材、Page 和文案，清空预约时间，请逐条重新设置。</p><button id="convertDraft" class="button">转换草稿并重新设置时间</button></div><fieldset id="publishFields"><section class="panel"><div class="section-head"><div><h2>01 选择素材</h2><p>素材来自现有 Facebook 素材库，支持跨页多选。</p></div><button id="chooseMaterials" class="button primary">选择素材（可多选）</button></div><div id="selectedMaterials"></div></section><section class="panel"><div class="section-head"><div><h2>02 选择 Page</h2><p>仅显示在「Page 管理」中已创建且当前账号有权访问的 Page；异常授权显示原因。</p></div><a class="button" href="/fb-pages.html">管理 Page</a></div><div class="row"><button class="button small" id="selectPages">全选可用 Page</button><button class="button small" id="clearPages">取消全选</button><button class="button small" id="refreshConfigs">刷新配置</button></div><div id="targetPages" class="pick-list"></div></section><section class="panel" id="pairSection"><div class="section-head"><div><h2>03 核对素材与 Page 对应关系</h2><p>一个勾选代表一条任务；同一素材可发到多个 Page。</p></div><button class="button primary" id="matchPairs">全部配对</button></div><div class="summary" id="batchSummary"></div><div class="filters"><select id="pairLanguage" aria-label="筛选配对语言">${langOptions("全部剧语言")}</select><label class="check"><input type="checkbox" id="unmatchedOnly">只看未分配素材</label></div><div id="pairRows"></div></section><section class="panel"><div class="section-head"><div><h2>04 逐条编辑发布文案</h2><p>本次文案与标题分别优先使用填写值；留空使用 Page 默认值，Page 也未设置则留空。</p></div></div><div class="field"><label for="captionPair">当前编辑配对</label><select id="captionPair"></select></div><div class="form-grid" style="margin-top:16px"><div class="field"><label for="pairTitle">本次标题（选填）</label><input id="pairTitle" placeholder="留空使用 Page 默认标题"><label for="pairCaption">本次发布文案（选填）</label><textarea id="pairCaption" rows="7"></textarea>${macroButtons("pairCaption")}<div class="row spread"><span class="helper" id="captionVersion"></span><button id="resetCaption" class="button small">重新应用当前 Page 文案</button></div></div><div class="field"><span>文案预览</span><div class="copy-preview" id="captionPreview"></div><span class="helper">短链为占位，最终提交时生成；缺失的剧名和简介宏会留空。</span></div></div></section><section class="panel"><div class="section-head"><div><h2>05 视频加工</h2><p>视频加工与历史重复发布校验分别处理。</p></div></div><div class="processing"><label class="pick"><input type="radio" name="processing" value="original" checked><span><strong>不去重（原片发布）</strong><small>直接使用通过校验的源视频</small></span></label><label class="pick"><input type="radio" name="processing" value="random_overlay"><span><strong>随机加工</strong><small>使用现有 Facebook 随机加工流程，每条任务冻结加工设置</small></span></label></div><p class="helper">发布时间在每条素材上设置。未填写则立即发布；同一 Page 按预约时间、素材原顺序依次执行，加工或平台处理可能使实际时间顺延。</p></section></fieldset><div class="sticky-actions actions"><span class="helper" id="draftStatus">草稿保存到当前账号</span><button class="button" id="saveDraft">保存草稿</button><button class="button primary" id="preflight">核对并确认发布</button></div>`;
+    $("content").innerHTML=`<div id="pendingNotice" class="notice warning" hidden><strong>上次提交的受理结果正在核对</strong><p id="pendingText">请查询原操作结果，避免重复发布。</p><div class="actions"><button class="button" id="queryOperation">查询原操作</button><button class="button" id="retryOperation">按原操作重试</button></div></div><div id="legacyDraftNotice" class="notice warning" hidden><strong>发现旧版草稿</strong><p>旧版整批预约和间隔不会自动套用。转换后保留素材、Page 和文案，清空预约时间，请逐条重新设置。</p><button id="convertDraft" class="button">转换草稿并重新设置时间</button></div><fieldset id="publishFields"><section class="panel"><div class="section-head"><div><h2>01 选择素材</h2><p>素材来自现有 Facebook 素材库，支持跨页多选。</p></div><button id="chooseMaterials" class="button primary">选择素材（可多选）</button></div><div id="selectedMaterials"></div></section><section class="panel"><div class="section-head"><div><h2>02 选择 Page</h2><p>显示同租户在「Page 管理」中已创建的 Page；发布前实时核验授权。</p></div><a class="button" href="/fb-pages.html">管理 Page</a></div><form id="targetPageFilters" class="form-grid"><div class="field"><label for="targetPageCreator">添加者</label><select id="targetPageCreator" disabled><option value="">全部添加者</option></select></div><div class="field"><label for="targetPageLanguage">语言</label><select id="targetPageLanguage">${langOptions("全部语言")}<option value="__unset__">未设置语言</option></select></div><div class="field"><label for="targetPageId">Page ID</label><input id="targetPageId" placeholder="输入 Page ID，支持部分 ID" autocomplete="off"></div><div class="field"><label for="targetPageName">名称</label><input id="targetPageName" placeholder="输入 Page 名称，支持模糊搜索" autocomplete="off"></div><div class="actions full"><button type="submit" class="button primary" id="applyPageFilters" disabled>确定</button></div></form><p id="targetPageFilterNotice" class="helper" role="status">正在加载 Page 筛选信息…</p><div class="row"><button type="button" class="button small" id="selectPages" disabled>全选本页可用 Page</button><button type="button" class="button small" id="clearCurrentPages" disabled>取消本页选择</button><button type="button" class="button small" id="clearPages" disabled>清空已选</button><button type="button" class="button small" id="refreshConfigs">刷新配置</button><span class="helper" id="targetPageSelected" role="status"></span></div><div id="targetPages" class="pick-list"></div><div class="pager"><span class="helper" id="targetPageTotal" role="status"></span><div class="actions"><button type="button" class="button small" id="targetPagePrev" disabled>上一页</button><button type="button" class="button small" id="targetPageNext" disabled>下一页</button></div></div><div id="missingTargetPages" class="notice warning" hidden></div></section><section class="panel" id="pairSection"><div class="section-head"><div><h2>03 核对素材与 Page 对应关系</h2><p>一个勾选代表一条任务；同一素材可发到多个 Page。</p></div><button class="button primary" id="matchPairs">全部配对</button></div><div class="summary" id="batchSummary"></div><div class="filters"><select id="pairLanguage" aria-label="筛选配对语言">${langOptions("全部剧语言")}</select><label class="check"><input type="checkbox" id="unmatchedOnly">只看未分配素材</label></div><div id="pairRows"></div></section><section class="panel"><div class="section-head"><div><h2>04 逐条编辑发布文案</h2><p>本次文案与标题分别优先使用填写值；留空使用 Page 默认值，Page 也未设置则留空。</p></div></div><div class="field"><label for="captionPair">当前编辑配对</label><select id="captionPair"></select></div><div class="form-grid" style="margin-top:16px"><div class="field"><label for="pairTitle">本次标题（选填）</label><input id="pairTitle" placeholder="留空使用 Page 默认标题"><label for="pairCaption">本次发布文案（选填）</label><textarea id="pairCaption" rows="7"></textarea>${macroButtons("pairCaption")}<div class="row spread"><span class="helper" id="captionVersion"></span><button id="resetCaption" class="button small">重新应用当前 Page 文案</button></div></div><div class="field"><span>文案预览</span><div class="copy-preview" id="captionPreview"></div><span class="helper">短链为占位，最终提交时生成；缺失的剧名和简介宏会留空。</span></div></div></section><section class="panel"><div class="section-head"><div><h2>05 视频加工</h2><p>视频加工与历史重复发布校验分别处理。</p></div></div><div class="processing"><label class="pick"><input type="radio" name="processing" value="original" checked><span><strong>不去重（原片发布）</strong><small>直接使用通过校验的源视频</small></span></label><label class="pick"><input type="radio" name="processing" value="random_overlay"><span><strong>随机加工</strong><small>使用现有 Facebook 随机加工流程，每条任务冻结加工设置</small></span></label></div><p class="helper">发布时间在每条素材上设置。未填写则立即发布；同一 Page 按预约时间、素材原顺序依次执行，加工或平台处理可能使实际时间顺延。</p></section></fieldset><div class="sticky-actions actions"><span class="helper" id="draftStatus">草稿保存到当前账号</span><button class="button" id="saveDraft">保存草稿</button><button class="button primary" id="preflight">核对并确认发布</button></div>`;
     const material = id => selected.get(String(id));
-    const config = id => configs.find(p=>p.page_id===String(id));
-    const reason = p => p.blocked_reason || (!p.eligible_token_count?"暂无有效发布授权":"");
+    const config = id => configById.get(String(id));
+    const reason = p => (p.authorization_pending||p.authorization_unknown)?"":(p.blocked_reason || (!p.eligible_token_count?"暂无有效发布授权":""));
     function touch(){dirty=true;preview=null;operation=uid();$("draftStatus").textContent="有未保存的修改";}
     function orderedPairs(){return [...selected.keys()].flatMap(m=>pageIds.map(p=>pairs.get(pairKey(m,p))).filter(Boolean));}
     function makePair(m,p){return {material_id:m.material_id,page_id:p.page_id,config_instance_id:p.config_instance_id,config_version:p.version,caption_template:"",title:""};}
@@ -361,22 +518,58 @@
       }
       $("pairRows").innerHTML=rows.join("") || '<div class="empty">暂无符合条件的素材</div>';$("batchSummary").innerHTML=`<span><strong>${selected.size}</strong>条素材</span><span><strong>${pageIds.length}</strong>个 Page</span><span><strong>${orderedPairs().length}</strong>条任务</span><span><strong>${unmatched}</strong>条素材未分配</span>`;
     }
+    function readPageFilter(){
+      return {creator:$("targetPageCreator").value,language:$("targetPageLanguage").value,id:$("targetPageId").value.trim(),name:$("targetPageName").value.trim().toLocaleLowerCase()};
+    }
+    function updatePageResults(){
+      pageResults=pageFilter?configs.filter(p=>(!pageFilter.creator||(String(p.created_by || "") || "__unset__")===pageFilter.creator)&&(!pageFilter.language||(p.language || "__unset__")===pageFilter.language)&&String(p.page_id).includes(pageFilter.id)&&String(p.page_name || "").toLocaleLowerCase().includes(pageFilter.name)):[];
+      pageNumber=Math.min(pageNumber,Math.max(0,Math.ceil(pageResults.length/pageSize)-1));
+    }
+    function setConfigs(items){
+      configs=items || [];configById=new Map(configs.map(p=>[String(p.page_id),p]));
+      const current=$("targetPageCreator").value;
+      const creators=new Map(configs.map(p=>[String(p.created_by || "") || "__unset__",p.created_by_name || p.created_by || "未记录添加者"]));
+      if(current&&!creators.has(current))creators.set(current,$("targetPageCreator").selectedOptions[0]?.textContent || current);
+      $("targetPageCreator").innerHTML='<option value="">全部添加者</option>'+[...creators].sort((a,b)=>String(a[1]).localeCompare(String(b[1]),"zh-CN")).map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join("");
+      $("targetPageCreator").value=current;$("targetPageCreator").disabled=false;$("applyPageFilters").disabled=false;
+      updatePageResults();updatePageFilterNotice();
+    }
+    function updatePageFilterNotice(){
+      const changed=pageFilter&&JSON.stringify(readPageFilter())!==JSON.stringify(pageFilter);
+      $("targetPageFilterNotice").textContent=changed?"筛选条件已修改，点击“确定”后更新搜索结果。":pageFilter?"多个筛选条件同时生效；翻页或重新筛选会保留已选 Page。":"请设置筛选条件后点击“确定”；条件留空可查看全部 Page。";
+    }
+    function currentPageRows(){return pageResults.slice(pageNumber*pageSize,(pageNumber+1)*pageSize);}
+    function renderPageChoices(){
+      const rows=currentPageRows(),chosen=new Set(pageIds);
+      $("targetPages").innerHTML=!pageFilter?'<div class="empty">设置筛选条件并点击“确定”后显示 Page。</div>':rows.map(p=>`<label class="pick"><input type="checkbox" data-page="${esc(p.page_id)}"${chosen.has(p.page_id)?" checked":""}${reason(p)?" disabled":""}><span><strong>${esc(p.page_name)}</strong><small>${esc(p.page_id)} · ${esc(lang(p.language))}</small><small>添加者：${esc(p.created_by_name || p.created_by || "未记录")}</small>${reason(p)?`<small>${esc(reason(p))}</small>`:(p.authorization_pending||p.authorization_unknown)?"<small>发布时核验</small>":""}</span></label>`).join("") || '<div class="empty">没有符合条件的 Page，请调整筛选条件后点击“确定”。</div>';
+      $("targetPageTotal").textContent=pageFilter?`共 ${pageResults.length} 个 Page · 第 ${pageResults.length?pageNumber+1:0} / ${Math.ceil(pageResults.length/pageSize)} 页 · 每页 ${pageSize} 条`:"尚未搜索";
+      $("targetPageSelected").textContent=`已选 ${pageIds.length} 个 Page（跨页保留）`;
+      $("targetPagePrev").disabled=!pageFilter||pageNumber===0;$("targetPageNext").disabled=!pageFilter||(pageNumber+1)*pageSize>=pageResults.length;
+      $("selectPages").disabled=!rows.some(p=>!reason(p));$("clearCurrentPages").disabled=!rows.some(p=>chosen.has(p.page_id));$("clearPages").disabled=!pageIds.length;
+      const missing=pageIds.filter(pid=>!config(pid));$("missingTargetPages").hidden=!missing.length;
+      $("missingTargetPages").textContent=missing.length?`以下已选 Page 尚未创建配置、配置已删除或已无法访问：${missing.join("、")}。请重新选择，或前往「Page 管理」检查配置和授权。`:"";
+    }
     function render(){
       $("selectedMaterials").innerHTML=[...selected.values()].map((m,i)=>`<div class="material-row"><div><strong><span class="number">${i+1}</span>${esc(m.material_name)}</strong><p class="helper">${esc(m.material_id)} · ${esc(lang(m.language))} · ${Number(m.duration_seconds || 0)} 秒</p><p class="helper">${esc(m.drama_name || "剧名待核对")}</p><label class="field material-schedule"><span>预约时间（北京时间，选填）</span><div class="row"><input type="datetime-local" data-material-time="${esc(m.material_id)}" value="${esc(schedules[m.material_id] || "")}" aria-label="${esc(m.material_name)} 预约时间"><button class="button small" data-clear-time="${esc(m.material_id)}">清空</button></div><span class="helper">留空立即发布；此素材的所有 Page 共用该时间。</span></label></div><div class="actions"><button class="button small" data-move="${esc(m.material_id)}" data-direction="-1"${i===0?" disabled":""} aria-label="上移 ${esc(m.material_name)}">↑</button><button class="button small" data-move="${esc(m.material_id)}" data-direction="1"${i===selected.size-1?" disabled":""} aria-label="下移 ${esc(m.material_name)}">↓</button><button class="button small" data-remove-material="${esc(m.material_id)}">移除</button></div></div>`).join("") || '<div class="empty">尚未选择素材，点击右上角按钮可多选。</div>';
-      $("targetPages").innerHTML=configs.map(p=>`<label class="pick"><input type="checkbox" data-page="${esc(p.page_id)}"${pageIds.includes(p.page_id)?" checked":""}${reason(p)?" disabled":""}><span><strong>${esc(p.page_name)}</strong><small>${esc(p.page_id)} · ${esc(lang(p.language))}</small>${reason(p)?`<small>${esc(reason(p))}</small>`:""}</span></label>`).join("") || '<div class="empty">暂无已创建且有权访问的 Page，请先前往「Page 管理」创建。</div>';
-      const missing=pageIds.filter(pid=>!config(pid));if(missing.length)$("targetPages").innerHTML+=`<div class="notice warning">以下已选 Page 尚未创建配置、配置已删除或已无法访问：${missing.map(esc).join("、")}。请重新选择，或前往「Page 管理」检查配置和授权。</div>`;
+      renderPageChoices();
       renderPairs();renderCaption();
       document.querySelectorAll('[name="processing"]').forEach(el=>el.checked=el.value===processing);
       $("publishFields").disabled=!!pending||!!legacyDraft;$("preflight").disabled=!!pending||!!legacyDraft;$("saveDraft").disabled=!!pending||!!legacyDraft;$("pendingNotice").hidden=!pending;$("legacyDraftNotice").hidden=!legacyDraft;$("convertDraft").disabled=!!pending;
     }
     function removeMaterial(id){selected.delete(id);delete schedules[id];for(const [key,p] of pairs)if(p.material_id===id)pairs.delete(key);touch();render();}
-    function setPages(ids){pageIds=ids;for(const [key,p] of pairs)if(!ids.includes(p.page_id))pairs.delete(key);touch();render();}
+    function setPages(ids){pageIds=ids;const chosen=new Set(ids);for(const [key,p] of pairs)if(!chosen.has(p.page_id))pairs.delete(key);touch();renderPageChoices();renderPairs();renderCaption();}
     const picker=()=>materialPickerDialog(selected,staged=>{selected=staged;for(const id of Object.keys(schedules))if(!selected.has(id))delete schedules[id];for(const [key,p] of pairs)if(!selected.has(p.material_id))pairs.delete(key);touch();render();});
     $("chooseMaterials").onclick=picker;
     $("selectedMaterials").onclick=e=>{const remove=e.target.closest("[data-remove-material]"),move=e.target.closest("[data-move]");if(remove)removeMaterial(remove.dataset.removeMaterial);if(move){const entries=[...selected],i=entries.findIndex(([id])=>id===move.dataset.move),j=i+Number(move.dataset.direction);if(j>=0&&j<entries.length){[entries[i],entries[j]]=[entries[j],entries[i]];selected=new Map(entries);touch();render();}}};
     $("targetPages").onchange=e=>{const id=e.target.dataset.page;if(id)setPages(e.target.checked?[...new Set([...pageIds,id])]:pageIds.filter(p=>p!==id));};
-    $("selectPages").onclick=()=>setPages(configs.filter(p=>!reason(p)).map(p=>p.page_id));$("clearPages").onclick=()=>setPages([]);
-    $("refreshConfigs").onclick=e=>busy(e.target,async()=>{try{configs=(await api("/pages")).items || [];render();toast("已刷新 Page 配置；本次文案保留，提交时核对版本");}catch(err){errorAt("pageError",err);}});
+    $("targetPageFilters").onsubmit=e=>{e.preventDefault();if($("applyPageFilters").disabled)return;pageFilter=readPageFilter();pageNumber=0;updatePageResults();updatePageFilterNotice();renderPageChoices();};
+    $("targetPageFilters").oninput=updatePageFilterNotice;$("targetPageFilters").onchange=updatePageFilterNotice;
+    $("targetPagePrev").onclick=()=>{if(pageNumber>0){pageNumber--;renderPageChoices();}};
+    $("targetPageNext").onclick=()=>{if((pageNumber+1)*pageSize<pageResults.length){pageNumber++;renderPageChoices();}};
+    $("selectPages").onclick=()=>setPages([...new Set([...pageIds,...currentPageRows().filter(p=>!reason(p)).map(p=>p.page_id)])]);
+    $("clearCurrentPages").onclick=()=>{const current=new Set(currentPageRows().map(p=>p.page_id));setPages(pageIds.filter(id=>!current.has(id)));};
+    $("clearPages").onclick=()=>setPages([]);
+    $("refreshConfigs").onclick=e=>busy(e.target,async()=>{try{setConfigs((await api("/pages")).items);renderPageChoices();renderPairs();renderCaption();toast("已刷新 Page 配置；本次文案保留，提交时核对版本");}catch(err){errorAt("pageError",err);}});
     $("matchPairs").onclick=()=>{if(!selected.size||!pageIds.length){errorAt("pageError",new Error("请先选择素材和 Page。"));return;}if(pairs.size&&!confirm("重新匹配会建立所选素材与所有所选 Page 的配对，已有文案修改将保留。继续？"))return;for(const m of selected.values())for(const pid of pageIds){const p=config(pid),key=pairKey(m.material_id,pid);if(p&&!reason(p)&&!pairs.has(key))pairs.set(key,makePair(m,p));}touch();render();};
     $("pairRows").onchange=e=>{const mid=e.target.dataset.pairMaterial,pid=e.target.dataset.pairPage;if(!mid||!pid)return;const key=pairKey(mid,pid);if(e.target.checked)pairs.set(key,pairs.get(key)||makePair(material(mid),config(pid)));else pairs.delete(key);touch();renderPairs();renderCaption();};
     $("pairLanguage").onchange=renderPairs;$("unmatchedOnly").onchange=renderPairs;$("captionPair").onchange=e=>{active=e.target.value;renderCaption();};
@@ -424,13 +617,13 @@
     });
     async function confirmation(request,result,retrying=false){
       preview=result;
-      const modal=dialog("publishConfirmation","确认本次发布",`<div class="notice">这里只做预检，尚未创建发布任务、真实短链或加工任务。点击“确认提交”后才生成每条任务独立的真实短链。</div><div class="summary"><span><strong>${result.items?.length || 0}</strong>条任务</span><span>${request.processing_mode==="random_overlay"?"随机加工":"原片发布"}</span><span>按每条素材的预约时间执行</span></div><div id="confirmError" class="error" role="alert" hidden></div>${result.repeat_required?'<div class="notice warning"><strong>所选配对包含历史成功发布记录</strong><p>请逐条核对后勾选确认再次发布。活动任务和未知结果不能通过此确认绕过。</p><label class="check"><input type="checkbox" id="allowRepeat">我已核对，确认再次发布这些历史成功配对</label></div>':""}${(result.items || []).map(item=>`<article class="task-card"><h3>${esc(item.material_name || item.material_id)} → ${esc(item.page_name || item.page_id)}</h3><div class="detail-grid"><span>素材 ${esc(item.material_id)}</span><span>Page ${esc(item.page_id)}</span><span>配置 v${esc(item.config_version)}</span><span>${item.schedule_kind==="immediate" || (request.schema_version===2&&!request.material_schedules[item.material_id]) || request.schedule_mode==="now"?"立即发布（提交后按顺序开始）":"预约 "+esc(atBJ(item.planned_at_utc))+" 北京时间"}</span></div><p class="helper">标题：${esc(item.title || "未填写")}</p><div class="task-caption">${esc(item.caption)}</div><div class="task-link">短链：<span class="mono">${esc(item.short_url || LINK_PLACEHOLDER)}</span>（占位）</div><details><summary>查看长链参数规则</summary><p class="mono">${esc(result.landing_url || LANDING)}</p><p class="helper">任务编号、记录编号和创建时间在最终提交时冻结；以下由服务端预检返回。</p><div class="detail-grid">${Object.entries(item.long_url_parameters || {}).map(([key,value])=>`<span class="mono"><strong>${esc(key)}</strong><br>${esc(value)}</span>`).join("")}</div></details>${item.repeat_required||item.repeated?'<span class="badge bad">历史已成功发布</span>':""}</article>`).join("")}`,`<button class="button" data-close>返回核对</button><button class="button primary" id="confirmSubmit"${result.repeat_required?" disabled":""}>${retrying?"按原操作确认提交":"确认提交"}</button>`);
+      const modal=dialog("publishConfirmation","确认本次发布",`<div class="notice">Moboreels 发布仅允许当前剧库已上架的剧目；未匹配、已下架或状态无法核实时会拦截，执行前再次校验。这里只做预检，尚未创建发布任务、真实短链或加工任务。点击“确认提交”后才生成每条任务独立的真实短链。</div><div class="summary"><span><strong>${result.items?.length || 0}</strong>条任务</span><span>${request.processing_mode==="random_overlay"?"随机加工":"原片发布"}</span><span>按每条素材的预约时间执行</span></div><div id="confirmError" class="error" role="alert" hidden></div>${result.repeat_required?'<div class="notice warning"><strong>所选配对包含历史成功发布记录</strong><p>请逐条核对后勾选确认再次发布。活动任务和未知结果不能通过此确认绕过。</p><label class="check"><input type="checkbox" id="allowRepeat">我已核对，确认再次发布这些历史成功配对</label></div>':""}${(result.items || []).map(item=>`<article class="task-card"><h3>${esc(item.material_name || item.material_id)} → ${esc(item.page_name || item.page_id)}</h3><div class="detail-grid"><span>素材 ${esc(item.material_id)}</span><span>Page ${esc(item.page_id)}</span><span>配置 v${esc(item.config_version)}</span><span>${item.schedule_kind==="immediate" || (request.schema_version===2&&!request.material_schedules[item.material_id]) || request.schedule_mode==="now"?"立即发布（提交后按顺序开始）":"预约 "+esc(atBJ(item.planned_at_utc))+" 北京时间"}</span></div><p class="helper">标题：${esc(item.title || "未填写")}</p><div class="task-caption">${esc(item.caption)}</div><div class="task-link">短链：<span class="mono">${esc(item.short_url || LINK_PLACEHOLDER)}</span>（占位）</div><details><summary>查看长链参数规则</summary><p class="mono">${esc(result.landing_url || LANDING)}</p><p class="helper">任务编号、记录编号和创建时间在最终提交时冻结；以下由服务端预检返回。</p><div class="detail-grid">${Object.entries(item.long_url_parameters || {}).map(([key,value])=>`<span class="mono"><strong>${esc(key)}</strong><br>${esc(value)}</span>`).join("")}</div></details>${item.repeat_required||item.repeated?'<span class="badge bad">历史已成功发布</span>':""}</article>`).join("")}`,`<button class="button" data-close>返回核对</button><button class="button primary" id="confirmSubmit"${result.repeat_required?" disabled":""}>${retrying?"按原操作确认提交":"确认提交"}</button>`);
       if($("allowRepeat"))$("allowRepeat").onchange=e=>$("confirmSubmit").disabled=!e.target.checked;
       $("confirmSubmit").onclick=e=>busy(e.target,async()=>{if(Date.parse(result.expires_at_utc)<=Date.now()){errorAt("confirmError",new Error("预检已过期，请返回后重新核对。"));return;}const allowed=!!$("allowRepeat")?.checked;modal.close();await submitFrozen(request,result.preview_token,allowed);});
     }
     $("preflight").onclick=e=>busy(e.target,async()=>{try{errorAt("pageError","");const request=payload();const result=await post("/preflight",request);await confirmation(request,result);}catch(err){errorAt("pageError",err);}});
     window.addEventListener("beforeunload",e=>{if(dirty&&!pending){e.preventDefault();e.returnValue="";}});
-    const [pagesResult,draftResult]=await Promise.all([api("/pages"),api("/draft")]);configs=pagesResult.items || [];restore(draftResult.draft);
+    const [pagesResult,draftResult]=await Promise.all([api("/pages"),api("/draft")]);setConfigs(pagesResult.items);restore(draftResult.draft);
     try{const saved=JSON.parse(sessionStorage.getItem(storageKey) || "null");if(saved?.request?.operation_id)pending=saved;}catch(_){}
     render();if(pending)await queryOperation();
   }
