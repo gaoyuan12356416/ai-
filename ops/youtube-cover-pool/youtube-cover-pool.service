@@ -1,0 +1,28 @@
+[Unit]
+Description=YouTube cover preparation pool
+After=network-online.target pipeline-coordinator.service
+Wants=network-online.target
+RequiresMountsFor=/mnt/data-disk/youtube-cover-pool
+
+[Service]
+Type=simple
+User=pipeline-worker
+Group=pipeline-worker
+WorkingDirectory=/mnt/data-disk/youtube-cover-pool/runtime
+EnvironmentFile=/mnt/data-disk/youtube-cover-pool/private/worker.env
+EnvironmentFile=/etc/ads-ai-storage/pipeline-node-cpu-main.service.env
+ExecStartPre=/mnt/data-disk/youtube-cover-pool/venv/bin/python /mnt/data-disk/youtube-cover-pool/release/check.py
+ExecStart=/mnt/data-disk/youtube-cover-pool/venv/bin/python /mnt/data-disk/youtube-cover-pool/runtime/scripts/pipeline_worker.py
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=infinity
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/mnt/data-disk/youtube-cover-pool/state
+
+[Install]
+WantedBy=multi-user.target
