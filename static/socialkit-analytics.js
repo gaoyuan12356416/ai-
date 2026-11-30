@@ -4,6 +4,7 @@
   const API = '/api/socialkit-analytics';
   const labels = {date:'日期',team_id:'团队',product:'产品',platform:'平台',account:'账号',drama:'剧目',country:'收入国家',device_os:'设备系统',material_type:'素材类型',creation_source:'短链来源',language:'账号语言',account_country:'账号国家',reason:'发布方式',task_status:'任务状态'};
   const moneyKeys = new Set(['revenue','iap','iaa','refunds','net_revenue','dnu_revenue']);
+  labels.publish_template = '细分发布模板';
   labels.drama_language = '剧语言';
   const percentKeys = new Set(['success_rate','install_rate','pay_rate']);
   const publicationMetrics = ['published_accounts','tasks','planned','success','failed','unfulfilled','success_rate'];

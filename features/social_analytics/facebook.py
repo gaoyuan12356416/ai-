@@ -785,6 +785,8 @@ def read_facebook(app):
                             # Use immutable evidence, never today's Page owner or
                             # campaign text, to separate reused legacy IDs.
                             evidence = obj(record["evidence_json"])
+                            if site == "2049" and evidence["task"].get("template_id"):
+                                identity["publish_template"] = "facebook:%s" % evidence["task"]["template_id"]
                             fields = parse_link(evidence["task"]["long_url"], site, record["record_id"])
                             identity["effect_source"] = {
                                 "adset_id": fields["af_adset_id"], "ad_id": fields["af_ad_id"]}

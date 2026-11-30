@@ -134,6 +134,8 @@ def run_refresh(env, root, start, end, *, reader=None, source=None, writer=None,
                 from .drama_language import update_languages
                 language_reader = reader or GatedReader(env, timeout=60)
                 language_state = update_languages(builder.connection, language_reader, (old or {}).get('drama_languages'))
+                from .publish_templates import freeze_link_templates
+                freeze_link_templates(builder.connection, active_source)
                 completed = utc_now()
                 covered = sorted(date_manifest)
                 quality = dict(effect_rows=sum(v['effect_rows'] for v in date_manifest.values()),

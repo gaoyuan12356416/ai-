@@ -211,12 +211,15 @@ def read_youtube(path):
     return catalog
 
 
-def read_x(path):
+def read_x(path, template_source="x"):
     with snapshot(path) as connection:
+        columns = {r[1] for r in connection.execute("PRAGMA table_info(x_post_queue)")}
+        pool_fields = ",".join("q." + name if name in columns else "NULL AS " + name
+                               for name in ("pool_item_id", "drama_pool_item_id"))
         records = rows(connection, """
             SELECT a.log_id,a.queue_id,a.version,a.context_json,l.long_url,l.created_at,
                    l.status AS log_status,l.x_post_id,l.published_at,l.unknown_outcome,
-                   q.status AS queue_status,q.account_id,
+                   q.status AS queue_status,q.account_id,""" + pool_fields + """,
                    r.status AS repost_status,r.target_account_id,r.source_post_id,
                    r.reposted_at,r.unknown_outcome AS repost_unknown
             FROM x_post_link_attribution a
@@ -258,7 +261,18 @@ def read_x(path):
                 if record["x_post_id"] and day:
                     facts.append({"id": "x:post:" + record["x_post_id"], "date": day, "kind": "post"})
         link_type = str(context.get("link_type") or "system")
-        catalog.append(normalized("x", dict(
+        template = "unknown"
+        if context.get("template_id") and link_type == "auto_template":
+            template = "%s:%s" % (template_source, int(context["template_id"]))
+        elif link_type == "manual":
+            template = "manual"
+        elif record["drama_pool_item_id"]:
+            template = "drama_pool"
+        elif record["pool_item_id"]:
+            template = "material_pool"
+        elif link_type == "system":
+            template = "system"
+        catalog.append(normalized("x", dict(publish_template=template,
             key=key, link_id=record["log_id"], tenant=str(context.get("tenant") or ""),
             owner=str(context.get("owner") or ""), owner_label=context.get("owner_name") or "待归属",
             sub_user_id=context.get("sub_user_id"), drama=str(context.get("content_id") or ""),
@@ -279,7 +293,7 @@ def read_catalogs(app, platforms):
         default_tag = "/mnt/data-disk/x-tag-publisher/posts.sqlite3"
         tag_path = app.get("SOCIAL_ANALYTICS_X_TAG_DB_PATH", default_tag if Path(default_tag).is_file() else "")
         if tag_path:
-            extra = read_x(tag_path)
+            extra = read_x(tag_path, "x_tag")
             for item in extra:
                 item["publishing_workflow"] = "tag_profile"
                 item["link_type_label"] = "画像发布"

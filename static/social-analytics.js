@@ -2,9 +2,9 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const API = '/api/social-analytics';
-  const dimensions = {date:'日期',platform:'渠道',owner:'人员',drama:'剧目',channel:'账号/频道/主页',link_type:'链接类型',language:'语言'};
+  const dimensions = {date:'日期',platform:'渠道',owner:'人员',drama:'剧目',channel:'账号/频道/主页',publish_template:'细分发布模板',link_type:'链接类型',language:'语言'};
   const defaultGroups = ['date','platform'];
-  const filterKeys = ['platform','owner','drama','channel','link_type','language'];
+  const filterKeys = ['platform','owner','drama','channel','link_type','language','publish_template'];
   const metrics = {
     clicks:{label:'落地页点击',hint:'链接带来的点击次数',color:'#4d7ddd'},
     views:{label:'落地页访问',hint:'落地页访问次数',color:'#829acc'},

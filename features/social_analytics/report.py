@@ -10,13 +10,15 @@ from features.youtube_analytics.titles import display_title
 from .adapters import PLATFORMS, platform_metadata, source_key, source_site
 from .tiktok_scope import site_tenant, unassigned_row, unassigned_visible, UNASSIGNED
 
-DIMENSIONS = ("date", "owner", "platform", "drama", "channel", "link_type", "language")
+from .publish_templates import template_row, shared_template
+
+DIMENSIONS = ("date", "owner", "platform", "drama", "channel", "link_type", "language", "publish_template")
 FIELDS = ("clicks", "views", "installs", "conversions", "revenue_cents", "refund_cents")
 COUNTS = ("links", "published_count", "post_count", "repost_count")
 METRICS = ("clicks", "views", "installs", "conversions", "revenue", "iap", "iaa", "refunds",
            "install_rate", "pay_rate") + COUNTS
 LABELS = dict(date="统计日期（UTC）", owner="人员", platform="渠道", drama="剧名", channel="账号/频道",
-              link_type="链接类型", language="语言", clicks="落地页点击", views="落地页访问",
+              publish_template="细分发布模板", link_type="链接类型", language="语言", clicks="落地页点击", views="落地页访问",
               installs="激活（安装）数", conversions="付费转化数（充值人数）", revenue="总收入（USD）",
               iap="充值收入（USD）", iaa="IAA 广告收入（USD）",
               refunds="退款（USD）", install_rate="点击安装率（%）", pay_rate="安装付费率（%）",
@@ -140,7 +142,7 @@ def resolve(candidates):
             len({row["key"][0] for row in candidates}) != 1 or
             len({identity(row) for row in candidates}) != 1):
         return None
-    row = candidates[0]
+    row = shared_template(candidates)
     return row if row.get("tenant") and row.get("owner") and not row.get("excluded") else None
 
 
@@ -369,6 +371,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
 
     counted_links, publications = set(), defaultdict(list)
     for row in catalog:
+        row = template_row(row)
         key = (row["platform"], row["site_id"], row["key"][0])
         if row["platform"] not in platforms:
             continue
@@ -418,6 +421,8 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                 for source_id in {source_key(row["platform"], row["site_id"]) for row, _ in candidates}:
                     publication_conflicts_by_source[source_id] += 1
             continue
+        if len(candidates) > 1:
+            first_row = shared_template([row for row, _ in candidates])
         if day in trend and is_selected(first_row):
             emit(dict(first_row, date=day), {
                 "published_count": 1, "post_count": int(first_row["platform"] == "x" and kind == "post"),

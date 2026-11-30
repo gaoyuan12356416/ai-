@@ -52,6 +52,9 @@ def unassigned_row(candidates, tenant, day):
         else:
             result[dimension] = ''
             result[dimension + '_label'] = '待归属'
+    from .publish_templates import shared_template
+    template = shared_template(eligible)
+    result.update(publish_template=template['publish_template'], publish_template_label=template['publish_template_label'])
     return result
 
 
