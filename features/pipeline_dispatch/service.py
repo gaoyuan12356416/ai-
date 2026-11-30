@@ -88,6 +88,21 @@ class Coordinator:
             raise DispatchError("authentication_required", status=401)
         return node
 
+    def offer_youtube_cover(self, task_id):
+        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+            raise DispatchError("invalid_youtube_preparation_id", status=400)
+        adapter = self.registry.adapters[("youtube", "preparation")]
+        row = adapter.read(task_id)
+        if not row or row.get("state") != "queued_generation":
+            return {"offered": False}
+        offer = adapter.project(row)
+        if not offer:
+            return {"offered": False}
+        if self.owner_resolver:
+            offer, = self.owner_resolver.resolve([offer])
+        job = self.store.offer(offer)
+        return {"offered": bool(job)}
+
     def scan(self):
         offers = self.registry.scan(limit=200)
         if self.owner_resolver:
@@ -292,6 +307,8 @@ class Coordinator:
         if action.startswith("admin/"):
             if not auth.get("internal"):
                 raise DispatchError("internal_gateway_required", status=403)
+            if action == "admin/offer-youtube-cover":
+                return self.offer_youtube_cover(payload.get("task_id"))
             from .cutover import Cutover
             controller = Cutover(self)
             if action == "admin/stop-claims":
