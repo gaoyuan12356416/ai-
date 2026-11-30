@@ -107,8 +107,17 @@ def apply(source, base, revision):
 def rollback(base, check=False):
     manifest = json.loads((base / 'backup/manifest.json').read_text())
     assert COMPUTE.resolve() == Path(manifest['compute']), 'A newer compute release is active'
+    mirror_path = base / 'backup/mirror/manifest.json'
+    mirror = json.loads(mirror_path.read_text()) if mirror_path.exists() else None
+    if mirror:
+        assert COST.resolve() == Path(mirror['source']), 'A newer cost collector is active'
+        assert digest(base / 'backup/mirror/service') == mirror['unit_old']
     for item in manifest['files']:
-        assert digest(item['path']) == item['new'], 'A newer file is installed: ' + item['path']
+        expected = item['new']
+        if mirror and item['path'] == '/etc/systemd/system/social-publish-cost-refresh.service':
+            assert expected == mirror['unit_old'], 'The mirror backup belongs to a different release'
+            expected = mirror['unit_new']
+        assert digest(item['path']) == expected, 'A newer file is installed: ' + item['path']
         assert digest(item['backup']) == item['old']
     if check:
         print('Rollback files and active release verified')
