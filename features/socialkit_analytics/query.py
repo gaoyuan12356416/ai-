@@ -15,8 +15,10 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+from .publish_templates import LABELS as TEMPLATE_LABELS, reason_case
+
 DEFAULT_ROOT = "/mnt/data-disk/socialkit-analytics"
-COMMON = ("date", "team_id", "product", "platform", "account", "drama", "drama_language")
+COMMON = ("date", "team_id", "product", "platform", "account", "drama", "drama_language", "publish_template")
 EFFECT_DIMS = ("country", "device_os", "material_type", "creation_source")
 PUBLICATION_DIMS = ("language", "account_country", "reason", "task_status")
 DIMENSIONS = {"date": "日期", "team_id": "团队", "product": "产品", "platform": "平台", "account": "账号", "drama": "剧目", "country": "收入国家", "device_os": "设备系统", "material_type": "素材类型", "creation_source": "短链来源", "language": "账号语言", "account_country": "账号国家", "reason": "发布方式", "task_status": "任务状态"}
@@ -26,11 +28,13 @@ EFFECT_FIELDS = ("clicks", "views", "installs", "conversions", "revenue_cents", 
 PUBLICATION_FIELDS = ("tasks", "planned", "success", "failed")
 PUBLICATION_METRICS = PUBLICATION_FIELDS + ("published_accounts", "unfulfilled", "success_rate")
 METRICS = {"revenue": "收入 (USD)", "refunds": "退款 (USD)", "net_revenue": "收入减退款 (USD)", "dnu_revenue": "新用户收入 (USD)", "clicks": "落地页点击", "views": "落地页访问", "installs": "安装", "conversions": "充值人数汇总", "dnu_conversions": "新用户充值人数汇总", "tasks": "任务数", "planned": "计划内容", "success": "成功发布", "published_accounts": "发布账号数", "failed": "失败字段合计", "unfulfilled": "未计入成功", "success_rate": "计划完成率 (%)", "install_rate": "安装／点击 (%)", "pay_rate": "充值／安装 (%)", "link_count": "有指标短链数"}
-PRECOMPUTED_FORMAT_VERSION = 3
+PRECOMPUTED_FORMAT_VERSION = 5
 METRICS.update(revenue="总收入 (USD)", iap="充值收入 (USD)", iaa="IAA 广告收入 (USD)")
 _CACHE = collections.OrderedDict()
 _OPTIONS_CACHE = collections.OrderedDict()
 _LOCK = threading.Lock()
+DIMENSIONS['publish_template'] = '细分发布模板'
+LABELS['publish_template'] = TEMPLATE_LABELS
 DIMENSIONS['drama_language'] = '剧语言'
 LABELS['drama_language'] = {
     '': '未提供', '__conflict__': '语言冲突', 'en': '英语', 'es': '西班牙语',
@@ -100,11 +104,20 @@ def snapshot(root=DEFAULT_ROOT, version=None):
         manifest = dict(manifest, version=chosen, latest_version=latest)
         # Connection-local views preserve immutable facts and avoid warehouse DDL.
         has_languages = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drama_languages'").fetchone()
+        has_templates = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='link_publish_template'").fetchone()
         for table in ('effects', 'publications'):
             language = "COALESCE(l.drama_language,'')" if has_languages else "''"
             join = " LEFT JOIN main.drama_languages l ON l.drama=f.drama" if has_languages else ""
+            template = reason_case("f.reason") if table == "publications" else "'unknown'"
+            if table == "effects":
+                template = ("CASE WHEN f.matched=1 THEN CASE f.creation_source "
+                            "WHEN 'automatic_material' THEN 'link_material' WHEN 'ranking_drama' THEN 'link_ranking' "
+                            "WHEN 'browser_api' THEN 'link_browser' ELSE 'unknown' END ELSE 'unknown' END")
+                if has_templates:
+                    template = ("COALESCE((SELECT NULLIF(t.template,'unknown') FROM main.link_publish_template t "
+                                "WHERE f.matched=1 AND t.team_id=f.team_id AND t.short_code=f.short_code)," + template + ")")
             conn.execute("CREATE TEMP VIEW " + table + " AS SELECT f.*," + language +
-                         " AS drama_language FROM main." + table + " f" + join)
+                         " AS drama_language," + template + " AS publish_template FROM main." + table + " f" + join)
         status = _json_file(root / "status.json", optional=True)
         return conn, manifest, status
     except Exception:

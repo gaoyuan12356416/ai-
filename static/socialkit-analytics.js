@@ -4,6 +4,7 @@
   const API = '/api/socialkit-analytics';
   const labels = {date:'日期',team_id:'团队',product:'产品',platform:'平台',account:'账号',drama:'剧目',country:'收入国家',device_os:'设备系统',material_type:'素材类型',creation_source:'短链来源',language:'账号语言',account_country:'账号国家',reason:'发布方式',task_status:'任务状态'};
   const moneyKeys = new Set(['revenue','iap','iaa','refunds','net_revenue','dnu_revenue']);
+  labels.publish_template = '细分发布模板';
   labels.drama_language = '剧语言';
   const percentKeys = new Set(['success_rate','install_rate','pay_rate']);
   const publicationMetrics = ['published_accounts','tasks','planned','success','failed','unfulfilled','success_rate'];
@@ -137,6 +138,9 @@
     if (state.view!=='publications' && Object.keys(m.iaa_pending_sites || {}).length) warnings.push('部分站点尚未回传 IAA，广告收入列只汇总已到金额。');
     const unmatched=r.totals.unmatched_revenue_cents;if(Number(r.totals.unmatched_rows)||Number(r.totals.unmatched_links)||Number(unmatched))warnings.push('当前筛选有 '+format(r.totals.unmatched_links,'link_count')+' 个未归属短链键（'+format(r.totals.unmatched_rows,'tasks')+' 条明细），点击 '+format(r.totals.unmatched_clicks||0,'clicks')+'、安装 '+format(r.totals.unmatched_installs||0,'installs')+'、收入 '+format(Number(unmatched||0)/100,'revenue')+'；已保留在总盘和未归属分组。');
     if(m.latest_version&&m.latest_version!==m.version)warnings.push('已有更新版本，当前查看的是固定快照；点击“读取最新数据”切换。');
+    if(state.groups.includes('publish_template')||(state.filters.publish_template||[]).length){
+      warnings.push('发布按任务方式分组，收入按同团队的精确短码关联成功任务。“模板未确认”仅显示短链来源。');
+    }
     if(state.groups.includes('drama_language')||(state.filters.drama_language||[]).length){
       const languageStatus=m.drama_languages?.status;
       if(languageStatus==='failed')warnings.push('剧语言更新未成功，保留上次语言资料；新剧缺失项显示为“未提供”。');

@@ -52,7 +52,7 @@ def _legacy_sources(path):
             content_id,long_url,created_at FROM tt_post_code_route""")
         tasks = rows(db, """SELECT q.id,q.account_id,q.account_username,q.account_display_name,
             q.material_id,q.content_id,q.drama_name,q.material_language AS language,q.publish_id,
-            q.code,p.created_by_user_id AS pool_creator,
+            q.code,p.id AS material_pool_id,s.id AS recurring_run_id,p.created_by_user_id AS pool_creator,
             CASE WHEN s.id IS NOT NULL THEN r.created_by_user_id END AS recurring_creator,
             e.created_at AS confirmed_at
             FROM tt_post_queue q
@@ -152,6 +152,11 @@ def _catalog_row(task, route, users, previous, kind):
         link_type_label='TikTok Post' if kind == 'post' else '自动模板',
         date=utc_day(route['created_at']) if link else '', excluded=False,
         publications=[dict(id='tiktok:post:' + task['publish_id'], date=confirmed_day, kind='video')]))
+    if kind == 'post':
+        record['publish_template'] = 'material_pool' if task.get('material_pool_id') or task.get('recurring_run_id') else 'unknown'
+    elif task.get('template_id'):
+        source = 'tt_promotion' if kind == 'promotion' else 'tiktok'
+        record['publish_template'] = '%s:%s' % (source, task['template_id'])
     # Source IDs are frozen separately from labels so a renamed account or
     # drama can never change its historical owner.
     evidence = [creator, str(task.get('template_id') or ''), record['channel'], record['drama'],

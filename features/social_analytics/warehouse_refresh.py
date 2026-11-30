@@ -136,6 +136,8 @@ def collect(env, reader, start=None, end=None):
     catalog, errors = read_catalogs(env, list(PLATFORMS))
     if errors:
         raise RuntimeError('publication_catalog_unavailable')
+    from .publish_templates import freeze_labels
+    freeze_labels(catalog, env)
     end = end or datetime.now(timezone.utc).date().isoformat()
     dates = [row['date'] for row in catalog if row.get('date') and eligible(row, end)]
     if start is None and 'tiktok' in PLATFORMS:
