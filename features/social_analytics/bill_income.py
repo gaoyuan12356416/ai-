@@ -11,24 +11,33 @@ def window(day):
     return int(start.timestamp()), int((start + timedelta(days=1)).timestamp())
 
 
-def by_campaign(day, site, *, provisional_purchases=False, interval=None):
+def by_campaign(day, site, *, provisional_purchases=False, bill_slice=None):
     platform = SITES[site]
     start, stop = window(day)
     provenance = ("'adset_id',MIN(adset_id),'ad_id',MIN(ad_id)," if platform == "facebook" else "")
     groups = "BINARY campaign_id" + (",BINARY adset_id,BINARY ad_id" if platform == "facebook" else "")
-    if interval is not None:
-        begin, end = interval
-        if not start <= begin < end <= stop:
-            raise ValueError("bill interval outside UTC day")
-        start, stop = begin, end
     if platform == "tiktok":
         groups = "BINARY COALESCE(campaign_id,''),BINARY COALESCE(campaign,'')"
         provenance = "'campaign',MIN(campaign),"
-    if platform == "tiktok" or interval is not None:
+    if platform == "tiktok" or bill_slice is not None:
         provenance += """'iap_usd_1e4',CAST(COALESCE(SUM(IF(event_name='af_purchase',event_revenue_usd,0)),0)*10000 AS SIGNED),
             'iaa_usd_1e4',CAST(COALESCE(SUM(IF(event_name='ad_revenue',event_revenue_usd,0)),0)*10000 AS SIGNED),"""
     table = "ads_drama_bills_t0" if provisional_purchases else "ads_drama_bills"
     events = "event_name='af_purchase'" if provisional_purchases else "event_name IN ('af_purchase','ad_revenue')"
+    if bill_slice is not None:
+        event, lower, upper = bill_slice
+        if event not in ('af_purchase', 'ad_revenue'):
+            raise ValueError("invalid bill event")
+        events = f"event_name='{event}'"
+        if lower and upper and lower[0] == upper[0]:
+            events += f" AND event_time={lower[0]} AND id>={lower[1]} AND id<{upper[1]}"
+        else:
+            if lower:
+                ts, pk = lower
+                events += f" AND (event_time>{ts} OR (event_time={ts} AND id>={pk}))"
+            if upper:
+                ts, pk = upper
+                events += f" AND (event_time<{ts} OR (event_time={ts} AND id<{pk}))"
     return f"""SELECT HEX(JSON_OBJECT('date','{day}','site_id','{site}','platform','{platform}',
         'campaign_id',MIN(campaign_id),{provenance}
         'iap_cents',CAST(SUM(IF(event_name='af_purchase',event_revenue_usd,0))*100 AS SIGNED),
@@ -50,13 +59,33 @@ def daily_campaign_bills(query, day, site, *, provisional_purchases=False):
     if SITES[site] != 'facebook':
         return query([by_campaign(day, site, provisional_purchases=provisional_purchases)])
 
-    # Reader.query executes all slices in one repeatable-read transaction.
-    # Keep the bill's four decimal places until every slice of an identity is in.
+    # Thousands of ad bills can have the very same UTC timestamp. Plan cuts
+    # from the covering (site, event, time, primary key) index alone. Both
+    # open ends are preserved so inserts between planning and reading count.
     start, stop = window(day)
-    step = 3 * 3600
-    statements = [by_campaign(day, site, provisional_purchases=provisional_purchases,
-                              interval=(begin, min(begin + step, stop)))
-                  for begin in range(start, stop, step)]
+    table = "ads_drama_bills_t0" if provisional_purchases else "ads_drama_bills"
+    events = ('af_purchase',) if provisional_purchases else ('af_purchase', 'ad_revenue')
+    plans = [f"""SELECT HEX(JSON_OBJECT('event','{event}','ts',event_time,'pk',MIN(id),'n',COUNT(*)))
+        FROM kunlunads_dev.{table} FORCE INDEX(idx_site_event_name_time)
+        WHERE site_id='{site}' AND event_name='{event}' AND event_time>={start} AND event_time<{stop}
+        GROUP BY event_time,id DIV 512 ORDER BY event_time,MIN(id)""" for event in events]
+    buckets = query(plans)
+    statements = []
+    for event in events:
+        cuts = [None]
+        size = 0
+        for bucket in buckets:
+            if bucket['event'] != event:
+                continue
+            if size + bucket['n'] > 1024:
+                cuts.append((int(bucket['ts']), int(bucket['pk'])))
+                size = 0
+            size += bucket['n']
+        cuts.append(None)
+        statements.extend(by_campaign(day, site, provisional_purchases=provisional_purchases,
+                                      bill_slice=(event, lo, hi)) for lo, hi in zip(cuts, cuts[1:]))
+    # Actual money and counts are read in one repeatable-read transaction.
+    # Round once per daily identity, after combining its exact bill units.
     groups = {}
     for row in query(statements):
         key = (row['campaign_id'], row['adset_id'], row['ad_id'])

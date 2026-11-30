@@ -195,6 +195,7 @@ def collect(env, reader, start=None, end=None):
                 if platform == 'tiktok':
                     keys = ('campaign_id', 'campaign')
                 for day, _ in periods(max(start, FIRST_DAY), end, days=1):
+                    print(encoded(dict(event='bill_read', date=day, site=site)), flush=True)
                     bills = daily_campaign_bills(reader.query, day, site)
                     if any(r["ad_events"] for r in bills) and not any(r["purchase_events"] for r in bills):
                         bills.extend(daily_campaign_bills(reader.query, day, site, provisional_purchases=True))
