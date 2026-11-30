@@ -371,7 +371,15 @@
     const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...tableMetricKeys,...unitMetricKeys];
     const sort = applied.get('sort'),direction = applied.get('direction');
     $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ') + ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条';
-    $('#unit-metric-note').textContent = '单次收入＝期内总收入÷期内成功发布数（含历史帖子收入）；发布数为 0 时显示 —。' + (report.meta.cost_pricing?.note || '成本按接口费与视频体积估算，缺项未计入。');
+    // Older cached HTML can load this script before it includes the cost note.
+    let unitMetricNote = $('#unit-metric-note');
+    if (!unitMetricNote) {
+      unitMetricNote = document.createElement('p');
+      unitMetricNote.id = 'unit-metric-note';
+      unitMetricNote.className = 'unit-metric-note';
+      $('#table-description').closest('.chart-heading').after(unitMetricNote);
+    }
+    unitMetricNote.textContent = '单次收入＝期内总收入÷期内成功发布数（含历史帖子收入）；发布数为 0 时显示 —。' + (report.meta.cost_pricing?.note || '成本按接口费与视频体积估算，缺项未计入。');
     $('#report-head').innerHTML = '<tr>' + columns.map(key => key === 'drama_english_name' ? '<th scope="col" class="plain-heading">英文剧名</th>' : `<th scope="col" class="${metrics[key] ? 'number-column' : ''}" aria-sort="${key === sort ? direction === 'asc' ? 'ascending' : 'descending' : 'none'}"><button type="button" data-sort="${key}" class="${key === sort ? 'sorted' : ''}">${dimensions[key] || metrics[key].label}<span aria-hidden="true"> ${key === sort ? direction === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>`).join('') + '</tr>';
     $('#report-body').innerHTML = report.rows.length ? report.rows.map(row => '<tr>' + displayGroups.map(key => {
       if (key === 'drama_english_name') return `<td class="dimension-cell"><strong>${esc(row.drama_english_name || ({ambiguous:'英文名待核实',unavailable:'英文名暂不可用'}[row.drama_english_status]) || '暂无英文名')}</strong></td>`;
