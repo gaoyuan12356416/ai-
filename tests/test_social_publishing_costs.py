@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -80,6 +82,21 @@ class UnitCosts(unittest.TestCase):
 
 
 class ReadOnlyCollector(unittest.TestCase):
+    def test_private_mirror_validates_and_keeps_previous_on_bad_input(self):
+        records = {'x:post:1': {'api_microusd': 200000, 'traffic_bytes': 1024}}
+        value = {'schema': 1, 'version': publishing_costs.content_version(records, {}), 'records': records, 'errors': {}}
+        raw = json.dumps(value).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'current.json'
+            result = publishing_costs.accept_snapshot(io.BytesIO(raw), len(raw), hashlib.sha256(raw).hexdigest(), path)
+            self.assertEqual(result['version'], value['version'])
+            before = path.read_bytes()
+            with self.assertRaises(ValueError):
+                publishing_costs.accept_snapshot(io.BytesIO(raw), len(raw), 'bad', path)
+            self.assertEqual(path.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                publishing_costs.accept_snapshot(io.BytesIO(raw), 33 * 1024 ** 2, '', path)
+
     def test_relay_dedup_source_fee_share_unknown_and_failed_source_isolation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'x.sqlite3'

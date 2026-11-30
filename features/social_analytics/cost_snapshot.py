@@ -1,5 +1,7 @@
 """Read publication sizes and X write fees into an atomic, non-secret sidecar."""
 import argparse
+import hashlib
+import http.client
 import json
 import os
 import re
@@ -157,7 +159,30 @@ def main():
     args = parser.parse_args()
     result = collect()
     write_snapshot(args.output, result)
-    print(json.dumps({'version': result['version'], 'records': len(result['records']), 'errors': result['errors']}))
+    status = {'version': result['version'], 'records': len(result['records']), 'errors': result['errors']}
+    if os.environ.get('OFFLOAD_INTERNAL_TOKEN'):
+        try:
+            status['mirror'] = mirror(args.output, int(os.environ.get('OFFLOAD_FORWARD_PORT', '19961')),
+                                      os.environ['OFFLOAD_INTERNAL_TOKEN'])
+        except Exception as error:
+            status['mirror'] = {'ok': False, 'error': type(error).__name__}
+    print(json.dumps(status))
+
+
+def mirror(path, port, token):
+    raw = Path(path).read_bytes()
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=45)
+    try:
+        connection.request('POST', '/v1/publishing-cost', raw, {
+            'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+            'X-Snapshot-SHA256': hashlib.sha256(raw).hexdigest()})
+        response = connection.getresponse()
+        value = json.loads(response.read(65536))
+        if response.status != 200 or value.get('version') != json.loads(raw)['version']:
+            raise RuntimeError('cost_mirror_failed')
+        return value
+    finally:
+        connection.close()
 
 
 if __name__ == '__main__':

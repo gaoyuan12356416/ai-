@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import threading
+import tempfile
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -90,3 +91,36 @@ def display(result):
 def content_version(records, errors):
     value = json.dumps([records, errors, PRICING], sort_keys=True, separators=(',', ':')).encode()
     return hashlib.sha256(value).hexdigest()[:24]
+
+
+def accept_snapshot(stream, length, checksum, path=None):
+    """Called only behind the existing private report transport authentication."""
+    if not 0 < length <= 32 * 1024 * 1024:
+        raise ValueError('invalid_cost_snapshot_size')
+    raw = stream.read(length)
+    if len(raw) != length or hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError('cost_snapshot_checksum_mismatch')
+    value = json.loads(raw)
+    if (value.get('schema') != 1 or not isinstance(value.get('records'), dict)
+            or value.get('version') != content_version(value['records'], value.get('errors', {}))):
+        raise ValueError('invalid_cost_snapshot')
+    for key, record in value['records'].items():
+        if not isinstance(key, str) or len(key) > 200 or not isinstance(record, dict):
+            raise ValueError('invalid_cost_record')
+        for field in ('api_microusd', 'traffic_bytes'):
+            v = record.get(field)
+            if v is not None and (type(v) is not int or v < 0):
+                raise ValueError('invalid_cost_component')
+    target = Path(path or os.environ.get('SOCIAL_PUBLISH_COST_SNAPSHOT') or DEFAULT_PATH)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+            temporary = output.name
+            output.write(raw); output.flush(); os.fsync(output.fileno())
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, target)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+    return {'ok': True, 'version': value['version']}
