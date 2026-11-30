@@ -258,6 +258,10 @@ def warehouse_channel(app, snapshot_info, day, platform, now, enforce_fresh):
             rows = query_source_rows(app, by_campaign(day, site), 50000)
             if not any(r.get("purchase_events") for r in rows):
                 rows += query_source_rows(app, by_campaign(day, site, provisional_purchases=True), 50000)
+        # The bill feed can settle after a successful morning refresh.
+        # The attribution check must not combine it with pre-settlement totals.
+        if bool(any(r["ad_events"] for r in rows)) != (site in ad_sites):
+            raise ComparisonUnavailable("own_income_source_stale")
         for row in rows:
             row["revenue_cents"] = row["iap_cents"] + row["iaa_cents"]
         blocked.update(unconfirmed_income_drama(catalog, {site: rows}, day))
