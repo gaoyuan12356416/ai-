@@ -1,5 +1,6 @@
 """Stage the exact Git changes over the installed X Tag runtime; preserve live ledgers."""
 import argparse
+from contextlib import closing, contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -20,6 +21,11 @@ CODE = ('features/x_tag_publish/submissions.py', 'features/x_tag_publish/gateway
 STATIC = ('candidate-pool-publish.js', 'x-tag-auto-publish-runs.js',
           'x-tag-auto-publish-runs.html', 'x-tag-auto-publish-templates.html')
 WEB = (Path('/usr/share/nginx/html'), Path('/root/drama_material_service/static'))
+BASELINE = 'c01f7959'
+DRAIN = Path('/opt/x-upload-continuity/current/scripts/pipeline_service_drain.py')
+TAG_UNIT = 'x-tag-post.service'
+DRAIN_DIR = Path('/run/pipeline-service-drain')
+DISPATCH_DB = Path('/mnt/data-disk/pipeline-dispatch/dispatch.sqlite3')
 
 
 def call(*args):
@@ -31,7 +37,7 @@ def digest(path):
 
 
 def baseline(relative, active):
-    previous = subprocess.check_output(['git','-C',str(SOURCE),'show','HEAD^:'+relative])
+    previous = subprocess.check_output(['git','-C',str(SOURCE),'show',BASELINE+':'+relative])
     if previous != active.read_bytes():
         raise RuntimeError('Live baseline differs: '+str(active))
 
@@ -79,28 +85,53 @@ def stage():
                                         files=files),indent=2))
 
 
-def switch(rollback):
+@contextmanager
+def drain_gateway():
+    # Each media segment can need another credential from the gateway. Hold
+    # new X Tag claims and let every existing claim finish between HTTP calls.
+    directory = DRAIN_DIR
+    hold = directory / (TAG_UNIT+'.json')
+    directory.mkdir(mode=0o755,parents=True,exist_ok=True)
+    marker = directory / ('gateway-switch-%d.tmp' % os.getpid())
+    marker.write_text(json.dumps(dict(unit=TAG_UNIT,dependency='x-tag-gateway.service',pid=os.getpid())))
+    marker.chmod(0o644)
+    try:
+        with closing(sqlite3.connect(DISPATCH_DB.as_uri()+'?mode=rw',uri=True)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            os.link(marker,hold)  # An existing maintenance owner keeps its hold.
+        while True:
+            status = json.loads(call('/usr/bin/python3',DRAIN,'status','--unit='+TAG_UNIT))
+            if not hold.exists() or not marker.samefile(hold):
+                raise RuntimeError('X Tag admission hold changed')
+            if not status['pending'] and not call('ss','-Htn','state','established','( sport = :8898 )'):
+                break
+            time.sleep(2)
+        yield
+    finally:
+        if hold.exists() and marker.samefile(hold):
+            # If both switch and recovery failed, keep dependent jobs queued.
+            with urlopen('http://127.0.0.1:8898/healthz',timeout=5) as response:
+                if json.load(response).get('ok'):
+                    hold.unlink()
+        marker.unlink(missing_ok=True)
+
+
+def switch(rollback, stack):
     manifest = json.loads(MANIFEST.read_text())
     old = Path(manifest['old'])
     before,after = (RELEASE,old) if rollback else (old,RELEASE)
     if LINK.resolve() != before:
         raise RuntimeError('Active X Tag release changed')
-    if rollback:
-        queue = Path('/mnt/data-disk/x-tag-publisher/submissions/queue.sqlite3')
-        if queue.exists():
-            with sqlite3.connect(queue.as_uri()+'?mode=ro',uri=True) as db:
-                if db.execute("SELECT 1 FROM submission WHERE state IN ('queued','processing','retry') LIMIT 1").fetchone():
-                    raise RuntimeError('Accepted submissions still need the gateway worker')
     for target,entry in manifest['files'].items():
         if digest(Path(target)) != entry['new' if rollback else 'old']:
             raise RuntimeError('Static baseline changed: '+target)
-    # Leave the existing gateway alive until its current HTTP calls drain.
-    for _ in range(120):
-        if not call('ss','-Htn','state','established','( sport = :8898 )'):
-            break
-        time.sleep(.5)
-    else:
-        raise RuntimeError('Gateway has active requests')
+    stack.enter_context(drain_gateway())
+    queue = Path('/mnt/data-disk/x-tag-publisher/submissions/queue.sqlite3')
+    if rollback and queue.exists():
+        db = stack.enter_context(closing(sqlite3.connect(queue.as_uri()+'?mode=rw',uri=True)))
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM submission WHERE state IN ('queued','processing','retry') LIMIT 1").fetchone():
+            raise RuntimeError('Accepted submissions still need the gateway worker')
     temporary = LINK.with_name('.async-'+str(os.getpid()))
     temporary.symlink_to(after)
     os.replace(temporary, LINK)
@@ -136,4 +167,5 @@ if __name__ == '__main__':
     if mode=='stage':
         stage()
     else:
-        switch(mode=='rollback')
+        with ExitStack() as stack:
+            switch(mode=='rollback',stack)
