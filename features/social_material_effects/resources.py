@@ -17,7 +17,7 @@ def resolve(catalog, ids, reader):
     result = defaultdict(set)
     for offset in range(0, len(ids), 250):
         batch = ids[offset:offset+250]
-        literals = ','.join("CONVERT(0x" + cid.encode().hex() + " USING utf8mb4)" for cid in batch)
+        literals = ','.join("CONVERT(0x" + cid.encode().hex() + " USING utf8mb4) COLLATE utf8mb4_unicode_ci" for cid in batch)
         sql = ("SELECT DISTINCT HEX(JSON_OBJECT('id',content_id,'code',series_code)) "
                "FROM kunlunads_dev.ads_drama_info FORCE INDEX(ac) "
                f"WHERE app_id={APP_IDS[catalog]} AND content_id IN ({literals})")
