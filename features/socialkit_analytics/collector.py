@@ -55,7 +55,8 @@ class GatedReader:
     """One gated mysql process/connection for a sequence of read statements."""
     def __init__(self, env, timeout=600, statement_ms=120000):
         self.config = mysql_settings(env, 'reader')
-        self.environment = dict(env)
+        # Report settings also carry numeric in-process deadlines and limits.
+        self.environment = {key: value for key, value in env.items() if isinstance(value, str)}
         self.timeout = timeout
         self.statement_ms = int(statement_ms)
 

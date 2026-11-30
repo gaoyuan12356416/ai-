@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from features.socialkit_gap_alert import digest
+from features.socialkit_analytics.collector import GatedReader
 from features.socialkit_gap_alert.collector import ComparisonUnavailable, warehouse_channel
 from features.socialkit_gap_alert.freshness import SourcesNotReady, daily_versions, require_report_versions
 
@@ -79,3 +80,8 @@ class DailyFreshnessTests(unittest.TestCase):
                    return_value=[dict(ad_events=1, purchase_events=1)]):
             with self.assertRaisesRegex(ComparisonUnavailable, 'own_income_source_stale'):
                 warehouse_channel({}, (manifest, path.as_uri()+'?mode=ro'), '2026-11-29', 'x', self.now, False)
+
+    def test_process_env_excludes_report_deadlines(self):
+        with patch('features.socialkit_analytics.collector.mysql_settings', return_value={}):
+            reader = GatedReader({'SOCIAL_ANALYTICS_QUERY_DEADLINE': 2.5, 'SQL_GATE_JOB_NAME': 'report'})
+        self.assertEqual(reader.environment, {'SQL_GATE_JOB_NAME': 'report'})

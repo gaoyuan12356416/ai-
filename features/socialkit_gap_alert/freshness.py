@@ -38,7 +38,10 @@ def daily_versions(app, socialkit_root, now):
 
 
 def require_report_versions(report, versions, now):
+    if report.get("errors"):
+        codes = ",".join(f"{platform}={code}" for platform, code in sorted(report["errors"].items()))
+        raise SourcesNotReady("comparison_source_errors:" + codes)
     if (report.get("date") != now.date().isoformat() or report.get("period") != comparison_period(report["date"])
             or report.get("socialkit", {}).get("version") != versions["socialkit"]
-            or report.get("warehouse_version") != versions["warehouse"] or report.get("errors")):
+            or report.get("warehouse_version") != versions["warehouse"]):
         raise SourcesNotReady("comparison_sources_incomplete_or_changed")
