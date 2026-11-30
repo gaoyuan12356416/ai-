@@ -12,7 +12,8 @@ from features.x_posts.service import XPostStore
 from .failed_delivery import DDL as DELIVERY_DDL
 
 TERMINAL = {"published","failed","skipped","no_candidate","canceled"}
-MEDIA = re.compile(r"x:POST:/2/media/upload/(?:initialize|[0-9]+/(?:append|finalize))|x:GET:/2/media/upload\?media_id=[0-9]+")
+# The operation ledger stores the URL path; older writers also retained media_id.
+MEDIA = re.compile(r"x:POST:/2/media/upload/(?:initialize|[0-9]+/(?:append|finalize))|x:GET:/2/media/upload(?:\?media_id=[0-9]+)?")
 FAIL_MESSAGE = "原执行节点已返回失败，操作停在媒体上传阶段，未提交创建帖子请求。"
 
 
@@ -177,7 +178,7 @@ def project(db, item, receipts=()):
     if previous:
         require(previous["queue_id"]==qid and (previous["kind"]==kind or kind=="late"),"conflicting previous settlement")
     if kind=="late":
-        receipt=_inspect(db,db,tid)["receipt"]
+        receipt=_inspect(db,db,tid,include_waiting=True)["receipt"]
         pub=one(db,"SELECT job_id,publish_id FROM d.pipeline_publication WHERE source_key=?",("x:queue:"+str(qid),))
         require(pub["publish_id"]==receipt["post_id"] and pub["job_id"]==item["job"]
                 and (not item.get("post") or receipt["post_id"]==item["post"]), "confirmed Post ID differs")
@@ -278,7 +279,11 @@ def candidates(db, since):
     successes=rows(db,"""SELECT t.id AS task,t.execution_queue_id AS queue,pub.job_id AS job,l.x_post_id AS post,'late' AS kind
                    FROM a.x_auto_task t JOIN x_post_publish_log l ON l.queue_id=t.execution_queue_id
                    JOIN d.pipeline_publication pub ON pub.source_key='x:queue:'||t.execution_queue_id AND pub.publish_id=l.x_post_id
-                   WHERE t.status IN ('failed','unknown') AND l.status='published' AND l.unknown_outcome=0 AND l.x_post_id<>''
+                   JOIN a.x_auto_run r ON r.id=t.run_id
+                   WHERE (t.status IN ('failed','unknown') OR
+                          (t.status IN ('retry_wait','reconciling') AND r.status IN ('queued','running')
+                           AND t.claim_token='' AND t.claim_worker='' AND t.lease_expires_at_utc=''))
+                   AND l.status='published' AND l.unknown_outcome=0 AND l.x_post_id<>''
                    AND (julianday(l.published_at)>=julianday(?) OR julianday(t.finished_at_utc)>=julianday(?))""",(since,since))
     uploads=rows(db,"""SELECT DISTINCT t.id AS task,t.execution_queue_id AS queue,f.job_id AS job,'upload' AS kind
                  FROM x_tag_failed_delivery f JOIN a.x_auto_task t ON t.execution_queue_id=CAST(substr(f.source_key,9) AS INTEGER)

@@ -427,6 +427,40 @@
     }
   }
 
+  let submissionTimer;
+  async function loadSubmissions() {
+    const selected = ui.positiveId(new URLSearchParams(location.search).get("submission_id"));
+    const panel = ui.byId("submissionPanel"), rows = ui.byId("submissionRows");
+    window.clearTimeout(submissionTimer);
+    try {
+      const payload = await ui.api(ui.API_BASE + "/submissions" + (selected ? "/" + selected : ""));
+      const items = payload.items || [];
+      panel.hidden = !items.length;
+      rows.replaceChildren();
+      for (const item of items) {
+        const labels = {queued: "已排队", processing: "正在核对候选池并创建运行", retry: "后台正在重试", rejected: "提交未通过", created: "已创建运行"};
+        const name = state.templates.find(template => String(template.id) === String(item.template_id))?.name || `模板 ${item.template_id}`;
+        const row = ui.element("p", {text: `#${item.submission_id} · ${name} · ${ui.formatTime(new Date(item.created * 1000).toISOString())} · ${labels[item.state] || item.state}`});
+        if (item.message) row.append(document.createTextNode(" · " + item.message));
+        if (item.run_id) {
+          const link = ui.element("a", {text: "查看运行 " + item.run_id});
+          link.href = "?run_id=" + encodeURIComponent(item.run_id);
+          row.append(document.createTextNode(" "), link);
+        }
+        rows.append(row);
+      }
+      if (items.some(item => ["queued", "processing", "retry"].includes(item.state))) {
+        submissionTimer = window.setTimeout(loadSubmissions, 5000);
+      }
+    } catch (error) {
+      if (selected || !panel.hidden) {
+        panel.hidden = false;
+        rows.textContent = error.message || "暂时无法读取提交进度";
+        submissionTimer = window.setTimeout(loadSubmissions, 15000);
+      }
+    }
+  }
+
   function syncPolling() {
     window.clearTimeout(state.pollTimer);
     const active = state.runs.some(item => ["queued", "scheduled", "running", "filtering", "preparing", "publishing", "reconciling"].includes(String(item.status || "").toLowerCase()));
@@ -479,6 +513,7 @@
       void loadRuns();
     });
     ui.byId("reloadRuns").addEventListener("click", () => void loadRuns());
+    ui.byId("reloadRuns").addEventListener("click", loadSubmissions);
     ui.byId("runRows").addEventListener("click", event => {
       const terminate = event.target.closest("button[data-terminate-run-id]");
       if (terminate) {
@@ -506,6 +541,7 @@
       closeDetail();
     });
     window.addEventListener("pagehide", () => window.clearTimeout(state.pollTimer));
+    window.addEventListener("pagehide", () => window.clearTimeout(submissionTimer));
   }
 
   void ui.initShell({
@@ -516,6 +552,7 @@
       const templateFilter = ui.positiveId(params.get("template_id"));
       const directRunId = ui.positiveId(params.get("run_id"));
       await loadTemplates();
+      void loadSubmissions();
       if (templateFilter) ui.byId("filterTemplateId").value = templateFilter;
       await loadRuns();
       if (directRunId) void showRunDetail(directRunId);

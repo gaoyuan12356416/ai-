@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from .account_ports import account_publishing_ports, readonly
 from .policy import ROOT, lane_paths, portrait_snapshot, Decision
 from .transport import Error, rpc
+from .submissions import Submissions
 from features.x_tag_revenue.tags import localize_audit
 
 AUTO = '/api/admin/x-tag-auto-publish'
@@ -289,10 +290,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise Error('invalid_request', '', 400)
             return 200, dict(context=resolve_attribution(body))
         auto_match = re.fullmatch(re.escape(AUTO) + r'/(?:accounts(?:/[1-9][0-9]*/verify)?|templates(?:/[1-9][0-9]*(?:/(?:copy|delete|enable|disable|preview|run-now))?)?|runs(?:/[1-9][0-9]*(?:/terminate)?)?)', path)
+        submit = re.fullmatch(re.escape(AUTO) + r'/templates/([1-9][0-9]{0,17})/submissions', path)
+        history = re.fullmatch(re.escape(AUTO) + r'/submissions(?:/([1-9][0-9]{0,17}))?', path)
         post_match = re.fullmatch(re.escape(POST) + r'/(?:logs|runs|profiles|material-pool(?:/(?:account-options|schedule|manual-publish|manual-runs/[1-9][0-9]*|[1-9][0-9]*))?)', path)
-        if not auto_match and not post_match:
+        if not any((auto_match, post_match, submit, history)):
             raise Error('not_found', '', 404)
-        navigation_keys = PROFILE_TEMPLATE_NAV if auto_match else PROFILE_POOL_NAV
+        navigation_keys = PROFILE_TEMPLATE_NAV if auto_match or submit or history else PROFILE_POOL_NAV
         if path == POST + '/profiles':
             navigation_keys = (PROFILE_POOL_NAV, PROFILE_TEMPLATE_NAV)
         elif path in (POST + '/logs', POST + '/runs'):
@@ -306,6 +309,14 @@ class Handler(BaseHTTPRequestHandler):
                 if (origin.scheme, origin.netloc) != ('https', 'ai.yingliangads.com'):
                     raise Error('same_origin_required', '', 403)
             body = self.body()
+        if submit:
+            if self.command != 'POST':
+                raise Error('method_not_allowed', '', 405)
+            return 202, self.server.submissions.accept(int(submit[1]), body, actor)
+        if history:
+            if self.command != 'GET':
+                raise Error('method_not_allowed', '', 405)
+            return 200, self.server.submissions.recent(actor, int(history[1]) if history[1] else None)
         if auto_match:
             if self.command not in ('GET', 'POST'):
                 raise Error('method_not_allowed', '', 405)
@@ -392,4 +403,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     lane_paths()
-    ThreadingHTTPServer(('127.0.0.1', 8898), Handler).serve_forever()
+    server = ThreadingHTTPServer(('127.0.0.1', 8898), Handler)
+    server.submissions = Submissions(Path(ROOT) / 'submissions' / 'queue.sqlite3')
+    server.submissions.start()
+    server.serve_forever()

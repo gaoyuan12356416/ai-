@@ -25,6 +25,10 @@ class RunStates(unittest.TestCase):
         self.assertEqual(execution_body("{{url}}",{"source_provider":"moboreels"}),"{{m_url}}")
         self.assertEqual(execution_body("{{url}}",{}),"{{url}}")
         self.assertIsNotNone(MEDIA.fullmatch("x:POST:/2/media/upload/123/finalize"))
+        self.assertIsNotNone(MEDIA.fullmatch("x:GET:/2/media/upload"))
+        self.assertIsNotNone(MEDIA.fullmatch("x:GET:/2/media/upload?media_id=123"))
+        self.assertIsNone(MEDIA.fullmatch("x:GET:/2/media/upload/unrecognized"))
+        self.assertIsNone(MEDIA.fullmatch("x:POST:/2/media/upload"))
         self.assertIsNone(MEDIA.fullmatch("x:POST:/2/tweets"))
         self.assertIsNone(MEDIA.fullmatch("x:POST:/2/users/123/retweets"))
 

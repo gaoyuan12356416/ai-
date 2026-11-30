@@ -63,14 +63,19 @@ def _ids(task_ids):
     return sorted(values)
 
 
-def _inspect(auto, native, task_id):
+def _inspect(auto, native, task_id, *, include_waiting=False):
     task = auto.execute("SELECT * FROM x_auto_task WHERE id=?", (task_id,)).fetchone()
     _require(task is not None, "Auto task missing")
     task = dict(task)
-    _require(task["status"] in {"failed", "unknown", "published"}, "task is not an inactive terminal/review record")
+    statuses = {"failed", "unknown", "published"}
+    if include_waiting:
+        statuses.update(("retry_wait", "reconciling"))
+    _require(task["status"] in statuses, "task is not an inactive receipt candidate")
     _require(not task["claim_token"] and not task["claim_worker"] and not task["lease_expires_at_utc"], "active or stale claim must be handled by its owner")
     run = auto.execute("SELECT * FROM x_auto_run WHERE id=?", (task["run_id"],)).fetchone()
     _require(run is not None and run["template_id"] == task["template_id"] and run["template_version"] == task["template_version"], "Auto run identity mismatch")
+    if task["status"] in {"retry_wait", "reconciling"}:
+        _require(run["status"] in {"queued", "running"}, "run is no longer awaiting publication")
     queue = native.execute("SELECT * FROM x_post_queue WHERE id=?", (task["execution_queue_id"],)).fetchone()
     _require(queue is not None, "canonical queue missing")
     logs = native.execute("SELECT * FROM x_post_publish_log WHERE queue_id=?", (queue["id"],)).fetchall()

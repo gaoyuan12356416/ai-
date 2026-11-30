@@ -85,9 +85,27 @@
           ...(isX ? {idempotency_key: operation, confirmed: true} : {operation_id: operation})}};
         try { save(); } catch (_) { draft = null; status.textContent = "浏览器无法保存本次提交，请允许本站存储后重试。"; return; }
       }
-      busy = true; frozen(true); submit.disabled = close.disabled = true; status.textContent = "正在核对候选池并创建一轮模板任务…";
+      busy = true; frozen(true); submit.disabled = close.disabled = true;
+      status.textContent = isX ? "正在提交候选池…" : "正在核对候选池并创建一轮模板任务…";
       try {
-        const result = await json(`${base}/templates/${templateId}/run-now`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft.request)});
+        const action = isX ? "submissions" : "run-now";
+        const result = await json(`${base}/templates/${templateId}/${action}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft.request)});
+        if (isX) {
+          if (result.ok !== true || !result.submission_id) throw Error("未取得提交回执");
+          done = true;
+          try { sessionStorage.removeItem(key); } catch (_) { /* Retrying uses the same submission key. */ }
+          dialog.close();
+          let notice = document.getElementById("candidateSubmissionNotice");
+          if (!notice) {
+            notice = el("p"); notice.id = "candidateSubmissionNotice"; notice.setAttribute("role", "status");
+            (document.getElementById("pageRoot") || document.body).prepend(notice);
+          }
+          const link = el("a", "查看提交进度");
+          link.href = records + "?submission_id=" + encodeURIComponent(result.submission_id);
+          notice.replaceChildren(document.createTextNode(`提交 #${result.submission_id} 已受理。 `), link);
+          window.XAutoPublish?.showToast("已提交后台处理，可继续操作");
+          return;
+        }
         if (result.ok !== true || !result.run_id) throw Error("未取得有效运行回执");
         draft.result = result; try { save(); } catch (_) { /* The original operation key remains replayable. */ } show(result);
       } catch (error) {
