@@ -11,7 +11,7 @@ from features.socialkit_analytics.query import snapshot
 from features.social_analytics.adapters import read_catalogs
 from features.social_analytics.report import campaign_index, resolve
 from features.social_analytics.backend_scope import eligible
-from features.social_analytics.bill_income import FIRST_DAY, by_campaign
+from features.social_analytics.bill_income import FIRST_DAY, by_campaign, daily_campaign_bills
 from features.social_analytics.routes import build_report, source, scoped_facebook_source
 
 APP_ID = 1479
@@ -246,9 +246,18 @@ def warehouse_channel(app, snapshot_info, day, platform, now, enforce_fresh):
     # evidence of zero income in a comparison. Check the source for these only.
     times = {}
     for site in sorted(sites):
-        rows = query_source_rows(app, by_campaign(day, site), 50000)
-        if site not in ad_sites and not any(r.get("purchase_events") for r in rows):
-            rows += query_source_rows(app, by_campaign(day, site, provisional_purchases=True), 50000)
+        if platform == "facebook":
+            from features.socialkit_analytics.collector import GatedReader
+            reader = GatedReader(app, timeout=150, statement_ms=20000)
+            rows = daily_campaign_bills(reader.query, day, site)
+            if not any(r.get("purchase_events") for r in rows):
+                rows += daily_campaign_bills(reader.query, day, site, provisional_purchases=True)
+            if len(rows) > 50000:
+                raise ComparisonUnavailable("own_source_or_attribution_incomplete")
+        else:
+            rows = query_source_rows(app, by_campaign(day, site), 50000)
+            if not any(r.get("purchase_events") for r in rows):
+                rows += query_source_rows(app, by_campaign(day, site, provisional_purchases=True), 50000)
         for row in rows:
             row["revenue_cents"] = row["iap_cents"] + row["iaa_cents"]
         blocked.update(unconfirmed_income_drama(catalog, {site: rows}, day))
@@ -339,7 +348,7 @@ def compare(candidates, own, day):
                            socialkit_iaa_cents=row.get("iaa_cents"),
                            own_iaa_cents=channel["iaa"].get(drama, 0) if channel.get("iaa") is not None else None,
                            socialkit_iaa_complete=sk_complete, own_iaa_complete=own_complete,
-                           revenue_gap_cents=row["revenue_cents"] - amount,
+                           revenue_gap_cents=(row["revenue_cents"] - amount if sk_complete and own_complete else None),
                            period=comparison_period(day), rule_version=RULE_VERSION, reasons=reasons,
                            history_success_count=count, last_published_date=previous.get("last_date"),
                            state=reasons[0]))
@@ -375,6 +384,7 @@ def collect(app, socialkit_root, version=None, report_date=None, now=None, *, en
                 rules=dict(min_socialkit_revenue_cents=MIN_SOCIALKIT_CENTS, own_ratio_strictly_below="0.50",
                            unpublished_scope="all_confirmed_history_same_platform_content_id"),
                 collected_at=datetime.now(timezone.utc).isoformat(), socialkit=sk,
+                warehouse_version=warehouse[0]["version"] if warehouse else None,
                 own_source_updated_at={p: v.get("source_updated_at", {}) for p, v in own.items()},
                 own_source_updated_by_date={p: v.get("source_updated_by_date", {}) for p, v in own.items()},
                 events=events, pending=pending, errors=errors)
