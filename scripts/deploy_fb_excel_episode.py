@@ -88,6 +88,8 @@ def prepare(folder):
                  patched(Path("/root/drama_material_service") / name, name))
         if name in STATIC:
             external(folder, info, release.WEB / Path(name).name, patched(release.WEB / Path(name).name, name))
+    release.atomic(candidate / GPU, patched(previous / GPU, GPU))
+    info["files"][GPU] = dict(before=sha(previous / GPU), after=sha(candidate / GPU))
     test = "tests/test_fb_excel_episode.py"
     release.atomic(candidate / test, (SOURCE / test).read_bytes())
     proof = subprocess.run(["runuser", "-u", "fb-auto-post", "--", "/usr/bin/python3", "-B", "-m", "unittest", "tests.test_fb_excel_episode", "-q"],
