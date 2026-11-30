@@ -16,6 +16,7 @@ from features.socialkit_analytics.refresh import ensure_data_mount
 from features.socialkit_analytics.storage import atomic_json
 from .cards import LABELS, beijing_time, dollars, payload_size, period_text, MAX_BYTES
 from .collector import collect, comparison_period, safe_error
+from .freshness import SourcesNotReady, daily_versions, require_report_versions
 from .runner import CHAT_ID, DEFAULT_ROOT, DEFAULT_SOCIALKIT_ROOT, DEFAULT_FEISHU_CONFIG, run_lock, settings
 
 BEIJING = timezone(timedelta(hours=8))
@@ -41,8 +42,17 @@ def totals(events):
     return dict(count=len(events), dramas=len({e["drama"] for e in events}),
                 socialkit=sum(e["socialkit_revenue_cents"] for e in events),
                 own=sum(e["own_revenue_cents"] for e in events),
+                comparable=all(comparable(e) for e in events),
                 unpublished=sum("no_confirmed_publication" in reasons(e) for e in events),
                 gap=sum("large_revenue_gap" in reasons(e) for e in events))
+
+
+def comparable(event):
+    return event.get("socialkit_iaa_complete", True) and event.get("own_iaa_complete", True)
+
+
+def group_gap(group):
+    return dollars(group["socialkit"] - group["own"]) if group["comparable"] else "待核实"
 
 
 def summary_card(report, url):
@@ -62,7 +72,8 @@ def summary_card(report, url):
             pending = sum(row["platform"] == platform for row in report["pending"])
             lines.append("TikTok：无已确认命中项目" + ("，另有 %d 项待核实" % pending if pending else ""))
             continue
-        lines.append("%s：%d 项｜SocialKit %s / 我方 %s" % (label, group["count"], dollars(group["socialkit"]), dollars(group["own"])))
+        note = "" if group["comparable"] else "（仅已回传金额，差额待核实）"
+        lines.append("%s：%d 项｜SocialKit %s / 我方 %s%s" % (label, group["count"], dollars(group["socialkit"]), dollars(group["own"]), note))
     if period["start"] >= FIRST_DAY:
         lines.append("命中项目中的 IAA 广告收入　SocialKit %s / 我方 %s。"
                      % (ad_amount(events, "socialkit"), ad_amount(events, "own")))
@@ -83,7 +94,7 @@ def summary_card(report, url):
 
 def render_html(report):
     esc = lambda value: escape(str(value), quote=True)
-    events = sorted(report["events"], key=lambda e: (-(e["socialkit_revenue_cents"] - e["own_revenue_cents"]), e["platform"], e["drama"]))
+    events = sorted(report["events"], key=lambda e: (not comparable(e), -(e["socialkit_revenue_cents"] - e["own_revenue_cents"]), e["platform"], e["drama"]))
     sums = totals(events)
     period = report.get("period") or comparison_period(report["date"])
     rows = []
@@ -99,8 +110,8 @@ def render_html(report):
             cells[5] += "（IAA " + ad_amount([event], "own") + "）"
             if not (event.get("socialkit_iaa_complete", True) and event.get("own_iaa_complete", True)):
                 cells[6:8] = ["待核实", "待核实"]
-        rows.append('<tr data-platform="%s" data-reasons="%s" data-gap="%d" data-sk="%d">%s</tr>' %
-                    (esc(event["platform"]), esc(" ".join(why)), sk-own, sk,
+        rows.append('<tr data-platform="%s" data-reasons="%s" data-gap="%s" data-sk="%d">%s</tr>' %
+                    (esc(event["platform"]), esc(" ".join(why)), sk-own if comparable(event) else "-Infinity", sk,
                      "".join('<td%s>%s</td>' % (' class="number"' if 4 <= i <= 8 else '', esc(v)) for i, v in enumerate(cells))))
     platform_rows = []
     for platform, label in LABELS.items():
@@ -109,7 +120,7 @@ def render_html(report):
             platform_rows.append("<tr><td>TikTok</td><td>0</td><td colspan=\"3\">无已确认命中项目</td></tr>")
             continue
         platform_rows.append('<tr><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>' %
-                             (label, part["count"], dollars(part["socialkit"]), dollars(part["own"]), dollars(part["socialkit"]-part["own"])))
+                             (label, part["count"], dollars(part["socialkit"]), dollars(part["own"]), group_gap(part)))
     pending = "".join('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' %
                       (esc(LABELS.get(p["platform"], p["platform"])), esc(p["drama"]),
                        esc(PENDING_REASONS.get(p.get("reason"), p.get("reason", "待核实")))) for p in report["pending"])
@@ -121,9 +132,9 @@ def render_html(report):
 :root{color-scheme:light;--ink:#182b44;--muted:#66768a;--line:#dde5ee;--orange:#be610b}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:var(--ink);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}main{max-width:1440px;margin:auto;padding:40px 28px}header{border-top:4px solid #e8a04c;padding-top:20px}.eyebrow{font-size:12px;letter-spacing:2px;color:var(--orange);font-weight:700}h1{font-size:32px;line-height:1.3;margin:10px 0}h2{font-size:20px;margin:0 0 14px}.muted{color:var(--muted)}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:26px 0}.metric,section{background:white;border:1px solid var(--line);border-radius:14px;padding:22px}.metric strong{display:block;font-size:29px;letter-spacing:-1px;margin:5px 0}.metric span{font-size:13px;color:var(--muted)}section{margin:20px 0}.scroll{overflow:auto}table{width:100%%;border-collapse:collapse;font-size:13px}th{text-align:left;color:var(--muted);background:#f6f8fb;white-space:nowrap}th,td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}tbody tr:hover{background:#fffaf3}.number{white-space:nowrap;font-variant-numeric:tabular-nums;text-align:right}#details td:nth-child(2){min-width:230px;max-width:350px;overflow-wrap:anywhere}#details td:nth-child(3){font-family:ui-monospace,monospace}#details td:nth-child(4){min-width:160px}.toolbar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}input,select{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:10px;font:inherit}input{flex:1;min-width:220px}.note{border-left:3px solid #e8a04c;padding-left:14px}.small{font-size:13px}details summary{cursor:pointer;font-weight:650}footer{font-size:12px;color:var(--muted);overflow-wrap:anywhere}tr[hidden]{display:none}@media(max-width:750px){main{padding:22px 14px}.metrics{grid-template-columns:repeat(2,1fr);gap:10px}.metric,section{padding:16px}.metric strong{font-size:24px}h1{font-size:26px}}@media print{.toolbar{display:none}main{padding:0}.scroll{overflow:visible}section{break-inside:avoid}#details{font-size:9px}}
 </style></head><body><main><header><div class="eyebrow">DRAMAWAVE · DAILY REVIEW</div><h1>SocialKit 收入差异日报</h1><div class="muted">收入范围：%s</div><div class="muted small">播报统计日 %s UTC · 采集时间 %s（北京时间）</div></header>
 <div class="metrics"><div class="metric">命中项目<strong>%d</strong><span>平台 × 剧目；涉及 %d 部不同剧目</span></div><div class="metric">历史未查到成功发布<strong>%d</strong><span>该平台该剧全部历史</span></div><div class="metric">收入差距较大<strong>%d</strong><span>与未发布条件可能重叠</span></div><div class="metric">待核实项目<strong>%d</strong><span>单独列出，未视为零收入</span></div></div>
-<section><h2>平台汇总</h2><p class="muted small">仅汇总下方命中项目。金额为 USD 原始收入，不扣退款；不代表平台全部收入。TikTok 按双方已归属同一剧目的收入比较，通用及待归属收入单独保留。</p><div class="scroll"><table><thead><tr><th>平台</th><th>项目数</th><th>SocialKit 收入</th><th>我方收入</th><th>收入差额</th></tr></thead><tbody>%s<tr><td><b>合计</b></td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr></tbody></table></div></section>
+<section><h2>平台汇总</h2><p class="muted small">仅汇总下方命中项目。金额为已回传的美元收入，未扣退款。有项目尚缺广告收入时，该组的差额显示为待核实。TikTok 按双方已归属同一剧目的收入比较，通用及待归属收入单独保留。</p><div class="scroll"><table><thead><tr><th>平台</th><th>项目数</th><th>SocialKit 收入</th><th>我方收入</th><th>收入差额</th></tr></thead><tbody>%s<tr><td><b>合计</b></td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr></tbody></table></div></section>
 <section><h2>完整明细</h2><div class="toolbar"><input id="query" aria-label="搜索剧名或 ID" placeholder="搜索剧名或 ID"><select id="platform" aria-label="平台"><option value="">全部平台</option><option value="facebook">Facebook</option><option value="youtube">YouTube</option><option value="x">X</option><option value="tiktok">TikTok</option></select><select id="reason" aria-label="命中原因"><option value="">全部原因</option><option value="no_confirmed_publication">历史未查到成功发布</option><option value="large_revenue_gap">收入差距较大</option></select><select id="sort" aria-label="排序"><option value="gap">按收入差额降序</option><option value="sk">按 SocialKit 收入降序</option></select></div><p id="count" class="muted small" aria-live="polite">共 %d 项</p><div class="scroll"><table id="details"><thead><tr><th>平台</th><th>剧名</th><th>剧目 ID</th><th>命中原因</th><th>SocialKit 收入</th><th>我方收入</th><th>收入差额</th><th>我方占比</th><th>历史成功发布</th><th>最近发布 UTC</th></tr></thead><tbody>%s</tbody></table></div></section>
-<section><details><summary>待核实项目（%d）与采集异常</summary><p class="muted small">这些项目未计入命中汇总，需先核实归因或数据完整性。</p><div class="scroll"><table><thead><tr><th>平台</th><th>剧目 ID</th><th>原因</th></tr></thead><tbody>%s</tbody></table></div><p class="small">平台采集异常：%s</p></details></section>
+<section><details><summary>待核实项目（%d）与采集异常</summary><p class="muted small">此处列出待核实的收入或归因。若同一项目已确认缺少历史发布回执，也会出现在上方命中明细。</p><div class="scroll"><table><thead><tr><th>平台</th><th>剧目 ID</th><th>原因</th></tr></thead><tbody>%s</tbody></table></div><p class="small">平台采集异常：%s</p></details></section>
 <section><h2>统计口径与数据时间</h2><div class="note">满足任一条件即列入：① SocialKit 区间收入 &gt; $0，且我方该平台该剧全部历史未查到成功发布；② SocialKit 区间收入 ≥ $10，且我方区间收入严格低于其 50%%。</div><p class="small muted">同一平台、同一剧目只计一次；两类原因可以重叠。收入区间与历史发布范围不同。收入差额为 SocialKit − 我方，不表示可直接获得的增量收入。源数据可能回补。此文件为采集时的固定快照，不自动更新。</p><p class="small">源最新更新时间（北京时间）<br>%s</p></section>
 <footer>SocialKit 版本：%s · 每天北京时间 11:30 汇总一次 · 完整明细支持离线查看</footer></main><script>
 const body=document.querySelector('#details tbody'), rows=Array.from(body.rows);
@@ -131,7 +142,7 @@ function update(){const q=document.querySelector('#query').value.trim().toLocale
 document.querySelectorAll('input,select').forEach(el=>el.addEventListener('input',update));update();
 </script></body></html>''' % (esc(period_text(period)), esc(report["date"]), esc(beijing_time(report["collected_at"])),
         sums["count"], sums["dramas"], sums["unpublished"], sums["gap"], len(report["pending"]), "".join(platform_rows),
-        sums["count"], dollars(sums["socialkit"]), dollars(sums["own"]), dollars(sums["socialkit"]-sums["own"]),
+        sums["count"], dollars(sums["socialkit"]), dollars(sums["own"]), group_gap(sums),
         sums["count"], "".join(rows), len(report["pending"]), pending or '<tr><td colspan="3">无</td></tr>',
         esc(json.dumps(report["errors"], ensure_ascii=False)) if report["errors"] else "无", "<br>".join(esc(v) for v in source_rows), esc(report["socialkit"]["version"]))
 
@@ -163,34 +174,40 @@ def run_digest(*, root=DEFAULT_ROOT, socialkit_root=DEFAULT_SOCIALKIT_ROOT, send
                             message_id=prior["message_id"], sent_cards=0)
             if prior and prior["attempts"] >= 3:
                 return dict(status="failed", error_code="delivery_retry_limit", date=local_day, sent_cards=0)
+            app = settings(env_files)
+            versions = daily_versions(app, socialkit_root, now)
             folder = root / "digests" / local_day
             if not send:
                 folder = root / "digest-previews" / now.strftime("%Y%m%dT%H%M%SZ")
             folder.mkdir(parents=True, exist_ok=True)
             frozen = folder / "frozen.json"
-            if send and frozen.exists():
-                package = json.loads(frozen.read_text(encoding="utf-8"))
-            else:
+            package = json.loads(frozen.read_text(encoding="utf-8")) if send and frozen.exists() else None
+            if not package or package.get("versions") != versions:
                 if comparison_file:
                     report = json.loads(Path(comparison_file).read_text(encoding="utf-8"))
                     age = (now - datetime.fromisoformat(report["collected_at"].replace("Z", "+00:00"))).total_seconds()
                     if send and (report["date"] != day or not 0 <= age <= 7200):
                         raise ValueError("comparison_snapshot_stale")
                 else:
-                    report = collector(settings(env_files), socialkit_root, None, day, now, enforce_fresh=True)
+                    report = collector(app, socialkit_root, versions["socialkit"], day, now, enforce_fresh=True)
+                require_report_versions(report, versions, now)
+                if daily_versions(app, socialkit_root, clock()) != versions:
+                    raise SourcesNotReady("refresh_changed_during_comparison")
                 atomic_json(folder / "comparison.json", report)
                 html_path = folder / "report.html"
                 html_path.write_text(render_html(report), encoding="utf-8")
                 if not send:
                     return dict(status="preview", path=str(html_path), candidate_events=len(report["events"]), pending=len(report["pending"]))
                 url = publisher(html_path, "socialkit-gap-" + local_day)
-                package = dict(card=summary_card(report, url), html_url=url,
+                package = dict(card=summary_card(report, url), html_url=url, versions=versions,
                                candidate_events=len(report["events"]), pending=len(report["pending"]),
                                errors=report["errors"], collected_at=report["collected_at"],
                                period=report.get("period") or comparison_period(report["date"]))
                 atomic_json(frozen, package)
             if clock().astimezone(BEIJING).date().isoformat() != local_day or clock().astimezone(timezone.utc).date().isoformat() != day:
                 raise ValueError("statistics_day_changed")
+            if daily_versions(app, socialkit_root, clock()) != versions:
+                raise SourcesNotReady("refresh_changed_before_delivery")
             request_uuid = store.claim(local_day, CHAT_ID)
             if not request_uuid:
                 return dict(status="already_sent", sent_cards=0, date=local_day)
@@ -227,6 +244,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         result = run_digest(**vars(args))
+    except SourcesNotReady as exc:
+        print(json.dumps(dict(status="deferred", reason=str(exc), sent_cards=0)))
+        return 75
     except Exception as exc:
         print(json.dumps(dict(status="failed", error_code=safe_error(exc))))
         return 2

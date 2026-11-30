@@ -53,10 +53,11 @@ def mysql_settings(env, role):
 
 class GatedReader:
     """One gated mysql process/connection for a sequence of read statements."""
-    def __init__(self, env, timeout=600):
+    def __init__(self, env, timeout=600, statement_ms=120000):
         self.config = mysql_settings(env, 'reader')
         self.environment = dict(env)
         self.timeout = timeout
+        self.statement_ms = int(statement_ms)
 
     def records(self, statements):
         env = dict(os.environ)
@@ -65,7 +66,7 @@ class GatedReader:
         env.update(MYSQL_PWD=self.config['password'], SQL_GATE_JOB_NAME='socialkit-analytics',
                    SQL_GATE_WAIT_TIMEOUT_SECONDS='60', SQL_GATE_EXEC_TIMEOUT_SECONDS=str(self.timeout),
                    SQL_GATE_RETRY_DELAYS_SECONDS='')
-        sql = ("SET SESSION time_zone='+00:00'; SET SESSION MAX_EXECUTION_TIME=120000; "
+        sql = (f"SET SESSION time_zone='+00:00'; SET SESSION MAX_EXECUTION_TIME={self.statement_ms}; "
                "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ; "
                "START TRANSACTION READ ONLY; SELECT @@read_only;\n" +
                ';\n'.join(statements) + ';\nROLLBACK;\n')

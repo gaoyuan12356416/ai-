@@ -9,9 +9,15 @@ class BillSliceTests(unittest.TestCase):
         start, stop = window(day)
 
         def read(statements):
-            self.assertEqual(len(statements), 8)
-            for sql, begin in zip(statements, range(start, stop, 10800)):
-                self.assertIn(f"event_time >= {begin} AND event_time < {begin + 10800}", sql)
+            if "DIV 512" in statements[0]:
+                return [dict(event='ad_revenue', ts=start, pk=k * 512, n=512) for k in range(5)]
+            self.assertEqual(len(statements), 4)
+            self.assertIn("event_name='af_purchase'", statements[0])
+            self.assertIn(f"event_time={start} AND id<1024", statements[1])
+            self.assertIn(f"event_time={start} AND id>=1024 AND id<2048", statements[2])
+            self.assertIn(f"event_time={start} AND id>=2048", statements[3])
+            for sql in statements:
+                self.assertIn(f"event_time >= {start} AND event_time < {stop}", sql)
             row = dict(campaign_id='A', adset_id='P', ad_id='m', iaa_usd_1e4=49,
                        iap_usd_1e4=-49, ad_events=1, purchase_events=1, updated_at='01')
             return [row, dict(row, updated_at='02'), dict(row, ad_id='M')]
