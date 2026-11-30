@@ -102,7 +102,9 @@
       `　|　浏览增量覆盖 ${number(data.coverage.views)}/${number(data.post_count)} 帖日`;
   }
 
+  let groupTimer;
   async function load() {
+    clearTimeout(groupTimer);
     const form = $('filters');
     if (!form.reportValidity()) return;
     if (form.elements.start.value > form.elements.end.value) {
@@ -214,7 +216,8 @@
     }
     markSort();
     state.page = 1;
-    void load();
+    clearTimeout(groupTimer);
+    groupTimer = setTimeout(load, 350);
   }
   $('groups').addEventListener('change', syncGroups);
   $('filters').addEventListener('reset', () => setTimeout(() => {
