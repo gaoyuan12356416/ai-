@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from .adapters import PLATFORMS, read_catalogs, source_key
 from .backend_scope import eligible, restrict
-from .bill_income import FIRST_DAY, by_campaign, merge_settled, allocate_tiktok_cents
+from .bill_income import FIRST_DAY, daily_campaign_bills, merge_settled, allocate_tiktok_cents
 from .report import effect_sites
 from .report import FIELDS, ReportError, add, empty
 from .routes import metric_sql
@@ -195,9 +195,9 @@ def collect(env, reader, start=None, end=None):
                 if platform == 'tiktok':
                     keys = ('campaign_id', 'campaign')
                 for day, _ in periods(max(start, FIRST_DAY), end, days=1):
-                    bills = reader.query([by_campaign(day, site)])
+                    bills = daily_campaign_bills(reader.query, day, site)
                     if any(r["ad_events"] for r in bills) and not any(r["purchase_events"] for r in bills):
-                        bills.extend(reader.query([by_campaign(day, site, provisional_purchases=True)]))
+                        bills.extend(daily_campaign_bills(reader.query, day, site, provisional_purchases=True))
                     if platform == 'tiktok':
                         allocate_tiktok_cents(bills)
                         if bills:

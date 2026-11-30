@@ -11,15 +11,21 @@ def window(day):
     return int(start.timestamp()), int((start + timedelta(days=1)).timestamp())
 
 
-def by_campaign(day, site, *, provisional_purchases=False):
+def by_campaign(day, site, *, provisional_purchases=False, interval=None):
     platform = SITES[site]
     start, stop = window(day)
     provenance = ("'adset_id',MIN(adset_id),'ad_id',MIN(ad_id)," if platform == "facebook" else "")
     groups = "BINARY campaign_id" + (",BINARY adset_id,BINARY ad_id" if platform == "facebook" else "")
+    if interval is not None:
+        begin, end = interval
+        if not start <= begin < end <= stop:
+            raise ValueError("bill interval outside UTC day")
+        start, stop = begin, end
     if platform == "tiktok":
         groups = "BINARY COALESCE(campaign_id,''),BINARY COALESCE(campaign,'')"
-        provenance = """'campaign',MIN(campaign),
-            'iap_usd_1e4',CAST(COALESCE(SUM(IF(event_name='af_purchase',event_revenue_usd,0)),0)*10000 AS SIGNED),
+        provenance = "'campaign',MIN(campaign),"
+    if platform == "tiktok" or interval is not None:
+        provenance += """'iap_usd_1e4',CAST(COALESCE(SUM(IF(event_name='af_purchase',event_revenue_usd,0)),0)*10000 AS SIGNED),
             'iaa_usd_1e4',CAST(COALESCE(SUM(IF(event_name='ad_revenue',event_revenue_usd,0)),0)*10000 AS SIGNED),"""
     table = "ads_drama_bills_t0" if provisional_purchases else "ads_drama_bills"
     events = "event_name='af_purchase'" if provisional_purchases else "event_name IN ('af_purchase','ad_revenue')"
@@ -35,17 +41,46 @@ def by_campaign(day, site, *, provisional_purchases=False):
         GROUP BY {groups}"""
 
 
+def rounded_cents(value):
+    cents = (abs(value) + 50) // 100
+    return -cents if value < 0 else cents
+
+
+def daily_campaign_bills(query, day, site, *, provisional_purchases=False):
+    if SITES[site] != 'facebook':
+        return query([by_campaign(day, site, provisional_purchases=provisional_purchases)])
+
+    # Reader.query executes all slices in one repeatable-read transaction.
+    # Keep the bill's four decimal places until every slice of an identity is in.
+    start, stop = window(day)
+    step = 3 * 3600
+    statements = [by_campaign(day, site, provisional_purchases=provisional_purchases,
+                              interval=(begin, min(begin + step, stop)))
+                  for begin in range(start, stop, step)]
+    groups = {}
+    for row in query(statements):
+        key = (row['campaign_id'], row['adset_id'], row['ad_id'])
+        if key not in groups:
+            groups[key] = row.copy()
+        else:
+            target = groups[key]
+            for field in ('iap_usd_1e4', 'iaa_usd_1e4', 'ad_events', 'purchase_events'):
+                target[field] += row[field]
+            target['updated_at'] = max(target['updated_at'], row['updated_at'])
+    for row in groups.values():
+        for field in ('iap', 'iaa'):
+            row[field + '_cents'] = rounded_cents(row.pop(field + '_usd_1e4'))
+    return list(groups.values())
+
+
 def allocate_tiktok_cents(bills, fields=('iap', 'iaa')):
     """Allocate each day's exact site/event total to frozen ID + campaign groups."""
-    def rounded(value):
-        cents = (abs(value) + 50) // 100
-        return -cents if value < 0 else cents
 
     for field in fields:
         units, cents = field + '_usd_1e4', field + '_cents'
         for row in bills:
-            row[cents] = rounded(row[units])
-        difference = rounded(sum(row[units] for row in bills)) - sum(row[cents] for row in bills)
+            row[cents] = rounded_cents(row[units])
+        difference = rounded_cents(sum(row[units] for row in bills)) - sum(row[cents] for row in bills)
         if difference:
             sign = 1 if difference > 0 else -1
             ordered = sorted(bills, key=lambda row: (
