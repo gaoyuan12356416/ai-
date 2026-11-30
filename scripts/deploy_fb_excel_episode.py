@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -35,6 +36,10 @@ def patched(path, relative):
         return new
     old = subprocess.check_output(["git", "-C", str(SOURCE), "show", BASE + ":" + relative]).decode()
     current = path.read_text()
+    if relative.endswith(".html"):
+        current, count = re.subn(r'(/fb-video-publish\.js)(?:\?[^"\']*)?', r'\1?v=20261130-episode-v1', current)
+        assert count == 1, "component_loader_missing:" + str(path)
+        return current.encode()
     if relative == GPU:
         # Preserve each node's later Page-pool and rendering-profile overlays.
         before = "parsed.hostname.lower() not in config.allowed_source_hosts"
