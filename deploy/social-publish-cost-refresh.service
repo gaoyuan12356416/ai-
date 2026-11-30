@@ -1,0 +1,14 @@
+[Unit]
+Description=Read local publishing sizes and estimate API and traffic costs
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/social-publish-cost/current
+ExecStart=/usr/bin/python3 -B -m features.social_analytics.cost_snapshot
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/social-publish-cost
+PrivateTmp=true
+NoNewPrivileges=true
+Nice=10
+MemoryMax=512M
+UMask=0027

@@ -17,13 +17,17 @@
     published_count:{label:'成功发布数',hint:'已确认完成的目标发布 · 按 UTC 发布日',color:'#4e809e'},
     post_count:{label:'X Post 数',hint:'X 目标账号 Post',color:'#537bb7'},
     repost_count:{label:'X Repost 数',hint:'X 目标账号 Repost',color:'#7695ae'},
-    install_rate:{label:'安装率',percent:true},pay_rate:{label:'付费率',percent:true},links:{label:'生成链接数',hint:'所选 UTC 日期内创建的有效链接',color:'#8a99b0'}
+    install_rate:{label:'安装率',percent:true},pay_rate:{label:'付费率',percent:true},links:{label:'生成链接数',hint:'所选 UTC 日期内创建的有效链接',color:'#8a99b0'},
+    cost_per_publish:{label:'单次发布成本 (USD)',hint:'接口费＋视频体积×流量刊例价，按成功发布数平均，估算值',money:true,precision:4},
+    revenue_per_publish:{label:'单次发布收入 (USD)',hint:'期内总收入÷期内成功发布数，含历史帖子贡献，非逐帖生命周期收益',money:true,precision:4}
   };
+  const unitMetricKeys = ['cost_per_publish','revenue_per_publish'];
+  const tableMetricKeys = Object.keys(metrics).filter(key => !unitMetricKeys.includes(key));
   const kpiKeys = ['revenue','iap','iaa','published_count','clicks','views','installs','conversions','refunds','links'];
   const chartMetricKeys = ['revenue','iap','iaa','published_count','clicks','views','installs','conversions','refunds','post_count','repost_count','links'];
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
-  const format = (value,key) => !finite(value) ? '—' : metrics[key]?.money ? '$' + Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) : metrics[key]?.percent ? Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + '%' : Number(value).toLocaleString('en-US',{maximumFractionDigits:2});
+  const format = (value,key) => !finite(value) ? '—' : metrics[key]?.money ? '$' + Number(value).toLocaleString('en-US',{minimumFractionDigits:metrics[key].precision || 2,maximumFractionDigits:metrics[key].precision || 2}) : metrics[key]?.percent ? Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + '%' : Number(value).toLocaleString('en-US',{maximumFractionDigits:2});
   const utcDate = date => date.toISOString().slice(0,10);
   const stamp = value => { const date = new Date(value); return value && Number.isFinite(date.getTime()) ? date.toISOString().replace('T',' ').slice(0,19) + ' UTC' : '未提供'; };
   let auth, options = {}, report = null, applied = null, allowed = false, dirty = false, busy = false;
@@ -364,15 +368,16 @@
     $('#ranking-chart').innerHTML = rows.map((row,index) => `<div class="ranking-row"><span class="ranking-position">${index+1}</span><div class="ranking-content"><div class="ranking-copy"><span title="${esc(row.label)}">${esc(row.label || '未标记分组')}</span><strong>${metricDisplay(row,key)}</strong></div><div class="ranking-track" aria-hidden="true"><span style="width:${finite(row[key]) ? Math.abs(Number(row[key]))/max*100 : 0}%"></span></div></div></div>`).join('');
   }
   function renderTable() {
-    const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...Object.keys(metrics),'data_status'];
+    const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...tableMetricKeys,'data_status',...unitMetricKeys];
     const sort = applied.get('sort'),direction = applied.get('direction');
     $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ') + ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条';
+    $('#unit-metric-note').textContent = '单次收入＝期内总收入÷期内成功发布数（含历史帖子收入）；发布数为 0 时显示 —。' + (report.meta.cost_pricing?.note || '成本按接口费与视频体积估算，缺项未计入。');
     $('#report-head').innerHTML = '<tr>' + columns.map(key => key === 'drama_english_name' ? '<th scope="col" class="plain-heading">英文剧名</th>' : key === 'data_status' ? '<th scope="col" class="plain-heading">数据完整性</th>' : `<th scope="col" class="${metrics[key] ? 'number-column' : ''}" aria-sort="${key === sort ? direction === 'asc' ? 'ascending' : 'descending' : 'none'}"><button type="button" data-sort="${key}" class="${key === sort ? 'sorted' : ''}">${dimensions[key] || metrics[key].label}<span aria-hidden="true"> ${key === sort ? direction === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>`).join('') + '</tr>';
     $('#report-body').innerHTML = report.rows.length ? report.rows.map(row => '<tr>' + displayGroups.map(key => {
       if (key === 'drama_english_name') return `<td class="dimension-cell"><strong>${esc(row.drama_english_name || ({ambiguous:'英文名待核实',unavailable:'英文名暂不可用'}[row.drama_english_status]) || '暂无英文名')}</strong></td>`;
       const value = row[key],label = row[key + '_label'] || value || '未标记';
       return `<td class="dimension-cell"><strong>${esc(label)}</strong>${['drama','channel'].includes(key) ? `<small>${key === 'drama' ? '剧 ID：' : '账号/频道/主页 ID：'}${esc(value || '—')}</small>` : ''}</td>`;
-    }).join('') + Object.keys(metrics).map(key => `<td class="number-column">${metricDisplay(row,key)}</td>`).join('') + `<td class="data-status-cell">${esc(rowStatus(row) || (report.quality.complete ? '已有源数据' : '数据不完整'))}</td></tr>`).join('') : `<tr><td colspan="${columns.length}" class="empty-table">当前条件下没有可归属的数据，请调整日期或筛选条件。</td></tr>`;
+    }).join('') + tableMetricKeys.map(key => `<td class="number-column">${metricDisplay(row,key)}</td>`).join('') + `<td class="data-status-cell">${esc(rowStatus(row) || (report.quality.complete ? '已有源数据' : '数据不完整'))}</td>` + unitMetricKeys.map(key => `<td class="number-column unit-metric-cell" title="${esc(key === 'cost_per_publish' ? row.cost_note || '成本数据暂不可用' : metrics[key].hint)}">${metricDisplay(row,key)}${key === 'cost_per_publish' && row.published_count ? `<small>${esc(row.cost_status_label || '无法估算')}</small>` : ''}</td>`).join('') + '</tr>').join('') : `<tr><td colspan="${columns.length}" class="empty-table">当前条件下没有可归属的数据，请调整日期或筛选条件。</td></tr>`;
     const {page,pages,total} = report.pagination;
     $('#page-summary').textContent = '共 ' + format(total) + ' 组' + (report.rows.length ? ' · 本页 ' + report.rows.length + ' 组' : '');
     $('#page-number').textContent = pages > 0 ? page + ' / ' + pages : '0 / 0';

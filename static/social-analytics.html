@@ -5,7 +5,7 @@
   <title>社媒效果分析 · 数据报表</title>
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
   <link rel="stylesheet" href="/ui-topbar.css?v=20260903-1">
-  <link rel="stylesheet" href="/social-analytics.css?v=20261020-facebook-v2">
+  <link rel="stylesheet" href="/social-analytics.css?v=20261130-cost1">
 </head>
 <body>
 <div class="app">
@@ -63,6 +63,7 @@
       </section>
       <section class="analytics-panel detail-panel" aria-labelledby="detail-heading">
         <div class="chart-heading"><div><h2 id="detail-heading">分组数据明细</h2><p id="table-description"></p></div><label class="page-size-label">每页 <select id="page-size"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option></select> 组</label></div>
+        <p id="unit-metric-note" class="unit-metric-note"></p>
         <div class="analytics-table-scroll" tabindex="0" role="region" aria-label="可横向滚动的报表明细"><table class="analytics-table"><caption class="sr-only">分组指标，可点击列标题排序；金额单位为美元，比例单位为百分比。</caption><thead id="report-head"></thead><tbody id="report-body"></tbody></table></div>
         <div class="report-pagination"><span id="page-summary"></span><div><button type="button" class="btn btn-secondary btn-sm" id="previous-page" disabled>上一页</button><span id="page-number"></span><button type="button" class="btn btn-secondary btn-sm" id="next-page" disabled>下一页</button></div></div>
       </section>
@@ -76,6 +77,8 @@
         <p><strong>安装 / 付费转化：</strong>付费转化为源表充值人数，所选日期的每日人数相加，跨日不去重。安装率 = 安装 ÷ 点击；付费率 = 付费转化 ÷ 安装。分母为 0 或数据未知时显示「—」。</p>
         <p><strong>总收入</strong>为充值和已回传的 IAA 广告收入之和，退款单列。IAA 自 2026-11-23 UTC 收益日起按账单归属，缺少回传的日期显示为待回传。金额单位为 USD。</p>
         <p><strong>生成链接数：</strong>当前筛选下，在所选 UTC 日期内创建的有效链接数量；与效果指标按效果发生日期统计的口径不同。</p>
+        <p><strong>单次发布：</strong>单次成本按期内已知发布接口费和视频体积流量费除以成功发布数；缺项单独标记，不代表完整账单。单次收入按期内总收入除以期内成功发布数，包含历史帖子贡献，不代表逐帖生命周期收益。X 中转原帖费用和视频体积由已确认的目标转发分摊，避免重复计费。</p>
+        <p><strong>估算费率：</strong>2026-11-30 核对的 <a href="https://docs.x.com/x-api/getting-started/pricing" target="_blank" rel="noopener">X 刊例价</a>：带链接 Post $0.20、无链接 Post $0.015，Repost 按互动创建 $0.015 估算；流量统一参考 <a href="https://www.tencentcloud.com/document/product/213/39743" target="_blank" rel="noopener">腾讯云香港公网流出价</a> $0.12/GB（1024³ 字节），每个发布视频按一次传输估算。无可核实费用的项目不计入。</p>
         <p><strong>数据完整性：</strong>未同步或不可用数据不按 0 统计；不完整的合计仅包含已有渠道和日期。待归属、明确排除项不计入人员合计，单独核对。管理员查看同租户数据，普通用户仅查看本人数据。</p>
       </div></details>
     </section>
@@ -84,6 +87,6 @@
 </div>
 <script src="/quick-nav.js?v=43969bd46e10"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/report-refresh.js?v=20261125-1"></script><script src="/social-analytics.js?v=20261130-template1"></script>
+<script src="/report-refresh.js?v=20261125-1"></script><script src="/social-analytics.js?v=20261130-cost1"></script>
 </body>
 </html>

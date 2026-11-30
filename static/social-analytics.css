@@ -31,3 +31,7 @@
   .kpi-label{flex-wrap:wrap;gap:4px;font-size:10px}
   .kpi-value{font-size:24px}
 }
+:root { --unit-cost-note-color: #697b98; }
+.unit-metric-note { margin: 0; padding: 0 24px 16px; color: var(--unit-cost-note-color); font-size: 12px; line-height: 1.7; }
+.unit-metric-cell { min-width: 155px; }
+.unit-metric-cell small { display: block; margin-top: 4px; color: var(--unit-cost-note-color); font-size: 11px; }

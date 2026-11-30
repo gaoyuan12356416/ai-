@@ -11,18 +11,20 @@ from .adapters import PLATFORMS, platform_metadata, source_key, source_site
 from .tiktok_scope import site_tenant, unassigned_row, unassigned_visible, UNASSIGNED
 
 from .publish_templates import template_row, shared_template
+from . import publishing_costs
 
 DIMENSIONS = ("date", "owner", "platform", "drama", "channel", "link_type", "language", "publish_template")
 FIELDS = ("clicks", "views", "installs", "conversions", "revenue_cents", "refund_cents")
 COUNTS = ("links", "published_count", "post_count", "repost_count")
 METRICS = ("clicks", "views", "installs", "conversions", "revenue", "iap", "iaa", "refunds",
-           "install_rate", "pay_rate") + COUNTS
+           "install_rate", "pay_rate") + COUNTS + publishing_costs.METRICS
 LABELS = dict(date="统计日期（UTC）", owner="人员", platform="渠道", drama="剧名", channel="账号/频道",
               publish_template="细分发布模板", link_type="链接类型", language="语言", clicks="落地页点击", views="落地页访问",
               installs="激活（安装）数", conversions="付费转化数（充值人数）", revenue="总收入（USD）",
               iap="充值收入（USD）", iaa="IAA 广告收入（USD）",
               refunds="退款（USD）", install_rate="点击安装率（%）", pay_rate="安装付费率（%）",
-              links="生成链接数", published_count="成功发布数", post_count="X Post 数", repost_count="X Repost 数")
+              links="生成链接数", published_count="成功发布数", post_count="X Post 数", repost_count="X Repost 数",
+              cost_per_publish="单次发布成本（USD，估算）", revenue_per_publish="单次发布收入（USD，期内均值）")
 IDENTITY = ("platform", "site_id", "tenant", "owner", "drama", "channel", "language",
             "link_type", "excluded", "sub_user_id")
 
@@ -173,7 +175,7 @@ def scope(actor):
 
 
 def empty():
-    return dict.fromkeys(FIELDS + COUNTS + ("iaa_cents",), 0)
+    return dict.fromkeys(FIELDS + COUNTS + ("iaa_cents",) + publishing_costs.FIELDS, 0)
 
 
 def add(target, source):
@@ -214,7 +216,7 @@ def dto(value, available=True, publications_available=True, iaa_available=False)
         result.update({key: None for key in FIELDS + METRICS if key not in COUNTS})
     if not publications_available:
         result.update({key: None for key in COUNTS})
-    return result
+    return publishing_costs.display(result)
 
 
 def validate_metrics(metrics, platform, days, site_id=None):
@@ -257,7 +259,7 @@ def table_view(output_rows, params):
 
 
 def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_errors=None,
-              source_metadata=None, metric_coverage=None, iaa_coverage=None, *, ownership=None):
+              source_metadata=None, metric_coverage=None, iaa_coverage=None, *, ownership=None, cost_data=None):
     """Resolve globally before filtering; never join names or af_channel.
 
     _system_report is an internal collector capability. HTTP handlers must
@@ -265,6 +267,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
     """
     errors, catalog_errors = errors or {}, catalog_errors or {}
     source_metadata = source_metadata or {}
+    cost_data = publishing_costs.snapshot() if cost_data is None else cost_data
     start, end = date.fromisoformat(params["start"]), date.fromisoformat(params["end"])
     days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
     platforms = params["platforms"]
@@ -406,7 +409,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             eligible = [row for row, _ in candidates if not row.get("excluded")]
             group = unassigned_row(eligible, tt_tenant, day)
             if eligible and day in trend and is_selected(group):
-                emit(group, {"published_count": 1})
+                emit(group, {"published_count": 1, **publishing_costs.increments(first_fact['id'], cost_data)})
             continue
         if ((len(candidates) > 1 and
              len({(identity(row), fact["date"], fact["kind"]) for row, fact in candidates}) != 1)
@@ -426,7 +429,8 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
         if day in trend and is_selected(first_row):
             emit(dict(first_row, date=day), {
                 "published_count": 1, "post_count": int(first_row["platform"] == "x" and kind == "post"),
-                "repost_count": int(first_row["platform"] == "x" and kind == "repost")})
+                "repost_count": int(first_row["platform"] == "x" and kind == "repost"),
+                **publishing_costs.increments(first_fact['id'], cost_data)})
 
     def availability(included, day=None, source_ids=None):
         needed = {day} if day else set(days)
@@ -565,6 +569,8 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                      corrected_campaigns=sum(q["corrected_campaigns"] for q in platform_quality.values()),
                      publication_conflicts=publication_conflicts),
         meta=dict(start=params["start"], end=params["end"], timezone="UTC", currency="USD",
+                  cost_snapshot_version=cost_data.get('version', 'unavailable'),
+                  cost_updated_at=cost_data.get('generated_at'), cost_pricing=publishing_costs.PRICING,
                   platforms=platforms, fetched_at=fetched_at, source_updated_at=source_updated,
                   scope=scope(actor), conversion_label=LABELS["conversions"],
                   platform_metadata=platform_metadata(), metric_applicability=metric_applicability(),
@@ -583,11 +589,14 @@ def csv_export(report):
         if dimension == "drama":
             fields.append(("drama_english_display", "英文剧名"))
     fields += [(metric, "收入（USD）" if metric == "revenue" else LABELS[metric])
-               for metric in METRICS if metric not in ("iap", "iaa")]
+               for metric in METRICS if metric not in ("iap", "iaa") + publishing_costs.METRICS]
     fields += [(metric, LABELS[metric]) for metric in ("iap", "iaa")]
     if any("tiktok_unassigned_cents" in row for row in report["all_rows"]):
         fields.append(("tiktok_unassigned_revenue", "其中 TikTok 待归属收入（USD）"))
     fields += [("period", "统计范围（UTC）"), ("data_status_label", "数据完整性"), ("conversion_note", "转化口径")]
+    fields += [(metric, LABELS[metric]) for metric in publishing_costs.METRICS]
+    fields += [('cost_status_label', '成本状态'), ('cost_note', '成本明细'),
+               ('unit_metric_note', '单次指标口径')]
 
     def safe(value):
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
@@ -600,7 +609,12 @@ def csv_export(report):
                      period=report["meta"]["start"] + " 至 " + report["meta"]["end"],
                      data_status_label={"complete": "已有源数据", "partial": "不完整，仅含可用部分",
                                         "unavailable": "未同步／待核实"}[row["data_status"]],
-                     conversion_note="源表充值人数，每日人数累加，未跨日去重")
+                     conversion_note="源表充值人数，每日人数累加，未跨日去重",
+                     unit_metric_note='单次收入＝期内总收入÷期内成功发布数，含历史帖子贡献，非逐帖生命周期收益。'
+                                      + publishing_costs.PRICING['note'])
+        for metric in publishing_costs.METRICS:
+            if value.get(metric) is None:
+                value[metric] = '—' if not row.get('published_count') else '无法估算' if metric == 'cost_per_publish' else '未同步'
         applicable = row.get("platforms", [row["platform"]] if "platform" in row else report["meta"]["platforms"])
         value["tiktok_unassigned_revenue"] = (
             round(row["tiktok_unassigned_cents"] / 100, 2)

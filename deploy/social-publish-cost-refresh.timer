@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh publishing cost estimates every fifteen minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+RandomizedDelaySec=20
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .adapters import PLATFORMS
 from .report import table_view
+from . import publishing_costs
 
 
 def ranges(today):
@@ -23,7 +24,7 @@ def ranges(today):
 @lru_cache(maxsize=1)
 def engine_id():
     directory = Path(__file__).parent
-    files = ['prepared_views', 'report', 'warehouse_reader', 'routes', 'backend_scope', 'tiktok_scope', 'adapters', 'bill_income']
+    files = ['prepared_views', 'report', 'warehouse_reader', 'routes', 'backend_scope', 'tiktok_scope', 'adapters', 'bill_income', 'publishing_costs']
     digest = hashlib.sha256()
     for path in [directory / (name + '.py') for name in files] + [directory.parent / 'youtube_analytics/report.py']:
         digest.update(path.read_bytes())
@@ -31,7 +32,7 @@ def engine_id():
 
 
 def directory_for(root, version, today):
-    identifier = hashlib.sha256(version.encode()).hexdigest()[:24]
+    identifier = hashlib.sha256((version + ':' + publishing_costs.version()).encode()).hexdigest()[:24]
     return Path(root) / 'prepared-web-views' / (today.isoformat() + '-' + identifier + '-' + engine_id())
 
 
@@ -77,6 +78,10 @@ def read_prepared(root, manifest, actor, params, include_titles):
 
 
 def present(report, manifest, params, include_titles, now):
+    costs = publishing_costs.snapshot()
+    if report['meta'].get('cost_snapshot_version', 'unavailable') != costs['version']:
+        return None
+    report['meta']['cost_updated_at'] = costs.get('generated_at')
     age = max(0, (now - datetime.fromisoformat(manifest['generated_at'])).total_seconds())
     if report['meta']['warehouse_version'] != manifest['version'] or report['meta']['snapshot_stale'] != (age > 7200):
         return None
