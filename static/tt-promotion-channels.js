@@ -1,6 +1,6 @@
 (function (){
   "use strict";
-  const {id,h,money,cents,time,badge,empty,notify,moduleRetry,get,post,modal,action,boot,byId,name,status}=window.TTPromotion;
+  const {id,h,money,cents,time,badge,empty,notify,moduleRetry,get,post,modal,confirmAction,action,boot,byId,name,status}=window.TTPromotion;
   const selected=new Set();
   let selectedScope="";
   let items=[],meta={},displayed=[],detailRequest=0,listRequest=0,canCreate=false,catalogReady=false;
@@ -98,7 +98,8 @@
       <td class="wide-only handoff-cell">${legacyLabel(row).split(" · ").map(part=>`<span>${h(part)}</span>`).join("")}</td>
       <td class="readiness">${badge(state==="ready"?"可发布":state==="first"?"待选观看范围":"账号受限",state==="ready"?"positive":"warning")}
       ${!row.enabled?badge("已暂停"):""}${state==="first"?`<button class="row-link first-action" data-first="${account}">首次确认</button>`:""}
-      ${state==="restricted"?`<small class="secondary">${h(row.reason||"请查看账号授权状态")}</small>`:""}</td></tr>`;
+      ${state==="restricted"?`<small class="secondary">${h(row.reason||"请查看账号授权状态")}</small>`:""}
+      <button type="button" class="row-link channel-delete" data-delete="${account}" aria-label="${h("删除频道 "+name(row))}">删除</button></td></tr>`;
     }).join("") || empty(8,items.length?"当前条件下没有频道":"暂无可见频道");
     selectionState();
   }
@@ -325,6 +326,67 @@
       } finally {button.disabled=false;}
     });
   }
+  async function addChannels(){
+    const seq=++detailRequest;
+    modal("添加频道",'<div class="empty">正在读取已授权频道…</div>');
+    let result;
+    try {result=await get("/channels/candidates");}
+    catch(e){
+      if(seq===detailRequest && id("dialog").open){
+        modal("添加频道",'<div id="candidate-error" class="module-error"></div>');
+        moduleRetry(id("candidate-error"),e.message,addChannels);
+      }
+      return;
+    }
+    if(seq!==detailRequest || !id("dialog").open)return;
+    const candidates=result.items,chosen=new Set();
+    modal("添加频道",`<form id="add-channels"><p class="muted">从已授权并同步的 TT 频道中选择。已在列表中的频道不会重复显示；新授权完成同步后，可在这里添加。</p>
+      <label class="field">搜索频道<input id="candidate-search" type="search" placeholder="昵称或账号 ID"></label>
+      <div id="candidate-list" class="channel-add-list"></div>
+      <p class="muted">重新添加已删除的频道会保留原设置和暂停状态，可在列表中通过“批量设置”恢复参与。</p>
+      <footer class="modal-foot"><span id="candidate-count" class="muted" role="status"></span><button type="button" id="candidate-refresh" class="button">刷新授权清单</button><button type="submit" id="candidate-submit" class="button primary" disabled>添加所选频道</button></footer></form>`);
+    function updateCandidateSelection(){
+      id("candidate-count").textContent=`可添加 ${candidates.length} 个 · 已选 ${chosen.size} 个`;
+      id("candidate-submit").disabled=!chosen.size;
+    }
+    function draw(){
+      const query=id("candidate-search").value.trim().toLowerCase();
+      const rows=candidates.filter(row=>[name(row),row.username,byId(row)].some(v=>String(v||"").toLowerCase().includes(query)));
+      id("candidate-list").innerHTML=rows.map(row=>`<label><input type="checkbox" data-candidate="${h(byId(row))}" ${chosen.has(byId(row))?"checked":""}><span><strong>${h(name(row))}</strong><small class="secondary">#${h(byId(row))} · ${h(row.drama_language)}${row.paused?" · 添加后保持暂停":""}${row.reason?" · "+h(row.reason):""}</small></span></label>`).join("")||`<p class="empty">${candidates.length?"没有匹配的频道":"暂无可添加频道。当前已同步频道均在列表中；删除的频道可在这里重新添加。"}</p>`;
+      updateCandidateSelection();
+    }
+    id("candidate-search").oninput=draw;
+    id("candidate-list").onchange=e=>{const aid=e.target.dataset.candidate;if(aid){if(e.target.checked)chosen.add(aid);else chosen.delete(aid);updateCandidateSelection();}};
+    action(id("candidate-refresh"),"click",addChannels);
+    let saving=false;
+    action(id("add-channels"),"submit",async e=>{
+      e.preventDefault();if(saving || !chosen.size)return;
+      saving=true;
+      const form=e.currentTarget,button=id("candidate-submit");
+      button.disabled=true;id("candidate-refresh").disabled=true;
+      for(const input of form.querySelectorAll("input"))input.disabled=true;
+      try {
+        const response=await post("/channels/add",{account_ids:[...chosen]});
+        if(seq===detailRequest && id("dialog").open)id("dialog").close();
+        notify(`已添加 ${response.updated} 个频道。`);
+        try{await refresh();}catch(error){moduleRetry(id("notice"),"频道已添加，列表刷新失败。"+error.message,async()=>{await refresh();notify("");});}
+      } finally {
+        saving=false;
+        if(form.isConnected){button.disabled=!chosen.size;id("candidate-refresh").disabled=false;for(const input of form.querySelectorAll("input"))input.disabled=false;}
+      }
+    });
+    draw();
+  }
+  async function deleteChannel(account){
+    const row=items.find(item=>byId(item)===account);if(!row)return;
+    const message=`删除「${name(row)}」（#${account}）？\n\n该频道将移出新版列表并暂停新版后续发布。历史记录、收入画像和原设置保留，之后可通过“添加频道”重新加入。\n\n旧版排期不受影响；已提交的平台任务仍会继续核对回执。`;
+    if(!await confirmAction("删除频道",message,"删除频道"))return;
+    await post("/channels/"+encodeURIComponent(account)+"/delete",{});
+    ++listRequest;++detailRequest;detailCache.delete(account);selected.delete(account);
+    items=items.filter(item=>byId(item)!==account);render();
+    notify(`已删除频道「${name(row)}」，历史记录已保留。`);
+    try{await refresh();}catch(error){moduleRetry(id("notice"),"频道已删除，列表刷新失败。"+error.message,async()=>{await refresh();notify("");});}
+  }
   filters.addEventListener("input",render);
   filters.addEventListener("reset",()=>{selectedScope="";setTimeout(render,0);});
   id("directory-overview").onclick=e=>{const b=e.target.closest("[data-scope]");if(b){selectedScope=b.dataset.scope;render();}};
@@ -332,7 +394,8 @@
   action(id("first-for-selected"),"click",()=>setupFirst(items.filter(r=>selected.has(byId(r)))));
   for(const node of [id("select-all"),id("select-mobile")])node.onchange=e=>{for(const row of displayed){if(e.target.checked)selected.add(byId(row));else selected.delete(byId(row));}render();};
   id("channels").onchange=e=>{if(e.target.dataset.select){if(e.target.checked)selected.add(e.target.dataset.select);else selected.delete(e.target.dataset.select);selectionState();}};
-  action(id("channels"),"click",async ev=>{const first=ev.target.closest("[data-first]");if(first){await setupFirst(items.filter(r=>byId(r)===first.dataset.first));return;}const button=ev.target.closest("[data-detail]");if(button)await openDetail(button.dataset.detail,button.dataset.periodOpen||"28d");});
+  action(id("channels"),"click",async ev=>{const remove=ev.target.closest("[data-delete]");if(remove){await deleteChannel(remove.dataset.delete);return;}const first=ev.target.closest("[data-first]");if(first){await setupFirst(items.filter(r=>byId(r)===first.dataset.first));return;}const button=ev.target.closest("[data-detail]");if(button)await openDetail(button.dataset.detail,button.dataset.periodOpen||"28d");});
+  action(id("add-channel"),"click",addChannels);
   id("bulk").onclick=bulk;
   id("new-for-selected").onclick=()=>displayed.filter(row=>selected.has(byId(row))).length<selected.size?review():startTemplate();
   id("review-selection").onclick=review;

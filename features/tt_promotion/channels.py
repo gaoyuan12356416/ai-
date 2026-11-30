@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import urllib.error
 import urllib.request
@@ -46,6 +47,9 @@ def initialize(path):
             enabled INTEGER CHECK(enabled IN (0,1)), language TEXT,
             updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
             PRIMARY KEY(tenant, account_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS promotion_channel_directory(
+            tenant TEXT PRIMARY KEY, account_ids_json TEXT NOT NULL,
+            updated_by TEXT NOT NULL, updated_at TEXT NOT NULL)""")
         columns = {row[1] for row in db.execute("PRAGMA table_info(promotion_channel_setting)")}
         if "policy_json" not in columns:
             db.execute("ALTER TABLE promotion_channel_setting ADD COLUMN policy_json TEXT")
@@ -307,6 +311,101 @@ def _setting_rows(path, tenant):
         }
 
 
+def directory_ids(actor, facts, path):
+    """Grandfather the existing directory once; later syncs become add candidates."""
+    tenant = actor["tenant_key"]
+    with closing(readonly(path)) as db:
+        row = db.execute(
+            "SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (tenant,)
+        ).fetchone()
+    if row is not None:
+        return set(json.loads(row[0]))
+    if facts.get("account_source_available") is False:
+        raise ChannelError(503, "频道来源暂不可用，请稍后重试")
+    ids = {str(a.get("source_account_id") or a["account_id"]) for a in facts["items"]}
+    ids.update(_setting_rows(path, tenant))
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "INSERT OR IGNORE INTO promotion_channel_directory VALUES(?,?,?,?)",
+            (tenant, json.dumps(sorted(ids)), actor["user_id"], datetime.now(timezone.utc).isoformat()),
+        )
+        return set(json.loads(db.execute(
+            "SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (tenant,)
+        ).fetchone()[0]))
+
+
+def add_candidates(actor, facts=None, path=None):
+    facts = public_accounts() if facts is None else facts
+    if facts.get("account_source_available") is False:
+        raise ChannelError(503, "频道来源暂不可用，请稍后重试")
+    path = path or promotion_db()
+    members = directory_ids(actor, facts, path)
+    settings = _setting_rows(path, actor["tenant_key"])
+    items = []
+    for row in facts["items"]:
+        aid = str(row.get("source_account_id") or row["account_id"])
+        if aid in members:
+            continue
+        prior = settings.get(aid, {})
+        items.append(dict(
+            account_id=aid,
+            nickname=row.get("account_name") or row.get("display_name") or aid,
+            username=row.get("username") or "",
+            drama_language=prior.get("language") or (row.get("account_settings") or {}).get("drama_language") or "en",
+            paused=prior.get("enabled") == 0,
+            reason=row.get("eligibility_reason") if not row.get("publish_eligible") else "",
+        ))
+    return {"items": items}
+
+
+def change_membership(actor, payload, *, remove=False, facts=None, path=None):
+    raw = payload.get("account_ids")
+    if (not isinstance(raw, list) or not raw or len(raw) > 1000
+            or any(type(a) not in (str, int) or not re.fullmatch(r"[1-9][0-9]{0,19}", str(a)) for a in raw)):
+        raise ChannelError(400, "请选择有效的频道")
+    ids = set(map(str, raw))
+    if remove and len(ids) != 1:
+        raise ChannelError(400, "请逐个删除频道")
+    facts = public_accounts() if facts is None else facts
+    path = path or promotion_db()
+    directory_ids(actor, facts, path)
+    source_ids = {str(a.get("source_account_id") or a["account_id"]) for a in facts["items"]}
+    if not remove and (facts.get("account_source_available") is False or not ids <= source_ids):
+        raise ChannelError(409, "所选频道已不在当前授权清单中，请刷新后重试")
+    tenant, stamp = actor["tenant_key"], datetime.now(timezone.utc).isoformat()
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        members = set(json.loads(db.execute(
+            "SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (tenant,)
+        ).fetchone()[0]))
+        if remove:
+            known = members | {row[0] for row in db.execute(
+                "SELECT account_id FROM promotion_channel_setting WHERE tenant=?", (tenant,)
+            )}
+            if not ids <= known:
+                raise ChannelError(404, "未找到列表中的频道")
+            changed = members & ids
+            members -= ids
+            # Use the existing final-write participation guard. Never touch receipts or old owners.
+            for aid in changed:
+                db.execute(
+                    """INSERT INTO promotion_channel_setting(tenant,account_id,enabled,updated_by,updated_at)
+                    VALUES(?,?,0,?,?) ON CONFLICT(tenant,account_id) DO UPDATE SET enabled=0,
+                    updated_by=excluded.updated_by,updated_at=excluded.updated_at,version=version+1""",
+                    (tenant, aid, actor["user_id"], stamp),
+                )
+        else:
+            changed = ids - members
+            members |= ids
+        if changed:
+            db.execute(
+                """UPDATE promotion_channel_directory SET account_ids_json=?,updated_by=?,updated_at=?
+                WHERE tenant=?""", (json.dumps(sorted(members)), actor["user_id"], stamp, tenant),
+            )
+    return {"updated": len(changed), "account_ids": sorted(ids)}
+
+
 def _followers(account, sample):
     raw = account.get("fan_count")
     flag = account.get("has_metric_snapshot")
@@ -324,7 +423,7 @@ def _followers(account, sample):
     return None
 
 
-def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True, section=None):
+def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True, section=None, include_removed=False):
     from .profiles import account_followers, profiles_for_accounts
 
     if section not in (None, "profile", "handoff"):
@@ -332,10 +431,13 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
     tenant = actor["tenant_key"]
     path = path or promotion_db()
     facts = public_accounts() if facts is None else facts
+    members = directory_ids(actor, facts, path)
     overrides = _setting_rows(path, tenant)
     current = {str(a.get("source_account_id") or a["account_id"]): a for a in facts["items"]}
-    for aid in overrides:
+    for aid in set(overrides) | members:
         current.setdefault(aid, {"account_id": aid, "eligibility_reason": "频道不在当前可发布账号清单中"})
+    if not include_removed:
+        current = {aid: row for aid, row in current.items() if aid in members}
     ids = list(current) if detail is None else [str(detail)]
     if detail is not None and ids[0] not in current:
         raise ChannelError(404, "未找到频道")
@@ -399,7 +501,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         )
         st = stats[aid]
         legacy_jobs = sum(row["source"] != "promotion" for row in st["inflight"])
-        enabled = override.get("enabled") is None or bool(override["enabled"])
+        enabled = aid in members and (override.get("enabled") is None or bool(override["enabled"]))
         channel = dict(
             account_id=aid,
             nickname=account.get("account_name") or account.get("display_name") or aid,
@@ -454,7 +556,8 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
 
 
 def worker_channels(actor):
-    return channel_data(actor, with_handoff=False)["items"]
+    # Historical template/run access survives removal, with participation turned off.
+    return channel_data(actor, with_handoff=False, include_removed=True)["items"]
 
 
 def save_settings(actor, payload, facts=None, path=None):
@@ -477,12 +580,13 @@ def save_settings(actor, payload, facts=None, path=None):
     lang = normalize_drama_language(values["drama_language"]) if "drama_language" in values else None
     facts = public_accounts() if facts is None else facts
     path = path or promotion_db()
+    members = directory_ids(actor, facts, path)
     existing = _setting_rows(path, actor["tenant_key"])
     visible = {str(a.get("source_account_id") or a.get("account_id")) for a in facts["items"]} | set(
         existing
     )
     ids = set(map(str, account_ids))
-    if not ids <= visible:
+    if not ids <= visible & members:
         raise ChannelError(404, "所选频道不可见")
     first_use = payload.get("first_use") is True
     policies = {}
@@ -520,6 +624,11 @@ def save_settings(actor, payload, facts=None, path=None):
     now = datetime.now(timezone.utc).isoformat()
     with closing(sqlite3.connect(path, timeout=10)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        current_members = set(json.loads(db.execute(
+            "SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (actor["tenant_key"],)
+        ).fetchone()[0]))
+        if not ids <= current_members:
+            raise ChannelError(409, "频道已从列表删除，请刷新后重试")
         if first_use and db.execute("SELECT 1 FROM promotion_channel_setting WHERE tenant=? AND account_id=? AND policy_json IS NOT NULL",
                                     (actor["tenant_key"], next(iter(ids)))).fetchone():
             return {"updated": 0, "already_configured": True}

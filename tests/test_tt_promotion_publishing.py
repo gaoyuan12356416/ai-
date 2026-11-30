@@ -264,6 +264,31 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(len(self.rows("select * from ttp_slot")), 1)
 
+    def test_delete_after_reservation_keeps_tasks_and_reconciliation(self):
+        from features.tt_promotion import channels
+        from features.tt_promotion.pub_native import ReceiptGPU
+        from features.tt_auto_posts.publisher import AutoPostExecutionError
+
+        channels.initialize(self.path)
+        self.call("POST", self.base + "/run", dict(expected_version=1, operation_id="delete-after-queue", account_ids=["12"]))
+        for _ in range(2):
+            self.p.work(lambda a: self.channels)
+        before = self.rows("select * from tt_auto_task")
+        slots = self.rows("select * from ttp_slot")
+        facts = {"items": [dict(account_id=a["account_id"], publish_eligible=True) for a in self.channels]}
+        channels.change_membership(self.actor, {"account_ids": ["12"]}, remove=True, facts=facts, path=self.path)
+        self.assertEqual(self.rows("select * from tt_auto_task"), before)
+        self.assertEqual(self.rows("select * from ttp_slot"), slots)
+        self.assertEqual(channels.directory_ids(self.actor, facts, self.path), {"13"})
+        task = self.runtime.store.get_task(before[0]["id"])
+        writes, reads = [], []
+        gpu = ReceiptGPU(SimpleNamespace(publish=lambda **kw: writes.append(kw), reconcile=lambda **kw: reads.append(kw) or {}), self.path, task)
+        with self.assertRaises(AutoPostExecutionError):
+            gpu.publish()
+        gpu.reconcile(job_id=task.id, source_account_id=task.account_id)
+        self.assertEqual(writes, [])
+        self.assertEqual(len(reads), 1)
+
     def test_invalid_targets_and_caption(self):
         with self.assertRaises(PublicationError):
             self.call("POST", "/templates", dict(self.data, account_ids=["99"]))

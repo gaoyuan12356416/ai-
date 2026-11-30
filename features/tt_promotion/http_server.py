@@ -74,6 +74,12 @@ def dispatch(method, path, payload, actor, nav):
         raise ChannelError(403, "没有此功能的访问权限")
     if method == "GET" and path == "/channels":
         return channels.channel_data(actor, section=payload.get("section"))
+    if method == "GET" and path == "/channels/candidates":
+        return channels.add_candidates(actor)
+    if method == "POST" and path == "/channels/add":
+        return channels.change_membership(actor, payload)
+    if method == "POST" and re.fullmatch(r"/channels/[0-9]+/delete", path):
+        return channels.change_membership(actor, {"account_ids": [path.split("/")[2]]}, remove=True)
     if method == "GET" and re.fullmatch(r"/channels/[0-9]+", path):
         return channels.channel_data(actor, detail=path.rsplit("/", 1)[1], section=payload.get("section"))
     if method == "POST" and path == "/channels/settings":
@@ -92,9 +98,11 @@ def dispatch(method, path, payload, actor, nav):
         or (path.endswith(("/preview", "/drafts")) and bool(payload.get("preview_id")))
     )
     if scope_only:
-        identities = channels.public_accounts()["items"]
+        facts = channels.public_accounts()
+        identities = facts["items"]
         ids = {str(c.get("source_account_id") or c["account_id"]) for c in identities}
         ids.update(channels._setting_rows(channels.promotion_db(), actor["tenant_key"]))
+        ids.update(channels.directory_ids(actor, facts, channels.promotion_db()))
         scope = [dict(account_id=account) for account in ids]
     else:
         scope = channels.worker_channels(actor)

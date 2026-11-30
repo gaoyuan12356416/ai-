@@ -208,6 +208,12 @@ dialog::backdrop { background: rgba(13,31,54,.52); }
 .channel-table .portrait .profile-link { display:flex; justify-content:space-between; gap:12px; width:100%; max-width:180px; text-align:left; }
 .channel-table .handoff-cell span { display:block; line-height:1.8; color:#526780; }
 .channel-table .readiness .pill { margin:2px 0; }
+.channel-table .channel-delete { display:block; margin-top:7px; color:#ac3341; font-size:12px; }
+.channel-add-list { margin-top:14px; max-height:340px; overflow-y:auto; border:1px solid var(--tt-line); border-radius:9px; }
+.channel-add-list>label { display:flex; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid var(--tt-line); cursor:pointer; }
+.channel-add-list>label:last-child { border-bottom:0; }
+.channel-add-list input { flex:none; }
+.channel-add-list>label>span { min-width:0; overflow-wrap:anywhere; }
 .channel-table tr:has([data-select]:checked) { background:#f2f6ff; }
 .channel-table .themes { color:#43556e; }
 @media(min-width:741px) {
@@ -229,6 +235,7 @@ dialog::backdrop { background: rgba(13,31,54,.52); }
   .channel-table tbody tr { grid-template-columns:18px minmax(0,1fr) minmax(0,1fr); gap:12px 10px; padding:16px 12px; }
   .channel-table .identity { grid-column:2/-1; padding-right:110px; }
   .channel-table .readiness { grid-row:1; grid-column:3; max-width:108px; justify-self:end; }
+  .channel-table .channel-delete { margin-left:auto; }
   .channel-table .income { padding-right:0; }
   .channel-table .identity .row-link { font-size:14px; }
   .channel-table .progress strong,.channel-table .income strong { font-size:15px; }

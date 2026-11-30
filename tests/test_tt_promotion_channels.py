@@ -170,3 +170,61 @@ class ChannelTests(unittest.TestCase):
                 self.assertEqual(plans.call_count, int(section == "handoff"))
             with self.assertRaises(channels.ChannelError):
                 channels.channel_data(self.actor, path=self.path, facts=self.source, section="other")
+
+    def test_directory_preserves_existing_and_new_sync_requires_explicit_add(self):
+        self.assertEqual(channels.directory_ids(self.actor, self.source, self.path), {"10"})
+        facts = {"items": self.source["items"] + [{"account_id": "11", "display_name": "New channel"}]}
+        candidates = channels.add_candidates(self.actor, facts, self.path)["items"]
+        self.assertEqual([(r["account_id"], r["nickname"]) for r in candidates], [("11", "New channel")])
+        with patch("features.tt_promotion.profiles.profiles_for_accounts", return_value={"meta": {}, "accounts": {}}):
+            data = channels.channel_data(self.actor, path=self.path, facts=facts, with_handoff=False)
+            self.assertEqual([r["account_id"] for r in data["items"]], ["10"])
+        for count in (1, 0):
+            result = channels.change_membership(self.actor, {"account_ids": ["11"]}, facts=facts, path=self.path)
+            self.assertEqual(result["updated"], count)
+        self.assertEqual(channels.add_candidates(self.actor, facts, self.path)["items"], [])
+        with self.assertRaises(channels.ChannelError):
+            channels.change_membership(self.actor, {"account_ids": ["12"]}, facts=facts, path=self.path)
+        self.assertEqual(channels.directory_ids(self.actor, facts, self.path), {"10", "11"})
+
+    def test_delete_is_persistent_tenant_scoped_and_restore_keeps_policy_paused(self):
+        channels.save_settings(self.actor, {"account_ids": ["10"], "settings": {"drama_language": "es"}}, self.source, self.path)
+        old = channels._setting_rows(self.path, "A")["10"]
+        for count in (1, 0):
+            result = channels.change_membership(self.actor, {"account_ids": ["10"]}, remove=True, facts=self.source, path=self.path)
+            self.assertEqual(result["updated"], count)
+        channels.initialize(self.path)
+        self.assertEqual(channels.directory_ids(self.actor, self.source, self.path), set())
+        self.assertEqual(channels.directory_ids(dict(self.actor, tenant_key="B"), self.source, self.path), {"10"})
+        with self.assertRaises(channels.ChannelError):
+            channels.save_settings(self.actor, {"account_ids": ["10"], "settings": {"enabled": True}}, self.source, self.path)
+        with patch("features.tt_promotion.profiles.profiles_for_accounts", return_value={"meta": {}, "accounts": {}}):
+            self.assertEqual(channels.channel_data(self.actor, path=self.path, facts=self.source, with_handoff=False)["items"], [])
+            with self.assertRaises(channels.ChannelError):
+                channels.channel_data(self.actor, detail="10", path=self.path, facts=self.source)
+            historical = channels.channel_data(self.actor, path=self.path, facts=self.source, with_handoff=False, include_removed=True)["items"]
+            self.assertFalse(historical[0]["enabled"])
+        candidate = channels.add_candidates(self.actor, self.source, self.path)["items"][0]
+        self.assertTrue(candidate["paused"])
+        channels.change_membership(self.actor, {"account_ids": ["10"]}, facts=self.source, path=self.path)
+        restored = channels._setting_rows(self.path, "A")["10"]
+        self.assertEqual((restored["language"], restored["policy_json"]), (old["language"], old["policy_json"]))
+        self.assertEqual((restored["enabled"], restored["version"]), (0, old["version"] + 1))
+
+    def test_missing_source_does_not_initialize_empty_directory(self):
+        unavailable = {"items": [], "account_source_available": False}
+        with self.assertRaises(channels.ChannelError):
+            channels.add_candidates(self.actor, unavailable, self.path)
+        self.assertEqual(channels.directory_ids(self.actor, self.source, self.path), {"10"})
+
+    def test_membership_endpoints_require_channel_permission(self):
+        nav = json.loads((Path(__file__).resolve().parents[1] / "static/navigation.json").read_text(encoding="utf8"))
+        for method, endpoint in (("GET", "/channels/candidates"), ("POST", "/channels/add"), ("POST", "/channels/10/delete")):
+            with self.assertRaises(channels.ChannelError) as denied:
+                http_server.dispatch(method, endpoint, {"account_ids": ["10"]}, dict(self.actor, permissions={"tt_promotion_auto": True}), nav)
+            self.assertEqual(denied.exception.status, 403)
+        actor = dict(self.actor, permissions={"tt_promotion_channels": True})
+        with patch.object(channels, "promotion_db", return_value=self.path), patch.object(channels, "public_accounts", return_value=self.source):
+            self.assertEqual(http_server.dispatch("POST", "/channels/10/delete", {}, actor, nav)["updated"], 1)
+            self.assertEqual(len(http_server.dispatch("GET", "/channels/candidates", {}, actor, nav)["items"]), 1)
+            self.assertEqual(http_server.dispatch("POST", "/channels/add", {"account_ids": ["10"]}, actor, nav)["updated"], 1)
