@@ -94,7 +94,7 @@ def validate_request(value,config):
     job=str(value.get("job_id") or ""); content=str(value.get("content_id") or ""); source=str(value.get("source_url") or "")
     parsed=urlsplit(source)
     if not JOB_RE.fullmatch(job) or not 1<=len(content)<=128 or value.get("video_template")!="random_overlay" or value.get("expected_profile")!=getattr(config,"profile",PROFILE) or value.get("source_trim_tail_seconds") not in (0,0.0): raise PrepareWorkerError("invalid_request","prepare identity/profile/trim invalid")
-    if parsed.scheme!="https" or not parsed.hostname or parsed.hostname.lower() not in config.allowed_source_hosts or parsed.username or parsed.password or parsed.fragment: raise PrepareWorkerError("invalid_request","source URL host invalid")
+    if parsed.scheme!="https" or not parsed.hostname or (parsed.hostname.lower() not in config.allowed_source_hosts and not (parsed.hostname == "img.tianmai.cn" and parsed.port in (None, 443))) or parsed.username or parsed.password or parsed.fragment: raise PrepareWorkerError("invalid_request","source URL host invalid")
     return {"job_id":job,"content_id":content,"source_url":source}
 
 def _probe(config,path):

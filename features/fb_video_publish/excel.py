@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from .core import BJ, DomainError, canonical, digest, id_text, normalize_batch, parse_time, plan_pairs, stamp
 from .templates import render_preview, validate_template, manual_text
+from .material_identity import is_episode_id, material_id_text
 
 HEADERS = ("product", "page_id", "制作模板id", "是否使用默认token", "resource_id", "desc", "发布时间", "标题")
 MAX_EXPANDED_BYTES = 256 * 1024 * 1024
@@ -45,6 +46,19 @@ def cell_id(value, label):
         return id_text(value)
     except DomainError:
         fail("invalid_id", label + "必须为完整的正整数ID，请使用文本格式")
+
+
+def resource_id(value):
+    if is_episode_id(value.strip() if isinstance(value, str) else value):
+        return material_id_text(value.strip())
+    try:
+        return material_id_text(cell_id(value, "resource_id"))
+    except DomainError as exc:
+        if exc.code == "excel_id_precision":
+            raise
+        fail("invalid_id", "resource_id必须为数字素材ID或32位剧集ID，请使用文本格式")
+    except ValueError as exc:
+        fail("invalid_id", str(exc))
 
 
 def scheduled(value):
@@ -133,9 +147,7 @@ def read_workbook(filename, content_base64):
                     fail("excel_extra_columns", "模板只支持8列，请移除多余数据")
                 if text(values[0], "product", maximum=128).casefold() != "dramawave":
                     fail("product_not_supported", "product必填且仅支持Dramawave")
-                pid, mid = cell_id(pid, "page_id"), cell_id(mid, "resource_id")
-                if len(mid) > 19:
-                    fail("invalid_id", "resource_id长度无效")
+                pid, mid = cell_id(pid, "page_id"), resource_id(mid)
                 mode = text(values[2], "制作模板id", maximum=64) or "原片"
                 credential = text(values[3], "是否使用默认token", maximum=64) or "是"
                 if mode not in {"原片", "随机模板"}:
@@ -188,7 +200,7 @@ def normalize_request(raw):
     base = normalize_batch({"schema_version": 2, "operation_id": raw["operation_id"],
         "material_ids": raw["material_ids"], "page_ids": raw["page_ids"], "processing_mode": "original",
         "material_schedules": {m: None for m in raw["material_ids"]} if isinstance(raw["material_ids"], list) else {},
-        "pairs": [{k: p[k] for k in ("material_id", "page_id", "config_instance_id", "config_version", "caption_template")} for p in clean]}, manual=True)
+        "pairs": [{k: p[k] for k in ("material_id", "page_id", "config_instance_id", "config_version", "caption_template")} for p in clean]}, manual=True, allow_episode_ids=True)
     by_pair = {(p["material_id"], p["page_id"]): p for p in base["pairs"]}
     clean = [{**p, **by_pair[(str(p["material_id"]), str(p["page_id"]))]} for p in clean]
     mode = aggregate_mode(clean)

@@ -13,6 +13,14 @@ from typing import Any, Mapping
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from .templates import TemplateError
+from .material_identity import material_id_text
+
+
+def _material_id(value):
+    try:
+        return material_id_text(value)
+    except ValueError:
+        raise TemplateError("attribution_invalid", "素材或剧集ID无效", 409) from None
 
 BASE_URL = "https://www.dramawavew2a.com/ads/101/2310/view"
 SHORT_BASE_URL = "https://gy.g2flow.com/s2l/facebook"
@@ -145,7 +153,7 @@ def build_attribution_url(context: Mapping[str, Any], ledger_id: int, created_at
     except (TypeError, ValueError, OverflowError):
         raise TemplateError("attribution_invalid", "发布记录创建时间无效", 409) from None
     page_id = _positive(context.get("page_id", ""), "Page ID")
-    material_id = _positive(context.get("material_id", ""), "素材ID", max_digits=19)
+    material_id = _material_id(context.get("material_id", ""))
     user_id = _positive(context.get("sub_user_id", ""), "发布人sub_user_id")
     task_id = str(context.get("task_id") or "")
     if not re.fullmatch(r"[a-f0-9]{32}", task_id):
@@ -182,7 +190,7 @@ def validate_long_url(long_url: str, ledger_id: int) -> None:
                 or any(ord(char) < 32 for _, value in values for char in value)):
             raise ValueError("invalid frozen attribution")
         _positive(data["af_adset_id"], "Page ID")
-        _positive(data["af_ad_id"], "素材ID", max_digits=19)
+        _material_id(data["af_ad_id"])
         _positive(data["af_channel"], "发布人sub_user_id")
     except (TypeError, ValueError, KeyError):
         raise TemplateError("attribution_invalid", "Facebook归因长链与发布记录不一致", 409) from None

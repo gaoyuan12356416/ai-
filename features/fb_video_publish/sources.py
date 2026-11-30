@@ -562,6 +562,14 @@ class SourceRepository:
         return f"已找到该素材，但未满足{gates}或同语言剧集信息等发布条件。"
 
     def get_materials(self, material_ids, need_desc: bool = False, *, enforce_blacklist=True, manual=False, page_pool=False, moboreels=False) -> dict[str, dict]:
+        from .material_identity import is_episode_id
+        if manual and not page_pool and any(is_episode_id(mid) for mid in material_ids):
+            result = self.resolve_materials(material_ids, need_desc, enforce_blacklist=enforce_blacklist,
+                                            manual=manual, page_pool=page_pool, moboreels=moboreels)
+            if result["errors"]:
+                error = next(iter(result["errors"].values()))
+                raise SourceError(error["code"], error["message"], 409)
+            return result["items"]
         if moboreels:
             from .moboreels import source_materials
             result = source_materials(self, material_ids, manual=manual, page_pool=page_pool)
@@ -655,6 +663,11 @@ class SourceRepository:
         return result
 
     def resolve_materials(self, material_ids, need_desc: bool = False, *, enforce_blacklist=True, manual=False, page_pool=False, moboreels=False) -> dict:
+        from .material_identity import is_episode_id
+        if manual and not page_pool and any(is_episode_id(mid) for mid in material_ids):
+            from .episode_sources import resolve_selected
+            return resolve_selected(self, material_ids, need_desc=need_desc,
+                                    enforce_blacklist=enforce_blacklist, moboreels=moboreels)
         if moboreels:
             from .moboreels import source_materials
             result = source_materials(self, material_ids, manual=manual, page_pool=page_pool)

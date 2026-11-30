@@ -64,7 +64,15 @@ def id_text(value):
     return str(value)
 
 
-def normalize_batch(raw, *, manual=False):
+def normalize_batch(raw, *, manual=False, allow_episode_ids=False):
+    def selected_id(value):
+        if allow_episode_ids:
+            from .material_identity import material_id_text
+            try:
+                return material_id_text(value)
+            except ValueError as exc:
+                raise DomainError("invalid_request", str(exc)) from None
+        return id_text(value)
     v2 = isinstance(raw, dict) and raw.get("schema_version") == 2
     required = {"operation_id", "material_ids", "page_ids", "pairs", "processing_mode"}
     required |= {"schema_version", "material_schedules"} if v2 else {"schedule_mode", "scheduled_at_utc", "interval_minutes"}
@@ -78,7 +86,7 @@ def normalize_batch(raw, *, manual=False):
         values = raw[field]
         if not isinstance(values, list) or (not values or (not manual and len(values) > 200)):
             raise DomainError("invalid_request", "请选择1至200个素材/Page")
-        normalized = [id_text(v) for v in values]
+        normalized = [(selected_id(v) if field == "material_ids" else id_text(v)) for v in values]
         if len(set(normalized)) != len(normalized):
             raise DomainError("invalid_request", "素材/Page不得重复")
         result[field] = normalized
@@ -108,7 +116,7 @@ def normalize_batch(raw, *, manual=False):
     for p in pairs:
         if not isinstance(p, dict) or (set(p) - ({"title"} if manual else set())) != {"material_id", "page_id", "config_instance_id", "config_version", "caption_template"}:
             raise DomainError("invalid_request", "配对字段无效")
-        mid, pid = id_text(p["material_id"]), id_text(p["page_id"])
+        mid, pid = selected_id(p["material_id"]), id_text(p["page_id"])
         key = (mid, pid)
         if mid not in result["material_ids"] or pid not in result["page_ids"] or key in seen:
             raise DomainError("invalid_request", "配对重复或超出本批选择范围")

@@ -16,10 +16,10 @@
       }
     } catch (_) { storageError = "无法读取待核对操作，请保留当前页面，恢复浏览器会话存储后再试。"; }
     const modal = dialog("excelPublish", "Excel 批量发布",
-      `<div class="notice">每行发布一个素材到一个 Page，仅支持 Dramawave。无需提前配置 Page。文案和标题留空时分别使用 Page 默认值；Page 也未设置则留空。发布时间均为北京时间。</div>
+      `<div class="notice">每行发布一个素材或一集视频到一个 Page，仅支持 Dramawave。resource_id 支持数字素材 ID 或 32 位剧集 ID，可在同一文件中混用。无需提前配置 Page。文案和标题留空时分别使用 Page 默认值；Page 也未设置则留空。发布时间均为北京时间。</div>
        <div id="excelError" class="error" role="alert" hidden></div>
        <div id="excelPendingPanel" class="notice warning" hidden><strong>发布结果待核对</strong><p id="excelPendingText">保留原操作查询，避免重复发布。</p><div class="actions"><button id="excelQueryOperation" class="button">查询原操作</button><button id="excelRetryOperation" class="button">按原操作重试</button></div></div>
-       <fieldset id="excelUploadFields"><div class="row spread excel-upload"><label class="field"><span>上传 Excel</span><input id="excelFile" type="file" accept=".xlsx" aria-label="上传 Excel 批量发布文件"></label><a class="button" href="/fb-excel-template.xlsx" download="批量发布模板.xlsx">下载模板</a><button id="excelPreview" class="button primary">上传并校验</button></div><p class="helper">仅支持 .xlsx。Page ID 和素材 ID 请使用文本格式。加工方式留空为原片，默认 Token 留空为是。</p></fieldset>
+       <fieldset id="excelUploadFields"><div class="row spread excel-upload"><label class="field"><span>上传 Excel</span><input id="excelFile" type="file" accept=".xlsx" aria-label="上传 Excel 批量发布文件"></label><a class="button" href="/fb-excel-template.xlsx" download="批量发布模板.xlsx">下载模板</a><button id="excelPreview" class="button primary">上传并校验</button></div><p class="helper">继续使用原 8 列模板，在 resource_id 列填写素材 ID 或剧集 ID。所有 ID 请使用文本格式；剧集 ID 对应一集视频。加工方式留空为原片，默认 Token 留空为是。</p></fieldset>
        <div id="excelPreviewPanel" hidden><div id="excelSummary" class="summary" role="status"></div><div id="excelSkipped"></div><div id="excelRepeatPanel" class="notice warning" hidden><strong>部分素材已有历史成功发布记录</strong><label class="check"><input id="excelAllowRepeat" type="checkbox">我已核对，允许这些素材再次发布</label><p class="helper">不勾选将跳过历史成功行，其他有效行继续提交。</p></div><div id="excelPreviewRows"></div></div>
        <div id="excelResult" hidden></div>`,
       `<button class="button" data-close>关闭</button><button id="excelNextBatch" class="button" hidden>导入下一批</button><button id="excelSubmit" class="button primary" hidden>确认发布有效行</button>`);
@@ -51,7 +51,7 @@
       pending = value;
     }
     function skippedHtml(rows) {
-      return rows?.length ? `<div class="notice warning"><strong>跳过 ${rows.length} 行</strong><div class="table-wrap"><table><thead><tr><th>Excel 行号</th><th>Page / 素材 ID</th><th>原因</th></tr></thead><tbody>${rows.map(row => `<tr><td>${esc(row.row_number)}</td><td class="mono">${esc(row.page_id || "—")} / ${esc(row.material_id || "—")}</td><td>${esc(row.message || row.reason || row.code)}</td></tr>`).join("")}</tbody></table></div></div>` : "";
+      return rows?.length ? `<div class="notice warning"><strong>跳过 ${rows.length} 行</strong><div class="table-wrap"><table><thead><tr><th>Excel 行号</th><th>Page / 素材或剧集 ID</th><th>原因</th></tr></thead><tbody>${rows.map(row => `<tr><td>${esc(row.row_number)}</td><td class="mono">${esc(row.page_id || "—")} / ${esc(row.material_id || "—")}</td><td>${esc(row.message || row.reason || row.code)}</td></tr>`).join("")}</tbody></table></div></div>` : "";
     }
     function renderPreview() {
       $("excelPreviewPanel").hidden = false;
@@ -60,7 +60,7 @@
       $("excelSkipped").innerHTML = skippedHtml(skipped);
       $("excelRepeatPanel").hidden = !rows.some(row => row.repeat_required);
       $("excelAllowRepeat").checked = false;
-      $("excelPreviewRows").innerHTML = rows.map(row => `<article class="task-card"><h3>第 ${esc(row.row_number)} 行 · ${esc(row.material_name || row.material_id)} → ${esc(row.page_name || row.page_id)}</h3><div class="detail-grid"><span>Page ${esc(row.page_id)}</span><span>素材 ${esc(row.material_id)}</span><span>${esc(modeLabel(row.processing_mode))}</span><span>${esc(tokenLabel(row.credential_mode))}</span><span>${row.schedule_kind === "immediate" ? "立即发布（提交后按顺序开始）" : "预约 " + esc(atBJ(row.planned_at_utc)) + "（北京）"}</span><span>标题：${esc(row.title || "未填写")}</span></div><div class="task-caption">${esc(row.caption)}</div>${row.repeat_required ? '<span class="badge bad">历史已成功发布，默认跳过</span>' : ""}</article>`).join("") || '<p class="empty">没有可提交的有效行，请按上方原因修改后重新上传。</p>';
+      $("excelPreviewRows").innerHTML = rows.map(row => `<article class="task-card"><h3>第 ${esc(row.row_number)} 行 · ${esc(row.material_name || row.material_id)} → ${esc(row.page_name || row.page_id)}</h3><div class="detail-grid"><span>Page ${esc(row.page_id)}</span><span>${/^[0-9a-f]{32}$/i.test(row.material_id) ? "剧集" : "素材"} ${esc(row.material_id)}</span><span>${esc(modeLabel(row.processing_mode))}</span><span>${esc(tokenLabel(row.credential_mode))}</span><span>${row.schedule_kind === "immediate" ? "立即发布（提交后按顺序开始）" : "预约 " + esc(atBJ(row.planned_at_utc)) + "（北京）"}</span><span>标题：${esc(row.title || "未填写")}</span></div><div class="task-caption">${esc(row.caption)}</div>${row.repeat_required ? '<span class="badge bad">历史已成功发布，默认跳过</span>' : ""}</article>`).join("") || '<p class="empty">没有可提交的有效行，请按上方原因修改后重新上传。</p>';
       lock();
     }
     function renderResult() {
