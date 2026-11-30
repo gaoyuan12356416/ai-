@@ -149,10 +149,11 @@ def parse_link(url, site, task_id):
     try:
         parsed = urlsplit(required(url))
         query = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=30, strict_parsing=True)
-        path = "/ads/0/2049/view" if site == "2049" else "/ads/101/2310/view"
+        paths = (("/ads/0/2049/view", "/ads/101/2310/view") if site == "2049"
+                 else ("/ads/101/2310/view",))
         if (parsed.scheme != "https" or parsed.hostname != "www.dramawavew2a.com"
                 or parsed.port is not None or parsed.username or parsed.password or parsed.fragment
-                or parsed.path != path or set(query) != PARAMETERS
+                or parsed.path not in paths or set(query) != PARAMETERS
                 or any(len(value) != 1 or not value[0] for value in query.values())):
             raise ValueError()
         result = {key: value[0] for key, value in query.items()}
@@ -165,10 +166,8 @@ def parse_link(url, site, task_id):
 
 
 def _read_old(conn):
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(fb_auto_task)")}
-    product_column = ",moboreels_json" if "moboreels_json" in columns else ""
     tasks = rows(conn, "fb_auto_task", "id,run_id,template_id,template_version,page_id,material_id,"
-                 "content_id,status,long_url,short_url,graph_post_id,unknown_outcome,created_at_utc,completed_at_utc" + product_column)
+                 "content_id,status,long_url,short_url,graph_post_id,unknown_outcome,created_at_utc,completed_at_utc")
     templates = index(rows(conn, "fb_auto_template",
                            "id,owner_user_id,created_by,created_name,created_at_utc"), "id")
     versions = index(rows(conn, "fb_auto_template_version",
@@ -190,20 +189,6 @@ def _read_old(conn):
                         template=templates.get(str(task["template_id"])),
                         version1=versions.get(str(task["template_id"])),
                         run=runs.get(str(task["run_id"])))
-        # Product-specific proof belongs to the immutable publication snapshot.
-        # Leave existing DramaWave evidence byte-for-byte compatible.
-        raw = task.get("moboreels_json")
-        if raw and raw != "{}":
-            try:
-                saved = obj(raw)
-                if saved:
-                    evidence["moboreels"] = {
-                        key: take(obj(saved.get(key)), fields) for key, fields in (
-                            ("creator", "user_id tenant_key"),
-                            ("material", "material_id content_id resource_type_v2"),
-                            ("link", "short_link_id short_url koc_code story_id target_url status"))}
-            except AttributionError:
-                evidence["moboreels"] = {"invalid_snapshot_hash": digest(raw)}
         facts = dict(task=take(task, "status graph_post_id unknown_outcome completed_at_utc"),
                      ledger=ledgers.get(str(task["id"])))
         result.append(dict(record_id=str(task["id"]), evidence=evidence, facts=facts))
@@ -379,8 +364,6 @@ def identity_old(record, users):
         raise AttributionError("task_id_invalid")
     creator = same(template["created_by"], version["created_by"])
     same(template["created_at_utc"], version["created_at_utc"])
-    if "moboreels" in evidence:
-        return identity_moboreels(record, users, creator)
     fields = parse_link(task["long_url"], "2049", task["id"])
     same(fields["af_adset_id"], task["page_id"])
     same(fields["af_ad_id"], task["material_id"])
@@ -398,42 +381,6 @@ def identity_old(record, users):
     # a fallback that maps arbitrary unresolved FB traffic to 郜远.
     owner["sub_user_id"] = str(template.get("owner_user_id") or "")
     return _base("2049", record, fields, owner, "auto_template")
-
-
-def identity_moboreels(record, users, creator):
-    """Freeze real Mobo ownership without inventing DramaWave campaign IDs.
-
-    The current effect/billing sources cover DramaWave. A verified other-product
-    publication is auditable outside that scope, not a broken DramaWave link.
-    publications() still independently verifies every task and publish receipt.
-    """
-    evidence = record["evidence"]
-    task, saved = evidence["task"], evidence["moboreels"]
-    actor, material, link = (obj(saved[key]) for key in ("creator", "material", "link"))
-    same(actor["user_id"], creator)
-    same(material["resource_type_v2"], "moboreels")
-    same(material["material_id"], task["material_id"])
-    same(material["content_id"], task["content_id"], link["story_id"])
-    same(link["status"], "succeeded")
-    same(link["target_url"], task["long_url"])
-    same(link["short_url"], task["short_url"])
-    short_id, koc_code = required(link["short_link_id"]), required(link["koc_code"])
-    try:
-        parsed = urlsplit(task["long_url"])
-        host = parsed.hostname or ""
-        if (parsed.scheme != "https" or not (host == "moboreels.com" or host.endswith(".moboreels.com"))
-                or parsed.username or parsed.password or parsed.port is not None or parsed.fragment
-                or parsed.path.rstrip("/").split("/")[-1] != koc_code):
-            raise ValueError()
-    except ValueError:
-        raise AttributionError("moboreels_link_identity_invalid") from None
-    owner = user_identity(users, creator, actor.get("tenant_key") or None)
-    return dict(platform="facebook", site_id="2049", product="moboreels",
-                excluded=True, exclusion_reason="outside_dramawave_report_scope",
-                key=["moboreels:" + short_id, koc_code],
-                link_id="facebook:moboreels:" + record["record_id"],
-                channel="facebook:" + required(task["page_id"]), drama=task["content_id"],
-                date=day(task["created_at_utc"]), link_type="auto_template", **owner)
 
 
 def identity_new(record, users):
@@ -454,12 +401,8 @@ def identity_new(record, users):
     same(task["material_id"], context["material_id"], material["material_id"])
     same(task["content_id"], context["content_id"], material["content_id"])
     same(context["page_name"], page["page_name"])
-    for field in ("material_name", "language"):
+    for field in ("material_name", "language", "drama_name"):
         same(context[field], material[field])
-    # The raw material label can be enriched before the first collector run.
-    # The attribution label is frozen in the URL and checked exactly below;
-    # raw material.drama_name is display metadata, never ownership evidence.
-    required(context["drama_name"])
     sub_user = same(actor["sub_user_id"], context["sub_user_id"])
     if not re.fullmatch(r"[1-9][0-9]*", sub_user):
         raise AttributionError("publisher_mapping_invalid")
@@ -501,10 +444,9 @@ def publications(site, record):
         same(ledger["graph_post_id"], post_id)
         if ledger["status"] != "published" or ledger["unknown_outcome"] != 0:
             raise AttributionError("publication_ledger_mismatch")
-        # The ledger is updated when a receipt is reconciled, potentially days
-        # after completion. Its update time is not a publication timestamp.
-        # The matching confirmed task owns the completion date.
-        published_day = day(required(task["completed_at_utc"]))
+        published_day = day(task["completed_at_utc"])
+        if published_day != day(ledger["updated_at_utc"]):
+            raise AttributionError("publication_time_mismatch")
     else:
         # This schema has no published_at: terminal updated_at is the confirmed
         # reconciliation time; never substitute submission/creation time.
@@ -630,31 +572,6 @@ def _pending(site, record):
         return {}
 
 
-def _display_title_refresh(site, previous, evidence):
-    """A refreshed material label cannot invalidate an already frozen URL.
-
-    Compare every other evidence field exactly. In particular the attribution
-    title, creator, Page/material IDs and links remain immutable. This also
-    repairs only conflicts produced by the old whole-snapshot comparison.
-    """
-    if (site != "2310" or not previous or not previous["frozen_at"]
-            or previous["status"] not in {"frozen", "conflict"}
-            or (previous["status"] == "conflict" and
-                previous["error_code"] != "frozen_evidence_changed")):
-        return False
-    frozen = obj(previous["evidence_json"])
-    current = json.loads(canonical(evidence))
-    try:
-        old_material = frozen["snapshot"]["material"]
-        new_material = current["snapshot"]["material"]
-        if old_material.get("drama_name") == new_material.get("drama_name"):
-            return False
-        new_material["drama_name"] = old_material["drama_name"]
-    except (KeyError, TypeError):
-        return False
-    return current == frozen
-
-
 def _upsert_record(conn, site, record, users, now):
     record_id = record["record_id"]
     previous = conn.execute("SELECT * FROM social_facebook_identity WHERE site_id=? AND record_id=?",
@@ -672,11 +589,7 @@ def _upsert_record(conn, site, record, users, now):
         identity = obj(previous["identity_json"])
         frozen_at = previous["frozen_at"]
         frozen_evidence, frozen_hash = previous["evidence_json"], previous["evidence_hash"]
-        if _display_title_refresh(site, previous, record["evidence"]):
-            # Keep the original validated identity/evidence, while publications()
-            # below independently rechecks current publication facts.
-            status, error = "frozen", ""
-        elif previous["status"] == "conflict" or evidence_hash != frozen_hash:
+        if previous["status"] == "conflict" or evidence_hash != frozen_hash:
             status, error = "conflict", "frozen_evidence_changed"
     else:
         try:
@@ -689,14 +602,6 @@ def _upsert_record(conn, site, record, users, now):
     except (AttributionError, KeyError, TypeError) as exc:
         status = "conflict" if frozen_at else "unresolved"
         error = exc.code if isinstance(exc, AttributionError) else "publication_identity_invalid"
-    if (site == "2049" and previous and previous["status"] == "conflict"
-            and previous["error_code"] == "publication_time_mismatch"
-            and previous["frozen_at"] and previous["publications_json"] == "[]"
-            and previous["observed_hash"] == frozen_hash == evidence_hash and facts):
-        # Repair only the obsolete timestamp comparison, after publications()
-        # revalidates the exact task/Page/material/Post and confirmed states.
-        # Frozen ownership evidence and all other conflict holds stay intact.
-        status, error = "frozen", ""
     if previous and previous["frozen_at"] and previous["publications_json"] != "[]":
         if json.loads(previous["publications_json"]) != facts:
             status, error = "conflict", "confirmed_publication_changed"

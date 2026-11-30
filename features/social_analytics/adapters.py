@@ -20,8 +20,8 @@ PLATFORMS = {
     "x": {"label": "X", "site_id": "2116", "storage_alias_length": None,
           "sources": [{"site_id": "2116", "label": "X"}]},
     "facebook": {"label": "Facebook", "storage_alias_length": None,
-                 "sources": [{"site_id": "2049", "label": "旧自动发布"},
-                             {"site_id": "2310", "label": "手动发布"}]},
+                 "sources": [{"site_id": "2049", "label": "2049 历史落地页"},
+                             {"site_id": "2310", "label": "2310 落地页"}]},
     "tiktok": {"label": "TikTok", "site_id": "2250", "storage_alias_length": None,
                "sources": [{"site_id": "2250", "label": "TikTok 自营"}]},
 }
@@ -272,25 +272,22 @@ def read_x(path):
     return catalog
 
 
-def read_x_catalogs(app):
-    """Combine configured X ledgers; shared aggregation deduplicates Post IDs."""
-    path = app.get("SOCIAL_ANALYTICS_X_DB_PATH", "/var/lib/x-post-automation/accounts.sqlite3")
-    catalog = read_x(path)
-    profile_path = app.get("SOCIAL_ANALYTICS_X_PROFILE_DB_PATH")
-    if profile_path and Path(profile_path).resolve() != Path(path).resolve():
-        profile = read_x(profile_path)
-        for row in profile:
-            # Local log IDs are not identities across independent SQLite stores.
-            row["link_id"] = "x:profile:" + row["link_id"].removeprefix("x:")
-        catalog.extend(profile)
-    return catalog
-
-
 def read_catalogs(app, platforms):
     catalog, errors = [], CatalogErrors()
+    def x_catalog():
+        result = read_x(app.get("SOCIAL_ANALYTICS_X_DB_PATH", "/var/lib/x-post-automation/accounts.sqlite3"))
+        default_tag = "/mnt/data-disk/x-tag-publisher/posts.sqlite3"
+        tag_path = app.get("SOCIAL_ANALYTICS_X_TAG_DB_PATH", default_tag if Path(default_tag).is_file() else "")
+        if tag_path:
+            extra = read_x(tag_path)
+            for item in extra:
+                item["publishing_workflow"] = "tag_profile"
+                item["link_type_label"] = "画像发布"
+            result.extend(extra)
+        return result
     readers = {
         "youtube": lambda: read_youtube(app["JOB_DB_PATH"]),
-        "x": lambda: read_x_catalogs(app),
+        "x": x_catalog,
     }
     for platform in platforms:
         try:
