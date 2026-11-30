@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from features.socialkit_gap_alert import digest
+from features.socialkit_gap_alert.collector import ComparisonUnavailable, warehouse_channel
 from features.socialkit_gap_alert.freshness import SourcesNotReady, daily_versions, require_report_versions
 
 
@@ -66,3 +68,13 @@ class DailyFreshnessTests(unittest.TestCase):
                  own_revenue_cents=50, socialkit_iaa_complete=True, own_iaa_complete=False)
         self.assertEqual(digest.group_gap(digest.totals([e])), '待核实')
         self.assertEqual(digest.group_gap(digest.totals([dict(e, own_iaa_complete=True)])), '$1.50')
+
+    def test_bill_settled_since_successful_snapshot(self):
+        path = self.root / 'own.sqlite3'
+        with sqlite3.connect(path) as db:
+            db.executescript('CREATE TABLE catalog(payload); CREATE TABLE effects(platform,dt,payload);')
+        manifest = dict(version='w', coverage={'x:2116':['2026-11-29']}, iaa_coverage={})
+        with patch('features.social_analytics.routes.query_source_rows',
+                   return_value=[dict(ad_events=1, purchase_events=1)]):
+            with self.assertRaisesRegex(ComparisonUnavailable, 'own_income_source_stale'):
+                warehouse_channel({}, (manifest, path.as_uri()+'?mode=ro'), '2026-11-29', 'x', self.now, False)
