@@ -43,7 +43,7 @@ class TemplateGroupsTest(unittest.TestCase):
             for code, cents in (("Ab", 101), ("ab", 73), ("AB", 29)):
                 row = dict.fromkeys(schema.EFFECT_FIELDS, "")
                 row.update(schema.empty_common(day), team_id=1, short_code=code, matched=1)
-                row.update(dict.fromkeys(schema.EFFECT_METRICS, 0), revenue_cents=cents)
+                row.update(dict.fromkeys(schema.EFFECT_METRICS, 0), revenue_cents=cents, creation_source="browser_api")
                 db.execute("INSERT INTO effects VALUES(" + ",".join("?" for _ in range(len(row)+1)) + ")",
                            [code] + [row[k] for k in schema.EFFECT_FIELDS])
             db.commit()
@@ -51,5 +51,5 @@ class TemplateGroupsTest(unittest.TestCase):
             source.close()
             report = query.report(root, dict(start=day, end=day, group_by="publish_template"))
             self.assertEqual({r["publish_template"]: r["revenue_cents"] for r in report["rows"]},
-                             {"manual": 101, "shared": 73, "unknown": 29})
+                             {"manual": 101, "shared": 73, "link_browser": 29})
             self.assertEqual(report["totals"]["revenue_cents"], 203)

@@ -13,6 +13,8 @@ LABELS = {
     "pre_ads": "预发广告素材", "pre_publish": "预发", "x_episode": "X 短链剧集",
     "x_ad": "X 短链广告", "ai_edit": "AI 剪辑素材", "historical_hit": "历史爆款",
     "fb_recovery": "Facebook 恢复测试", "nurture": "养号", "violation_recut": "违规素材重剪",
+    "link_material": "自动发布素材（模板未确认）", "link_ranking": "排行榜剧（模板未确认）",
+    "link_browser": "外部 API（模板未确认）",
     "x_long_probe": "X 长视频测试", "unknown": "未识别发布模板", "shared": "多模板共用",
 }
 
