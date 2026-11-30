@@ -1,0 +1,103 @@
+/* One submitted candidate pool, one durable template run, for FB and X. */
+(() => {
+  "use strict";
+  const el = (tag, text, cls) => { const node = document.createElement(tag); if (text) node.textContent = text; if (cls) node.className = cls; return node; };
+  async function json(url, options = {}) {
+    const response = await fetch(url, {credentials: "same-origin", cache: "no-store", ...options});
+    const result = await response.json();
+    if (!response.ok) { const error = Error(result.message || result.error_message || "请求未完成"); error.code = result.code || result.error; throw error; }
+    return result;
+  }
+  async function open(platform, templateId, kind = "drama") {
+    if (document.getElementById("candidatePoolDialog")) return;
+    const isX = platform === "x", isDrama = kind === "drama";
+    const base = isX ? "/api/admin/x-tag-auto-publish" : "/api/admin/fb-auto-publish";
+    const records = isX ? "/x-tag-auto-publish-runs.html" : "/fb-auto-publish-runs.html";
+    const label = isDrama ? "爆款剧发布" : "爆款素材发布";
+    const dialog = el("dialog"); dialog.id = "candidatePoolDialog";
+    dialog.style.width = "min(680px, calc(100vw - 32px))";
+    dialog.setAttribute("aria-labelledby", "candidatePoolTitle");
+    const head = el("div", "", "dialog-head"), title = el("h2", label); title.id = "candidatePoolTitle"; head.append(title);
+    const body = el("div", "", "dialog-body"); body.style.display = "grid"; body.style.gap = "12px";
+    body.append(el("p", "本次所有 ID 合为一个候选池，只执行一轮模板。每个频道最多选择一条素材；同一素材可被多个符合条件的频道选用。"));
+    body.append(el("p", "语言、画像、来源、上线时间、指标、冷却、制作和文案均按模板执行。没有合格候选内容的频道会跳过，本次不修改日常排期。"));
+    const type = el("select"); type.id = "candidatePoolType";
+    for (const [value, text] of [["content_id", "剧 ID（单语言版本）"], ["resource_id", "资源 ID（关联各语言版本）"]]) {
+      const option = el("option", text); option.value = value; type.append(option);
+    }
+    if (isDrama) { const l = el("label", "ID 类型"); l.htmlFor = type.id; body.append(l, type); }
+    const input = el("textarea"); input.id = "candidatePoolInput"; input.rows = 5; input.maxLength = 26000; input.spellcheck = false;
+    input.placeholder = "输入 1–200 个 ID，可用换行、逗号或空格分隔，重复 ID 自动合并";
+    const inputLabel = el("label", isDrama ? "剧 ID 或资源 ID" : "素材 ID"); inputLabel.htmlFor = input.id;
+    const status = el("p", "正在读取模板…"); status.setAttribute("role", "status"); status.style.whiteSpace = "pre-wrap";
+    const resultBox = el("div"); body.append(inputLabel, input, status, resultBox);
+    const foot = el("div", "", "dialog-foot"), close = el("button", "关闭", "button"), submit = el("button", "确认发布", "button primary");
+    close.type = submit.type = "button"; submit.disabled = true; foot.append(close, submit); dialog.append(head, body, foot); document.body.append(dialog); dialog.showModal();
+    let busy = false, done = false, draft = null, key = "", version = 0;
+    function frozen(value) { input.readOnly = value; type.disabled = value; }
+    function save() { sessionStorage.setItem(key, JSON.stringify(draft)); }
+    function show(result) {
+      done = true; submit.hidden = true; resultBox.replaceChildren();
+      status.textContent = isX
+        ? `运行 ${result.run_id} 已创建：候选池包含 ${result.requested_candidates} 个 ID，按模板为 ${result.target_channels} 个频道执行一轮。实际选材、跳过原因和发布进度请查看记录。`
+        : `运行 ${result.run_id} 已创建：候选池包含 ${result.requested_candidates} 个 ID，已排队 ${result.queued} 个 Page，跳过 ${result.skipped} 个 Page。每个 Page 最多一条。`;
+      const link = el("a", "查看发布记录", "button"); link.href = records + "?run_id=" + encodeURIComponent(result.run_id); resultBox.append(link);
+      const again = el("button", "发起新的一轮", "button"); again.type = "button";
+      again.onclick = () => { sessionStorage.removeItem(key); dialog.close(); void open(platform, templateId, kind); };
+      resultBox.append(again);
+    }
+    close.onclick = () => { if (!busy) dialog.close(); };
+    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener("close", () => dialog.remove());
+    try {
+      const [auth, data] = await Promise.all([json("/api/auth/status"), json(`${base}/templates/${templateId}`)]);
+      if (!auth.authenticated || !auth.user?.user_id) throw Error("请先登录");
+      const item = data.template || data.item || data; version = Number(item.version || item.current_version);
+      if (!Number.isInteger(version) || version <= 0) throw Error("模板版本读取失败，请刷新后重试");
+      title.textContent = label + " · " + (item.name || templateId);
+      key = ["candidate-pool-v1", platform, kind, auth.user.tenant_key, auth.user.user_id, templateId].join(":");
+      const saved = sessionStorage.getItem(key);
+      if (saved) {
+        draft = JSON.parse(saved); input.value = draft.request.candidate_pool.ids.join("\n"); type.value = draft.request.candidate_pool.id_type || "content_id"; frozen(true);
+        if (draft.result) show(draft.result);
+        else { status.textContent = "上次提交结果尚未确认，重试只核对同一轮任务。"; submit.textContent = "重试确认"; }
+      } else {
+        const legacyKey = isDrama ? ["hit-drama-v1", platform, auth.user.tenant_key, auth.user.user_id, templateId].join(":")
+          : isX ? ["x-hit-material-v1", auth.user.tenant_key, auth.user.user_id, templateId].join(":") : "fb-hit-material:" + [auth.user.tenant_key, auth.user.user_id].join(":") + ":" + templateId;
+        const legacy = sessionStorage.getItem(legacyKey);
+        if (legacy && !JSON.parse(legacy).result) {
+          status.textContent = "检测到旧版尚未确认的提交，请先在发布记录中核对已有任务。本窗口不会继续逐 ID 创建旧版任务。";
+          const link = el("a", "查看发布记录", "button"); link.href = records; resultBox.append(link); done = true;
+          const clear = el("button", "已核对记录，开始新的一轮", "button"); clear.type = "button";
+          clear.onclick = () => { sessionStorage.removeItem(legacyKey); dialog.close(); void open(platform, templateId, kind); }; resultBox.append(clear);
+        } else status.textContent = "确认后只创建一轮任务；实际选择数量由符合模板条件的频道数决定。";
+      }
+      submit.disabled = done; input.focus();
+    } catch (error) { status.textContent = error.message; }
+    submit.onclick = async () => {
+      if (busy || done || !version) return;
+      if (!draft) {
+        const ids = [...new Set(input.value.split(/[\s,，;；]+/).filter(Boolean))];
+        const pattern = !isDrama ? /^[1-9][0-9]{0,30}$/ : type.value === "resource_id" ? /^(?:[1-9][0-9]{0,30}|[A-Za-z][A-Za-z0-9_-]{0,63})$/ : /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+        if (!ids.length || ids.length > 200 || ids.some(id => !pattern.test(id))) { status.textContent = "请输入 1–200 个格式正确的 ID。"; return; }
+        const operation = crypto.randomUUID().replaceAll("-", "");
+        draft = {request: {expected_version: version, candidate_pool: {kind, ids, ...(isDrama ? {id_type: type.value} : {})},
+          ...(isX ? {idempotency_key: operation, confirmed: true} : {operation_id: operation})}};
+        try { save(); } catch (_) { draft = null; status.textContent = "浏览器无法保存本次提交，请允许本站存储后重试。"; return; }
+      }
+      busy = true; frozen(true); submit.disabled = close.disabled = true; status.textContent = "正在核对候选池并创建一轮模板任务…";
+      try {
+        const result = await json(`${base}/templates/${templateId}/run-now`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft.request)});
+        if (result.ok !== true || !result.run_id) throw Error("未取得有效运行回执");
+        draft.result = result; try { save(); } catch (_) { /* The original operation key remains replayable. */ } show(result);
+      } catch (error) {
+        const rejected = new Set(["invalid_request", "candidate_pool_invalid", "hit_drama_not_found", "candidate_pool_operation_conflict", "x_auto_template_version_conflict", "fb_auto_version_conflict", "x_auto_live_gates_closed", "fb_auto_live_gate_closed", "fb_auto_prebuild_gate_closed"]);
+        if (rejected.has(error.code)) { draft = null; sessionStorage.removeItem(key); frozen(false); submit.textContent = "确认发布"; status.textContent = error.message; }
+        else { submit.textContent = "重试确认"; status.textContent = error.message + "。结果尚未确认，请重试核对同一轮任务。"; }
+      } finally { busy = false; submit.disabled = done; close.disabled = false; }
+    };
+  }
+  window.CandidatePoolPublish = {open};
+  window.HitDramaPublish = {open: (platform, templateId) => open(platform, templateId, "drama")};
+  window.HitMaterialPublish = {open: templateId => open("x", templateId, "material")};
+})();

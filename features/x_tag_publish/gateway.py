@@ -10,6 +10,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from .account_ports import account_publishing_ports, readonly
 from .policy import ROOT, lane_paths, portrait_snapshot, Decision
 from .transport import Error, rpc
 from features.x_tag_revenue.tags import localize_audit
@@ -154,12 +155,6 @@ def resolve_attribution(body):
     return resolver.resolve(body['queue_id'], body['log_id'])
 
 
-def readonly(path):
-    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
-    db.row_factory = sqlite3.Row
-    return db
-
-
 def enrich_template_operators(result):
     """Read the stored human operator for only the returned template rows."""
     items = result.get('templates', result.get('items', []))
@@ -223,6 +218,11 @@ def read_hit_origin(task_id):
         raise Error('x_auto_hit_origin_unavailable','预约来源暂不可用',503) from None
 
 
+def read_account_snapshot(body):
+    from .account_snapshot import read_owner_snapshot
+    return read_owner_snapshot(body,rpc,os.environ['X_TAG_ACCOUNT_BROKER_TOKEN'],Error)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -258,6 +258,16 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if path == '/healthz' and self.command == 'GET':
             return 200, dict(ok=True, service='x-tag-publish-gateway')
+        if path in (POST + '/profiles/growth', '/internal/x-tag/growth-origins'):
+            raise Error('growth_profile_retired', '成长画像已下线', 410)
+        if path == POST + '/account-publishing-ports':
+            if self.command != 'GET':
+                raise Error('method_not_allowed', '', 405)
+            cookie = self.headers.get('Cookie', '')
+            authorize(cookie, 'xAccountList')
+            accounts = rpc('http://127.0.0.1:8787', '/api/admin/x-accounts', cookie=cookie)
+            paths = lane_paths()
+            return 200, account_publishing_ports(accounts['items'], paths['X_AUTO_POST_DB_PATH'], paths['X_POST_DB_PATH'])
         if path == '/internal/x-tag/hit-origin' and self.command == 'POST':
             token = os.environ.get('X_INTERNAL_TOKEN', '')
             if len(token) < 32 or not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
@@ -266,6 +276,11 @@ class Handler(BaseHTTPRequestHandler):
             if set(body) != {'task_id'}:
                 raise Error('invalid_request', '', 400)
             return 200, dict(origin=read_hit_origin(body['task_id']))
+        if path == '/internal/x-tag/account-snapshot' and self.command == 'POST':
+            token = os.environ.get('X_INTERNAL_TOKEN', '')
+            if len(token) < 32 or not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
+                raise Error('permission_denied', '', 403)
+            return 200, dict(record=read_account_snapshot(self.body()))
         if path == '/internal/x-tag/attribution' and self.command == 'POST':
             if not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + os.environ['X_INTERNAL_TOKEN']):
                 raise Error('permission_denied', '', 403)
