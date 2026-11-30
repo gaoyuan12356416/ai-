@@ -78,6 +78,38 @@ class Ordinary(unittest.TestCase):
         with self.workflow.db() as db:
             return db.execute('SELECT COUNT(*) FROM drama_youtube_publish').fetchone()[0]
 
+    def test_cover_offer_sees_committed_task_before_submit_returns(self):
+        from features.youtube_auto_publish import dispatch_cover
+        seen = []
+        def receive(method, path, body, headers):
+            task_id = json.loads(body)['task_id']
+            with self.workflow.db() as db:
+                row = db.execute('SELECT state,version FROM youtube_auto_preparation WHERE id=?',(task_id,)).fetchone()
+                seen.append((task_id, *row))
+            self.assertEqual((method,path),('POST','/internal/pipeline/admin/offer-youtube-cover'))
+        with patch.dict(os.environ, PIPELINE_YOUTUBE_DISPATCH_ENABLED='1'), patch.object(dispatch_cover.http.client,'HTTPConnection') as connection:
+            connection.return_value.request.side_effect = receive
+            connection.return_value.getresponse.return_value.status = 200
+            task = self.prepare(cover_source='ai',cover_asset_id='')
+            self.prepare(cover_source='ai',cover_asset_id='')
+            self.assertEqual(seen, [(task['id'],'queued_generation',1)] * 2)
+            self.prepare(operation_id='different-operation-123')
+            self.assertEqual(len(seen), 2)
+            with self.workflow.db(True) as db:
+                _, body = self.workflow._row(db, task['id'], self.actor)
+                self.workflow._save(db, body, 'review')
+            self.workflow.review(self.actor, task['id'], {'action':'reject','version':1,'feedback':'Move title'})
+            self.assertEqual(seen[-1], (task['id'],'queued_generation',2))
+            with self.workflow.db(True) as db:
+                _, body = self.workflow._row(db, task['id'], self.actor)
+                self.workflow._save(db, body, 'generation_failed')
+            self.workflow.retry(self.actor, task['id'])
+            self.assertEqual(seen[-2:], [(task['id'],'queued_generation',2)] * 2)
+            connection.return_value.request.side_effect = TimeoutError()
+            with self.assertLogs(level='WARNING'):
+                retained = self.prepare(cover_source='ai',cover_asset_id='',operation_id='timeout-operation-123')
+            self.assertEqual(retained['status'], 'queued_generation')
+
     def test_local_preview_title_revision_and_idempotent_final(self):
         task=self.prepare()
         self.assertEqual(task['status'], 'review')

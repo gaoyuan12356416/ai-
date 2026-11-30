@@ -15,6 +15,7 @@ from .images import decode_cover
 from .templates import DEFAULT_DESCRIPTION, WorkflowError, has_link_source, long_url, render
 from features.moboreels_library.macro_client import contains_macro, resolve_m_url, MoboreelsLinkError
 from .channel_templates import ChannelTemplateStore
+from .dispatch_cover import offer_if_queued
 from .channel_languages import decorate as decorate_channel_languages
 from .scheduling import normalize_publish_at, is_due
 
@@ -411,7 +412,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             previous=c.execute('SELECT * FROM youtube_auto_preparation WHERE tenant=? AND owner=? AND operation_id=?',(tenant,owner,op)).fetchone()
         if previous:
             if previous['request_sha']!=digest:raise WorkflowError('idempotency_conflict','同一提交标识的内容已变化，请重新提交',409)
-            return {'task':self._dto(json.loads(previous['body']),actor)}
+            body=json.loads(previous['body'])
+            offer_if_queued(body)
+            return {'task':self._dto(body,actor)}
         normalize_publish_at(publish_at,future=True)
         needs_m_url=contains_macro(*(request[field+'_template'] for field in ('title','description','comment')))
         material=self.source.get(str(request['material_id']), **({'moboreels':True} if needs_m_url else {}))
@@ -481,6 +484,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                 previous=c.execute('SELECT * FROM youtube_auto_preparation WHERE tenant=? AND owner=? AND operation_id=?',(tenant,owner,op)).fetchone()
                 if previous is None or previous['request_sha']!=digest:raise WorkflowError('idempotency_conflict','提交内容冲突',409) from None
                 body=json.loads(previous['body'])
+        offer_if_queued(body)
         return {'task':self._dto(body,actor)}
 
     def review(self,actor,task_id,payload):
@@ -537,6 +541,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                 self._mark_schedule_missed(c,body,state)
             else:
                 body['error']={};self._save(c,body,state)
+        offer_if_queued(body)
         return {'task':self._dto(body,actor)}
 
     def schedule(self,actor,task_id,payload):
@@ -581,6 +586,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                 ledger_id=None
         if ledger_id is not None:
             self.engine_store.request_reviewed_youtube_schedule(ledger_id,action=action,publish_at=at,expected_version=expected,operation_id=op)
+        else:
+            offer_if_queued(body)
         return self.get_task(actor,task_id)
 
     def _mark_schedule_missed(self,c,body,resume_state):
@@ -602,6 +609,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                     body['generation_retry_id']=uid()
                 body['error']={};self._save(c,body,'queued_generation' if body['status']=='generation_failed' else 'enqueue_pending')
         if publish_id:self.engine_store.retry_reviewed_youtube(int(publish_id))
+        else:offer_if_queued(body)
         return self.get_task(actor,task_id)
 
     def _claim(self):
