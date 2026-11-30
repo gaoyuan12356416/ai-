@@ -1,7 +1,7 @@
 """Read-only material report grouped and filtered by data date."""
 from contextlib import closing
 from datetime import datetime, timezone
-from . import data, daily, window
+from . import data, daily, grouping, resources, window
 
 
 def visible_x(actor):
@@ -21,10 +21,13 @@ def filters(get, source, details, actor):
         else:
             conditions.extend(("owner<>'' AND owner=?", "tenant<>'' AND tenant=?"))
             args.extend((actor['user_id'], actor.get('tenant_key','')))
-    for key in ('namespace', 'material_id', 'product', 'language'):
+    for key in ('namespace', 'material_id', 'product', 'language', 'catalog', 'content_id'):
         if get(key):
             conditions.append(key+'=?')
             args.append(get(key))
+    if get('resource_id') or get('resource_missing') == '1':
+        conditions.append("resource_code(catalog,content_id)=?")
+        args.append(get('resource_id'))
     if get('account_id'):
         conditions.append('EXISTS(SELECT 1 FROM json_each(account_ids) WHERE value=?)' if source == 'x' else 'account_id=?')
         args.append(get('account_id'))
@@ -46,17 +49,27 @@ def query(params, actor, root=None, *, now=None):
     if not sources:
         raise OSError('social_effect_snapshot_unavailable')
     details = get('view') == 'posts'
+    groups = grouping.parse(get('group_by', ','.join(grouping.DEFAULT)))
+    grouped = not details and set(groups) != set(grouping.DEFAULT)
     page, size = max(1, int(get('page','1'))), max(1, min(100, int(get('page_size','50'))))
     sort, direction = get('sort','data_date'), get('direction','desc')
     if sort not in (*data.METRICS, 'post_count', 'account_count', 'data_date') or direction not in ('asc', 'desc'):
         raise ValueError('invalid_sort')
     with data.reading(sources, root) as (db, meta):
-        daily.setup(db, details)
+        lookup = resources.load(root) if 'resource' in groups or get('resource_id') or get('resource_missing') == '1' else {}
+        db.create_function('resource_code', 2, lambda cat, cid: lookup.get(cat, {}).get(cid, ''))
+        if grouped:
+            grouping.setup(db)
+        else:
+            daily.setup(db, details)
         availability = {}
         for source in sources:
             conditions, args = filters(get, source, details, actor)
-            availability[source] = daily.source(db, source, conditions, args, start, end, details)
-        items, count = daily.results(db, details, page, size, sort, direction)
+            availability[source] = daily.source(db, source, conditions, args, start, end, details, grouped)
+        if grouped:
+            items, count = grouping.results(db, groups, page, size, sort, direction)
+        else:
+            items, count = daily.results(db, details, page, size, sort, direction)
     stamp = now or datetime.now(timezone.utc)
     def stale(key):
         return any(window.instant(m.get(key)) is None or
@@ -67,8 +80,9 @@ def query(params, actor, root=None, *, now=None):
         revenue_through=min(m.get('revenue_through','') for m in meta.values()),
         stale=stale('generated_at'), revenue_stale=stale('revenue_source_generated_at'),
         metrics_upstream_error=meta.get('x',{}).get('metrics_upstream_error',''),
-        dates=dict(window.description(start, end), mode='daily_increment', grouping=['data_date','channel','namespace','material_id'],
+        dates=dict(window.description(start, end), mode='daily_increment',
+                   grouping=list(dict.fromkeys(c for g in groups for c in grouping.COLUMNS[g])),
                    includes_today=start<=today<=end, availability=availability))
-    return dict(ok=True, items=items, total=count['total'], page=page, page_size=size, meta=summary_meta,
+    return dict(ok=True, group_by=groups, items=items, total=count['total'], page=page, page_size=size, meta=summary_meta,
                 post_count=count['post_count'], material_count=count['material_count'], data_days=count['data_days'],
                 summary={m:count[m] for m in data.METRICS}, coverage={m:count['n_'+m] for m in data.METRICS})

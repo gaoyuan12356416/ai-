@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from features.social_material_effects import data, daily, report
+from features.social_material_effects import data, daily, report, resources
 
 NOW = datetime(2026, 11, 27, 4, tzinfo=timezone.utc)
 ADMIN = dict(role='admin')
@@ -84,6 +84,48 @@ class DailyReportTest(unittest.TestCase):
         self.publish('2026-11-26',[post(views=180),post('3',namespace='other',views=10,
                     published_at='2026-11-26T01:00:00Z')])
         self.assertEqual(self.query(start='2026-11-26',channel='facebook')['total'],2)
+
+    def test_choose_dimensions_counts_coverage_and_pagination(self):
+        self.seed()
+        self.seed('x')
+        (self.root / resources.FILENAME).write_text('{"dramawave":{"drama1":"0031"}}', encoding='utf-8')
+        default = self.query()
+        for group, total in [('date',2), ('drama',1), ('resource',1), ('channel',2), ('material',1),
+                             ('date,channel',4), ('date,drama,resource,channel,material',4)]:
+            result = self.query(group_by=group, page_size=1)
+            self.assertEqual(result['total'],total)
+            for field in ('summary','coverage','material_count','data_days','post_count'):
+                self.assertEqual(result[field],default[field])
+        resource = self.query(group_by='resource')['items'][0]
+        self.assertEqual((resource['resource_id'],resource['account_count'],resource['post_count'],resource['post_days']),
+                         ('0031',2,4,8))
+        self.assertEqual((resource['views'],resource['known']['views'],resource['coverage']['views']),(None,140,4))
+        self.assertEqual(self.query(group_by='channel',page=2,page_size=1)['items'][0]['channel'],'x')
+        self.assertEqual(self.query(group_by='resource',q='absent')['total'],0)
+        for invalid in ('unknown','date,date',''):
+            with self.assertRaises(ValueError):
+                self.query(group_by=invalid)
+
+    def test_resource_unites_language_versions_and_preserves_unmatched(self):
+        rows = [post(str(i),material_id=str(i),content_id=cid,catalog=catalog,views=i,
+                     published_at='2026-11-26T00:00:00Z') for i,(cid,catalog) in enumerate(
+                    [('en','dramawave'),('fr','dramawave'),('missing','dramawave'),('en','moboreels')],1)]
+        self.publish('2026-11-26',rows)
+        (self.root / resources.FILENAME).write_text(
+            '{"dramawave":{"en":"03","fr":"03"},"moboreels":{"en":"03"}}', encoding='utf-8')
+        groups = {(r['catalog'],r['resource_id']):r for r in self.query(group_by='resource')['items']}
+        self.assertEqual({k:v['views'] for k,v in groups.items()},
+                         {('dramawave','03'):3,('dramawave',''):3,('moboreels','03'):4})
+        self.assertEqual(self.query(group_by='drama')['total'],4)
+        self.assertEqual(self.query(view='posts',catalog='dramawave',resource_id='03')['total'],2)
+        self.assertEqual(self.query(view='posts',resource_missing='1')['total'],1)
+
+    def test_resource_lookup_rejects_conflicts_and_case_mismatches(self):
+        from unittest.mock import Mock
+        reader = Mock()
+        reader.query.return_value = [dict(id=cid,code=code) for cid,code in (
+            ('A','008'),('A','008'),('B','R1'),('B','R2'),('C','0'),('a','009'))]
+        self.assertEqual(resources.resolve('dramawave',['A','B','C'],reader),{'A':'008'})
 
     def test_beijing_midnight_new_posts_and_utc_income(self):
         income = dict(start='2026-11-25',end='2026-11-26',missing=[],daily={'2026-11-25':30,'2026-11-26':40})

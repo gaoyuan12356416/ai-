@@ -32,6 +32,20 @@
   font-size: 12px;
   color: #617590;
 }
+.effects-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 16px 0;
+  padding: 0;
+  border: 0;
+  align-items: center;
+  font-size: 13px;
+}
+.effects-groups legend { float: left; margin-right: 8px; font-weight: 600; }
+.effects-groups label { padding: 5px 8px; cursor: pointer; white-space: nowrap; }
+.effects-groups input { vertical-align: middle; accent-color: var(--blue); }
+#columnHead th[hidden] { display: none; }
 #notice { white-space: pre-line; }
 .analytics-table :is(th, td):not(:first-child) { text-align: right; }
 .analytics-table td small { display: block; margin-top: 4px; color: #71839a; }

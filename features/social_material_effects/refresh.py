@@ -68,6 +68,13 @@ def main():
                 print(json.dumps(dict(channel=ch,error=type(exc).__name__,
                                       location=[(os.path.basename(f.filename),f.lineno) for f in traceback.extract_tb(exc.__traceback__)])),flush=True)
                 failed = True
+    try:
+        from . import resources
+        resources.refresh(root)
+    except Exception as exc:
+        # Keep the last complete mapping and the independently published channel snapshots.
+        print(json.dumps(dict(event='resource_map_refresh_failed', error=type(exc).__name__)), flush=True)
+        failed = True
     return int(failed)
 
 

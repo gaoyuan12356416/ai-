@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
   <link rel="stylesheet" href="/ui-topbar.css?v=20260903-1">
   <link rel="stylesheet" href="/social-analytics.css?v=20261020-facebook-v2">
-  <link rel="stylesheet" href="/x-material-effects.css?v=20261127-daily1">
+  <link rel="stylesheet" href="/x-material-effects.css?v=20261130-groups">
 </head>
 <body>
   <div class="app">
@@ -17,7 +17,7 @@
     </aside>
     <main class="main analytics-main">
       <header class="topbar">
-        <div><h1>社媒素材效果</h1><p>按数据日期查看 X 和 Facebook 的素材每日表现，点击素材查看当天帖子明细。</p></div>
+        <div><h1>社媒素材效果</h1><p>查看 X 和 Facebook 的素材表现，点击素材 ID 查看关联帖子。</p></div>
         <div class="toolbar">
           <div class="user-card" id="userCard"></div>
           <button type="button" class="btn btn-secondary" id="authButton">登录</button>
@@ -46,13 +46,23 @@
       <div id="notice" class="analytics-message warning hidden" role="status" aria-live="polite"></div>
       <div class="kpi-grid effects-summary" id="summary"></div>
       <section class="analytics-panel" aria-label="素材效果明细">
+        <fieldset class="effects-groups" id="groups">
+          <legend>分组维度</legend>
+          <label><input type="checkbox" value="date" checked> 日期</label>
+          <label><input type="checkbox" value="drama"> 短剧</label>
+          <label title="同一短剧资源 ID 下的语言版本合并统计"><input type="checkbox" value="resource"> 资源</label>
+          <label><input type="checkbox" value="channel" checked> 渠道</label>
+          <label><input type="checkbox" value="material" checked> 素材</label>
+        </fieldset>
         <div id="freshness" class="effects-freshness"></div>
         <div class="analytics-table-scroll" tabindex="0" aria-label="素材效果表格">
           <table class="analytics-table">
-            <thead><tr>
+            <thead><tr id="columnHead">
               <th scope="col" aria-sort="descending"><button type="button" data-sort="data_date" class="sorted">数据日期</button></th>
-              <th scope="col" class="plain-heading">渠道</th>
-              <th scope="col" class="plain-heading">素材／剧目</th>
+              <th scope="col" data-group="drama" class="plain-heading" hidden>短剧</th>
+              <th scope="col" data-group="resource" class="plain-heading" hidden>短剧资源 ID</th>
+              <th scope="col" data-group="channel" class="plain-heading">渠道</th>
+              <th scope="col" data-group="material" class="plain-heading">素材</th>
               <th scope="col"><button type="button" data-sort="post_count">关联帖子数</button></th>
               <th scope="col"><button type="button" data-sort="account_count">账号数</button></th>
               <th scope="col"><button type="button" data-sort="views">新增浏览量</button></th>
@@ -61,7 +71,7 @@
               <th scope="col"><button type="button" data-sort="shares">分享</button></th>
               <th scope="col"><button type="button" data-sort="bookmarks">收藏</button></th>
               <th scope="col"><button type="button" data-sort="revenue_cents">收入 USD</button></th>
-              <th scope="col" class="plain-heading">当日互动采样</th>
+              <th scope="col" data-group="date" class="plain-heading">当日互动采样</th>
             </tr></thead>
             <tbody id="rows"></tbody>
           </table>
@@ -79,6 +89,6 @@
   </div>
   <script src="/quick-nav.js?v=20261127-daily1"></script>
   <script src="/ui-topbar.js?v=db2d3427364e"></script>
-  <script src="/x-material-effects.js?v=20261127-sampling1"></script>
+  <script src="/x-material-effects.js?v=20261130-groups"></script>
 </body>
 </html>

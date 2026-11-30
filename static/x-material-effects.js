@@ -2,6 +2,8 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const state = { page: 1, sort: 'data_date', direction: 'desc', auth: {}, request: 0, items: [], appliedQuery: '' };
+  const groupInputs = Array.from($('groups').querySelectorAll('input'));
+  const selectedGroups = () => groupInputs.filter(input => input.checked).map(input => input.value);
   const label = channel => channel === 'facebook' ? 'Facebook' : 'X';
   const number = value => value == null ? '—' : Number(value).toLocaleString('zh-CN');
   const usd = cents => cents == null ? '—' : (cents / 100).toLocaleString('zh-CN', {
@@ -37,7 +39,7 @@
   function params() {
     const query = new URLSearchParams(new FormData($('filters')));
     for (const [key, value] of Object.entries({
-      page: state.page, page_size: 50, sort: state.sort, direction: state.direction,
+      page: state.page, page_size: 50, sort: state.sort, direction: state.direction, group_by: selectedGroups().join(','),
     })) query.set(key, value);
     return query;
   }
@@ -46,17 +48,24 @@
     if (row[key] != null) return key === 'revenue_cents' ? usd(row[key]) : number(row[key]);
     const known = row.known?.[key];
     const subtotal = known == null ? '—' : (key === 'revenue_cents' ? usd(known) : number(known));
-    return `${subtotal}<small>当日有数据 ${number(row.coverage?.[key] || 0)}/${number(row.post_count)} 帖</small>`;
+    return `${subtotal}<small>覆盖 ${number(row.coverage?.[key] || 0)}/${number(row.post_days ?? row.post_count)} 帖日</small>`;
   }
 
-  function materialRow(row, index) {
+  function materialRow(row, index, groups) {
     const metrics = ['views', 'likes', 'comments', 'shares', 'bookmarks', 'revenue_cents'];
-    return `<tr><td>${escape(row.data_date)}</td><td>${label(row.channel)}</td><td><a href="#detail" data-detail="${index}">${escape(row.material_id)}</a>
+    const cells = {
+      date: escape(row.data_date),
+      drama: `${escape(row.drama_name || '未匹配剧名')}<small>${escape(row.content_id)} · ${escape(row.catalog)}</small>`,
+      resource: `${escape(row.resource_id || '未匹配资源 ID')}<small>${escape(row.catalog)}</small>`,
+      channel: label(row.channel),
+      material: `<a href="#detail" data-detail="${index}">${escape(row.material_id)}</a>
       <div class="name" title="${escape(row.material_name)}">${escape(row.material_name || '未命名素材')}</div>
-      <small>${escape(row.product || '产品待匹配')} · ${escape(row.language)} · ${escape(row.drama_name || row.content_id)}</small></td>
+      ${row.product ? `<small>${[row.product, row.language, row.drama_name || row.content_id].filter(Boolean).map(escape).join(' · ')}</small>` : ''}`,
+    };
+    return `<tr>${groups.map(key => `<td>${cells[key]}</td>`).join('')}
       <td>${number(row.post_count)}</td><td>${number(row.account_count)}</td>
       ${metrics.map(key => `<td>${metric(row, key)}</td>`).join('')}
-      <td>${row.metrics_at ? escape(time(row.metrics_at)) : '无当日快照'}${row.missing_posts ? `<small>数据不完整 ${number(row.missing_posts)} 帖</small>` : ''}</td></tr>`;
+      ${groups.includes('date') ? `<td>${row.metrics_at ? escape(time(row.metrics_at)) : '无当日快照'}${row.missing_posts ? `<small>数据不完整 ${number(row.missing_posts)} 帖</small>` : ''}</td>` : ''}</tr>`;
   }
 
   function renderSummary(data) {
@@ -76,7 +85,7 @@
     const unavailable = Object.entries(data.meta.dates.availability).filter(([, value]) => !value.available).map(([key]) => label(key));
     if (unavailable.length) notes.push(unavailable.join('、') + ' 尚无每日数据，等待采集更新。');
     if (Object.values(data.coverage).some(count => count < data.post_count)) {
-      notes.push('部分日期缺少互动快照或收入数据。汇总卡片为所选数据日期的已知小计，素材行显示当天覆盖数；缺失不计为零，也不回退到累计值。');
+      notes.push('部分日期缺少互动快照或收入数据。各组展示已知小计及覆盖帖日数，每个帖子在每个数据日期计一个帖日。');
     }
     $('notice').textContent = notes.join('\n');
     $('notice').classList.toggle('hidden', !notes.length);
@@ -103,38 +112,46 @@
     }
     const request = ++state.request;
     const query = params();
-    $('rows').innerHTML = '<tr><td class="empty-table" colspan="12">正在读取每日素材效果…</td></tr>';
+    const groups = selectedGroups();
+    $('columnHead').querySelector('[data-sort="data_date"]').closest('th').hidden = !groups.includes('date');
+    for (const th of $('columnHead').querySelectorAll('[data-group]')) th.hidden = !groups.includes(th.dataset.group);
+    const span = $('columnHead').querySelectorAll('th:not([hidden])').length;
+    $('rows').innerHTML = `<tr><td class="empty-table" colspan="${span}">正在读取素材效果…</td></tr>`;
     $('prev').disabled = $('next').disabled = true;
     try {
       const data = await api('/api/x-material-effects?' + query);
       if (request !== state.request) return;
       state.items = data.items;
       state.appliedQuery = query.toString();
-      $('rows').innerHTML = data.items.map(materialRow).join('') ||
-        '<tr><td class="empty-table" colspan="12">所选数据日期内没有符合条件的每日数据。历史互动无法从累计值还原，尚未采集或超出保留范围的日期不会按零展示。</td></tr>';
-      $('count').textContent = `共 ${number(data.total)} 条日期素材记录 · 第 ${number(data.page)} 页`;
+      $('rows').innerHTML = data.items.map((row, index) => materialRow(row, index, groups)).join('') ||
+        `<tr><td class="empty-table" colspan="${span}">所选日期和筛选条件下没有数据。</td></tr>`;
+      $('count').textContent = `共 ${number(data.total)} 组 · 第 ${number(data.page)} 页`;
       $('prev').disabled = data.page <= 1;
       $('next').disabled = data.page * data.page_size >= data.total;
       renderSummary(data);
     } catch (error) {
       if (request !== state.request) return;
       state.items = [];
-      $('rows').innerHTML = `<tr><td class="empty-table error" colspan="12">${escape(error.message)}</td></tr>`;
+      $('rows').innerHTML = `<tr><td class="empty-table error" colspan="${span}">${escape(error.message)}</td></tr>`;
       for (const id of ['summary', 'freshness', 'count']) $(id).textContent = '';
       $('notice').classList.add('hidden');
     }
   }
 
   const sortButtons = document.querySelectorAll('[data-sort]');
+  function markSort() {
+    for (const candidate of sortButtons) {
+      const active = candidate.dataset.sort === state.sort;
+      candidate.classList.toggle('sorted', active);
+      if (active) candidate.closest('th').setAttribute('aria-sort', state.direction === 'desc' ? 'descending' : 'ascending');
+      else candidate.closest('th').removeAttribute('aria-sort');
+    }
+  }
   for (const button of sortButtons) button.addEventListener('click', () => {
     const key = button.dataset.sort;
     state.direction = state.sort === key && state.direction === 'desc' ? 'asc' : 'desc';
     state.sort = key;
-    for (const candidate of sortButtons) {
-      candidate.classList.toggle('sorted', candidate === button);
-      candidate.closest('th').removeAttribute('aria-sort');
-    }
-    button.closest('th').setAttribute('aria-sort', state.direction === 'desc' ? 'descending' : 'ascending');
+    markSort();
     state.page = 1;
     void load();
   });
@@ -154,17 +171,25 @@
     const request = ++detailRequest;
     const query = new URLSearchParams(state.appliedQuery);
     for (const [key, value] of Object.entries({
-      view: 'posts', channel: row.channel, namespace: row.namespace, material_id: row.material_id,
-      start: row.data_date, end: row.data_date, page, sort: 'views', direction: 'desc',
+      view: 'posts', namespace: row.namespace, material_id: row.material_id, page, sort: 'views', direction: 'desc',
     })) query.set(key, value);
-    $('detailTitle').textContent = `${row.data_date} · ${label(row.channel)} · 素材 ${row.material_id}`;
+    const groups = query.get('group_by').split(',');
+    if (groups.includes('channel')) query.set('channel', row.channel);
+    if (groups.includes('date')) { query.set('start', row.data_date); query.set('end', row.data_date); }
+    if (groups.includes('resource') || groups.includes('drama')) query.set('catalog', row.catalog);
+    if (groups.includes('drama')) query.set('content_id', row.content_id);
+    if (groups.includes('resource')) {
+      if (row.resource_id) query.set('resource_id', row.resource_id);
+      else query.set('resource_missing', '1');
+    }
+    $('detailTitle').textContent = [row.data_date, row.channel && label(row.channel), `素材 ${row.material_id}`].filter(Boolean).join(' · ');
     if (!$('detail').open) $('detail').showModal();
     $('detailBody').textContent = '正在读取…';
     try {
       const data = await api('/api/x-material-effects?' + query);
       if (request !== detailRequest || !$('detail').open) return;
       const headings = ['数据日期', '渠道', '帖子／账号', '新增浏览', '赞', '评', '分享', 'X 转发', 'X 引用', '收藏', '收入 USD', '当日互动采样'];
-      $('detailBody').innerHTML = `<p>当天可见关联帖子 ${number(data.total)} 条，当前显示 ${number(data.items.length)} 条。按账号或发布归属展示；互动为相邻日期采样净增，缺失显示“—”。</p>
+      $('detailBody').innerHTML = `<p>所选日期内可见帖子明细 ${number(data.total)} 条，当前显示 ${number(data.items.length)} 条。</p>
         <div class="analytics-table-scroll" tabindex="0"><table class="analytics-table">
         <thead><tr>${headings.map(name => `<th scope="col" class="plain-heading">${name}</th>`).join('')}</tr></thead>
         <tbody>${data.items.map(postRow).join('')}</tbody></table></div>
@@ -181,7 +206,22 @@
   }
 
   $('filters').addEventListener('submit', event => { event.preventDefault(); state.page = 1; void load(); });
-  $('filters').addEventListener('reset', () => setTimeout(() => { setDates(7); state.page = 1; void load(); }, 0));
+  function syncGroups() {
+    const groups = selectedGroups();
+    for (const input of groupInputs) input.disabled = groups.length === 1 && input.checked;
+    if (state.sort === 'data_date' && !groups.includes('date')) {
+      state.sort = 'views'; state.direction = 'desc';
+    }
+    markSort();
+    state.page = 1;
+    void load();
+  }
+  $('groups').addEventListener('change', syncGroups);
+  $('filters').addEventListener('reset', () => setTimeout(() => {
+    setDates(7);
+    for (const input of groupInputs) input.checked = input.defaultChecked;
+    state.sort = 'data_date'; state.direction = 'desc'; syncGroups();
+  }, 0));
   for (const button of document.querySelectorAll('[data-days]')) button.addEventListener('click', () => {
     setDates(Number(button.dataset.days)); state.page = 1; void load();
   });

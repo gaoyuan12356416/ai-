@@ -6,7 +6,7 @@ the report's date filter. A material with no evidence on a day is not a data row
 """
 from datetime import date, datetime, timedelta, timezone
 import json
-from . import data, window
+from . import data, grouping, window
 
 COUNTERS = (*window.COUNTERS, 'reposts', 'quotes', 'bookmarks')
 DIMENSIONS = ('data_date', 'channel', 'namespace', 'material_id')
@@ -34,7 +34,7 @@ def setup(db, details):
     db.execute('CREATE TEMP TABLE daily_result('+','.join(columns)+')')
 
 
-def source(db, channel, conditions, args, start, end, details):
+def source(db, channel, conditions, args, start, end, details, grouped=False):
     """Append one channel, preserving missing posts in a material's coverage."""
     tables = {r[0] for r in db.execute(f'SELECT name FROM {channel}.sqlite_master WHERE type=\'table\'')}
     if not {'counter_day', 'income_day', 'income_scope'} <= tables:
@@ -74,6 +74,9 @@ def source(db, channel, conditions, args, start, end, details):
     facts = [f"'{channel}' AS channel", 'd.data_date']
     facts += ['a.metrics_at AS metrics_at' if f == 'metrics_at' else 'p.'+f for f in data.FIELDS]
     facts += ['p.account_ids', '(a.post_id IS NOT NULL OR i.post_id IS NOT NULL OR ('+income_known+')) AS has_data']
+    if grouped:
+        pid = grouping.post_keys(db, channel)
+        facts = [pid+' AS pid', 'p.namespace', 'p.material_id', 'd.data_date', 'a.metrics_at', facts[-1]]
     for metric in data.METRICS:
         if metric in COUNTERS:
             baseline = f'CASE WHEN p.published_bj=d.data_date THEN 0 ELSE b.{metric} END'
@@ -90,7 +93,11 @@ def source(db, channel, conditions, args, start, end, details):
              'LEFT JOIN income_gaps g ON g.post_id=p.post_id AND g.day=d.data_date '
              # UTC income can belong to the date before the Beijing publish day.
              "WHERE COALESCE(p.published_utc,'0001-01-01')<=d.data_date) ")
-    if details:
+    if grouped:
+        names = ['pid', 'data_date', 'metrics_at', *data.METRICS]
+        result = ('SELECT '+','.join(names)+' FROM (SELECT facts.*,MAX(has_data) OVER '
+                  '(PARTITION BY namespace,material_id) AS eligible FROM facts) WHERE eligible')
+    elif details:
         names = ['data_date', 'channel', *data.FIELDS, 'account_ids', *data.METRICS]
         # Include unknown posts of a material with data, so coverage agrees.
         result = 'SELECT '+','.join(names)+' FROM facts WHERE EXISTS(SELECT 1 FROM facts f '
