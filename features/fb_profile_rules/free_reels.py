@@ -1,5 +1,7 @@
 """Own-product FreeReels audience cache. No publishing API or ad queue writes."""
 import argparse
+import gzip
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -75,18 +77,52 @@ def records(ids=None, value=None):
                 if wanted is None or cid in wanted}
 
 
-def sync(ids, value=None, fetcher=fetch, limit=1000):
-    target = path(value)
+def initialize(target):
     target.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(target, timeout=10)) as db:
+    with closing(sqlite3.connect(target)) as db:
         db.executescript('''CREATE TABLE IF NOT EXISTS records(content_id TEXT PRIMARY KEY COLLATE BINARY,
             payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS attempts(content_id TEXT PRIMARY KEY COLLATE BINARY,
-            checked_at TEXT NOT NULL, error TEXT NOT NULL);''')
+            checked_at TEXT NOT NULL, error TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending(content_id TEXT PRIMARY KEY COLLATE BINARY,priority INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value INTEGER NOT NULL);''')
+
+
+def discover(reader, value=None, priority=()):
+    target=path(value);initialize(target)
+    with closing(sqlite3.connect(target)) as db, db:
+        def enqueue(ids, rank):
+            db.executemany('INSERT INTO pending VALUES(?,?) ON CONFLICT(content_id) '
+                           'DO UPDATE SET priority=MAX(priority,excluded.priority)', [(cid,rank) for cid in ids])
+        enqueue(priority,100)
+        meta=dict(db.execute('SELECT key,value FROM metadata'))
+        if 'cursor' not in meta:
+            rows=reader.query(["SELECT HEX(JSON_OBJECT('id',id)) FROM kunlunads_dev.ads_drama_info "
+                               "WHERE app_id=979 ORDER BY id DESC LIMIT 1"],timeout=30)
+            meta['cursor']=int(rows[0]['id']) if rows else 0
+            meta['backfill']=meta['cursor']+1
+        for key,op,order,rank in [('cursor','>','',10),('backfill','<','DESC',0)]:
+            if key=='backfill' and not meta[key]:continue
+            rows=reader.query(["SELECT HEX(JSON_OBJECT('id',id,'content_id',content_id)) "
+                "FROM kunlunads_dev.ads_drama_info WHERE app_id=979 AND id%s%d "
+                "ORDER BY id %s LIMIT 1000" % (op,meta[key],order)],timeout=30)
+            enqueue([str(r['content_id']) for r in rows if r.get('content_id')],rank)
+            if rows:meta[key]=(max if key=='cursor' else min)(int(r['id']) for r in rows)
+            if key=='backfill' and len(rows)<1000:meta[key]=0
+        db.executemany('INSERT OR REPLACE INTO metadata VALUES(?,?)',list(meta.items()))
+        return dict(db.execute('SELECT content_id,priority FROM pending'))
+
+
+def sync(ids, value=None, fetcher=fetch, limit=1000, priorities=None):
+    target = path(value)
+    initialize(target)
+    with closing(sqlite3.connect(target, timeout=10)) as db:
         cached = records(value=target)
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
         pending = [cid for cid in sorted(set(ids)) if cid not in cached or cached[cid]['fetched_at'] < cutoff]
         # Missing entries first. An individual failed fetch never blocks others.
-        pending.sort(key=lambda cid: (cid in cached, cached.get(cid, {}).get('fetched_at', ''), cid))
+        attempts=dict(db.execute('SELECT content_id,checked_at FROM attempts'))
+        priorities=priorities or {}
+        pending.sort(key=lambda cid: (-priorities.get(cid,0),cid in cached,attempts.get(cid,''),cid))
         counts = {'discovered': len(set(ids)), 'attempted': min(limit, len(pending)), 'matched': 0, 'failed': 0}
         with ThreadPoolExecutor(max_workers=4) as workers:
             futures = {workers.submit(fetcher, cid): cid for cid in pending[:limit]}
@@ -95,6 +131,7 @@ def sync(ids, value=None, fetcher=fetch, limit=1000):
                 try:
                     record = future.result()
                     db.execute('INSERT OR REPLACE INTO records VALUES(?,?)', (cid, json.dumps(record, ensure_ascii=False)))
+                    db.execute('DELETE FROM pending WHERE content_id=?',(cid,))
                     counts['matched'] += record['status'] == 'matched'
                 except Exception as exc:
                     error = type(exc).__name__
@@ -111,16 +148,28 @@ def main():
     parser.add_argument('--env', default='/root/drama_material_service/.env')
     parser.add_argument('--db', default=DEFAULT)
     parser.add_argument('--limit', type=int, default=1000)
+    parser.add_argument('--priority-only', action='store_true')
     args = parser.parse_args()
     from features.fb_page_portrait.collect import Reader, environment
     reader = Reader(environment(args.env))
-    # Existing bounded SQL FIFO, exact app/content index; no cross-product ID inference.
-    rows = reader.query(["SELECT DISTINCT HEX(JSON_OBJECT('content_id',content_id)) "
-                         "FROM kunlunads_dev.ads_drama_info FORCE INDEX(ac) "
-                         "WHERE app_id=979 AND content_id<>'' LIMIT 20001"], timeout=30)
-    if len(rows) >= 20001:
-        raise ValueError('freereels_discovery_overflow')
-    print(json.dumps(sync([str(r['content_id']) for r in rows], args.db, limit=args.limit)), flush=True)
+    import fcntl
+    target=path(args.db);initialize(target)
+    with target.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        # Published relevant IDs are filled first; source IDs are never title-joined.
+        home=Path('/mnt/data-disk/fb-page-v2/catalog')
+        head=json.loads((home/'current.json').read_bytes())
+        raw=gzip.decompress((home/(head['sha256']+'.json.gz')).read_bytes())
+        if hashlib.sha256(raw).hexdigest()!=head['sha256']:raise ValueError('catalog_hash_mismatch')
+        data=json.loads(raw)
+        priority=set(data['warm'].get('979',{}))
+        del data,raw
+        priorities={cid:100 for cid in priority}
+        if not args.priority_only:
+            try:priorities=discover(reader,target,priority)
+            except Exception as exc:
+                print(json.dumps(dict(event='incremental_discovery_deferred',category=type(exc).__name__)),flush=True)
+        print(json.dumps(sync(list(priorities),target,limit=args.limit,priorities=priorities)),flush=True)
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from features.fb_profile_rules import KNOWN_AUDIENCES, extend, normalized, enrich
-from features.fb_profile_rules.free_reels import resolve, sync, records
+from features.fb_profile_rules.free_reels import resolve, sync, records, discover
 from features.fb_page_assignment.selector import _profile
 from features.fb_page_assignment_v2.selection import decide, eligible_pages
 from features.fb_page_assignment_v2.snapshot import topics
@@ -81,6 +81,23 @@ class ProfileRulesTests(unittest.TestCase):
         self.assertIn('Unreviewed Label',result['raw_labels'])
         a,t=extend(ALIASES,TAG_THEME)
         self.assertEqual(set(topics([dict(language='tr',labels=raw)],a,t)['tr']),set(result['themes']))
+
+    def test_incremental_discovery_preserves_case_and_priority_without_full_scan(self):
+        class Reader:
+            def __init__(self):self.calls=[]
+            def query(self,queries,**kwargs):
+                sql=queries[0];self.calls.append(sql)
+                if 'id,\'content_id\'' not in sql:return [{'id':50}]
+                if 'id>50' in sql:return [{'id':51,'content_id':'Ab'}]
+                if 'id<51' in sql:return [{'id':49,'content_id':'ab'}]
+                return []
+        with tempfile.TemporaryDirectory() as directory:
+            db=Path(directory)/'cache.sqlite3';reader=Reader()
+            result=discover(reader,db,priority=['needed'])
+            self.assertEqual(result,{'needed':100,'Ab':10,'ab':0})
+            self.assertTrue(all('app_id=979' in sql for sql in reader.calls))
+            self.assertEqual(discover(reader,db,priority=['next'])['next'],100)
+            self.assertNotIn('id<0',reader.calls[-1])
 
 
 if __name__=='__main__':unittest.main()

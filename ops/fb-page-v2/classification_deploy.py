@@ -86,8 +86,11 @@ Unit=fb-freereels-audience-sync.service
 WantedBy=timers.target
 '''
     saved={name:Path(name).read_text() if Path(name).exists() else None for name in configs}
-    if any(v is not None for v in saved.values()):
-        raise RuntimeError('deployment_override_already_exists')
+    if (folder/'config.before.json').exists():
+        raise RuntimeError('deployment_already_activated')
+    for name,value in saved.items():
+        if value is not None and not (str(BASE) in value or name.endswith('.timer')):
+            raise RuntimeError('unowned_configuration_exists')
     (folder/'config.before.json').write_text(json.dumps(saved))
     for name,value in configs.items():
         path=Path(name);path.parent.mkdir(parents=True,exist_ok=True);path.write_text(value)
@@ -102,7 +105,8 @@ def rollback(folder):
     deployed=json.loads((folder/'activated.json').read_text())['configs']
     for name,expected in deployed.items():
         if Path(name).read_text()!=expected:raise RuntimeError('later_configuration_detected')
-    system('disable','--now','fb-freereels-audience-sync.timer')
+    if saved[str(SYSTEM/'fb-freereels-audience-sync.timer')] is None:
+        system('disable','--now','fb-freereels-audience-sync.timer')
     for name,value in saved.items():
         if value is None:Path(name).unlink()
         else:Path(name).write_text(value)
