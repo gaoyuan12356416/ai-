@@ -112,6 +112,16 @@ def discover(reader, value=None, priority=()):
         return dict(db.execute('SELECT content_id,priority FROM pending'))
 
 
+def recent_missing(reader):
+    """Previously unprofiled requested titles need not wait for historical discovery."""
+    rows=reader.query(["SELECT HEX(JSON_OBJECT('content_id',drama_id)) "
+        "FROM ads_ai.fb_drama_page_assignment_log FORCE INDEX(idx_fb_assignment_page) "
+        "WHERE page_id IS NULL AND item_index>0 AND pool_group_id=25 "
+        "AND created_at>=UTC_TIMESTAMP()-INTERVAL 1 DAY "
+        "GROUP BY drama_id ORDER BY MAX(created_at) DESC LIMIT 2000"],timeout=20)
+    return {str(r['content_id']) for r in rows if r.get('content_id')}
+
+
 def sync(ids, value=None, fetcher=fetch, limit=1000, priorities=None):
     target = path(value)
     initialize(target)
@@ -164,6 +174,9 @@ def main():
         data=json.loads(raw)
         priority=set(data['warm'].get('979',{}))
         del data,raw
+        try:priority.update(recent_missing(reader))
+        except Exception as exc:
+            print(json.dumps(dict(event='requested_title_discovery_deferred',category=type(exc).__name__)),flush=True)
         priorities={cid:100 for cid in priority}
         if not args.priority_only:
             try:priorities=discover(reader,target,priority)

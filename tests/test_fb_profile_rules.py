@@ -8,7 +8,7 @@ from features.fb_page_portrait.runtime import shared
 shared()
 
 from features.fb_profile_rules import KNOWN_AUDIENCES, extend, normalized, enrich
-from features.fb_profile_rules.free_reels import resolve, sync, records, discover
+from features.fb_profile_rules.free_reels import resolve, sync, records, discover, recent_missing
 from features.fb_page_assignment.selector import _profile
 from features.fb_page_assignment_v2.selection import decide, eligible_pages
 from features.fb_page_assignment_v2.snapshot import topics
@@ -100,6 +100,16 @@ class ProfileRulesTests(unittest.TestCase):
             self.assertTrue(all('app_id=979' in sql for sql in reader.calls))
             self.assertEqual(discover(reader,db,priority=['next'])['next'],100)
             self.assertNotIn('id<0',reader.calls[-1])
+
+    def test_requested_missing_titles_are_prioritized_without_queue_replay(self):
+        class Reader:
+            def query(self,queries,**kwargs):
+                self.sql=queries[0]
+                return [{'content_id':'OlderRequestedTitle'},{'content_id':'olderrequestedtitle'}]
+        reader=Reader()
+        self.assertEqual(recent_missing(reader),{'OlderRequestedTitle','olderrequestedtitle'})
+        self.assertIn('pool_group_id=25',reader.sql)
+        self.assertTrue(reader.sql.startswith('SELECT '))
 
 
 if __name__=='__main__':unittest.main()
