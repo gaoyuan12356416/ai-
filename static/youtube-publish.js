@@ -341,14 +341,14 @@
     void loadShareX(v);
   }
   function stopShareX(v) { clearTimeout(v.pollTimer); clearTimeout(v.previewTimer); v.previewAbort?.abort(); ++v.previewSerial; v.previewAbort = null; v.previewLoading = false; }
-  function usesMoboreelsDraft(template = '') { return [template,draft?.title,draft?.description,draft?.comment].some(value => String(value || '').includes('{{m_url}}')); }
+  function usesMoboreelsDraft(template = '') { return [template,draft?.title,draft?.description,draft?.comment].some(value => /\{\{m_(?:url|code)\}\}/.test(String(value || ''))); }
   function pendingMoboreels(source, template = '') { return Boolean(source && usesMoboreelsDraft(template) && source.promotion_provider !== 'moboreels'); }
   function previewSource(source, template, settings) { return !settings && pendingMoboreels(source,template) ? {...source,macro_name:'',macro_desc:''} : source; }
   function resolve(template, source) {
     const missing = [], unknown = [], used = [];
     const value = String(template ?? '').replace(/\{+[^{}\r\n]*\}+/g, token => {
-      const key = token === '{{m_url}}' ? 'm_url' : token.slice(1,-1);
-      if (!['url','desc','name','m_url'].includes(key) || (key === 'm_url' && token !== '{{m_url}}')) { unknown.push(token); return token; }
+      const key = ['{{m_url}}','{{m_code}}'].includes(token) ? token.slice(2,-2) : token.slice(1,-1);
+      if (!['url','desc','name','m_url','m_code'].includes(key) || (['m_url','m_code'].includes(key) && token !== '{{' + key + '}}')) { unknown.push(token); return token; }
       used.push(key); const replacement = source?.[`macro_${key}`];
       if (replacement === undefined || replacement === null || replacement === '') { missing.push(key); return token; }
       return String(replacement).trim();
@@ -359,12 +359,12 @@
   const count = (field,value) => field === 'description' ? bytes(value) : chars(value);
   function validateText(field, template, source, settings = false) {
     const r = resolve(template,previewSource(source,template,settings));
-    if (r.unknown.length) return `不支持宏参数 ${r.unknown.join('、')}，仅支持 {url}、{desc}、{name}、{{m_url}}。`;
+    if (r.unknown.length) return `不支持宏参数 ${r.unknown.join('、')}，仅支持 {url}、{desc}、{name}、{{m_url}}、{{m_code}}。`;
     if (field !== 'comment' && !r.value.trim()) return `请填写${field === 'title' ? '视频标题' : '视频描述'}。`;
     if (!settings && source) {
       const moboreels = usesMoboreelsDraft(template);
       if (moboreels && r.used.includes('url')) return 'Moboreels 素材请使用 {{m_url}}，不能与旧 {url} 链接混用。';
-      const required = r.missing.filter(key => key !== 'url' && key !== 'm_url' && !(pendingMoboreels(source,template) && ['name','desc'].includes(key)));
+      const required = r.missing.filter(key => !['url','m_url','m_code'].includes(key) && !(pendingMoboreels(source,template) && ['name','desc'].includes(key)));
       if (required.length) return source.drama_message || `所选素材缺少 ${required.map(k => `{${k}}`).join('、')}，请更换素材。`;
       if (r.missing.includes('url') && !(source.link_ready ?? Boolean(source.long_url || (source.source_job_id && source.content_id)))) return source.drama_message || '素材缺少生成跳转链接所需的剧集关联，请更换素材。';
     }
@@ -376,12 +376,13 @@
     let visible = r.value;
     if (r.missing.includes('url') && source) visible = visible.replace(/\{url\}/g,'[提交时生成跳转链接]');
     if (r.missing.includes('m_url') && source) visible = visible.replace(/\{\{m_url\}\}/g,'[提交时生成 Moboreels 推广短链]');
-    const hint = warning || (pending ? (settings ? '宏参数将在新建发布时，按所选素材替换并校验。' : pendingMoboreels(source,template) ? '剧名、简介与推广短链将在提交时从 Moboreels 核验，最终长度由服务端校验。' : source ? '跳转链接将在提交时生成，最终长度由服务端校验。' : '选择素材后预览宏参数替换结果。') : '');
+    if (r.missing.includes('m_code') && source) visible = visible.replace(/\{\{m_code\}\}/g,'[提交时生成 Moboreels 口令]');
+    const hint = warning || (pending ? (settings ? '宏参数将在新建发布时，按所选素材替换并校验。' : pendingMoboreels(source,template) ? '剧名、简介、推广短链与口令将在提交时从 Moboreels 核验，最终长度由服务端校验。' : source ? '链接与口令将在提交时生成，最终长度由服务端校验。' : '选择素材后预览宏参数替换结果。') : '');
     return `<div class="macro-preview${warning ? ' has-warning' : ''}" data-macro-preview="${settings ? 'settings' : field}"><div class="macro-preview-header"><span>${settings ? '默认描述模板预览' : '发布预览' + (source ? ' · ' + esc(source.name) : '')}</span><span>${pending ? '待替换' : count(field,r.value) + '/' + limit(field) + (field === 'description' ? ' 字节' : ' 字符')}</span></div><div class="macro-preview-body">${esc(visible || (field === 'comment' ? '未填写，发布时将跳过首评。' : '尚未填写'))}</div>${hint ? `<div class="macro-warning" role="status">${esc(hint)}</div>` : ''}</div>`;
   }
   function macroControls(field, template, settings = false) {
     const id = settings ? 'default-description' : `draft-${field}`;
-    return `<div class="macro-toolbar"><span>插入宏参数</span>${['url','desc','name','m_url'].map(key => `<button type="button" class="macro-chip" data-action="insert-macro" data-target="${id}" data-macro="${key}">${key === "m_url" ? "{{m_url}}" : `{${key}}`}</button>`).join('')}</div><span class="macro-source">{url} 剧集跳转链接 · {desc} 剧情简介 · {name} 剧名</span>${macroPreview(field,template,settings ? null : draft?.material,settings)}`;
+    return `<div class="macro-toolbar"><span>插入宏参数</span>${['url','desc','name','m_url','m_code'].map(key => `<button type="button" class="macro-chip" data-action="insert-macro" data-target="${id}" data-macro="${key}">${['m_url','m_code'].includes(key) ? `{{${key}}}` : `{${key}}`}</button>`).join('')}</div><span class="macro-source">{url} 剧集跳转链接 · {desc} 剧情简介 · {name} 剧名 · {{m_url}} Mobo 短链 · {{m_code}} Mobo 口令</span>${macroPreview(field,template,settings ? null : draft?.material,settings)}`;
   }
   function linkHelp(m) { return `<details class="macro-link-help"><summary>查看 {url} 链接规则与长链</summary><div class="macro-link-details"><p>{url} 沿用剧集合成中 YouTube 发布的长链及跳转链接生成规则。</p>${m ? `<span class="field-hint">发布文案中的链接</span><code class="macro-link-value">${esc(m.macro_url || '提交时生成跳转链接')}</code><span class="field-hint">目标长链</span><code class="macro-link-value">${esc(m.long_url || '提交时由服务端根据剧集关联生成')}</code><div class="macro-link-meta"><span>源剧集 ID</span><code>${esc(m.content_id || '未关联')}</code><span>关联剧名</span><code>${esc(m.macro_name || m.drama_message || '未关联')}</code><span>源合成任务 ID</span><code>${esc(m.source_job_id || '独立素材（无需合成任务）')}</code><span>链接归因任务 ID</span><code>${esc(m.source_job_id || m.link_job_id || '提交时生成本次发布任务 ID')}</code></div>` : '<p class="field-hint">选择素材后查看对应链接与来源关联。</p>'}</div></details>`; }
   function refreshPreview(field, settings = false) { const input = $('#' + (settings ? 'default-description' : 'draft-' + field)); const el = $(`[data-macro-preview="${settings ? 'settings' : field}"]`); if (input && el) el.outerHTML = macroPreview(field,input.value,settings ? null : draft?.material,settings); }
@@ -945,7 +946,7 @@
     else if (action === 'clear-share-x' && !shareXLocked(v)) { v.selected = new Set(); shareXRender(v); }
     else if (action === 'reload-task') void refreshOpenTask(v);
     else if (action === 'reload-materials') loadMaterials(v,true);
-    else if (action === 'insert-macro') { const input = $('#' + b.dataset.target); if (!input || input.disabled) return; const [start,end] = carets.get(input.id) || [input.value.length,input.value.length]; input.setRangeText(b.dataset.macro === "m_url" ? "{{m_url}}" : `{${b.dataset.macro}}`,Math.min(start,input.value.length),Math.min(end,input.value.length),'end'); input.focus({preventScroll:true}); rememberCaret(input); input.dispatchEvent(new Event('input',{bubbles:true})); }
+    else if (action === 'insert-macro') { const input = $('#' + b.dataset.target); if (!input || input.disabled) return; const [start,end] = carets.get(input.id) || [input.value.length,input.value.length]; input.setRangeText(['m_url','m_code'].includes(b.dataset.macro) ? `{{${b.dataset.macro}}}` : `{${b.dataset.macro}}`,Math.min(start,input.value.length),Math.min(end,input.value.length),'end'); input.focus({preventScroll:true}); rememberCaret(input); input.dispatchEvent(new Event('input',{bubbles:true})); }
     else if (action === 'choose-material') { openModal('picker',{selected:draft.material,search:'',uploaderId:'',loading:true}); loadMaterials(top()); }
     else if (action === 'select-material') void selectMaterial(v,(v.items || state.materials).find(m => String(m.id) === String(id)));
     else if (action === 'confirm-material') confirmMaterial(v);

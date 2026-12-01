@@ -11,7 +11,7 @@ class WorkflowError(ValueError):
 
 DEFAULT_DESCRIPTION = 'Watch more exciting short dramas on DramaWave. Subscribe for more stories!'
 TOKENS = re.compile(r'\{+[^{}\r\n]*\}+')
-FIELDS = {'url': 'macro_url', 'desc': 'macro_desc', 'name': 'macro_name', 'm_url': 'macro_m_url'}
+FIELDS = {'url': 'macro_url', 'desc': 'macro_desc', 'name': 'macro_name', 'm_url': 'macro_m_url', 'm_code': 'macro_m_code'}
 
 
 def long_url(material):
@@ -42,9 +42,9 @@ def render(template, material, field, *, allow_unresolved=False):
         raise WorkflowError('template_too_long', '文案模板过长')
     def replace(match):
         token = match.group(0)
-        key = 'm_url' if token == '{{m_url}}' else token[1:-1]
-        if key not in FIELDS or (key == 'm_url' and token != '{{m_url}}'):
-            raise WorkflowError('unknown_macro', '仅支持 {url}、{desc}、{name}、{{m_url}} 宏参数')
+        key = token[2:-2] if token in ('{{m_url}}', '{{m_code}}') else token[1:-1]
+        if key not in FIELDS or (key in ('m_url', 'm_code') and token != '{{' + key + '}}'):
+            raise WorkflowError('unknown_macro', '仅支持 {url}、{desc}、{name}、{{m_url}}、{{m_code}} 宏参数')
         if allow_unresolved:
             return token
         if key == 'url' and material.get('promotion_provider') == 'moboreels':

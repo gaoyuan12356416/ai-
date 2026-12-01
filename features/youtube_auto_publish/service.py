@@ -416,8 +416,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             offer_if_queued(body)
             return {'task':self._dto(body,actor)}
         normalize_publish_at(publish_at,future=True)
-        needs_m_url=contains_macro(*(request[field+'_template'] for field in ('title','description','comment')))
-        material=self.source.get(str(request['material_id']), **({'moboreels':True} if needs_m_url else {}))
+        copy_templates=[request[field+'_template'] for field in ('title','description','comment')]
+        needs_mobo=contains_macro(*copy_templates) or any('{{m_code}}' in str(text) for text in copy_templates)
+        material=self.source.get(str(request['material_id']), **({'moboreels':True} if needs_mobo else {}))
         if regular_media is None:
             from .regular_media import editor_object_sha
             if editor_object_sha(material.get('url') or ''):
@@ -450,20 +451,20 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         if needs_url:
             material['link_job_id']=material.get('source_job_id') or task_id
             material['long_url']=long_url(material)
-        preflight=dict(material,macro_url='{url}',macro_m_url='https://ai.yingliangads.com/m/0000000000000000')
+        preflight=dict(material,macro_url='{url}',macro_m_url='https://ai.yingliangads.com/m/0000000000000000',macro_m_code='{{m_code}}')
         for field in ('title','description','comment'):
             render(request[field+'_template'],preflight,field)
         if needs_url:
             if self.attribution_links is not None:
                 material=self.attribution_links.prepare(material,channel,actor,task_id)
             else:material['macro_url']=str(self.short_link(material))
-        if needs_m_url:
+        if needs_mobo:
             try:
                 link=resolve_m_url(actor, story_id=material['content_id'], platform='youtube',
                     account_id=channel['channel_id'], task_id=task_id, material_id=material['id'])
             except MoboreelsLinkError as exc:
                 raise WorkflowError('moboreels_link_unavailable', str(exc), 409) from None
-            material.update(macro_m_url=link['short_url'], moboreels_promotion=link)
+            material.update(macro_m_url=link['short_url'], macro_m_code=link.get('koc_code'), moboreels_promotion=link)
         resolved={field:render(request[field+'_template'],material,field) for field in ('title','description','comment')}
         created=now()
         body=dict(resolved,id=task_id,operation_id=op,material=material,channel=channel,creator=dict(actor),request=request,

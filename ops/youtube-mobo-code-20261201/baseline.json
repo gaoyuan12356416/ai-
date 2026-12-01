@@ -1,0 +1,8 @@
+{
+  "features/youtube_auto_publish/templates.py": "048cbc3a6dbffdf0bc9f023cbeacb7982f77a5512b7e3e7a7c9458e25df6b5a9",
+  "features/youtube_auto_publish/service.py": "a72db3471d171974edf8ddf7806bb1397ba6c039dc1dbef2a16797dd5516f452",
+  "static/youtube-publish.js": "50f2702da54f66b835f9a8ba63a9df3aa570f6797082276a5c398adb4b4aa166",
+  "static/youtube-channels.js": "e9333e219fb62e6b667987266b5f5e8bb3d4ee12c2523da63889b84588ce5330",
+  "static/youtube-publish.html": "d0228ba8718c1aa40ef6cb309627514f7af6ecd4fb4a04fd37c6d6ff57fc6c29",
+  "static/youtube-channels.html": "377d796426725b8c1b50d5d387cab15fa0b291a559f385a556713674d76d36f9"
+}

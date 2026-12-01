@@ -88,8 +88,9 @@
     finally { current.saving = false; $('#save-template').disabled = false; $('#template-fields').disabled = false; $('#reload-template').disabled = false; $('#close-template').disabled = false; }
   }
   document.querySelectorAll('.template-macros').forEach(node => {
-    for (const macro of ['name','desc','url','m_url']) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'btn btn-secondary'; button.textContent = macro === 'm_url' ? '{{m_url}}' : '{' + macro + '}';
+    for (const macro of ['name','desc','url','m_url','m_code']) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'btn btn-secondary'; button.textContent = ['m_url','m_code'].includes(macro) ? '{{' + macro + '}}' : '{' + macro + '}';
+      if (macro === 'm_code') button.title = 'Mobo 口令';
       button.addEventListener('click', () => { const input = $('#' + node.dataset.target); input.setRangeText(button.textContent,input.selectionStart,input.selectionEnd,'end'); input.focus(); }); node.appendChild(button);
     }
   });
