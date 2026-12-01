@@ -69,6 +69,8 @@ def stage(base, source, revision):
     targets.append(('deploy/social-template-history-read.conf', DROPIN))
     record = dict(revision=revision, old_compute=str(old), compute=str(candidate), files=[])
     for index, (relative, target) in enumerate(targets):
+        if digest(target) == digest(source / relative):
+            continue
         record['files'].append(dict(source=relative, path=str(target), old=digest(target), new=digest(source/relative), backup=str(base/'backup'/str(index))))
     save(base / 'stage.json', record)
     print(json.dumps(dict(staged=str(candidate), revision=revision)))
@@ -92,8 +94,11 @@ def apply(base, source):
     candidate = Path(record['compute'])
     refresh_runtime(candidate, record['revision'])
     swap(candidate)
-    run('systemctl', 'daemon-reload')
-    run('systemctl', 'restart', 'ai-backend-social96-compute.service', 'drama-material-api.service')
+    if any(item['path'] == str(DROPIN) for item in record['files']):
+        run('systemctl', 'daemon-reload')
+    # Keep the independent reader serving while the API drains its in-flight jobs.
+    run('systemctl', '--job-mode=ignore-dependencies', 'restart', 'ai-backend-social96-compute.service')
+    run('systemctl', 'restart', 'drama-material-api.service')
     run('python3', SCHEDULERS, 'restore', '--baseline', base / 'backup/schedulers-before.json', '--wait-seconds', '25', '--output', base / 'backup/schedulers-after.json')
     run('systemctl', 'is-active', 'ai-backend-social96-compute.service', 'drama-material-api.service')
     save(base / 'activated.json', dict(revision=record['revision'], compute=str(candidate)))
@@ -120,8 +125,10 @@ def rollback(base, check=False):
     shutil.copytree(record['old_compute'], restored, symlinks=True)
     refresh_runtime(restored)
     swap(restored)
-    run('systemctl', 'daemon-reload')
-    run('systemctl', 'restart', 'ai-backend-social96-compute.service', 'drama-material-api.service')
+    if any(item['path'] == str(DROPIN) for item in record['files']):
+        run('systemctl', 'daemon-reload')
+    run('systemctl', '--job-mode=ignore-dependencies', 'restart', 'ai-backend-social96-compute.service')
+    run('systemctl', 'restart', 'drama-material-api.service')
     run('python3', SCHEDULERS, 'restore', '--baseline', base / 'backup/rollback-schedulers-before.json', '--wait-seconds', '25', '--output', base / 'backup/rollback-schedulers-after.json')
     print('Rolled back code; business facts and data retained.')
 

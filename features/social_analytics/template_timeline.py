@@ -1,4 +1,4 @@
-"""Read-only template switch history; publication counts come from the report resolver."""
+"""Read-only switch history; counts and income use the report's scoped attribution."""
 import logging
 import os
 from collections import defaultdict
@@ -144,6 +144,7 @@ def enrich(report, actor, params, app, *, source_data=None, now=None):
     now = now or datetime.now(UTC)
     templates, histories, warnings = source_data if source_data is not None else read_sources(app)
     dates = timeline['dates']
+    empty_metrics = timeline.pop('empty_metrics', {})
     start, end = timestamp(dates[0]), timestamp(dates[-1]) + timedelta(days=1)
     rows = {(row['platform'], row['template']): dict(row) for row in timeline['rows']}
     # Add templates without any posts only where their own metadata establishes
@@ -162,6 +163,9 @@ def enrich(report, actor, params, app, *, source_data=None, now=None):
                             label=template['label'], counts=[0] * len(dates), sources=[]))
     result = []
     for (_, key), row in rows.items():
+        financial = empty_metrics.get(row['platform'], {})
+        row['daily_metrics'] = [dict(value) for value in row.get('daily_metrics', financial.get('daily_metrics', []))]
+        row['period_metrics'] = dict(row.get('period_metrics', financial.get('period_metrics', {})))
         template = templates.get(key)
         states = intervals(template['created'], histories.get(key, []), template['current_state'],
                            template['updated'], template['enabled_at'], start, end, now) if template else []
@@ -179,10 +183,30 @@ def enrich(report, actor, params, app, *, source_data=None, now=None):
         row['counts'] = [None if publication_unavailable or day < first_day or day > last_day else count
                          for day, count in zip(dates, row['counts'])]
         row['total'] = sum(count for count in row['counts'] if count is not None)
+        missing_iaa = report['meta'].get('iaa_missing_dates', {})
+        pending_days = {day for site in sources
+                        if not row['sources'] or row['platform'] + ':' + site in row['sources']
+                        for day in missing_iaa.get(row['platform'] + ':' + site, [])}
+        for day, count, value in zip(dates, row['counts'], row['daily_metrics']):
+            if day < first_day or day > last_day:
+                value.update(revenue_cents=None, revenue=None, revenue_per_publish=None, data_status='unavailable')
+            if not count:
+                value['revenue_per_publish'] = None
+            if day in pending_days:
+                value['iaa_pending'] = True
+                if value.get('data_status') == 'complete':
+                    value['data_status'] = 'partial'
+        period = row['period_metrics']
+        if not row['total']:
+            period['revenue_per_publish'] = None
+        if pending_days:
+            period['iaa_pending'] = True
+        if (pending_days or row['counts_partial'] or any(day < first_day or day > last_day for day in dates)) and period.get('data_status') == 'complete':
+            period['data_status'] = 'partial'
         row['enabled_hours'] = round(sum((timestamp(s['end']) - timestamp(s['start'])).total_seconds()
                                         for s in states if s['state'] == 'enabled') / 3600, 2)
         row.pop('sources', None)
         result.append(row)
     timeline.update(rows=sorted(result, key=lambda row: (-row['total'], row['platform'], row['template'])),
                     observed_at=now.isoformat(), warnings=warnings,
-                    note='色条按启停记录展示，数字为当前筛选下按 UTC 发布日去重的成功发布数。暂停后完成的在途发布仍计入实际数量。')
+                    note='色条表示启停区间；发布数按 UTC 成功发布日去重。收入为所选日期内该模板历史帖子产生的总收入（含已回传的充值与广告收入），关闭期间仍可能有收入。每帖收入＝同期收入 ÷ 同期成功发布数；无发布或数据缺失时显示 —，带 * 表示仅含已知部分。周期每帖收入按合计计算，不取每日均值。')

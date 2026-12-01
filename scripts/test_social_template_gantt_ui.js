@@ -23,7 +23,7 @@ async function main() {
         if (value.group_by.includes('publish_template')) value.template_timeline = {
           dates:['2026-11-24','2026-11-25','2026-11-26'], warnings:[],
           rows:[
-            {platform:'facebook',template:'facebook:1',label:'Facebook #1 剧目模板 <script>bad()</script>',current_state:'enabled',history_status:'available',enabled_hours:60,counts:[2,0,3],intervals:[
+            {platform:'facebook',template:'facebook:1',label:'Facebook #1 剧目模板 <script>bad()</script>',current_state:'enabled',history_status:'available',enabled_hours:60,counts:[2,0,3],period_metrics:{revenue:33.33,revenue_per_publish:6.666,data_status:'complete'},daily_metrics:[{revenue:10.01,revenue_per_publish:5.005,data_status:'complete'},{revenue:3.33,revenue_per_publish:null,data_status:'complete'},{revenue:19.99,revenue_per_publish:6.6633,data_status:'partial',iaa_pending:true}],intervals:[
               {start:'2026-11-24T00:00:00Z',end:'2026-11-25T12:00:00Z',state:'enabled'},
               {start:'2026-11-25T12:00:00Z',end:'2026-11-26T00:00:00Z',state:'disabled'},
               {start:'2026-11-26T00:00:00Z',end:'2026-11-27T00:00:00Z',state:'enabled'}]},
@@ -38,11 +38,18 @@ async function main() {
     await page.goto('http://report.test/social-analytics.html?start=2026-11-24&end=2026-11-26&group_by=publish_template');
     await page.locator('#template-gantt tbody tr').first().waitFor();
     assert.equal(await page.locator('#template-gantt tbody tr').count(),3);
-    assert.equal(await page.locator('#template-gantt tbody tr').first().locator('.gantt-cell').nth(1).textContent(),'0');
+    assert.equal(await page.locator('#template-gantt tbody tr').first().locator('.gantt-count').nth(1).textContent(),'0 帖');
+    assert.equal(await page.locator('.gantt-period-income').first().textContent(),'$33.33');
+    assert.equal(await page.locator('.gantt-period-per-post').first().textContent(),'$6.6660');
+    assert.equal(await page.locator('.gantt-income').nth(1).textContent(),'收入 $3.33');
+    assert.equal(await page.locator('.gantt-per-post').nth(1).textContent(),'每帖 —');
+    assert.equal(await page.locator('.gantt-income').nth(2).textContent(),'收入 $19.99*');
     assert.equal(await page.locator('#template-gantt script').count(),0,'Labels must be escaped');
     await page.locator('#template-gantt tbody tr').first().locator('.gantt-cell').nth(1).click();
     assert.match(await page.locator('#template-gantt-detail').textContent(),/00:00–12:00 开启；12:00–24:00 关闭/);
-    assert.equal(await page.locator('#template-gantt tbody tr').nth(2).locator('.gantt-cell').first().textContent(),'—');
+    assert.match(await page.locator('#template-gantt-detail').textContent(),/收入 \$3.33 · 每帖收入 —/);
+    assert.match(await page.locator('#template-gantt-note').textContent(),/同期收入/,'Definition stays visible after selecting a cell');
+    assert.equal(await page.locator('#template-gantt tbody tr').nth(2).locator('.gantt-count').first().textContent(),'— 帖');
     await page.locator('#gantt-hide-zero').check();
     assert.equal(await page.locator('#template-gantt tbody tr').count(),2);
     const requestCount=requests.length;
@@ -57,7 +64,7 @@ async function main() {
     await page.locator('#apply-filters').click();
     await page.waitForFunction(() => document.querySelector('#template-gantt').hidden);
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({status:'PASS',checks:12,mutations:0}));
+    console.log(JSON.stringify({status:'PASS',checks:19,mutations:0}));
   } finally { await browser.close(); }
 }
 main().catch(error => {console.error(error.stack);process.exitCode=1;});

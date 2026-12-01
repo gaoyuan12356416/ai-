@@ -1,9 +1,53 @@
 import unittest
 from features.social_analytics.template_timeline import enrich, intervals, timestamp
-from tests.test_social_analytics import ACTOR, catalog, params, summarize
+from tests.test_social_analytics import ACTOR, catalog, metric, params, summarize
 
 
 class TemplateTimelineTests(unittest.TestCase):
+    def test_income_and_weighted_per_post_follow_scoped_report_not_daily_average(self):
+        dates = ['2026-10-17', '2026-10-18', '2026-10-19']
+        facts = [dict(id=str(i), date=dates[0] if i < 2 else dates[2], kind='post') for i in range(5)]
+        first = catalog('x', publish_template='x:1', publications=facts)
+        values = [metric('x', cents=cents, date=day) for day, cents in zip(dates, [1001, 333, 1999])]
+        private = catalog('x', campaign='private', tenant='another', publish_template='x:99')
+        for groups in ['publish_template', 'date,publish_template,owner']:
+            result = summarize([first, dict(first, link_id='duplicate'), private],
+                               values + [metric('x', campaign='private', cents=999999)], actor=ACTOR,
+                               start=[dates[0]], group_by=[groups], platform=['x'], page_size=['20'])
+            row = result['template_timeline']['rows'][0]
+            self.assertEqual(len(result['template_timeline']['rows']), 1)
+            self.assertEqual(row['counts'], [2, 0, 3])
+            self.assertEqual([v['revenue_cents'] for v in row['daily_metrics']], [1001, 333, 1999])
+            self.assertEqual([v['revenue_per_publish'] for v in row['daily_metrics']], [5.005, None, 6.6633])
+            self.assertEqual(row['period_metrics']['revenue'], 33.33)
+            self.assertEqual(row['period_metrics']['revenue_per_publish'], 6.666)
+            for key in ('revenue_cents', 'revenue', 'revenue_per_publish'):
+                self.assertEqual(row['period_metrics'][key], result['totals'][key])
+
+    def test_missing_income_is_not_zero_and_known_zero_is_zero(self):
+        first = catalog('x', publish_template='x:1', publications=[dict(id='p1', date='2026-10-17', kind='post')])
+        result = summarize([first], [metric('x', cents=0)], platform=['x'], start=['2026-10-17'], group_by=['publish_template'])
+        row = result['template_timeline']['rows'][0]
+        self.assertEqual([v['revenue'] for v in row['daily_metrics']], [None, None, 0])
+        self.assertEqual([v['revenue_per_publish'] for v in row['daily_metrics']], [None, None, None])
+        self.assertEqual(row['period_metrics']['data_status'], 'partial')
+
+    def test_income_pending_and_outside_warehouse_coverage_are_visible(self):
+        query = params(start=['2026-10-18'], group_by=['publish_template'], platform=['x'])
+        result = summarize([catalog('x', publish_template='x:1')], [metric('x', cents=123)],
+                           start=['2026-10-18'], group_by=['publish_template'], platform=['x'])
+        source = result['template_timeline']['rows'][0]['sources'][0]
+        result['meta'].update(range_start='2026-10-19', range_end='2026-10-19', iaa_missing_dates={source:['2026-10-19']})
+        enrich(result, ACTOR, query, {}, source_data=({}, {}, []), now=timestamp('2026-10-20'))
+        row = result['template_timeline']['rows'][0]
+        self.assertEqual(row['daily_metrics'][0]['data_status'], 'unavailable')
+        self.assertIsNone(row['daily_metrics'][0]['revenue'])
+        self.assertEqual(row['daily_metrics'][1]['revenue'], 1.23)
+        self.assertTrue(row['daily_metrics'][1]['iaa_pending'])
+        self.assertEqual(row['daily_metrics'][1]['data_status'], 'partial')
+        self.assertTrue(row['period_metrics']['iaa_pending'])
+        self.assertIsNone(row['period_metrics']['revenue_per_publish'])
+
     def test_receipts_deduplicate_and_keep_days_when_template_is_only_group(self):
         facts = [dict(id='p1', date='2026-10-18', kind='post'), dict(id='p2', date='2026-10-19', kind='post')]
         first = catalog('x', publish_template='x:1', publications=facts)
@@ -57,6 +101,8 @@ class TemplateTimelineTests(unittest.TestCase):
         self.assertEqual([row['template'] for row in rows], ['x:1'])
         self.assertEqual(rows[0]['counts'], [None, 0])
         self.assertEqual(rows[0]['enabled_hours'], 48)
+        self.assertEqual([v['revenue'] for v in rows[0]['daily_metrics']], [None, None])
+        self.assertIsNone(rows[0]['period_metrics']['revenue_per_publish'])
         query['filters']['drama'] = {'42'}
         report['template_timeline']['rows'] = []
         enrich(report, ACTOR, query, {}, source_data=(source, {}, []), now=timestamp('2026-10-20'))

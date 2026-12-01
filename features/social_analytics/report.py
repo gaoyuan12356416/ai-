@@ -307,11 +307,15 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
         if template_days is not None:
             template = template_row(row)
             timeline_key = (row['platform'], template['publish_template'])
-            item = template_days.setdefault(timeline_key, dict(
-                platform=row['platform'], template=template['publish_template'],
-                label=template['publish_template_label'], counts={day: 0 for day in days}, sources=set()))
+            item = template_days.get(timeline_key)
+            if item is None:
+                item = template_days[timeline_key] = dict(
+                    platform=row['platform'], template=template['publish_template'],
+                    label=template['publish_template_label'], days={day: empty() for day in days},
+                    total=empty(), sources=set())
             item['sources'].add(source_key(row['platform'], row['site_id']))
-            item['counts'][row['date']] += increments.get('published_count', 0)
+            accumulate(item['days'][row['date']], increments)
+            accumulate(item['total'], increments)
         key = tuple(row[dimension] for dimension in params["groups"])
         if actor.get("_system_report") is True and "owner" in params["groups"]:
             key = (row["tenant"],) + key
@@ -564,10 +568,22 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
         warnings.append("%s 个已确认发布对象的归属存在冲突或缺失，未计入个人发布量，发布数待核实。" % publication_conflicts)
     if params["end"] == datetime.now(timezone.utc).date().isoformat():
         warnings.append("今天的数据尚未完整，后续回传会更新。")
+    timeline = {}
+    if template_days is not None:
+        def income(value, platform, day=None, sources=None):
+            result = formatted(value, [platform], day, sources)
+            return {key: result[key] for key in ('revenue_cents', 'revenue', 'revenue_per_publish', 'data_status')}
+
+        timeline['template_timeline'] = dict(dates=days, rows=[dict(
+            platform=item['platform'], template=item['template'], label=item['label'],
+            sources=sorted(item['sources']), counts=[item['days'][day]['published_count'] for day in days],
+            daily_metrics=[income(item['days'][day], item['platform'], day, item['sources']) for day in days],
+            period_metrics=income(item['total'], item['platform'], sources=item['sources']))
+            for item in template_days.values()],
+            empty_metrics={platform: dict(period_metrics=income(empty(), platform),
+                daily_metrics=[income(empty(), platform, day) for day in days]) for platform in platforms})
     return dict(
-        **({'template_timeline': dict(dates=days, rows=[dict(item, sources=sorted(item['sources']),
-             counts=[item['counts'][day] for day in days]) for item in template_days.values()])}
-           if template_days is not None else {}),
+        **timeline,
         totals=formatted(totals, platforms), group_by=params["groups"], **table_view(output_rows, params),
         platform_totals={p: dict(formatted(v, [p]), platform=p, platform_label=PLATFORMS[p]["label"])
                          for p, v in platform_values.items()},
