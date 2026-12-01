@@ -410,6 +410,14 @@
         detailFact("完成时间", ui.formatTime(run.completed_at || run.finished_at || run.finished_at_utc)),
         detailFact("运行 ID", id)
       );
+      const candidates = run.candidate_pool_summary;
+      if (candidates) {
+        const skipped = candidates.skipped_candidates || [];
+        facts.appendChild(detailFact("候选剧匹配", `提交 ${candidates.requested_count} 个 ID，匹配 ${candidates.matched_count} 个，跳过 ${skipped.length} 个`));
+        for (const item of skipped) {
+          facts.appendChild(detailFact(`已跳过 ${item.id}`, item.reason));
+        }
+      }
       renderRunTasks(tasks);
       const snapshot = run.template_snapshot || run.rule_snapshot || payload.template_snapshot || payload.snapshot || run.config || {
         drama_rule: run.drama_rule,

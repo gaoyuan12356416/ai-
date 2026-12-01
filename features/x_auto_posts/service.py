@@ -283,6 +283,17 @@ class XAutoPostService:
             item["error_message"] = safe_public_message(item["error_message"])
         snapshot = item.get("blacklist_snapshot")
         if isinstance(snapshot, Mapping):
+            candidate = snapshot.get("candidate_pool", {})
+            if isinstance(candidate, Mapping) and "skipped_candidates" in candidate:
+                pool = candidate["pool"]
+                skipped = [{"id": row["id"], "reason": row["reason"]}
+                           for row in candidate["skipped_candidates"]]
+                item["candidate_pool_summary"] = {
+                    "kind": pool["kind"], "id_type": pool.get("id_type", ""),
+                    "requested_count": len(pool["ids"]),
+                    "matched_count": len(pool["ids"]) - len(skipped),
+                    "skipped_candidates": skipped,
+                }
             item["blacklist_snapshot"] = {
                 "loaded_at_utc": str(snapshot.get("loaded_at_utc") or ""),
                 "source_row_count": int(snapshot.get("source_row_count") or 0),
