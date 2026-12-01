@@ -35,3 +35,34 @@
 .unit-metric-note { margin: 0; padding: 0 24px 16px; color: var(--unit-cost-note-color); font-size: 12px; line-height: 1.7; }
 .unit-metric-cell { min-width: 155px; }
 .unit-metric-cell small { display: block; margin-top: 4px; color: var(--unit-cost-note-color); font-size: 11px; }
+.template-gantt[hidden] { display: none; }
+.template-gantt { padding: 24px; margin-bottom: 20px; }
+.gantt-zero-toggle { display: flex; align-items: center; gap: 7px; color: #607292; font-size: 12px; white-space: nowrap; }
+.gantt-zero-toggle input { accent-color: #3368e8; }
+.gantt-legend { display: flex; flex-wrap: wrap; gap: 18px; margin: 10px 0 16px; color: #677b9c; font-size: 12px; }
+.gantt-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.gantt-legend i { display: inline-block; width: 24px; height: 7px; border-radius: 2px; }
+.gantt-legend .enabled, .gantt-band .enabled { background: #35a889; }
+.gantt-legend .disabled, .gantt-band .disabled, .gantt-band .deleted { background: #cbd4e2; }
+.gantt-legend .unknown, .gantt-band .unknown { background: repeating-linear-gradient(135deg,#e7c98e 0 3px,#faf2df 3px 6px); }
+.gantt-band .not_created, .gantt-band .future { background: #f0f3f8; }
+.gantt-scroll { overflow: auto; max-height: 620px; border: 1px solid #e1e8f2; border-radius: 10px; }
+.gantt-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; color: #294265; }
+.gantt-table th, .gantt-table td { border-bottom: 1px solid #e8edf5; border-right: 1px solid #edf1f6; padding: 0; text-align: center; }
+.gantt-table thead th { position: sticky; top: 0; z-index: 2; min-width: 56px; padding: 10px 6px; background: #f5f8fd; font-weight: 600; }
+.gantt-table small { display: block; margin-top: 4px; color: #8292aa; font-size: 10px; font-weight: 400; }
+.gantt-table .gantt-template { position: sticky; left: 0; z-index: 1; background: #fff; width: 270px; min-width: 270px; max-width: 270px; text-align: left; padding: 12px 16px; box-shadow: 3px 0 6px #163b6510; }
+.gantt-template strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gantt-table thead .gantt-template { z-index: 3; background: #f5f8fd; }
+.gantt-table .gantt-total { min-width: 82px; padding: 8px; }
+.gantt-total strong { font-size: 15px; }
+.gantt-table tbody tr:hover td, .gantt-table tbody tr:hover th { background-color: #f8fbff; }
+.gantt-table .gantt-today { background-color: #f0f5ff; }
+.gantt-cell { display: block; position: relative; width: 100%; min-width: 56px; height: 56px; border: 0; background: transparent; color: #91a0b5; font: inherit; padding: 15px 3px 5px; cursor: pointer; }
+.gantt-cell.has-posts { color: #245ca5; font-weight: 650; background: #edf5ff80; }
+.gantt-cell:hover, .gantt-cell:focus-visible { background: #e8f1ff; outline: 2px solid #7196df; outline-offset: -2px; }
+.gantt-band { position: absolute; top: 6px; left: 0; right: 0; height: 7px; overflow: hidden; }
+.gantt-band i { position: absolute; height: 100%; }
+.gantt-detail, .gantt-warning { font-size: 12px; line-height: 1.8; color: #7585a1; margin: 12px 0 0; }
+.gantt-warning { color: #987138; margin: 0 0 12px; }
+@media (max-width: 700px) { .template-gantt { padding: 16px; } .template-gantt .chart-heading { flex-wrap: wrap; gap: 12px; } .gantt-table .gantt-template { min-width: 170px; max-width: 170px; width: 170px; padding: 10px; } }

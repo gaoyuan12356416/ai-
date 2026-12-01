@@ -284,6 +284,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                                      unmatched_keys=set(), excluded_keys=set(), corrected_keys=set())
                        for key in specs}
     totals, groups, trend = empty(), {}, {day: empty() for day in days}
+    template_days = {} if 'publish_template' in params['groups'] else None
     group_sources = defaultdict(set)
     source_updated = ""
 
@@ -303,6 +304,14 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             target[field] += amount
 
     def emit(row, increments):
+        if template_days is not None:
+            template = template_row(row)
+            timeline_key = (row['platform'], template['publish_template'])
+            item = template_days.setdefault(timeline_key, dict(
+                platform=row['platform'], template=template['publish_template'],
+                label=template['publish_template_label'], counts={day: 0 for day in days}, sources=set()))
+            item['sources'].add(source_key(row['platform'], row['site_id']))
+            item['counts'][row['date']] += increments.get('published_count', 0)
         key = tuple(row[dimension] for dimension in params["groups"])
         if actor.get("_system_report") is True and "owner" in params["groups"]:
             key = (row["tenant"],) + key
@@ -556,6 +565,9 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
     if params["end"] == datetime.now(timezone.utc).date().isoformat():
         warnings.append("今天的数据尚未完整，后续回传会更新。")
     return dict(
+        **({'template_timeline': dict(dates=days, rows=[dict(item, sources=sorted(item['sources']),
+             counts=[item['counts'][day] for day in days]) for item in template_days.values()])}
+           if template_days is not None else {}),
         totals=formatted(totals, platforms), group_by=params["groups"], **table_view(output_rows, params),
         platform_totals={p: dict(formatted(v, [p]), platform=p, platform_label=PLATFORMS[p]["label"])
                          for p, v in platform_values.items()},

@@ -5,7 +5,7 @@
   <title>社媒效果分析 · 数据报表</title>
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
   <link rel="stylesheet" href="/ui-topbar.css?v=20260903-1">
-  <link rel="stylesheet" href="/social-analytics.css?v=20261130-cost1">
+  <link rel="stylesheet" href="/social-analytics.css?v=20261201-gantt1">
 </head>
 <body>
 <div class="app">
@@ -46,6 +46,13 @@
       <div id="quality-message" class="analytics-message warning" role="status" hidden></div>
       <div id="platform-quality" class="platform-quality" aria-label="各渠道数据完整性"></div>
       <div id="kpi-grid" class="kpi-grid" aria-label="核心指标"></div>
+      <section id="template-gantt" class="analytics-panel template-gantt" aria-labelledby="template-gantt-heading" hidden>
+        <div class="chart-heading"><div><h2 id="template-gantt-heading">发布模板甘特图</h2><p id="template-gantt-caption"></p></div><label class="gantt-zero-toggle"><input type="checkbox" id="gantt-hide-zero"> 仅看有发布的模板</label></div>
+        <div class="gantt-legend"><span><i class="enabled"></i>开启</span><span><i class="disabled"></i>关闭 / 已删除</span><span><i class="unknown"></i>历史状态未知</span><span>数字：当天成功发布数</span></div>
+        <p id="template-gantt-warning" class="gantt-warning" hidden></p>
+        <div id="template-gantt-chart" class="gantt-scroll" tabindex="0" role="region" aria-label="模板开启区间与每日实际发布数量，可横向滚动"></div>
+        <p id="template-gantt-detail" class="gantt-detail" aria-live="polite">点击日期格查看启停时段与发布数量。</p>
+      </section>
       <div class="chart-grid">
         <section class="analytics-panel trend-panel" aria-labelledby="trend-heading">
           <div class="chart-heading"><div><h2 id="trend-heading">每日趋势</h2><p>当前筛选范围 · 按 UTC 自然日汇总</p></div><label class="metric-selector"><span class="sr-only">趋势指标</span><select id="trend-metric"></select></label></div>
@@ -87,6 +94,6 @@
 </div>
 <script src="/quick-nav.js?v=43969bd46e10"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/report-refresh.js?v=20261125-1"></script><script src="/social-analytics.js?v=20261130-dom-compat1"></script>
+<script src="/report-refresh.js?v=20261125-1"></script><script src="/social-analytics.js?v=20261201-gantt1"></script>
 </body>
 </html>

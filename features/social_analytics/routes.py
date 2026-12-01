@@ -360,6 +360,13 @@ def dispatch(handler, parsed, app, *, legacy=False):
                                 for value in query.get("channel", [])]
         export = parsed.path.endswith("/export.csv")
         report = build_report(app, actor, query, include_titles=True, export=export, ai_backend_only=True)
+        if not legacy and not export and 'template_timeline' in report:
+            from .template_timeline import enrich as enrich_timeline
+            try:
+                enrich_timeline(report, actor, parameters(query), app)
+            except Exception:
+                # The auxiliary chart must never prevent the existing report loading.
+                report['template_timeline']['error'] = '模板启停历史暂不可用，请稍后刷新；每日发布量仍可查看。'
         if legacy:
             for row in report["all_rows"]:
                 if "channel" in row:

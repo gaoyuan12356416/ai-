@@ -390,6 +390,57 @@
     $('#page-summary').textContent = '共 ' + format(total) + ' 组' + (report.rows.length ? ' · 本页 ' + report.rows.length + ' 组' : '');
     $('#page-number').textContent = pages > 0 ? page + ' / ' + pages : '0 / 0';
   }
+  const ganttStates = {enabled:'开启',disabled:'关闭',deleted:'已删除',unknown:'历史状态未知',not_created:'尚未创建',future:'尚未发生',not_applicable:'无模板开关'};
+  function ganttCell(row, day, count) {
+    const start = Date.parse(day + 'T00:00:00Z'), end = start + 86400000;
+    const segments = (row.intervals || []).map(item => ({...item,
+      from:Math.max(start,Date.parse(item.start)), to:Math.min(end,Date.parse(item.end))
+    })).filter(item => item.to > item.from);
+    const text = segments.length ? segments.map(item => {
+      const from = new Date(item.from).toISOString().slice(11,16);
+      const to = item.to === end ? '24:00' : new Date(item.to).toISOString().slice(11,16);
+      return from + '–' + to + ' ' + (ganttStates[item.state] || '未知');
+    }).join('；') : (ganttStates[row.current_state] || '历史状态未知');
+    const label = row.label + ' · ' + day + ' UTC · 成功发布 ' + (finite(count) ? count + ' 条' : '待同步')
+      + (row.counts_partial ? '（已确认部分，数据待完整）' : '') + ' · ' + text;
+    const bars = segments.map(item => `<i class="${esc(item.state)}" style="left:${(item.from-start)/864000}%;width:${(item.to-item.from)/864000}%"></i>`).join('')
+      || `<i class="${row.current_state === 'not_applicable' ? 'not_created' : 'unknown'}" style="left:0;width:100%"></i>`;
+    return {label,bars};
+  }
+  function renderGantt() {
+    let panel = $('#template-gantt');
+    // A cached older HTML document may load the new script.
+    if (!panel) {
+      panel = document.createElement('section'); panel.id = 'template-gantt'; panel.className = 'analytics-panel template-gantt';
+      panel.innerHTML = '<div class="chart-heading"><div><h2>发布模板甘特图</h2><p id="template-gantt-caption"></p></div><label class="gantt-zero-toggle"><input type="checkbox" id="gantt-hide-zero"> 仅看有发布的模板</label></div><div class="gantt-legend"><span><i class="enabled"></i>开启</span><span><i class="disabled"></i>关闭 / 已删除</span><span><i class="unknown"></i>历史状态未知</span><span>数字：当天成功发布数</span></div><p id="template-gantt-warning" class="gantt-warning" hidden></p><div id="template-gantt-chart" class="gantt-scroll" tabindex="0" role="region" aria-label="模板开启区间与每日实际发布数量"></div><p id="template-gantt-detail" class="gantt-detail" aria-live="polite"></p>';
+      $('#kpi-grid').after(panel);
+    }
+    panel.hidden = !report?.group_by.includes('publish_template');
+    if (panel.hidden) return;
+    const timeline = report.template_timeline;
+    if (!timeline) {
+      $('#template-gantt-chart').innerHTML = emptyChart('模板时间线暂不可用','请刷新后重试。');
+      return;
+    }
+    const rows = (timeline.rows || []).filter(row => !$('#gantt-hide-zero').checked || row.counts.some(count => finite(count) && Number(count) > 0));
+    $('#template-gantt-caption').textContent = `${timeline.dates[0]} — ${timeline.dates.at(-1)} · UTC · ${rows.length} 个模板 / 来源 · 沿用全部筛选条件，不受明细分页影响`;
+    const warnings = [...(timeline.warnings || []),...(timeline.error ? [timeline.error] : [])];
+    $('#template-gantt-warning').textContent = warnings.join(' '); $('#template-gantt-warning').hidden = !warnings.length;
+    $('#template-gantt-detail').textContent = timeline.note || '点击日期格查看启停时段与发布数量。';
+    if (!rows.length) {
+      $('#template-gantt-chart').innerHTML = emptyChart('当前条件下没有模板记录',$('#gantt-hide-zero').checked ? '取消“仅看有发布的模板”可查看零发布模板。' : '可调整日期或筛选条件。');
+      return;
+    }
+    const today = utcDate(new Date());
+    $('#template-gantt-chart').innerHTML = '<table class="gantt-table"><caption class="sr-only">每行一个模板或发布来源；色条表示启停区间，数字表示每天确认成功的发布数量。</caption><thead><tr><th scope="col" class="gantt-template">发布模板 / 来源</th><th scope="col" class="gantt-total">期内发布</th>'
+      + timeline.dates.map(day => `<th scope="col" class="${day === today ? 'gantt-today' : ''}"><span>${esc(day.slice(5))}</span><small>${['日','一','二','三','四','五','六'][new Date(day+'T00:00:00Z').getUTCDay()]}</small></th>`).join('') + '</tr></thead><tbody>'
+      + rows.map(row => {
+        const total = row.counts.some(finite) ? row.counts.reduce((sum,value) => sum + (finite(value) ? Number(value) : 0),0) : null;
+        const duration = finite(row.enabled_hours) ? `期内开启 ${Number(row.enabled_hours).toLocaleString('zh-CN',{maximumFractionDigits:1})} 小时` : '';
+        return `<tr><th scope="row" class="gantt-template"><strong title="${esc(row.label)}">${esc(row.label)}</strong><small>${esc(platformLabel(row.platform))} · 当前${esc(ganttStates[row.current_state] || '未知')}${duration ? ' · ' + duration : ''}${row.history_status === 'partial' ? ' · 部分历史未知' : ''}</small></th><td class="gantt-total"><strong>${finite(total) ? format(total) : '—'}</strong>${row.counts_partial ? '<small>已确认部分</small>' : ''}</td>`
+          + timeline.dates.map((day,index) => {const count = row.counts[index],cell = ganttCell(row,day,count); return `<td class="gantt-day ${day === today ? 'gantt-today' : ''}"><button type="button" class="gantt-cell ${Number(count) > 0 ? 'has-posts' : ''}" title="${esc(cell.label)}" aria-label="${esc(cell.label)}" data-gantt-detail="${esc(cell.label)}"><span class="gantt-band" aria-hidden="true">${cell.bars}</span><span>${finite(count) ? format(count) : '—'}</span></button></td>`;}).join('') + '</tr>';
+      }).join('') + '</tbody></table>';
+  }
   function renderReport() {
     $('#report-content').classList.remove('hidden'); scopeLabel(report.meta.scope);
     const platforms = applied.getAll('platform');
@@ -397,7 +448,7 @@
     $('#report-updated').textContent = report.meta.data_source === 'ads_ai_hourly_warehouse'
       ? '每小时更新 · 最近同步：' + stamp(report.meta.fetched_at) + (report.meta.snapshot_stale ? ' · 更新延迟，正在显示上次成功数据' : '')
       : '源数据更新：' + stamp(report.meta.source_updated_at) + ' · 查询时间：' + stamp(report.meta.fetched_at);
-    renderQuality(); renderKpis(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
+    renderQuality(); renderKpis(); renderGantt(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
   }
   async function exportCsv() {
     if (!report || !allowed || busy || dirty || exporting) return;
@@ -470,6 +521,8 @@
   $('#report-head').addEventListener('click',event => { const button = event.target.closest('[data-sort]'); if (!button || !report || busy || dirty) return; const query = new URLSearchParams(applied),key = button.dataset.sort; query.set('direction',query.get('sort') === key && query.get('direction') === 'desc' ? 'asc' : 'desc'); query.set('sort',key); query.set('page','1'); void loadReport(query); });
   for (const [id,delta] of [['previous-page',-1],['next-page',1]]) $('#' + id).addEventListener('click',() => { if (!report || busy || dirty) return; const query = new URLSearchParams(applied); query.set('page',String(Number(report.pagination.page)+delta)); void loadReport(query); });
   $('#export-report').addEventListener('click',exportCsv);
+  $('#report-content').addEventListener('change',event => { if (event.target.id === 'gantt-hide-zero') renderGantt(); });
+  $('#report-content').addEventListener('click',event => { const cell = event.target.closest('[data-gantt-detail]'); if (cell) $('#template-gantt-detail').textContent = cell.dataset.ganttDetail; });
   $('#refreshPage').addEventListener('click',() => { if (allowed && applied && !dirty) void loadReport(new URLSearchParams(applied)); else void initialize(); });
   $('#authButton').addEventListener('click',() => { const currentAuth = auth; if (currentAuth?.authenticated) denied({status:401,message:'正在退出登录…'}); void UiTopbar.handleAuthAction({auth:currentAuth,api:request}); });
   document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!node.contains(event.target)) node.open = false; }); });
