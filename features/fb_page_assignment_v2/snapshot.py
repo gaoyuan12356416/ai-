@@ -15,6 +15,8 @@ import sqlite3
 import tempfile
 import threading
 import unicodedata
+from features.fb_profile_rules import extend, VERSION as RULES_VERSION
+from features.fb_profile_rules.free_reels import records as free_reels_records
 
 SUPPORTED_PRODUCTS = (1479, 979, 3302)
 DEFAULT_ROOT = "/data/fb-page-assignment-v2/catalog"
@@ -61,6 +63,24 @@ def topics(rows, aliases, themes):
                             labels.add(theme)
         out[lang] = sorted(labels)
     return out
+
+
+def extend_hotdrama_catalog(resources, infos, directions, warm, aliases, themes):
+    from features.fb_page_portrait.same_drama import verified_hotdrama_links, matching_resources
+    for (_, cid, lang), link in verified_hotdrama_links(infos).items():
+        donor = directions.get('1479', {}).get(cid)
+        if donor and lang in donor[1]:
+            entry = directions.setdefault('3302', {}).setdefault(cid, [donor[0], []])
+            if entry[0] == donor[0] and lang not in entry[1]:
+                entry[1].append(lang)
+                entry[1].sort()
+        target = warm.setdefault('3302', {}).setdefault(cid, {})
+        own = [r for r in resources.get(('3302', cid), []) if language(r['language']) == lang]
+        if not any(r.get('labels') not in (None, '', '[]', []) for r in own):
+            source = [r for r in resources.get(('1479', cid), []) if language(r['language']) == lang]
+            source = matching_resources(source, link['series_code'])
+            if source and (not own or matching_resources(own, link['series_code'])):
+                target[lang] = topics(source, aliases, themes).get(lang, [])
 
 
 def atomic(path, data):
@@ -158,8 +178,15 @@ def export(out, current, projection, audience, shared_root):
         raise ValueError("unverified_page_publication")
     if out is not None and (out / "current.json").exists():
         saved = manifest(out / "current.json")
-        if saved["version"] == version and (out / (saved["sha256"] + ".json.gz")).is_file():
+        free_records = free_reels_records()
+        free_digest = sha(canon(free_records))
+        if (saved["version"] == version and saved.get('rules_version') == RULES_VERSION
+                and saved.get('free_reels_sha256') == free_digest
+                and (out / (saved["sha256"] + ".json.gz")).is_file()):
             return saved
+    else:
+        free_records = free_reels_records()
+        free_digest = sha(canon(free_records))
     with closing(sqlite3.connect(projection.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         payload, scope, n = db.execute("SELECT payload,scope,n FROM head").fetchone()
         meta = json.loads(payload)
@@ -179,6 +206,7 @@ def export(out, current, projection, audience, shared_root):
         features.__path__.append(shared)
     from features.x_tag_revenue.tags import ALIASES, VERSION as tags_version
     from features.x_tag_revenue.taxonomy import TAG_THEME
+    aliases, themes = extend(ALIASES, TAG_THEME)
     directions = {}
     with closing(sqlite3.connect(audience.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
@@ -188,6 +216,9 @@ def export(out, current, projection, audience, shared_root):
             directions.setdefault(str(app), {})[str(cid)] = [key, list(map(language, json.loads(langs)))]
     if not directions.get("1479"):
         raise ValueError("authoritative_directions_missing")
+    for cid, record in free_records.items():
+        if record['status'] == 'matched':
+            directions.setdefault('979', {})[cid] = [record['audience'], record['languages']]
     manifests = (root / "collect-cache").glob("*/manifest.json")
     folder = None
     for marker in manifests:
@@ -198,8 +229,20 @@ def export(out, current, projection, audience, shared_root):
     if folder is None:
         raise ValueError("matching_collection_not_ready")
     resources = defaultdict(list)
+    infos = []
     ids = set()
-    for f in folder.glob("*.json"):
+    files = list(folder.glob("*.json"))
+    # A classification-only rebuild retains the confirmed financial collection
+    # and freezes its additional identity/label reads alongside the new version.
+    extra = meta.get('classification_input_file')
+    if extra:
+        if extra != version + '.classification-inputs.json':
+            raise ValueError('invalid_classification_input_path')
+        extra_path = root / extra
+        if sha(extra_path.read_bytes()) != meta['classification_input_sha256']:
+            raise ValueError('classification_input_hash_mismatch')
+        files.append(extra_path)
+    for f in files:
         if f.name in ("manifest.json", "social-input.json"):
             continue
         rows = json.loads(f.read_bytes()).get("rows", [])
@@ -212,17 +255,22 @@ def export(out, current, projection, audience, shared_root):
             ids.add(key)
             if "labels" in row:
                 resources[key].append(row)
+            elif "resource_type" in row:
+                infos.append(row)
     if not ids or not resources:
         raise ValueError("matching_collection_empty")
     warm = {}
     for app, cid in sorted(ids):
-        warm.setdefault(app, {})[cid] = topics(resources[(app, cid)], ALIASES, TAG_THEME)
+        warm.setdefault(app, {})[cid] = topics(resources[(app, cid)], aliases, themes)
+    extend_hotdrama_catalog(resources, infos, directions, warm, aliases, themes)
     data = dict(format=1, version=version, pages=pages, directions=directions, warm=warm,
-                aliases=ALIASES, themes=TAG_THEME, tag_version=tags_version, page_scope=scope)
+                aliases=aliases, themes=themes, tag_version=tags_version, page_scope=scope,
+                rules_version=RULES_VERSION, free_reels_sha256=free_digest)
     raw = canon(data)
     digest = sha(raw)
     head = dict(format=1, version=version, sha256=digest, page_count=n,
-                warm_titles=len(ids), generated_at=datetime.now(timezone.utc).isoformat())
+                warm_titles=len(ids), generated_at=datetime.now(timezone.utc).isoformat(),
+                rules_version=RULES_VERSION, free_reels_sha256=free_digest)
     if json.loads(current.read_bytes())["version"] != version:
         raise ValueError("page_publication_changed")
     if out is not None:

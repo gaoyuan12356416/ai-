@@ -1,0 +1,30 @@
+FB profile classification repair, phase 1
+
+Seven authoritative audience values, including young_adult/family_all/ethnic_es_pt,
+are valid on both drama and dominant Page branches. Unknown stays unknown.
+Exact versioned FB-only translations extend existing aliases; original semantic
+definitions win. No runtime translation, fuzzy title match or shared X change.
+FreeReels reads only exact id + com.freereels.app; language is checked during
+classification. Missing/conflicting data remains visible. One failed upstream
+record does not invalidate other records. Background sync uses the existing CPU
+SQL FIFO for exact app discovery and four bounded upstream HTTP readers.
+Existing verified HotDrama id/language/series mapping is preserved.
+
+Deploy after GitHub push, using the exact commit fetched by each host. CPU uses
+classification_deploy.py stage/activate to copy the real composite runtime and
+overlay only listed files. Never replace it with the obsolete default pointer.
+HK uses switch_selector.py install SHA --expected PREVIOUS_SHA, which drains the
+API normally and verifies immutable existing receipts. It does not restart any
+publisher. Income refresh is not interrupted; new writer source takes effect on
+its next run. rebuild_classification prepare/publish uses the existing refresh
+lock, frozen full Page facts and normal verified atomic publication path.
+
+Before publication, validate unchanged money, dates, Page scope, product/drama
+facts and publication counts. Read-only selection probes use temporary receipts
+and must not call advertising endpoints or replay production publish queues.
+
+Rollback CPU: python3 SOURCE/ops/fb-page-v2/classification_deploy.py rollback FOLDER
+Rollback HK: python3 SOURCE/ops/fb-page-v2/switch_selector.py rollback BACKUP
+Both restore code only. Preserve latest income, assignment receipts, FreeReels
+cache, and all advertising records. Original frozen Page backups are evidence,
+not a database restore instruction.

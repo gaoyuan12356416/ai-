@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 
 UNKNOWN = '__unknown__'
-KNOWN_AUDIENCES = frozenset(('female', 'male', 'general', 'lgbtq'))
+from features.fb_profile_rules import KNOWN_AUDIENCES
 STAGES = (
     ('language_profile', 'language', 'profile'),
     ('language_unprofiled', 'language', 'unprofiled'),
