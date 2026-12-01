@@ -178,7 +178,10 @@ class CosUploader:
         self.client = CosS3Client(CosConfig(Region=values["COS_REGION"], SecretId=values["COS_SECRET_ID"], SecretKey=values["COS_SECRET_KEY"], Timeout=60), retry=0)
 
     def upload(self, row, path):
-        key = "%s/%s/%04d-%04d.png" % (self.prefix, row["task_id"], row["item_index"], row["image_index"])
+        folder = "%s/%s" % (self.prefix, row["task_id"])
+        if row.get("generation", 0):
+            folder += "/round-%06d" % row["generation"]
+        key = "%s/%04d-%04d.png" % (folder, row["item_index"], row["image_index"])
         digest, size = sha256(path), Path(path).stat().st_size
         md5 = hashlib.md5(Path(path).read_bytes()).hexdigest()
         def matches(head):

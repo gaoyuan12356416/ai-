@@ -1,6 +1,6 @@
 # Asynchronous Codex image API
 
-Two authenticated public endpoints under /api/image-generation/tasks. Each input URL
+Three authenticated public endpoints under /api/image-generation/tasks. Each input URL
 is one independent image; groups share prompts, while the batch shares one task ID.
 Each `image_urls` entry may be an object with `image_url` and a non-empty `title`.
 The queue freezes that image's title together with its group's prompt as the actual
@@ -65,7 +65,48 @@ invocation uses the same checked reference, and a verified generated file ends
 retries immediately. Per-invocation logs and the final model/outcome sequence
 are kept in the original image unit's work directory.
 COS keys are deterministic. HEAD checksum/size verification reconciles an unknown
-PUT result before considering another upload. Successful outputs are never remade.
+PUT result before considering another upload. Successful outputs are not remade during recovery.
+
+## Explicit manual retries (v1.3, 2026-12-01)
+
+`POST /api/image-generation/tasks/retry` accepts the original `task_id`, a required
+1–200 character `request_id`, and the existing `items[].prompt/image_urls[]` object
+format. Send complete new URL/title/prompt values. Both succeeded and failed images
+can be regenerated; locate each original image by its type-preserved `image_id`.
+Duplicate/missing IDs require the original `item_index` and `image_index` inside the
+image object. Both locators, if present, must agree. IDs, total and ordering stay fixed.
+
+An accepted image gets a new generation number and returns to queued; task `done`
+becomes false, results remain null until the whole batch finishes, and counts reflect
+each image's latest round. Other images retain their state. Busy images and invalid
+members are listed in `skipped` without blocking valid members. First acceptance is
+202; replay of the same accepted request is 200 and never resets again; changed
+content under the same retry key is 409. Zero acceptance is 409 with skipped reasons,
+without consuming the key. A new retry after partial acceptance needs a new key.
+
+The additive `images.generation` defaults to zero. Existing artifact locations and
+claims remain valid. Subsequent directories and COS keys include `round-NNNNNN`;
+explicit retry therefore never reuses the old generated checkpoint or overwrites an
+old public object. `retry_requested` events snapshot previous inputs, results and
+attempts atomically with the request receipt and resets. Worker updates require the
+same attempt and generation. Retries join the queue by their new enqueue timestamp.
+Normal GETs, restarts and idempotent request replays do not regenerate successful
+outputs; an explicit new retry does. Existing automatic model retries are unchanged.
+
+Deploy this upgrade using `python3 release_retry.py deploy` from the immutable,
+GitHub-fetched release, rather than the initial installer's simultaneous restart.
+The helper takes an online database and code backup, pins and gracefully replaces
+only the worker first, then exposes the new API. It does not rewrite Nginx, env or
+base units, signal model units, or wait for unrelated jobs. The temporary worker
+override is removed after activation. An unfinished switch retains its manifest.
+
+The emitted rollback command is `python3 /ABSOLUTE/NEW/RELEASE/ops/codex-image-api/
+release_retry.py rollback /ABSOLUTE/BACKUP/manifest.json` (one shell line). It first
+withdraws the new API while pinning the compatible worker. If generation>0 images
+are queued/running it reports `rollback_draining_retries`; rerun the same command
+after those retries finish to revert the worker. Other original jobs continue.
+Never use the old generic rollback while new rounds are pending. All rollbacks
+retain the current database, snapshots, credentials and public image objects.
 
 Inspect `systemctl status codex-image-api codex-image-worker`, loopback GET
 http://127.0.0.1:18853/health, and private per-attempt logs. Never publish raw Codex

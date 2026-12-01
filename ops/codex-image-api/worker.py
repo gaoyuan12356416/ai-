@@ -42,14 +42,16 @@ class Worker:
         self.stop = True
 
     def directory(self, row):
-        return self.config.root / "jobs" / row["task_id"] / ("%06d" % row["ordinal"])
+        directory = self.config.root / "jobs" / row["task_id"] / ("%06d" % row["ordinal"])
+        generation = row.get("generation", 0)
+        return directory / ("round-%06d" % generation) if generation else directory
 
     def launch(self, row, directory):
         user = pwd.getpwnam(self.config.runner_user)
         run = directory / row["attempt_id"]
         run.mkdir(mode=0o700, exist_ok=True)
         # Parent directories allow traversal only; other jobs and the ledger stay private.
-        for parent in (self.config.root, self.config.root / "jobs", directory.parent, directory):
+        for parent in (self.config.root, self.config.root / "jobs", self.config.root / "jobs" / row["task_id"], directory.parent, directory):
             os.chmod(parent, 0o711)
         from PIL import Image
         with Image.open(directory / "reference.download") as image:

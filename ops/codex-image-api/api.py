@@ -52,7 +52,7 @@ def handler_class(config, store):
                         db.execute("SELECT 1").fetchone()
                     return self.reply(200, {"status": "ok", "service": "codex-image-api"})
                 self.authenticate()
-                if method == "POST" and path == TASKS:
+                if method == "POST" and path in (TASKS, TASKS + "/retry"):
                     if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                         raise ApiError("invalid_request", "必须提供唯一的 Content-Length")
                     if self.headers.get("Content-Type", "").split(";", 1)[0].lower().strip() != "application/json":
@@ -73,6 +73,9 @@ def handler_class(config, store):
                         payload = json.loads(raw.decode("utf-8"))
                     except (ValueError, UnicodeError):
                         raise ApiError("invalid_request", "请求体不是有效的 UTF-8 JSON")
+                    if path == TASKS + "/retry":
+                        state, code = store.retry(PRINCIPAL, payload)
+                        return self.reply(code, state)
                     task_id, created = store.submit(PRINCIPAL, payload)
                     state = store.query(PRINCIPAL, task_id)
                     return self.reply(202 if created else 200, {k: state[k] for k in ("task_id", "status", "total")})
