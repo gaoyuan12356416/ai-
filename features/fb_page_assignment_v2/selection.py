@@ -6,6 +6,7 @@ from heapq import nsmallest
 import hashlib
 import sqlite3
 import time
+import threading
 import traceback
 
 from features.fb_page_assignment.runtime import log
@@ -97,11 +98,54 @@ class Selector:
         self.catalog, self.connection, self.freeze = catalog or Catalog(), connection, freeze
         self.digest = None
         self.profiles, self.cold = {}, OrderedDict()
+        self._snapshot = None
+        self._background = False
+        self._stop = threading.Event()
+
+    def _refresh(self):
+        head, data = self.catalog.current()
+        if self._snapshot is None or head['sha256'] != self._snapshot[0]['sha256']:
+            profiles = {pid:_profile(val) for pid,val in data['pages'].items()}
+            # Readers retain one immutable tuple. A failed refresh never replaces it.
+            self._snapshot = (head, data, profiles)
+            return True
+        return False
+
+    def start_refresh(self, interval=2):
+        self._background = True
+        last_error = [None, 0.]
+        def refresh():
+            start=time.monotonic()
+            try:
+                if self._refresh() or last_error[0]:
+                    log('v2_catalog_warmed', sha256=self._snapshot[0]['sha256'],
+                        elapsed_ms=round((time.monotonic()-start)*1000,1),
+                        page_count=len(self._snapshot[2]))
+                last_error[0] = None
+            except Exception as exc:
+                kind=type(exc).__name__
+                if kind != last_error[0] or start-last_error[1] >= 60:
+                    log('v2_catalog_refresh_failed', category=kind,
+                        retained_sha256=self._snapshot[0]['sha256'] if self._snapshot else None)
+                    last_error[:]=[kind,start]
+        refresh()
+        def loop():
+            while not self._stop.wait(interval):refresh()
+        self._thread=threading.Thread(target=loop,name='page-catalog-warm',daemon=True)
+        self._thread.start()
+
+    def stop_refresh(self):
+        self._stop.set()
+        if hasattr(self,'_thread'):self._thread.join(timeout=5)
 
     def preload(self):
-        head, data = self.catalog.current()
+        if not self._background:
+            self._refresh()
+        snapshot=self._snapshot
+        if snapshot is None:raise SelectionError(503,'catalog_not_ready')
+        head, data, profiles = snapshot
         if head["sha256"] != self.digest:
-            self.profiles = {pid: _profile(val) for pid, val in data["pages"].items()}
+            self.profiles = profiles
             self.cold.clear()
             self.digest = head["sha256"]
         return head, data
@@ -174,13 +218,20 @@ class Selector:
         errors = [None] * len(requests)
         if not requests:
             return errors
-        step = "load_catalog"
+        started = previous = time.monotonic()
+        timings = {}
+        step = 'load_catalog'
+        def mark(next_step):
+            nonlocal previous, step
+            now=time.monotonic();timings[step]=round((now-previous)*1000,1)
+            previous,step=now,next_step
         try:
             head, data = self.preload()
-            step = "open_read_connection"
+            profiles=self.profiles
+            mark('open_read_connection')
             with self.connection(role="read", deadline=deadline) as conn, conn.cursor() as cur:
                 reader = Reads(cur, deadline)
-                step = "read_pool_products"
+                mark('read_pool_products')
                 products = pool_products(reader, {req["page_group_id"] for req in requests})
                 viable = set()
                 for i, req in enumerate(requests):
@@ -190,23 +241,23 @@ class Selector:
                         viable.add(i)
                 if not viable:
                     return errors
-                step = "read_page_states"
+                mark('read_page_states')
                 pools = page_states(reader, set(products), products=products)
                 valid_inputs = defaultdict(set)
                 for i in viable:
                     valid_inputs[requests[i]["page_group_id"]].update(requests[i]["drama_ids"])
-                step = "read_pool_dramas"
+                mark('read_pool_dramas')
                 facts = dramas_for_pools(reader, products, valid_inputs)
-                step = "close_read_connection"
-            step = "prepare_candidates"
+                mark('close_read_connection')
+            mark('prepare_candidates')
             groups = {}
             for group, raw in pools.items():
                 frozen = self.freeze(raw)
-                groups[group] = (eligible_pages(raw, self.profiles), frozen,
+                groups[group] = (eligible_pages(raw, profiles), frozen,
                                  getattr(frozen, "digest", None) or hashlib.sha256(canon(raw)).hexdigest(), {})
-            step = "resolve_drama_profiles"
+            mark('resolve_drama_profiles')
             self.hydrate(data, facts, groups, requests, viable, deadline)
-            step = "rank_pages"
+            mark('rank_pages')
             for i in viable:
                 req = requests[i]
                 ids, gid = req["drama_ids"], req["page_group_id"]
@@ -227,4 +278,9 @@ class Selector:
             for i in range(len(requests)):
                 if errors[i] is None:
                     errors[i] = SelectionError(503, code)
+        finally:
+            mark('complete')
+            log('v2_selection_timing', elapsed_ms=round((time.monotonic()-started)*1000,1),
+                stages_ms=timings, remaining_at_start_ms=round((deadline-started)*1000,1),
+                request_ids=[r['request_id'] for r in requests if r.get('request_id')])
         return errors

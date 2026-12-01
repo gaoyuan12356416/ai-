@@ -22,6 +22,7 @@ SUPPORTED_PRODUCTS = (1479, 979, 3302)
 DEFAULT_ROOT = "/data/fb-page-assignment-v2/catalog"
 VERSION = re.compile(r"\d{8}T\d{12}Z")
 HEX_HASH = re.compile(r"[0-9a-f]{64}")
+LAYOUT = 'shared-directions-v1'
 
 
 def canon(value):
@@ -31,6 +32,42 @@ def canon(value):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def compact(data):
+    """Dictionary-encode repeated audience/language values, preserving every ID."""
+    directions = {}
+    for app, entries in data['directions'].items():
+        groups = defaultdict(list)
+        for cid, (audience, languages) in entries.items():
+            groups[(audience, tuple(sorted(set(languages))))].append(cid)
+        directions[app] = [[audience, list(languages), sorted(ids)]
+                           for (audience, languages), ids in sorted(groups.items())]
+    def node(value):
+        return {key:value[key] for key in ('key','share_bp','matchable') if key in value}
+    pages = {}
+    for pid, value in data['pages'].items():
+        audiences = [dict(node(a), children=[node(t) for t in a.get('children') or []])
+                     for a in value.get('audiences') or []]
+        pages[pid] = dict(page_id=pid, status=value.get('status'), audiences=audiences)
+    return dict(data, directions=directions, pages=pages, direction_encoding=LAYOUT)
+
+
+def expand(data):
+    if data.get('direction_encoding') == LAYOUT:
+        directions = {}
+        for app, groups in data['directions'].items():
+            entries = {}
+            for audience, languages, ids in groups:
+                value = (audience, tuple(languages))
+                for cid in ids:
+                    if cid in entries:raise ValueError('duplicate_direction_identity')
+                    entries[cid] = value
+            directions[app] = entries
+        return dict(data, directions=directions)
+    if data.get('direction_encoding'):
+        raise ValueError('unsupported_direction_encoding')
+    return data
 
 
 def language(value):
@@ -127,7 +164,7 @@ def read_bundle(source, head):
             or not obj["directions"] or not obj["themes"]
             or not isinstance(obj["aliases"], dict)):
         raise ValueError("invalid_catalog_bundle")
-    return obj, packed
+    return expand(obj), packed
 
 
 def install(staging, home):
@@ -181,6 +218,7 @@ def export(out, current, projection, audience, shared_root):
         free_records = free_reels_records()
         free_digest = sha(canon(free_records))
         if (saved["version"] == version and saved.get('rules_version') == RULES_VERSION
+                and saved.get('catalog_layout') == LAYOUT
                 and saved.get('free_reels_sha256') == free_digest
                 and (out / (saved["sha256"] + ".json.gz")).is_file()):
             return saved
@@ -266,11 +304,11 @@ def export(out, current, projection, audience, shared_root):
     data = dict(format=1, version=version, pages=pages, directions=directions, warm=warm,
                 aliases=aliases, themes=themes, tag_version=tags_version, page_scope=scope,
                 rules_version=RULES_VERSION, free_reels_sha256=free_digest)
-    raw = canon(data)
+    raw = canon(compact(data))
     digest = sha(raw)
     head = dict(format=1, version=version, sha256=digest, page_count=n,
                 warm_titles=len(ids), generated_at=datetime.now(timezone.utc).isoformat(),
-                rules_version=RULES_VERSION, free_reels_sha256=free_digest)
+                rules_version=RULES_VERSION, free_reels_sha256=free_digest, catalog_layout=LAYOUT)
     if json.loads(current.read_bytes())["version"] != version:
         raise ValueError("page_publication_changed")
     if out is not None:

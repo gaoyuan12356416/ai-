@@ -62,10 +62,11 @@ class CatalogTests(unittest.TestCase):
         with patch("features.fb_page_assignment_v2.selection.log") as log:
             error, = selector.select_batch([req], time.monotonic()+1)
         self.assertEqual((error.status, error.code), (503, "selection_dependency_unavailable"))
-        event, = log.call_args.args
+        failure = next(call for call in log.call_args_list if call.args == ('v2_selection_dependency_failure',))
+        event, = failure.args
         self.assertEqual(event, "v2_selection_dependency_failure")
-        self.assertEqual(log.call_args.kwargs["step"], "open_read_connection")
-        self.assertEqual(log.call_args.kwargs["request_ids"], ["http-trace"])
+        self.assertEqual(failure.kwargs["step"], "open_read_connection")
+        self.assertEqual(failure.kwargs["request_ids"], ["http-trace"])
         self.assertNotIn("private driver detail", str(log.call_args))
 
     def test_only_positive_language_then_blank_with_local_load_counter(self):

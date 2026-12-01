@@ -42,7 +42,7 @@ def _preload_worker(ready):
     from .selection import Selector
     _selector = Selector()
     try:
-        _selector.preload()
+        _selector.start_refresh()
     except Exception as exc:
         # A later atomic publication can repair a missing catalog without restarting.
         log("v2_worker_preload_failed", category=type(exc).__name__)
@@ -62,6 +62,7 @@ def select_process(requests, deadline):
     from .selection import Selector, SelectionError
     if _selector is None:
         _selector = Selector()
+        _selector.start_refresh()
     results = _selector.select_batch(requests, deadline)
     normalized = []
     for result in results:
@@ -298,7 +299,8 @@ class Assignment:
                 for job in jobs:
                     if job.deadline <= time.monotonic():
                         self.notify("timeout", job.payload["external_task_id"],
-                                    job.payload["page_group_id"], "request_deadline")
+                                    job.payload["page_group_id"], "request_deadline",
+                                    event_id='timeout-'+job.payload['request_id'])
                         self._done(job, private_error(503, "request_deadline"))
                     else:
                         fresh.append(job)
@@ -331,7 +333,7 @@ class Assignment:
         key, group = job.payload["external_task_id"], job.payload["page_group_id"]
         now = time.monotonic()
         if job.deadline <= now:
-            self.notify("timeout", key, group, "request_deadline")
+            self.notify("timeout", key, group, "request_deadline", event_id='timeout-'+job.payload['request_id'])
             self._done(job, private_error(503, "request_deadline"))
             return
         if status != 200:

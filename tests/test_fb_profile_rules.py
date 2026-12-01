@@ -4,6 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from features.fb_page_portrait.runtime import shared
+shared()
 
 from features.fb_profile_rules import KNOWN_AUDIENCES, extend, normalized, enrich
 from features.fb_profile_rules.free_reels import resolve, sync, records, discover

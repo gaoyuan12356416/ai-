@@ -154,7 +154,9 @@ class Endpoint:
                         status, body = await asyncio.wait_for(self.service.submit(payload, deadline, request_id=request_id),
                                                              max(0., deadline-time.monotonic()))
                     except asyncio.TimeoutError:
-                        self.service.notify("timeout", code="response_deadline", event_id=request_id)
+                        self.service.notify("timeout", external=str(payload.get('external_task_id','')) if isinstance(payload,dict) else '',
+                                            group=payload.get('page_group_id') if isinstance(payload,dict) else None,
+                                            code="response_deadline", event_id='timeout-'+request_id)
                         status, body = private_error(503, "response_deadline")
                     if status == 200:
                         self.service.recover("contract")

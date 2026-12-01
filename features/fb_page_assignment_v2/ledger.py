@@ -166,11 +166,15 @@ class Store:
     def incident(self, kind, external_task_id="", page_group_id=None, detail="", event_id=None):
         event = event_payload(kind, external_task_id, page_group_id, detail, event_id)
         with self.db(write=True) as db:
+            # HTTP, waiter and worker can observe the same deadline. A late
+            # duplicate must not resurrect a signal already cleared by recovery.
+            if not db.execute("INSERT OR IGNORE INTO alert_outbox(id,body) VALUES(?,?)",
+                              (event["id"], encoded(event))).rowcount:
+                return
             db.execute("INSERT OR IGNORE INTO failure_signal(kind) VALUES(?)", (event["kind"],))
             if kind in KEYED_INCIDENTS and external_task_id:
                 db.execute("INSERT INTO failure_key VALUES(?,?,?) ON CONFLICT(kind,external_id) "
                            "DO UPDATE SET event_id=excluded.event_id",(kind,external_task_id,event["id"]))
-            db.execute("INSERT OR IGNORE INTO alert_outbox(id,body) VALUES(?,?)", (event["id"], encoded(event)))
 
     def recovery(self, kind):
         kind = safe_code(kind)
