@@ -73,7 +73,9 @@
     return safeUrl(t.cover_url) ? {url:safeUrl(t.cover_url),version:Number(t.current_version) || 0,is_current:true} : null;
   }
   const currentCover = t => coverPreview(t)?.url || '';
+  const coverPolicyBlocked = t => t.status === 'generation_failed' && t.error?.code === 'cover_generation_policy_blocked';
   function coverPreviewLabel(t, preview = coverPreview(t)) {
+    if (!preview && coverPolicyBlocked(t)) return '封面未通过生图服务的内容审核';
     if (!preview) return t.cover_source === 'local' ? '暂无有效封面' : '暂无有效生成封面';
     if (preview.is_current) return '当前封面' + (preview.version ? ' V' + preview.version : '');
     const reason = t.status === 'generation_failed' ? '本次生成失败' : ['queued','queued_generation','generating'].includes(t.status) ? '本次生成未完成' : '非当前版本';
@@ -507,6 +509,14 @@
     }).finally(() => materialReads.delete(key));
     materialReads.set(key,{promise:request,force}); return request;
   }
+  function scheduleMaterialRefresh(view) {
+    const delay = 30000;
+    materialPollTimer = setTimeout(() => {
+      if (!stack.includes(view)) return;
+      if (document.hidden || top() !== view) scheduleMaterialRefresh(view);
+      else void loadMaterials(view,true);
+    },delay);
+  }
   async function loadMaterials(view, force = false, polling = false) {
     const search = view.search || '', uploaderId = view.uploaderId || '', key = materialKey(search,uploaderId), serial = ++materialSerial;
     clearTimeout(materialPollTimer);
@@ -523,6 +533,8 @@
       if (data.cache?.refreshing) {
         if (Date.now() < view.pollUntil) materialPollTimer = setTimeout(() => { if (stack.includes(view) && materialKey(view.search || '',view.uploaderId || '') === key) void loadMaterials(view,false,true); },!data.items.length && Date.now() - view.pollStarted < 5000 ? 400 : 2000);
         else view.pollExpired = true;
+      } else if (data.configured && !data.cache?.error) {
+        scheduleMaterialRefresh(view);
       }
       renderModals();
     } catch (error) {
@@ -680,9 +692,9 @@
   function pickerView(v) {
     const configured = state.source?.configured !== false, materials = v.items || [];
     const selected = m => v.regularSelection ? v.regularSelection.has(String(m.id)) : String(v.selected?.id) === String(m.id);
-    const cacheStatus = v.error ? '素材更新失败，请点击刷新素材重试。' : v.pollExpired ? '更新尚未完成，已暂停自动查询，请手动刷新。' : v.cache?.refreshing ? '素材正在更新，可先选择已显示的素材。' : v.loading ? '正在读取素材…' : v.cache?.stale ? '当前为上次缓存，更新暂不可用。' : '素材已更新';
+    const cacheStatus = v.error ? '素材更新失败，请点击刷新素材重试。' : v.pollExpired ? '更新尚未完成，已暂停自动查询，请手动刷新。' : v.cache?.refreshing ? '素材正在更新，可先选择已显示的素材。' : v.loading ? '正在读取素材…' : v.cache?.stale ? '当前为上次缓存，更新暂不可用。' : '已查询可发布素材';
     const age = v.cache?.age_seconds == null ? NaN : Number(v.cache.age_seconds);
-    const cacheHint = `<div class="material-cache-status" role="status">${esc(cacheStatus)}${Number.isFinite(age) ? ' · 更新于 ' + esc(time((v.cacheAt || Date.now()) - age * 1000)) : ''}${v.cache?.error ? ' · ' + esc(v.cache.error) : ''}</div>${v.detailError ? `<div class="note-box note-error" role="alert">${esc(v.detailError)}</div>` : ''}`;
+    const cacheHint = `<div class="material-cache-status" role="status">${esc(cacheStatus)}${Number.isFinite(age) ? ' · 查询于 ' + esc(time((v.cacheAt || Date.now()) - age * 1000)) : ''}${v.cache?.error ? ' · ' + esc(v.cache.error) : ''}</div>${v.detailError ? `<div class="note-box note-error" role="alert">${esc(v.detailError)}</div>` : ''}`;
     const uploaders = [...(v.uploaders || [])];
     if (v.uploaderId && !uploaders.some(u => String(u.id) === v.uploaderId)) uploaders.push({id:v.uploaderId,name:'用户 ' + v.uploaderId});
     const uploaderFilter = `<label class="material-uploader-filter" for="material-uploader"><span>上传人</span><select class="select" id="material-uploader" aria-label="上传人筛选"><option value="">全部上传人</option>${uploaders.map(u => `<option value="${esc(u.id)}" ${String(u.id) === (v.uploaderId || '') ? 'selected' : ''}>${esc(u.name)}${String(u.id) === '0' ? '' : '（' + esc(u.id) + '）'}</option>`).join('')}</select></label>`;
@@ -723,7 +735,10 @@
     const t = task(v.id); if (!t) return shell(v,'发布任务详情','正在加载任务…','');
     const notification = t.notification;
     const watchUrl = publicWatchUrl(t);
-    return shell(v,'发布任务详情','查看封面、发布文案与每个处理阶段。',`<div class="review-task-heading"><div><strong>${esc(t.title || t.title_template)}</strong><span class="task-subtitle">${esc(t.id)} · 创建于 ${esc(time(t.created_at))}</span></div>${badge(t.status)}</div><div class="detail-layout"><div>${scheduleCard(t,true)}${detailCover(t)}${manualCoverPanel(v,t)}${taskReference(t)}<div class="summary-grid"><div class="summary-item"><span>发布频道</span><strong>${esc(t.channel?.name)}</strong></div><div class="summary-item"><span>封面来源</span><strong>${t.cover_source === 'ai' ? 'AI 生成' : '本地上传'}</strong></div><div class="summary-item"><span>素材</span><strong>${esc(t.material?.name)}</strong></div><div class="summary-item"><span>当前阶段</span><strong>${esc(phaseLabels[t.phase] || statuses[t.status]?.[0] || t.status)}</strong></div></div><div class="detail-copy">${copyField(t,'title','视频标题')}${copyField(t,'description','视频描述')}${copyField(t,'comment','首条评论 <span class="optional-label">选填</span>')}</div>${linkHelp(t.material)}</div><div>${t.error?.message ? `<div class="note-box note-error"><strong>${esc(statuses[t.status]?.[0] || '任务异常')}</strong><span>${esc(t.error.message)}</span></div>` : ''}${['queued','queued_generation','generating','generation_failed','review'].includes(t.status) ? `<div class="generation-summary"><span class="generation-icon">${icon(t.status === 'generation_failed' ? 'warning' : 'spark')}</span><div><strong>${t.status === 'review' ? '当前封面 V' + esc(t.current_version) + ' 待审核' : esc(statuses[t.status]?.[0])}</strong><p>${esc(t.requirements || '')}</p>${t.status === 'generating' ? '<div class="progress-track"><span class="progress-fill indeterminate"></span></div>' : ''}</div></div>` : ''}${notification ? `<div class="note-box ${notification.status === 'failed' ? 'note-amber' : 'note-blue'}"><strong>飞书审核提醒</strong><span>${esc(notification.message || {sent:'已发送审核提醒',pending:'等待发送提醒',failed:'提醒发送失败，请在当前页面完成审核',none:'尚未发送审核提醒'}[notification.status] || notification.status)}</span></div>` : ''}${failureNotice(t)}<h3 class="section-heading">发布进度</h3>${timeline(t)}${watchUrl ? `<a class="btn btn-secondary" href="${esc(watchUrl)}" target="_blank" rel="noopener noreferrer">打开 YouTube 视频${icon('arrow')}</a>` : ''}</div></div>`,`<span class="footer-hint">${activeStatuses.includes(t.status) ? '执行中，任务状态会自动更新' : '发布结果以各阶段记录为准'}</span><div class="inline-actions"><button class="btn btn-secondary" data-action="close-modal">关闭</button>${t.can_upload_cover ? `<button class="btn btn-secondary" data-action="manual">${icon('upload')}上传封面</button>` : ''}${t.can_review ? `<button class="btn btn-primary" data-action="details-review">${t.regular_media || t.is_regular ? '最终确认' : '审核封面'}</button>` : t.can_retry ? `<button class="btn btn-primary" data-action="retry">${icon('retry')}${t.status === 'comment_failed' ? '仅重试首评' : t.status === 'generation_failed' ? '重新生成封面' : '重试失败阶段'}</button>` : ''}</div>`,true);
+    const errorMessage = coverPolicyBlocked(t)
+      ? '生图服务已拒绝生成本次封面。' + (t.can_upload_cover ? '可点击「上传封面」提交合规图片。' : '')
+      : t.error?.message;
+    return shell(v,'发布任务详情','查看封面、发布文案与每个处理阶段。',`<div class="review-task-heading"><div><strong>${esc(t.title || t.title_template)}</strong><span class="task-subtitle">${esc(t.id)} · 创建于 ${esc(time(t.created_at))}</span></div>${badge(t.status)}</div><div class="detail-layout"><div>${scheduleCard(t,true)}${detailCover(t)}${manualCoverPanel(v,t)}${taskReference(t)}<div class="summary-grid"><div class="summary-item"><span>发布频道</span><strong>${esc(t.channel?.name)}</strong></div><div class="summary-item"><span>封面来源</span><strong>${t.cover_source === 'ai' ? 'AI 生成' : '本地上传'}</strong></div><div class="summary-item"><span>素材</span><strong>${esc(t.material?.name)}</strong></div><div class="summary-item"><span>当前阶段</span><strong>${esc(phaseLabels[t.phase] || statuses[t.status]?.[0] || t.status)}</strong></div></div><div class="detail-copy">${copyField(t,'title','视频标题')}${copyField(t,'description','视频描述')}${copyField(t,'comment','首条评论 <span class="optional-label">选填</span>')}</div>${linkHelp(t.material)}</div><div>${errorMessage ? `<div class="note-box note-error"><strong>${esc(statuses[t.status]?.[0] || '任务异常')}</strong><span>${esc(errorMessage)}</span></div>` : ''}${['queued','queued_generation','generating','generation_failed','review'].includes(t.status) ? `<div class="generation-summary"><span class="generation-icon">${icon(t.status === 'generation_failed' ? 'warning' : 'spark')}</span><div><strong>${t.status === 'review' ? '当前封面 V' + esc(t.current_version) + ' 待审核' : esc(statuses[t.status]?.[0])}</strong><p>${esc(t.requirements || '')}</p>${t.status === 'generating' ? '<div class="progress-track"><span class="progress-fill indeterminate"></span></div>' : ''}</div></div>` : ''}${notification ? `<div class="note-box ${notification.status === 'failed' ? 'note-amber' : 'note-blue'}"><strong>飞书审核提醒</strong><span>${esc(notification.message || {sent:'已发送审核提醒',pending:'等待发送提醒',failed:'提醒发送失败，请在当前页面完成审核',none:'尚未发送审核提醒'}[notification.status] || notification.status)}</span></div>` : ''}${failureNotice(t)}<h3 class="section-heading">发布进度</h3>${timeline(t)}${watchUrl ? `<a class="btn btn-secondary" href="${esc(watchUrl)}" target="_blank" rel="noopener noreferrer">打开 YouTube 视频${icon('arrow')}</a>` : ''}</div></div>`,`<span class="footer-hint">${activeStatuses.includes(t.status) ? '执行中，任务状态会自动更新' : '发布结果以各阶段记录为准'}</span><div class="inline-actions"><button class="btn btn-secondary" data-action="close-modal">关闭</button>${t.can_upload_cover ? `<button class="btn btn-secondary" data-action="manual">${icon('upload')}上传封面</button>` : ''}${t.can_review ? `<button class="btn btn-primary" data-action="details-review">${t.regular_media || t.is_regular ? '最终确认' : '审核封面'}</button>` : t.can_retry ? `<button class="btn btn-primary" data-action="retry">${icon('retry')}${t.status === 'comment_failed' ? '仅重试首评' : t.status === 'generation_failed' ? '重新生成封面' : '重试失败阶段'}</button>` : ''}</div>`,true);
   }
   function scheduleView(v) {
     const t = task(v.id); if (!t) return shell(v,'发布安排','正在加载任务…','');
