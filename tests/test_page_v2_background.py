@@ -74,5 +74,13 @@ class BackgroundCatalogTests(unittest.TestCase):
                 rows=[json.loads(r[0]) for r in db.execute('SELECT body FROM alert_outbox')]
             self.assertEqual([r['action'] for r in rows].count('fault'),1)
 
+    def test_recovery_message_distinguishes_new_health_from_old_task_outcome(self):
+        from features.fb_page_assignment_v2.alerts import text_for
+        message=text_for(dict(at=10000,started=9800,last_seen=9900,kind='timeout',
+             reason='request_deadline',mode='recovered',affected=1,examples=[]))
+        self.assertIn('后续调用已恢复',message)
+        self.assertIn('故障实际发生时间',message)
+        self.assertIn('须核对原回执',message)
+
 
 if __name__=='__main__':unittest.main()

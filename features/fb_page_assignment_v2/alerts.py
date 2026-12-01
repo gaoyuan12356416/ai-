@@ -188,7 +188,7 @@ class AlertHub:
         note = {"kind": row["kind"], "reason": row["reason"], "mode": mode, "affected": row["affected"],
                 "occurrences": row["occurrences"], "new_occurrences": row["occurrences"]-row["announced_occurrences"],
                 "since_last": row["affected"] - row["announced"], "started": row["start"],
-                "at": now, "examples": json.loads(row["example"])}
+                "at": now, "last_seen": row['last'], "examples": json.loads(row["example"])}
         db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
                    (uuid.uuid4().hex, eid, mode, encoded(note), now))
         db.execute("UPDATE episode SET announced=affected,announced_occurrences=occurrences,due=? WHERE id=?",
@@ -286,11 +286,19 @@ def text_for(payload):
     bj = datetime.fromtimestamp(payload["at"], timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
     phase = {"first": "异常", "summary": "异常汇总", "recovered": "已恢复",
              "late_recovered": "已恢复（延迟到达的异常）"}[payload["mode"]]
-    lines = ["香港 Page 画像 V2 " + phase, "北京时间 " + bj,
+    if payload['kind']=='timeout' and payload['mode'] in ('recovered','late_recovered'):
+        phase='后续调用已恢复' + ('（历史异常延迟到达）' if payload['mode']=='late_recovered' else '')
+    lines = ["香港 Page 画像 V2 " + phase, "通知生成时间（北京） " + bj,
              "故障环节：%s；原因：%s" % (
                  chinese_code(payload["kind"], KIND_ZH, "未识别的故障环节"),
                  chinese_code(payload["reason"], REASON_ZH, "未识别的异常，请核查服务日志")),
              "累计影响 %s 个子批或未识别调用" % payload["affected"]]
+    if payload.get('started') is not None:
+        stamp=lambda t:datetime.fromtimestamp(t,timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')
+        lines.append('故障实际发生时间（北京）：%s 至 %s' %
+                     (stamp(payload['started']),stamp(payload.get('last_seen',payload['started']))))
+    if payload['kind']=='timeout' and payload['mode'] in ('recovered','late_recovered'):
+        lines.append('恢复仅表示后续接口调用成功；原超时子批是否完成须核对原回执，不会自动重发已有广告。')
     if payload["mode"] == "summary":
         lines.append("本次新增异常 %s 次，新增受影响子批 %s 个" % (payload["new_occurrences"], payload["since_last"]))
     for example in payload["examples"]:
