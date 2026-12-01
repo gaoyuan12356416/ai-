@@ -81,10 +81,16 @@ def _rule(raw: Any, *, material: bool) -> Dict[str, Any]:
     optional = {"resource_type_v2"} if not material else {"duration_min_seconds", "duration_max_seconds"}
     from features.social_material_effects.data import FILTERS
     effect_fields = {"x_"+metric+"_"+bound for metric in FILTERS for bound in ("min","max")}
-    _keys(value, required, optional | effect_fields | {"effect_channel"}, "筛选规则")
+    _keys(value, required, optional | effect_fields | {"effect_channel", "social_top_percent"}, "筛选规则")
     result: Dict[str, Any] = {}
     for key, label in (("spend_min", "消耗下限"), ("spend_max", "消耗上限"), ("roas_min", "ROAS下限"), ("roas_max", "ROAS上限")):
         result[key] = _decimal(value.get(key), label)
+    if "social_top_percent" in value:
+        from features.social_material_effects.percentile import normalize
+        try:
+            result["social_top_percent"] = normalize(value["social_top_percent"])
+        except ValueError as exc:
+            raise ValidationError("invalid_request", str(exc)) from None
     if "effect_channel" in value:
         if value["effect_channel"] not in ("facebook","x","all"):
             raise ValidationError("invalid_request","社媒效果来源渠道无效")

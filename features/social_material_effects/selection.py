@@ -63,8 +63,39 @@ def evidence(record):
 
 
 def active(rule):
-    return str(rule.get('sort_by','')).startswith('x_') or any(rule.get('x_'+m+'_'+bound) not in (None,'')
+    return rule.get('social_top_percent') is not None or str(rule.get('sort_by','')).startswith('x_') or any(rule.get('x_'+m+'_'+bound) not in (None,'')
             for m in data.FILTERS for bound in ('min','max'))
+
+
+def pin_facebook_config(config, languages, now):
+    """One window/generation for all Page languages and caption groups in a plan."""
+    from .percentile import enabled
+    from features.material_products import selected
+    if not enabled(config) or '_social_inputs' in config:
+        return config
+    dates = window.bounds(config.get('metric_window_days',7), now)
+    try:
+        for attempt in range(2):
+            inputs, versions = {}, {}
+            changed = False
+            for lang in sorted({normal_language(v) for v in languages} - {''}):
+                for level in ('drama','material'):
+                    rule = config.get(level+'_rule',{})
+                    if not active(rule):
+                        continue
+                    value = load(level, rule.get('effect_channel','facebook'), lang, selected(config), dates=dates)
+                    if any(k in versions and versions[k] != v for k,v in value[1].items()):
+                        changed = True
+                        break
+                    versions.update(value[1]); inputs[level,lang] = value
+                if changed:
+                    break
+            if not changed:
+                return dict(config, _social_inputs=inputs, _social_now=now)
+        raise sqlite3.OperationalError('social_effect_generation_changed')
+    except (OSError, sqlite3.Error) as exc:
+        from features.fb_auto_posts.repositories import RepositoryError
+        raise RepositoryError('fb_social_effect_unavailable','所选社媒效果快照暂不可用',503) from exc
 
 
 class FacebookRules:
@@ -73,13 +104,21 @@ class FacebookRules:
         self.rules = {}
         self.versions = {}
         self.catalog = catalog
-        self.dates = window.bounds(config.get('metric_window_days',7),now)
+        self.language = normal_language(language)
+        self.percent_rules = {level: config.get(level+'_rule',{}).get('social_top_percent')
+                              for level in ('drama','material')}
+        self.percent_audit = {'drama': {}, 'material': {}}
+        self.percent_active = any(v is not None for v in self.percent_rules.values())
+        self.dates = window.bounds(config.get('metric_window_days',7),config.get('_social_now',now))
         for level in ('drama','material'):
             rule = config.get(level+'_rule',{})
             if not active(rule):
                 continue
             source = rule.get('effect_channel','facebook')
-            index, version, _ = load(level,source,language,selected(config),dates=self.dates)
+            if '_social_inputs' in config:
+                index, version, _ = config['_social_inputs'][level,self.language]
+            else:
+                index, version, _ = load(level,source,language,selected(config),dates=self.dates)
             limits = []
             for i,metric in enumerate(data.FILTERS):
                 low,high = (rule.get('x_'+metric+'_'+k) for k in ('min','max'))
@@ -90,7 +129,33 @@ class FacebookRules:
             order = rule['sort_by']
             self.rules[level] = (index, limits, data.FILTERS.index(order[2:]) if order.startswith('x_') else None,
                                  rule['sort_direction']=='desc', source)
+            if any(k in self.versions and self.versions[k] != v for k,v in version.items()):
+                raise sqlite3.OperationalError('social_effect_generation_changed')
             self.versions.update(version)
+
+    def percentile_value(self, level, key, metric):
+        row = self.record(level, *key) if isinstance(key, tuple) else self.record(level, key)
+        value = row[1+2*data.FILTERS.index(metric)] if row else None
+        return None if value is None else Decimal(value) / (100 if metric == 'revenue' else 1)
+
+    def retain(self, level, keys):
+        from .percentile import select
+        keep, audit = select(keys, self.percent_rules[level],
+            lambda key, metric: self.percentile_value(level, key, metric), language=self.language,
+            identity=(lambda key:key[1]) if level=='material' else None)
+        self.percent_audit[level] = audit
+        return keep
+
+    def filter_candidates(self, candidates, drama_ids=None):
+        if not self.percent_active:
+            return candidates
+        from dataclasses import replace
+        dramas = self.retain('drama', drama_ids if drama_ids is not None else
+                            (m.content_id for m in candidates))
+        selected = [m for m in candidates if dramas is None or m.content_id in dramas]
+        materials = self.retain('material', ((m.content_id,m.material_id) for m in selected))
+        return [replace(m, social_effect=self.audit(m.content_id,m.material_id)) for m in selected
+                if materials is None or (m.content_id,m.material_id) in materials]
 
     def record(self,level,cid,mid=None):
         index = self.rules[level][0]
@@ -123,7 +188,10 @@ class FacebookRules:
         if not self.rules:
             return {}
         return dict(versions=self.versions, window=window.description(*self.dates), **{level:dict(channel=rule[4],
-                    facts=evidence(self.record(level,cid,mid))) for level,rule in self.rules.items()})
+                    facts=evidence(self.record(level,cid,mid)),
+                    **({'top_percent': self.percent_audit[level][(cid,str(mid)) if level=='material' else cid]}
+                       if ((cid,str(mid)) if level=='material' else cid) in self.percent_audit[level] else {}))
+                    for level,rule in self.rules.items()})
 
 
 def facebook_rules(config, language, catalog='dramawave', *, now=None):

@@ -1,0 +1,28 @@
+{
+  "fb": {
+    "features/social_material_effects/selection.py": "711f7db0c3a4a0490f49b143c162367a66d56c5a02bac44a57baf3bba301fa0c",
+    "features/social_material_effects/data.py": "f451308cd80b10760b1f18a912d923963caf426256c4b5e3c245f92d57a9d446",
+    "features/social_material_effects/window.py": "254231a8382eda561164a203b5b3e83bba90955a5ff160ec2202910e824eb29c",
+    "features/social_material_effects/percentile.py": "",
+    "features/fb_auto_posts/validation.py": "fdefc43bafc6ce4b627332d8de5f67fecdf071418e400c2581f814bf19ca7b82",
+    "features/fb_auto_posts/repositories.py": "d031d50a10847fe150444938a18193ce67a856cf5ac7fdbf1168341e9d91747c",
+    "features/fb_auto_posts/catalog_plan.py": "229f5a7687fe907434c96447694ba028f2bacd5ce4958364d3138d7d582ab661",
+    "features/fb_auto_posts/moboreels.py": "8568d84b7ae2009cc43c9f849c6eb1b70c7d3cf3ef831a9f4658899ad3f0ba1e",
+    "features/fb_auto_posts/social_population.py": "",
+    "features/fb_auto_posts/page_caption.py": "772e33c97b5e79765ae5968e87b889b9fe5d5f5bf268c712afffe72aacc34151",
+    "features/fb_auto_posts/languages.py": "cfbe718f41d4bf28346aadfa910a19f690fbbd998c37ebd7138f6c63d3b67d75",
+    "static/x-effect-fields.js": "5a5599dac964392ccc201129a9355db0269ee97ef0f95630b6526074e7a02531"
+  },
+  "x": {
+    "features/social_material_effects/selection.py": "96babae309e059b782cd70dcc63c4e7e66773dbba741ed947cf89e02ec84c975",
+    "features/social_material_effects/data.py": "ffb8e525a353c04167971976605cd611a285c89b334a30699b3885489fc44d7d",
+    "features/social_material_effects/window.py": "",
+    "features/social_material_effects/percentile.py": "",
+    "features/x_auto_posts/selector.py": "f8ff283aaa9f383d46db72567fb555fa119624a2175fabe924d470e914d1d9c8",
+    "features/x_auto_posts/publisher.py": "fe690be35b73953a6f7d19da1eda1c3d1f14611cfa4a4559444067173263e91c",
+    "features/x_auto_posts/validation.py": "a6f222cc33e973edf231cba512b9391e6bf008dffd20707bb8667eb7b0199bde",
+    "features/x_material_effects/selection.py": "8f03d2a11f518edd271b766e613ce091e3afbffe25789722949add3d3a40d287",
+    "features/x_tag_publish/selection.py": "0b2194c24746ee34774f0fcc0fe700533988051bf7aebb8f5fdd8ad050b334ce",
+    "static/x-effect-fields.js": "727ba7fef2880609a52d192add99446c8923dda0712179910c0b1e0d2ba994a3"
+  }
+}

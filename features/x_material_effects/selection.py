@@ -4,17 +4,18 @@ from contextvars import ContextVar
 from decimal import Decimal
 from . import store
 from .model import FILTERS,aggregate
+from features.social_material_effects.percentile import rules_enabled as percent_enabled, select as select_percent
 
 ACTIVE=ContextVar('x_effect_snapshot',default=None)
 POLICY='x-effects-other-accounts-v1'
 
 def enabled_rule(rule):
-    return str(rule.sort.field).startswith('x_') or any(r.constrained for r in rule.x_effect.values())
+    return getattr(rule, 'social_top_percent', None) is not None or str(rule.sort.field).startswith('x_') or any(r.constrained for r in rule.x_effect.values())
 
 def enabled(rules):return enabled_rule(rules.drama) or enabled_rule(rules.material)
 
 def config_enabled(config):
-    return any(str(config.get(level,{}).get('sort_by','')).startswith('x_') or
+    return any(config.get(level,{}).get('social_top_percent') is not None or str(config.get(level,{}).get('sort_by','')).startswith('x_') or
                any(config.get(level,{}).get('x_'+m+'_'+bound) not in (None,'') for m in FILTERS for bound in ('min','max'))
                for level in ('drama_rule','material_rule'))
 
@@ -36,16 +37,18 @@ def scope(request):
             import sqlite3
             from features.social_material_effects.selection import load
             products = getattr(request.rules,'material_products',()) or ()
+            from features.social_material_effects import window
+            dates = window.bounds(request.rules.metric_window_days,request.now) if percent_enabled(request.rules) else None
             inputs = {level:getattr(request.rules,level).effect_channel for level in ('drama','material')
                       if enabled_rule(getattr(request.rules,level))}
-            if set(inputs.values()) == {'x'}:
+            if dates is None and set(inputs.values()) == {'x'}:
                 snapshot = x_snapshot(request,inputs)
             else:
                 for attempt in range(2):
                     versions, timestamps = {}, []
                     snapshot = dict(drama={},material={},channels=inputs)
                     for level,source in inputs.items():
-                        values, revision, stamp = load(level,source,request.language,products)
+                        values, revision, stamp = load(level,source,request.language,products, **({'dates':dates} if dates else {}))
                         if any(k in versions and versions[k]!=v for k,v in revision.items()):
                             break
                         snapshot[level] = values
@@ -57,6 +60,9 @@ def scope(request):
                         break
                 else:
                     raise ValueError('social_effect_generation_changed')
+            if dates:
+                snapshot['window'] = window.description(*dates)
+                snapshot['top_percent'] = {}
         except (OSError,ValueError,KeyError,sqlite3.Error):
             from features.x_auto_posts.selector import SelectionError
             raise SelectionError('x_material_effect_unavailable','所选社媒渠道的素材效果尚未就绪，请稍后重试',503) from None
@@ -123,4 +129,22 @@ def audit(drama,material):
     snap=ACTIVE.get()
     return {} if not snap else dict(policy=POLICY,version=snap['meta']['version'],
         channels=snap['channels'], versions=snap['meta']['versions'],
-        generated_at=snap['meta']['generated_at'],drama=facts(drama,'drama'),material=facts(material,'material'))
+        generated_at=snap['meta']['generated_at'],drama=facts(drama,'drama'),material=facts(material,'material'),
+        **({'window':snap['window'], 'top_percent': {
+            level:snap.get('top_percent',{}).get(level,{}).get(percent_identity(item,level),{})
+            for level,item in [('drama',drama),('material',material)]}} if 'window' in snap else {}))
+
+
+def percent_identity(item, level):
+    return (item.catalog,item.content_id) if level == 'drama' else str(item.source.material_id)
+
+
+def retain_percent(candidates, rule, level, language):
+    candidates = list(candidates)
+    by_key = {percent_identity(item,level):item for item in candidates}
+    keep, audit_rows = select_percent(by_key, getattr(rule,'social_top_percent',None),
+        lambda key,metric: observed_value(facts(by_key[key],level),metric), language=language)
+    snap = ACTIVE.get()
+    if snap is not None:
+        snap.setdefault('top_percent',{})[level] = audit_rows
+    return candidates if keep is None else [item for item in candidates if percent_identity(item,level) in keep]

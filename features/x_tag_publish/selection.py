@@ -58,6 +58,10 @@ class ProfileSelector(TwoStageSelector):
         from .hit_drama import MARKER, match_reason
         get_run = getattr(self._run_store, 'get_run', None)
         frozen = get_run(request.run_id).blacklist_snapshot if callable(get_run) else {}
+        pool = frozen.get('candidate_pool')
+        if pool:
+            from features.publish_candidate_pool import allows
+            rows = [row for row in rows if allows(pool, row.content_id, request.language, getattr(row, 'catalog', 'dramawave'))]
         target = frozen.get('hit_material_publish') or frozen.get(MARKER)
         if target:
             if str(request.account_id) not in target['account_ids']:
@@ -77,11 +81,23 @@ class ProfileSelector(TwoStageSelector):
         if callable(get_task):
             task = get_task(request.task_id)
             account['selection_profile'] = task.account_snapshot.get('selection_profile') or {'mode': 'revenue', 'mode_version': 0, 'profile': {}}
+        else:
+            from features.x_growth_profile.store import publish_profile_context
+            account['selection_profile'] = publish_profile_context(request.account_id, getattr(self, 'preview_profile_model', 'revenue'))
         decision = Decision(account, ['auto', request.template_id, request.template_version, request.run_id, request.task_id])
         context = dict(decision=decision, catalog={}, language=language(request.language), fallback='', hit=target, now=request.now)
         if getattr(self.source, 'watching', False):
             context['upcoming'] = self.source.upcoming_summary()
         self._profile_context.value = context
+        from features.social_material_effects.percentile import rules_enabled
+        if rules_enabled(request.rules):
+            return candidates
+        return self._rank_for_publication(request, candidates, rejection_counts)
+
+    def _rank_for_publication(self, request, candidates, rejection_counts):
+        from .hit_drama import match_reason
+        context = self._profile_context.value
+        decision, target = context['decision'], context['hit']
         if target:
             from .policy import catalog_labels
             if target['target'].get('catalog') == 'moboreels':
@@ -92,11 +108,20 @@ class ProfileSelector(TwoStageSelector):
             # Exact-drama requests never use ordinary no-profile/rank fallback.
             return [drama for drama in candidates if not match_reason(decision,
                 context['catalog'].get((drama.content_id, language(drama.language))))]
-        return ranked_dramas(self.source, candidates, context)
+        ranked = ranked_dramas(self.source, candidates, context)
+        if request.rules.drama.sort.field.startswith('x_'):
+            from features.x_material_effects.selection import apply
+            return apply(list(ranked), request.rules.drama, 'drama', rejection_counts)
+        return ranked
 
     def _eligible_materials(self, request, drama, rows, blacklist, metrics, rejection_counts):
         get_run = getattr(self._run_store, 'get_run', None)
-        hit = get_run(request.run_id).blacklist_snapshot.get('hit_material_publish') if callable(get_run) else None
+        frozen = get_run(request.run_id).blacklist_snapshot if callable(get_run) else {}
+        pool = frozen.get('candidate_pool')
+        if pool:
+            from features.publish_candidate_pool import allows
+            rows = [row for row in rows if allows(pool, drama.content_id, request.language, drama.catalog, row.material_id)]
+        hit = frozen.get('hit_material_publish')
         if hit:
             selected = hit.get('assignments', {}).get(str(request.account_id), {}).get('material_id')
             rows = [row for row in rows if str(row.material_id) == selected]
@@ -112,6 +137,8 @@ class ProfileSelector(TwoStageSelector):
             get_run = getattr(self._run_store, 'get_run', None)
             run = get_run(request.run_id) if callable(get_run) else None
             frozen = run.blacklist_snapshot if run is not None else {}
+            if frozen.get('candidate_pool'):
+                request = replace(request, candidate_pool=frozen['candidate_pool'])
             hit = frozen.get('hit_material_publish') or frozen.get('hit_drama_publish') or {}
             plan = frozen.get('mobo_upcoming') if callable(get_run) else request.preview_upcoming
             read_error = None
@@ -132,6 +159,10 @@ class ProfileSelector(TwoStageSelector):
                         plan = self._run_store.mobo_upcoming_plan(request.run_id, recover_plan)
                     elif 'stories' not in plan:
                         plan = recover_plan()
+                    if request.candidate_pool and 'stories' in plan:
+                        from features.publish_candidate_pool import allowed_content
+                        allowed_stories = set(allowed_content(request.candidate_pool, catalog='moboreels'))
+                        plan = dict(plan, stories={key: value for key, value in plan['stories'].items() if key in allowed_stories})
                     self.source.assess_upcoming(plan, request)
                 except Exception as exc:
                     if not self.source.has_dramawave:

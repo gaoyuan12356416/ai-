@@ -8,6 +8,8 @@ constraint are all evaluated before the selected identity leaves this layer.
 
 from __future__ import annotations
 
+from features.social_material_effects.percentile import normalize as normalize_top_percent, rules_enabled as top_percent_enabled
+
 from features.hit_publish import future_allowed, future_scope, FUTURE_TIMES, target_language
 from features.drama_launch_window import normalize as launch_window, bounds as launch_bounds, is_range, release_timing
 
@@ -242,6 +244,7 @@ class DramaFilterRule:
     launch_window_days: Any = 0
     cooldown_days: int = 0
     effect_channel: str = "x"
+    social_top_percent: Optional[Mapping[str, Any]] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -268,6 +271,7 @@ class DramaFilterRule:
             "resource_types",
             "x_effect",
             "effect_channel",
+            "social_top_percent",
             "launch_window_days",
             "cooldown_days",
         }
@@ -281,6 +285,7 @@ class DramaFilterRule:
             d0_roas=DecimalRange.from_mapping(raw.get("d0_roas"), "drama D0 ROAS"),
             sort=SortRule.from_mapping(raw.get("sort")),
             effect_channel=raw.get("effect_channel","x"),
+            social_top_percent=normalize_top_percent(raw.get("social_top_percent")),
             x_effect={key: DecimalRange.from_mapping(value, "X " + key) for key, value in (raw.get("x_effect") or {}).items()},
             resource_types=tuple(str(value).strip() for value in resource_types),
             launch_window_days=launch_window(raw.get("launch_window_days", 0)),
@@ -300,13 +305,14 @@ class MaterialFilterRule:
     sort: SortRule = field(default_factory=SortRule)
     x_effect: Mapping[str, DecimalRange] = field(default_factory=dict)
     effect_channel: str = "x"
+    social_top_percent: Optional[Mapping[str, Any]] = None
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "MaterialFilterRule":
         raw = {} if raw in (None, "") else raw
         if not isinstance(raw, Mapping):
             raise ValueError("material rule must be an object")
-        allowed = {"spend", "d0_roas", "duration_seconds", "sort", "x_effect", "effect_channel"}
+        allowed = {"spend", "d0_roas", "duration_seconds", "sort", "x_effect", "effect_channel", "social_top_percent"}
         if set(raw).difference(allowed):
             raise ValueError("material rule has unknown fields")
         return cls(
@@ -318,6 +324,7 @@ class MaterialFilterRule:
             ),
             sort=SortRule.from_mapping(raw.get("sort")),
             effect_channel=raw.get("effect_channel","x"),
+            social_top_percent=normalize_top_percent(raw.get("social_top_percent")),
             x_effect={key: DecimalRange.from_mapping(value, "X " + key) for key, value in (raw.get("x_effect") or {}).items()},
         )
 
@@ -382,6 +389,7 @@ class SelectionRules:
             "platform": int(self.platform),
             "drama": {
                 "effect_channel": self.drama.effect_channel,
+                "social_top_percent": self.drama.social_top_percent,
                 "x_effect": {k: v.as_dict() for k, v in self.drama.x_effect.items()},
                 "spend": self.drama.spend.as_dict(),
                 "d0_roas": self.drama.d0_roas.as_dict(),
@@ -395,6 +403,7 @@ class SelectionRules:
             },
             "material": {
                 "effect_channel": self.material.effect_channel,
+                "social_top_percent": self.material.social_top_percent,
                 "x_effect": {k: v.as_dict() for k, v in self.material.x_effect.items()},
                 "spend": self.material.spend.as_dict(),
                 "d0_roas": self.material.d0_roas.as_dict(),
@@ -820,7 +829,7 @@ class TwoStageSelector:
             )
 
         cooldown_days = int(request.rules.drama.cooldown_days)
-        if cooldown_days and candidates:
+        if cooldown_days and candidates and not top_percent_enabled(request.rules):
             since = utc_iso(now_utc - timedelta(days=cooldown_days))
             blocked = {
                 str(value)
@@ -847,6 +856,9 @@ class TwoStageSelector:
             request.rules.drama.sort,
             lambda item: item.content_id,
         )
+
+    def _rank_for_publication(self, request, candidates, rejection_counts):
+        return candidates
 
     def _eligible_materials(
         self,
@@ -889,7 +901,7 @@ class TwoStageSelector:
                 or row.material_type != 2
                 or row.is_delete != 0
                 or row.data_source != self.material_data_source
-                or not _https_url(row.media_url)
+                or (not _https_url(row.media_url) and not top_percent_enabled(request.rules))
                 or row.video_duration <= 0
                 or row.video_duration > MAX_SOURCE_DURATION_SECONDS
                 or not rule.duration_seconds.contains(row.video_duration)
@@ -913,7 +925,9 @@ class TwoStageSelector:
             return []
         ids = [item.source.material_id for item in prepared]
         from features.x_material_effects.selection import enabled
-        if enabled(request.rules) or request.candidate_pool or request.rules.material_window_days is not None:
+        if top_percent_enabled(request.rules):
+            history_seen, auto_seen = set(), set()
+        elif enabled(request.rules) or request.candidate_pool or request.rules.material_window_days is not None:
             from features.x_material_effects.reuse import client, lane
             history_seen = set(client('check', lane=lane(), task_id=request.task_id,
                 account_id=request.account_id, material_ids=ids, candidate_pool=bool(request.candidate_pool),
@@ -1037,23 +1051,45 @@ class TwoStageSelector:
             else None
         )
 
+        product_filter = ({} if request.rules.material_products == (DEFAULT_PRODUCT,)
+                          else {"products": request.rules.material_products})
+        percentile_materials = None
+        if top_percent_enabled(request.rules):
+            from features.x_material_effects.selection import retain_percent
+            dramas = [d for d in dramas if d.catalog == "moboreels" or
+                      (d.content_id not in initial_blacklist.material_data_source_ids and
+                       d.series_code not in initial_blacklist.drama_series_codes)]
+            dramas = retain_percent(dramas, request.rules.drama, "drama", language)
+            all_materials = {}
+            for drama in dramas:
+                source_rows = self.source.list_material_rows(content_id=drama.content_id,
+                                                            language=language, **product_filter)
+                all_materials[drama.catalog, drama.content_id] = self._eligible_materials(
+                    request, drama, source_rows, initial_blacklist, metric_snapshot, rejection_counts)
+            kept = retain_percent([m for rows in all_materials.values() for m in rows],
+                                  request.rules.material, "material", language)
+            kept_ids = {str(m.source.material_id) for m in kept}
+            percentile_materials = {key:[m for m in rows if str(m.source.material_id) in kept_ids]
+                                    for key,rows in all_materials.items()}
+            dramas = self._rank_for_publication(request, dramas, rejection_counts)
+            if cooldown_since:
+                blocked = {str(cid) for cid in self.store.cooldown_content_ids(
+                    template_id=int(request.template_id), account_id=str(request.account_id),
+                    content_ids=[d.content_id for d in dramas], since_utc=cooldown_since)}
+                dramas = [d for d in dramas if d.content_id not in blocked]
+
         for drama in dramas:
-            product_filter = ({} if request.rules.material_products == (DEFAULT_PRODUCT,)
-                              else {"products": request.rules.material_products})
-            material_rows = self.source.list_material_rows(
-                content_id=drama.content_id,
-                language=language,
-                **product_filter,
-            )
-            materials = self._eligible_materials(
-                request,
-                drama,
-                material_rows,
-                initial_blacklist,
-                metric_snapshot,
-                rejection_counts,
-            )
+            if percentile_materials is not None:
+                materials = percentile_materials[drama.catalog, drama.content_id]
+            else:
+                material_rows = self.source.list_material_rows(content_id=drama.content_id,
+                                                                language=language, **product_filter)
+                materials = self._eligible_materials(request, drama, material_rows, initial_blacklist,
+                                                     metric_snapshot, rejection_counts)
             for material in materials:
+                if not _https_url(material.source.media_url):
+                    self._reject(rejection_counts, "material_hard_gate")
+                    continue
                 try:
                     future_times = dict(FUTURE_TIMES.get())
                     if is_range(window) and drama.deploy_time > now_epoch:
@@ -1070,7 +1106,8 @@ class TwoStageSelector:
                 # deliberately not introduced; this is a fresh exclusion
                 # check only.
                 final_blacklist = self.source.blacklist_snapshot()
-                if drama.catalog != "moboreels" and drama.content_id in final_blacklist.material_data_source_ids:
+                if drama.catalog != "moboreels" and (drama.content_id in final_blacklist.material_data_source_ids or
+                        (top_percent_enabled(request.rules) and drama.series_code in final_blacklist.drama_series_codes)):
                     self._reject(rejection_counts, "material_blacklist_final")
                     break
                 from features.x_material_effects.selection import enabled

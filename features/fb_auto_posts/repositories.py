@@ -525,7 +525,8 @@ class MaterialRepository:
         if self.metric_store is None:
             raise RepositoryError("fb_auto_metric_cache_not_configured", "FB指标缓存尚未配置", 503)
         days = int(config["metric_window_days"])
-        today = self.now_fn().astimezone(timezone(timedelta(hours=8))).date()
+        selection_now = config.get('_social_now') or self.now_fn()
+        today = selection_now.astimezone(timezone(timedelta(hours=8))).date()
         start, end = today - timedelta(days=days), today - timedelta(days=1)
         dates = tuple((start + timedelta(days=offset)).isoformat() for offset in range(days))
         metric_window = self.metric_store.load_metric_window(
@@ -533,11 +534,11 @@ class MaterialRepository:
         )
         language = str(config["language"])
         from features.social_material_effects.selection import facebook_rules
-        social = facebook_rules(config,language,now=self.now_fn())
+        social = facebook_rules(config,language,now=selection_now)
         from features.hit_publish import POLICY
         hit = config.get('hit_drama_publish') or {}
         window_lookup = config.get('_window_metadata')
-        window_epoch = window_lookup.epoch if window_lookup is not None else int(self.now_fn().timestamp())
+        window_epoch = window_lookup.epoch if window_lookup is not None else int(selection_now.timestamp())
         selection_end_epoch = window_epoch
         if hit.get('timing_policy') == POLICY:
             selection_end_epoch = max([selection_end_epoch, *hit.get('release_times', {}).values()])
@@ -591,6 +592,7 @@ class MaterialRepository:
         per_drama_limit = 20 if int(config.get("drama_cooldown_hours", 0)) else 0
         candidates: List[MaterialCandidate] = []
         seen_material_ids: set[str] = set()
+        drama_population = set()
         drama_key = "drama_spend" if drama_rule["sort_by"] == "spend" else "drama_roas"
         material_key = "material_spend" if material_rule["sort_by"] == "spend" else "material_roas"
 
@@ -686,11 +688,16 @@ class MaterialRepository:
                         metadata.get(content_id, {}).get("language")) != language:
                     continue
                 resource_type = str(detail.get("resource_type_v2") or "")
-                if not url or (allowed_type_set and resource_type not in allowed_type_set):
+                if (not url and not social.percent_active) or (allowed_type_set and resource_type not in allowed_type_set):
                     continue
                 description = descriptions.get(content_id, "")
                 if uses_description and not description:
                     continue
+                if (social.percent_active
+                        and self._in_range(d_spend, drama_rule["spend_min"], drama_rule["spend_max"])
+                        and self._in_range(d_roas, drama_rule["roas_min"], drama_rule["roas_max"])
+                        and social.matches("drama", content_id)):
+                    drama_population.add(content_id)
                 if not Decimal(str(material_rule["duration_min_seconds"])) <= duration <= Decimal(str(material_rule["duration_max_seconds"])):
                     continue
                 if not self._in_range(m_spend, material_rule["spend_min"], material_rule["spend_max"]) or not self._in_range(m_roas, material_rule["roas_min"], material_rule["roas_max"]):
@@ -701,6 +708,8 @@ class MaterialRepository:
                     continue
                 seen_material_ids.add(raw_id)
                 candidates.append(MaterialCandidate(raw_id, content_id, url, str(row.get("material_name") or "")[:500], str(detail.get("drama_name") or "")[:500], language, duration, m_spend, m_roas, d_spend, d_roas, resource_type, description, str(row.get("material_tag") or "").strip()[:255], deploy_time,social.audit(content_id,raw_id)))
+            if social.percent_active:
+                return
             candidates.sort(key=cmp_to_key(compare))
             if profile_mode and not profile_error:
                 # Rank-equivalent buckets retain the same bounded old-metric
@@ -731,7 +740,30 @@ class MaterialRepository:
                 candidates[:] = diverse_candidates(candidates, candidate_limit, per_drama_limit)
 
         def snapshot():
-            return CandidateSnapshot(tuple(candidates), tuple(metric_window.generation_ids),
+            nonlocal profile_error
+            population = drama_population
+            if social.percent_rules['drama'] is not None:
+                from .social_population import drama_populations
+                population = drama_populations(self.mysql, config, metric_window, {language:social},
+                                               deploy_after, selection_end_epoch)[language]
+                if target:
+                    population.intersection_update(scan_content_ids)
+            selected = social.filter_candidates(candidates, population)
+            if social.percent_active:
+                selected = [m for m in selected if m.media_url]
+                selected.sort(key=cmp_to_key(compare))
+                if profile_mode:
+                    try:
+                        from .profile_selection import load_classifications
+                        classifications.update(load_classifications(self.mysql, sorted({m.content_id for m in selected})))
+                    except Exception:
+                        profile_error = 'candidate_metadata_unavailable'
+                if profile_mode and not profile_error:
+                    from .profile_material import retain_profile_candidates
+                    selected = retain_profile_candidates(selected, classifications, candidate_limit, per_drama_limit)
+                else:
+                    selected = diverse_candidates(selected, candidate_limit, per_drama_limit)
+            return CandidateSnapshot(tuple(selected), tuple(metric_window.generation_ids),
                                      tuple(metric_window.dates), classifications, profile_error)
 
         # The primary ordering is always drama-level.  For descending spend,

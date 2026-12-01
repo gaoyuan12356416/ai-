@@ -15,6 +15,10 @@ def candidate_snapshots_for_pages(config,pages,materials):
     result={}
     languages=sorted({page_language(page.language) for page in pages}-{''})
     if not languages:return result
+    from features.social_material_effects.selection import pin_facebook_config
+    from features.social_material_effects.percentile import enabled
+    if enabled(config):
+        config = pin_facebook_config(config, languages, materials.now_fn())
     # Each repository SELECT opens its own read-only connection. Bound catalog
     # fan-out independently of Page count so seven languages fit the plan lease.
     def read(language):

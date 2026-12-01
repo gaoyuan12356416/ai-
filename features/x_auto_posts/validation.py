@@ -178,13 +178,19 @@ def _range_rule(
     _keys(
         value,
         required=base | set(extra_required),
-        optional=set(extra_optional) | {"effect_channel"} | {"x_"+metric+"_"+bound for metric in ("views","likes","comments","shares","revenue") for bound in ("min","max")},
+        optional=set(extra_optional) | {"effect_channel", "social_top_percent"} | {"x_"+metric+"_"+bound for metric in ("views","likes","comments","shares","revenue") for bound in ("min","max")},
         label=label,
     )
     result: Dict[str, Any] = {
         key: _decimal_text(value.get(key), f"{label}{key}")
         for key in ("spend_min", "spend_max", "roas_min", "roas_max")
     }
+    if "social_top_percent" in value:
+        from features.social_material_effects.percentile import normalize
+        try:
+            result["social_top_percent"] = normalize(value["social_top_percent"])
+        except ValueError as exc:
+            raise ValidationError("invalid_request", str(exc)) from None
     if "effect_channel" in value:
         if value["effect_channel"] not in ("x", "facebook", "all"):
             raise ValidationError("invalid_request", "社媒效果来源渠道无效")

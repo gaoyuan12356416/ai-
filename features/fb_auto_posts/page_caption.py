@@ -65,6 +65,10 @@ def candidate_snapshots(config,pages,materials,snapshot):
     crowd valid fallback candidates out of the existing top-N bound.
     """
     from .languages import candidate_snapshots_for_pages,page_language
+    from features.social_material_effects.selection import pin_facebook_config
+    from features.social_material_effects.percentile import enabled
+    if enabled(config):
+        config = pin_facebook_config(config, [page_language(p.language) for p in pages], materials.now_fn())
     groups={}
     for page in pages:
         groups.setdefault(description_required(config,page.page_id,snapshot),[]).append(page)

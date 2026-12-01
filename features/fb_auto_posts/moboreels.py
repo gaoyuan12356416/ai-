@@ -159,6 +159,7 @@ def candidate_snapshot(repo, config):
     from features.social_material_effects.selection import facebook_rules
     social = facebook_rules(config,language,'moboreels',now=repo.now_fn())
     candidates=[]
+    drama_population=set()
     while True:
         if repo.monotonic_fn()>=deadline or page_count>=repo.catalog_max_pages:
             raise RepositoryError("moboreels_catalog_incomplete", "Moboreels素材目录扫描未完成，未创建发布任务", 409)
@@ -186,6 +187,8 @@ def candidate_snapshot(repo, config):
             if not url or not duration.is_finite() or not Decimal(str(rule["duration_min_seconds"]))<=duration<=Decimal(str(rule["duration_max_seconds"])):
                 continue
             cid = str(row['content_id'])
+            if social.matches('drama',cid):
+                drama_population.add(cid)
             if not social.matches('drama',cid) or not social.matches('material',cid,mid):
                 continue
             values=dict(social_effect=social.audit(cid,mid),material_id=mid,content_id=str(row["content_id"]),media_url=url,
@@ -201,4 +204,5 @@ def candidate_snapshot(repo, config):
     for level in ('material','drama'):
         if social.sorts(level):
             candidates.sort(key=lambda item:social.rank(level,item.content_id,item.material_id))
+    candidates = social.filter_candidates(candidates, drama_population)
     return CandidateSnapshot(tuple(candidates[:limit]),(),())

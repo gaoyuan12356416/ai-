@@ -299,6 +299,9 @@ def snapshots(repo, config, scopes):
     if not scopes:
         return {}
     now = repo.now_fn()
+    from features.social_material_effects.selection import pin_facebook_config
+    config = pin_facebook_config(config, [lang for lang,_ in scopes], now)
+    now = config.get('_social_now', now)
     day = now.astimezone(timezone(timedelta(hours=8))).date()
     dates = tuple((day - timedelta(days=i)).isoformat() for i in range(config['metric_window_days'], 0, -1))
     metrics = repo.metric_store.load_metric_window(product=config['metric_product'],
@@ -328,6 +331,15 @@ def snapshots(repo, config, scopes):
         per_drama = min(limit, 20) if config.get('drama_cooldown_hours') else limit
         from features.social_material_effects.selection import facebook_rules
         social_by_lang = {lang:facebook_rules(config,lang,now=now) for lang in cat.languages}
+        drama_population = None
+        if config['drama_rule'].get('social_top_percent') is not None:
+            from .social_population import drama_populations
+            drama_population = drama_populations(cat.mysql, config, metrics, social_by_lang, 0,
+                                                 cat.end_epoch, select=cat.select)
+        allowed_dramas = {lang: social.retain('drama',
+            drama_population[lang] if drama_population is not None else
+            (cid for item_lang,cid in by_group if item_lang == lang and social.matches('drama',cid)))
+            for lang,social in social_by_lang.items()}
         social_material_sort = rule['sort_by'].startswith('x_')
         scores = {None:(True,0) if social_material_sort else rank(zero,rule)}
         eligible_zero = matches(zero, rule)
@@ -338,7 +350,8 @@ def snapshots(repo, config, scopes):
         scope_groups = defaultdict(list)
         for (lang, cid), mids in by_group.items():
             social = social_by_lang[lang]
-            if not social.matches('drama',cid):
+            if (not social.matches('drama',cid) or
+                    (allowed_dramas[lang] is not None and cid not in allowed_dramas[lang])):
                 continue
             eligible = []
             for mid in mids:
@@ -365,6 +378,14 @@ def snapshots(repo, config, scopes):
                 scope_groups[lang, False].append(group)
             if (lang, True) in scopes and descriptions.get((cid, lang)):
                 scope_groups[lang, True].append(group)
+        allowed_materials = {lang: social.retain('material',
+            ((cid,str(mid)) for (scope_lang,_),groups in scope_groups.items() if scope_lang == lang
+             for cid,_,_,mids in groups for mid in mids)) for lang,social in social_by_lang.items()}
+        for scope, groups in scope_groups.items():
+            keep = allowed_materials[scope[0]]
+            if keep is not None:
+                scope_groups[scope] = [(cid,bucket,ranked,[mid for mid in mids if (cid,str(mid)) in keep])
+                                      for cid,bucket,ranked,mids in groups]
         del by_group
         print(f'fb_catalog_ranked scopes={len(scopes)} classes={len(classes)}', flush=True)
         blocked, loaded = set(), {}
