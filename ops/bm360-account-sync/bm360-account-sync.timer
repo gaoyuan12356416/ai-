@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh 360-Mobimagic advertising accounts every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=true
+Unit=bm360-account-sync.service
+
+[Install]
+WantedBy=timers.target

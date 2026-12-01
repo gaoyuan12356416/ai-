@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh ads_ai 360-Mobimagic advertising accounts
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /mnt/data-disk/bm360-account-sync/current/sync.py sync
+TimeoutStartSec=25min
+Nice=10
