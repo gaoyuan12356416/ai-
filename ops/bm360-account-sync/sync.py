@@ -109,7 +109,7 @@ def collect_accounts(token, get=graph_get):
         edge_ids = set()
         pages = 0
         while True:
-            params = {"fields": "id,account_id,name", "limit": 500}
+            params = {"fields": "id,account_id,name,account_status", "limit": 500}
             if after:
                 params["after"] = after
             payload = get(token, BM_ID + "/" + edge, params)
@@ -120,11 +120,13 @@ def collect_accounts(token, get=graph_get):
             for row in rows:
                 account_id = str(row.get("account_id", ""))
                 name = row.get("name")
+                status = row.get("account_status")
                 if (not re.fullmatch(r"[0-9]{1,32}", account_id)
                         or row.get("id") != "act_" + account_id
-                        or not isinstance(name, str) or len(name) > 255):
+                        or not isinstance(name, str) or len(name) > 255
+                        or type(status) is not int):
                     raise SyncError("meta_account_row_invalid")
-                accounts[account_id] = (account_id, name, BM_ID)
+                accounts[account_id] = (account_id, name, BM_ID, status)
                 edge_ids.add(account_id)
             paging = payload.get("paging") or {}
             if not paging.get("next"):
@@ -174,11 +176,12 @@ def write_snapshot(config, accounts, stamp):
     try:
         connection.begin()
         with connection.cursor() as cursor:
-            sql = "INSERT INTO " + TABLE + " (account_id,account_name,bm_id,synced_at) VALUES (%s,%s,%s,%s) " \
-                  "ON DUPLICATE KEY UPDATE account_name=VALUES(account_name),synced_at=VALUES(synced_at)"
+            sql = "INSERT INTO " + TABLE + " (account_id,account_name,bm_id,account_status,created_at,updated_at) " \
+                  "VALUES (%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE " \
+                  "account_name=VALUES(account_name),account_status=VALUES(account_status),updated_at=VALUES(updated_at)"
             for start in range(0, len(accounts), 200):
-                cursor.executemany(sql, [row + (stamp,) for row in accounts[start:start + 200]])
-            cursor.execute("DELETE FROM " + TABLE + " WHERE bm_id=%s AND synced_at<>%s", (BM_ID, stamp))
+                cursor.executemany(sql, [row + (stamp, stamp) for row in accounts[start:start + 200]])
+            cursor.execute("DELETE FROM " + TABLE + " WHERE bm_id=%s AND updated_at<>%s", (BM_ID, stamp))
             removed = cursor.rowcount
         connection.commit()
         return removed
@@ -198,12 +201,13 @@ def verify_snapshot(config, accounts, stamp):
     # A commit with a lost response is never blindly replayed. This check is also
     # suitable for diagnosing it later, on the read-only replica.
     query = "SELECT JSON_OBJECT('account_id',account_id,'account_name',account_name,'bm_id',bm_id," \
-            "'synced_at',DATE_FORMAT(synced_at,'%Y-%m-%d %H:%i:%s.%f')) FROM " + TABLE + \
+            "'account_status',account_status,'created_at',DATE_FORMAT(created_at,'%Y-%m-%d %H:%i:%s.%f')," \
+            "'updated_at',DATE_FORMAT(updated_at,'%Y-%m-%d %H:%i:%s.%f')) FROM " + TABLE + \
             " WHERE bm_id='" + BM_ID + "' ORDER BY account_id;"
     for attempt in range(3):
         rows = read_rows(config, query)
-        actual = [(r["account_id"], r["account_name"], r["bm_id"]) for r in rows]
-        if (actual == accounts and all(r["synced_at"] == stamp for r in rows)):
+        actual = [(r["account_id"], r["account_name"], r["bm_id"], r["account_status"]) for r in rows]
+        if (actual == accounts and all(r["updated_at"] == stamp and r["created_at"] <= stamp for r in rows)):
             return {"replica_verified": True, "row_count": len(rows), "sha256": digest(actual)}
         if attempt < 2:
             time.sleep(3)

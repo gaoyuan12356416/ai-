@@ -20,8 +20,8 @@ sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
 
 
-def account(account_id, name):
-    return {"id": "act_" + account_id, "account_id": account_id, "name": name}
+def account(account_id, name, status=1):
+    return {"id": "act_" + account_id, "account_id": account_id, "name": name, "account_status": status}
 
 
 class SnapshotTests(unittest.TestCase):
@@ -29,18 +29,18 @@ class SnapshotTests(unittest.TestCase):
         get = Mock(side_effect=[
             {"id": sync.BM_ID, "name": "360-Mobimagic"},
             {"data": [account("1", "Own")], "paging": {"next": "opaque", "cursors": {"after": "page2"}}},
-            {"data": [account("2", "中文 ' account")]},
-            {"data": [account("2", "中文 ' account"), account("3", "Shared")]},
+            {"data": [account("2", "中文 ' account", 2)]},
+            {"data": [account("2", "中文 ' account", 2), account("3", "Shared")]},
         ])
         rows, metadata = sync.collect_accounts("private", get=get)
-        self.assertEqual(rows, [("1", "Own", sync.BM_ID), ("2", "中文 ' account", sync.BM_ID), ("3", "Shared", sync.BM_ID)])
+        self.assertEqual(rows, [("1", "Own", sync.BM_ID, 1), ("2", "中文 ' account", sync.BM_ID, 2), ("3", "Shared", sync.BM_ID, 1)])
         self.assertEqual(metadata["edges"]["owned_ad_accounts"], {"count": 2, "pages": 2})
         self.assertEqual(get.call_args_list[2].args[2]["after"], "page2")
 
     def test_empty_owned_edge_does_not_skip_shared_accounts(self):
         get = Mock(side_effect=[{"id": sync.BM_ID}, {"data": []}, {"data": [account("3", "Shared")]}])
         rows, _ = sync.collect_accounts("private", get=get)
-        self.assertEqual(rows, [("3", "Shared", sync.BM_ID)])
+        self.assertEqual(rows, [("3", "Shared", sync.BM_ID, 1)])
 
     def test_incomplete_pagination_is_not_a_complete_snapshot(self):
         get = Mock(side_effect=[{"id": sync.BM_ID}, {"data": [], "paging": {"next": "more"}}])
@@ -69,7 +69,7 @@ class SnapshotTests(unittest.TestCase):
         cursor.executemany.side_effect = RuntimeError("database failure")
         with patch.object(sync, "writer", return_value=connection):
             with self.assertRaises(RuntimeError):
-                sync.write_snapshot({}, [("1", "Name", sync.BM_ID)], "2026-12-01 00:00:00.000001")
+                sync.write_snapshot({}, [("1", "Name", sync.BM_ID, 1)], "2026-12-01 00:00:00.000001")
         connection.rollback.assert_called_once()
         connection.commit.assert_not_called()
         cursor.execute.assert_not_called()
@@ -78,7 +78,7 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(sync, "read_rows", return_value=[]), patch.object(sync.time, "sleep"), \
                 patch.object(sync, "write_snapshot") as write:
             with self.assertRaisesRegex(sync.SyncError, "replica_mismatch"):
-                sync.verify_snapshot({}, [("1", "Name", sync.BM_ID)], "2026-12-01 00:00:00.000001")
+                sync.verify_snapshot({}, [("1", "Name", sync.BM_ID, 1)], "2026-12-01 00:00:00.000001")
             write.assert_not_called()
 
 

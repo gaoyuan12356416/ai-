@@ -4,7 +4,11 @@
 under **360-Mobimagic**, BM `163392938074395`. It includes the complete paginated
 union of `owned_ad_accounts` and `client_ad_accounts`, with no account-status filter.
 `bm_id` identifies this containing BM, including accounts shared by another owner.
-`account_id` omits `act_`; `account_name` is the live Meta name. `synced_at` is UTC.
+`account_id` omits `act_`; `account_name` is the live Meta name. `account_status`
+stores Meta's raw integer status code, including disabled/closed accounts.
+`created_at` is the first insertion time and is retained on subsequent updates;
+`updated_at` is the latest complete successful sync time. Both are UTC. These
+are table-record timestamps, not the Meta account's original creation time.
 
 The independent systemd timer runs at minute 00 and 30 of every hour (Asia/Shanghai).
 It reads the current user 1 Meta token from `kunlunads_dev.ads_facebook_info` through
@@ -46,7 +50,7 @@ scheduled entrypoint. No existing business service needs a restart.
 
 ```sql
 -- Run on the 63350 read-only endpoint.
-SELECT account_id, account_name, bm_id, synced_at
+SELECT account_id, account_name, bm_id, account_status, created_at, updated_at
 FROM ads_ai.facebook_bm_360_accounts
 ORDER BY account_id;
 ```
