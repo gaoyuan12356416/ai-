@@ -11,6 +11,7 @@ MAIN = Path('/root/drama_material_service')
 LINK = Path('/mnt/data-disk/gpu-backend-offload-20261123/social96/current')
 MODULES = ['features/social_analytics/' + name + '.py' for name in ('report', 'routes', 'template_timeline')]
 STATIC = ['static/social-analytics.' + ext for ext in ('html', 'js', 'css')]
+DROPIN = Path('/etc/systemd/system/ai-backend-social96-compute.service.d/60-template-history-read.conf')
 SCHEDULERS = '/opt/publish-scheduler-health/current/scripts/publish_scheduler_health.py'
 
 
@@ -65,6 +66,7 @@ def stage(base, source, revision):
         replace(source / relative, candidate / relative)
     targets = [(relative, MAIN / relative) for relative in MODULES + STATIC]
     targets += [(relative, Path('/usr/share/nginx/html') / Path(relative).name) for relative in STATIC]
+    targets.append(('deploy/social-template-history-read.conf', DROPIN))
     record = dict(revision=revision, old_compute=str(old), compute=str(candidate), files=[])
     for index, (relative, target) in enumerate(targets):
         record['files'].append(dict(source=relative, path=str(target), old=digest(target), new=digest(source/relative), backup=str(base/'backup'/str(index))))
@@ -90,6 +92,7 @@ def apply(base, source):
     candidate = Path(record['compute'])
     refresh_runtime(candidate, record['revision'])
     swap(candidate)
+    run('systemctl', 'daemon-reload')
     run('systemctl', 'restart', 'ai-backend-social96-compute.service', 'drama-material-api.service')
     run('python3', SCHEDULERS, 'restore', '--baseline', base / 'backup/schedulers-before.json', '--wait-seconds', '25', '--output', base / 'backup/schedulers-after.json')
     run('systemctl', 'is-active', 'ai-backend-social96-compute.service', 'drama-material-api.service')
@@ -117,6 +120,7 @@ def rollback(base, check=False):
     shutil.copytree(record['old_compute'], restored, symlinks=True)
     refresh_runtime(restored)
     swap(restored)
+    run('systemctl', 'daemon-reload')
     run('systemctl', 'restart', 'ai-backend-social96-compute.service', 'drama-material-api.service')
     run('python3', SCHEDULERS, 'restore', '--baseline', base / 'backup/rollback-schedulers-before.json', '--wait-seconds', '25', '--output', base / 'backup/rollback-schedulers-after.json')
     print('Rolled back code; business facts and data retained.')
