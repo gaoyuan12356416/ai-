@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .cache import SingleFlightCache, Response, annotated, cache_key
 from .reports import render, validate_actor, validate_target
 from features.social_analytics.warehouse_reader import current
+from features.social_analytics import publishing_costs
 
 MAX_SNAPSHOT = 512 * 1024 * 1024
 
@@ -84,6 +85,7 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.root, self.token = Path(root), token
         self.cache, self.compute, self.upload = SingleFlightCache(), threading.BoundedSemaphore(2), threading.Lock()
+        self.cost_upload = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -111,7 +113,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != '/v1/status': return self.json(404, {'error': 'not_found'})
         try:
             manifest, path = current(self.server.root)
-            return self.json(200, {'ok': path.is_file(), 'version': manifest['version'], 'data_time': manifest['generated_at'], 'sql_enabled': False})
+            return self.json(200, {'ok': path.is_file(), 'version': manifest['version'], 'data_time': manifest['generated_at'], 'sql_enabled': False,
+                                   'cost_version': publishing_costs.version()})
         except Exception: return self.json(503, {'error': 'snapshot_unavailable', 'sql_enabled': False})
 
     def do_POST(self):
@@ -119,6 +122,12 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(180)
         try:
             length = int(self.headers.get('Content-Length', '0'))
+            if self.path == '/v1/publishing-cost':
+                if not self.server.cost_upload.acquire(False): return self.json(409, {'error': 'cost_sync_running'})
+                try:
+                    result = publishing_costs.accept_snapshot(self.rfile, length, self.headers.get('X-Snapshot-SHA256', ''))
+                finally: self.server.cost_upload.release()
+                return self.json(200, result)
             if self.path == '/v1/snapshot':
                 if not self.server.upload.acquire(False): return self.json(409, {'error': 'snapshot_sync_running'})
                 try:
@@ -132,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             validate_actor(actor); validate_target(target)
             snapshot = current(self.server.root)
             manifest, _ = snapshot
-            key = cache_key(actor, target, manifest['version'])
+            key = cache_key(actor, target, manifest['version'] + ':' + publishing_costs.version())
             def compute():
                 if not self.server.compute.acquire(timeout=2): raise RuntimeError('report_compute_busy')
                 try: return render(self.server.root, actor, target, snapshot=snapshot)
