@@ -1,10 +1,10 @@
 CREATE TABLE IF NOT EXISTS ads_ai.facebook_bm_360_accounts (
-    account_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Meta account_id without act_ prefix',
-    account_name VARCHAR(255) NOT NULL COMMENT 'Current Meta advertising account name',
-    bm_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Containing BM, including accounts shared to this BM',
-    account_status INT NOT NULL COMMENT 'Raw Meta advertising account status code; no status filtering',
-    created_at DATETIME(6) NOT NULL COMMENT 'First insertion into this snapshot table, UTC',
-    updated_at DATETIME(6) NOT NULL COMMENT 'Last complete successful sync, UTC',
+    account_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Meta广告账户ID，不含act_前缀',
+    account_name VARCHAR(255) NOT NULL COMMENT 'Meta广告账户当前名称',
+    bm_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '当前同步范围的BM ID，包含共享到该BM的账户',
+    account_status INT NOT NULL COMMENT '账户状态（Meta原始枚举）：1=正常启用；2=已禁用；3=账单未结清；7=待风控审核；8=待结算；9=宽限期；100=待关闭；101=已关闭；201=任意活跃状态（ANY_ACTIVE）；202=任意关闭状态（ANY_CLOSED）。其他值保留Meta原始状态码',
+    created_at DATETIME(6) NOT NULL COMMENT '记录首次入表时间（UTC）；后续同步保留，并非Meta账户创建时间',
+    updated_at DATETIME(6) NOT NULL COMMENT '记录最近一次完整成功同步时间（UTC）',
     PRIMARY KEY (bm_id, account_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-COMMENT='360-Mobimagic owned and client ad accounts; refreshed every 30 minutes';
+COMMENT='360-Mobimagic自有及共享广告账户快照，每30分钟同步一次';

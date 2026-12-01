@@ -10,6 +10,29 @@ stores Meta's raw integer status code, including disabled/closed accounts.
 `updated_at` is the latest complete successful sync time. Both are UTC. These
 are table-record timestamps, not the Meta account's original creation time.
 
+数据库表及全部字段备注使用中文。`account_status` 的完整枚举按
+[Meta 官方 Ad Account 文档](https://developers.facebook.com/docs/graph-api/reference/ad-account/)
+于 2026-12-01 核对，并写入字段备注：
+
+| 值 | 中文含义 | Meta 枚举名称 |
+| --- | --- | --- |
+| 1 | 正常启用 | ACTIVE |
+| 2 | 已禁用 | DISABLED |
+| 3 | 账单未结清 | UNSETTLED |
+| 7 | 待风控审核 | PENDING_RISK_REVIEW |
+| 8 | 待结算 | PENDING_SETTLEMENT |
+| 9 | 宽限期 | IN_GRACE_PERIOD |
+| 100 | 待关闭 | PENDING_CLOSURE |
+| 101 | 已关闭 | CLOSED |
+| 201 | 任意活跃状态 | ANY_ACTIVE |
+| 202 | 任意关闭状态 | ANY_CLOSED |
+
+未来出现其他值时继续保留 Meta 原始状态码，不用已有枚举限制同步。
+已有表使用 `migrations/20261201_chinese_comments.sql` 仅更新备注，保留字段
+类型、可空性、字符集、索引和现有数据。部署前保存当前元数据并生成反向备注 SQL，
+从 GitHub 拉取准确提交后执行；读取验证仍走 63350，DDL 仅针对 63353 的该表。
+这次备注更新不需要重启服务或停止定时器。
+
 The independent systemd timer runs at minute 00 and 30 of every hour (Asia/Shanghai).
 It reads the current user 1 Meta token from `kunlunads_dev.ads_facebook_info` through
 the existing SQL FIFO gate on port 63350. API requests are GET-only, using v25.0.
