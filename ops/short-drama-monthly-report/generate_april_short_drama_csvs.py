@@ -217,7 +217,8 @@ def fetch_source_meta(resource_ids):
               CAST(COALESCE(user_id, 0) AS CHAR),
               CAST(COALESCE(initiator, 0) AS CHAR),
               {product},
-              {uploaded_at}
+              {uploaded_at},
+              {drama_resource_id}
             FROM kunlunads_dev.ads_custom_source
             WHERE id IN ({ids})
             """.format(
@@ -227,11 +228,12 @@ def fetch_source_meta(resource_ids):
                 cover=sql_safe_text("cover"),
                 product=sql_safe_text("product"),
                 uploaded_at=sql_safe_text("DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s')"),
+                drama_resource_id=sql_safe_text("NULLIF(data_source_id, '0')"),
             ),
-            expected_columns=8,
+            expected_columns=9,
         )
         for row in rows:
-            rid, name, url, cover, user_id, initiator, product, uploaded_at = row
+            rid, name, url, cover, user_id, initiator, product, uploaded_at, drama_resource_id = row
             meta[clean_id(rid)] = {
                 "name": name,
                 "url": url,
@@ -240,6 +242,7 @@ def fetch_source_meta(resource_ids):
                 "initiator": clean_id(initiator),
                 "product": product,
                 "uploaded_at": uploaded_at,
+                "drama_resource_id": drama_resource_id.strip(),
             }
     return meta
 
@@ -508,7 +511,7 @@ def generate_report():
                 fmt_decimal(row["d0_revenue_dec"]),
                 str(int(row["event2_dec"])),
                 violation,
-                rid if rid.isdigit() and rid != "0" else "",
+                meta.get("drama_resource_id") or "",
                 meta.get("uploaded_at") or "",
             ]
         )
