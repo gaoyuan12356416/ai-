@@ -76,7 +76,9 @@ class PopulationTest(unittest.TestCase):
     def test_population_is_not_cut_at_broker_row_limit(self):
         self.db.executemany('INSERT INTO kunlunads_dev.ads_drama_info VALUES(?,?,?,?,?,?,?,?)',
             ((i,'1479',str(i),'en',1,50,'1','') for i in range(1,20002)))
-        result = population.drama_populations(self.mysql,self.config,self.metrics,self.socials,0,100)
+        # The server's older SQLite fixture has 999 bind slots; production uses MySQL.
+        with patch.object(population,'PAGE_SIZE',800):
+            result = population.drama_populations(self.mysql,self.config,self.metrics,self.socials,0,100)
         self.assertEqual(len(result['en']),20001)
         self.assertLessEqual(max(self.reads),1000)
 
