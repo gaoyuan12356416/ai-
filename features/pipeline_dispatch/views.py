@@ -1,7 +1,7 @@
 """Read-only, owner-scoped monitor snapshots over coordinator projections.
 
-No platform API, credential, payload or artifact is exposed. Frozen publishing
-plans are read only for the administrator's unqueued-target summary.
+No platform API, credential, payload or artifact is exposed. Task details retain
+their scoped native-ledger enrichment; summary counts use dispatch projections.
 Snapshots use one SQLite read transaction and a short, scope-keyed bounded cache.
 """
 import base64
@@ -448,39 +448,34 @@ def _query_snapshot(store, view, safe_actor, filters):
             result = _tasks(conn, scope, args, common, filters, start, end)
         else:
             result = _workers(conn, store, safe_actor, common, now)
-        if view in ('summary', 'tasks'):
-            from features.post_daily_report.accounting import DEFAULT_PATHS, load_dispatch, backlog, effective_state
+        # Historical backlog was removed from this page. Scanning all historical
+        # jobs/plans here can exceed the gateway timeout while workers keep
+        # refreshing, leaving the two completion counts on different snapshots.
+        if view == 'tasks':
+            from features.post_daily_report.accounting import DEFAULT_PATHS, load_dispatch, effective_state
             paths = dict(getattr(store, 'accounting_paths', {}) or
                          (DEFAULT_PATHS if str(store.path) == DEFAULT_PATHS['dispatch'] else {}))
             paths['dispatch'] = str(store.path)
             try:
                 context = load_dispatch(paths, now, conn,
-                                        source_keys={item['source_key'] for item in result['items']} if view == 'tasks' else None,
-                                        skip_confirmed=view == 'summary')
-                if view == 'summary':
-                    visible = {r[0] for r in conn.execute('SELECT DISTINCT j.source_key FROM pipeline_job j WHERE ' + scope, args)}
-                    result['backlog'] = backlog(paths, context=context, cutoff=now, visible_keys=visible,
-                                               include_plans=bool(safe_actor.get('is_admin')), channels=channels, async_plans=True)
-                else:
-                    for item in result['items']:
-                        state = effective_state(context, item['source_key'], now)
-                        if state:
-                            item['effective_state'] = state['state']
-                            item['effective_reason'] = state.get('reason', '')
-                            item['effective_code'] = state.get('code', '')
-                            item['source_status'] = state.get('source_status', '')
-                    from .failure_context import phases_for, display_code
-                    from features.post_daily_report.accounting import reason_label
-                    phases = phases_for(conn, result['items'])
-                    for item in result['items']:
-                        if item['channel'] == 'x' and item['stage'] == 'publish' and item['status'] in ('failed', 'unknown'):
-                            code = display_code(item, phases.get(item['id'], ()))
-                            item['effective_code'] = code
-                            item['effective_reason'] = reason_label(code)
+                                        source_keys={item['source_key'] for item in result['items']})
+                for item in result['items']:
+                    state = effective_state(context, item['source_key'], now)
+                    if state:
+                        item['effective_state'] = state['state']
+                        item['effective_reason'] = state.get('reason', '')
+                        item['effective_code'] = state.get('code', '')
+                        item['source_status'] = state.get('source_status', '')
+                from .failure_context import phases_for, display_code
+                from features.post_daily_report.accounting import reason_label
+                phases = phases_for(conn, result['items'])
+                for item in result['items']:
+                    if item['channel'] == 'x' and item['stage'] == 'publish' and item['status'] in ('failed', 'unknown'):
+                        code = display_code(item, phases.get(item['id'], ()))
+                        item['effective_code'] = code
+                        item['effective_reason'] = reason_label(code)
             except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
                 result['warnings'].append('跨日期核对暂不可用（' + type(exc).__name__ + '），数量不按零统计')
-                if view == 'summary':
-                    result['backlog'] = {'available': False, 'unfinished': None, 'unqueued': None, 'channels': []}
         if view == 'tasks':
             from .queue_states import annotate_selection_wait
             annotate_selection_wait(conn, result['items'], now)

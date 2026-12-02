@@ -139,6 +139,48 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(publish["avg_duration_seconds"], 600)
         self.assertEqual(publish["throughput_per_hour"], 1)
 
+    def test_summary_does_not_scan_removed_historical_backlog(self):
+        self.offer('current', status='completed', stage='prepare')
+        with patch('features.post_daily_report.accounting.load_dispatch',
+                   side_effect=AssertionError('unused full-history scan')):
+            result = views.query(self.store, 'summary', self.admin, {})
+        self.assertNotIn('backlog', result)
+        self.assertIn('channels', result)
+
+    def test_channel_and_host_completion_counts_share_day_boundary(self):
+        for node in ('cpu-main', 'hk-gpu'):
+            self.store.register_node(node, ['prepare'], {})
+        for key, channel, node, finished, status, hold in (
+            ('midnight', 'x', 'cpu-main', '2026-11-01T16:00:00.000+00:00', 'completed', ''),
+            ('recent', 'fb', 'hk-gpu', '2026-11-02T08:30:00.000+00:00', 'completed', ''),
+            ('yesterday', 'x', 'cpu-main', '2026-11-01T15:59:59.000+00:00', 'completed', ''),
+            ('future', 'x', 'cpu-main', '2026-11-02T09:01:00.000+00:00', 'completed', ''),
+            ('failed', 'x', 'hk-gpu', '2026-11-02T08:40:00.000+00:00', 'failed', ''),
+            ('metadata', 'x', 'hk-gpu', '2026-11-02T08:40:00.000+00:00', 'completed', 'metadata_only'),
+        ):
+            job = self.offer(key, channel=channel, status=status, stage='prepare')
+            with self.store.transaction() as conn:
+                conn.execute('UPDATE pipeline_job SET node_id=?,finished_at=?,hold_reason=? WHERE id=?',
+                             (node, finished, hold, job))
+        summary = views.query(self.store, 'summary', self.admin, {})
+        workers = views.query(self.store, 'workers', self.admin, {})
+        channels = [row for row in summary['channels'] if row['stage'] == 'prepare']
+        stages = [stage for host in workers['items'] for stage in host['stages'] if stage['stage'] == 'prepare']
+        self.assertEqual(summary['totals']['prepared'], 2)
+        self.assertEqual(sum(row['completed'] or 0 for row in channels), 2)
+        self.assertEqual(sum(stage['completed_today'] or 0 for stage in stages), 2)
+        self.assertEqual(sum(row['throughput_per_hour'] or 0 for row in channels), 1)
+        self.assertEqual(sum(stage['throughput_per_hour'] or 0 for stage in stages), 1)
+
+    def test_task_enrichment_stays_limited_to_visible_page(self):
+        from features.post_daily_report import accounting
+        self.offer('mine')
+        self.offer('other', owner='bob')
+        with patch.object(accounting, 'load_dispatch', wraps=accounting.load_dispatch) as load:
+            result = views.query(self.store, 'tasks', self.alice, {})
+        self.assertEqual(load.call_args.kwargs['source_keys'], {'mine'})
+        self.assertEqual([row['source_key'] for row in result['items']], ['mine'])
+
     def test_unknown_and_backlog_are_visible_independent_of_window(self):
         self.offer("unknown", status="unknown")
         self.offer("old-pause", status="backlog_paused")
