@@ -1,0 +1,33 @@
+[Unit]
+Description=Yingliang isolated TikTok review workspace
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=simple
+User=tiktok-review
+Group=tiktok-review
+WorkingDirectory=/opt/tiktok-review/current
+EnvironmentFile=/etc/tiktok-review.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/tiktok-review/current/server.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+TemporaryFileSystem=/mnt/data-disk:ro
+TemporaryFileSystem=/var/lib:ro
+BindPaths=/mnt/data-disk/tiktok-review/state
+ReadWritePaths=/mnt/data-disk/tiktok-review/state
+InaccessiblePaths=/usr/share/nginx/html
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target
