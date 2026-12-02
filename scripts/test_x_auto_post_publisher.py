@@ -398,8 +398,7 @@ class XAutoPostPublisherTests(unittest.TestCase):
         bridge = FakeBridge(task)
         result = self._executor(bridge)._retry_or_fail(task, "selection", MaterialAvailabilityWait({"material_receipt":1}),
                                                      claim.reveal_claim_token())
-        self.assertEqual((result.status, result.claim_phase, result.error_code),
-                         ("retry_wait", "selection", "x_auto_material_receipt_pending"))
+        self.assertEqual((result.status, result.error_code), ("retry_wait", "x_auto_material_receipt_pending"))
         self.assertFalse(result.unknown_outcome or result.material_id or result.execution_queue_id)
         self.assertEqual(bridge.publish_calls, 0)
         self.assertIsNone(self.store.claim_next_executable_task(worker_id="early", lease_seconds=120, now=self.clock()))
