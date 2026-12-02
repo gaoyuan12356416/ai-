@@ -218,7 +218,7 @@ def fetch_source_meta(resource_ids):
               CAST(COALESCE(initiator, 0) AS CHAR),
               {product},
               {uploaded_at},
-              {drama_resource_id}
+              {content_id}
             FROM kunlunads_dev.ads_custom_source
             WHERE id IN ({ids})
             """.format(
@@ -228,12 +228,12 @@ def fetch_source_meta(resource_ids):
                 cover=sql_safe_text("cover"),
                 product=sql_safe_text("product"),
                 uploaded_at=sql_safe_text("DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s')"),
-                drama_resource_id=sql_safe_text("NULLIF(data_source_id, '0')"),
+                content_id=sql_safe_text("NULLIF(data_source_id, '0')"),
             ),
             expected_columns=9,
         )
         for row in rows:
-            rid, name, url, cover, user_id, initiator, product, uploaded_at, drama_resource_id = row
+            rid, name, url, cover, user_id, initiator, product, uploaded_at, content_id = row
             meta[clean_id(rid)] = {
                 "name": name,
                 "url": url,
@@ -242,9 +242,51 @@ def fetch_source_meta(resource_ids):
                 "initiator": clean_id(initiator),
                 "product": product,
                 "uploaded_at": uploaded_at,
-                "drama_resource_id": drama_resource_id.strip(),
+                "content_id": content_id.strip(),
             }
+    series_codes = fetch_drama_series_codes(item["content_id"] for item in meta.values())
+    for item in meta.values():
+        item["series_code"] = series_codes.get(item["content_id"], "")
     return meta
+
+
+def fetch_drama_series_codes(content_ids):
+    ids = sorted({str(value or "").strip() for value in content_ids} - {"", "0"})
+    candidates = defaultdict(set)
+    # The drama catalog avoids scanning every episode. Some products only keep
+    # their alphanumeric series_code on resource rows, so resolve those there.
+    for table, batch_size in (
+        ("ads_drama_info", 500),
+        ("ads_drama_resource FORCE INDEX (content_id)", 50),
+    ):
+        missing = [content_id for content_id in ids if not candidates[content_id]]
+        for group in chunks(missing, batch_size):
+            rows = run_mysql(
+                """
+                SELECT DISTINCT {content_id} COLLATE utf8mb4_bin, {series_code} COLLATE utf8mb4_bin
+                FROM kunlunads_dev.{table}
+                WHERE content_id IN ({ids})
+                """.format(
+                    table=table,
+                    ids=",".join(quote(value) for value in group),
+                    content_id=sql_safe_text("content_id"),
+                    series_code=sql_safe_text("series_code"),
+                ),
+                expected_columns=2,
+            )
+            for content_id, series_code in rows:
+                series_code = series_code.strip()
+                if series_code and series_code != "0":
+                    candidates[content_id.strip()].add(series_code)
+    result = {
+        content_id: next(iter(candidates[content_id]))
+        for content_id in ids
+        if len(candidates[content_id]) == 1
+    }
+    unresolved = len(ids) - len(result)
+    if unresolved:
+        print("series_code_missing_or_conflicting={}".format(unresolved))
+    return result
 
 
 def fetch_user_names(user_ids):
@@ -511,7 +553,7 @@ def generate_report():
                 fmt_decimal(row["d0_revenue_dec"]),
                 str(int(row["event2_dec"])),
                 violation,
-                meta.get("drama_resource_id") or "",
+                meta.get("series_code") or "",
                 meta.get("uploaded_at") or "",
             ]
         )
