@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import importlib.util
 from unittest.mock import patch
 
 from features.fb_page_assignment_v2.selection import Selector, decide, eligible_pages
@@ -14,6 +15,23 @@ from tests.test_page_v2_catalog import data, make_snapshot
 
 
 class BackgroundCatalogTests(unittest.TestCase):
+    def test_alert_switch_probes_running_directory_and_closes_health_connection(self):
+        helper = Path(__file__).resolve().parents[1] / "ops/fb-page-v2/switch_alert_receipts.py"
+        spec = importlib.util.spec_from_file_location("switch_alert_receipts", helper)
+        switch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(switch)
+        directory = Path("candidate").resolve()
+        with patch.object(switch, "working_directory", return_value=directory), \
+                patch.object(switch, "system", return_value="123"), \
+                patch.object(switch.http.client, "HTTPConnection") as connect, \
+                patch.object(switch.Path, "resolve", return_value=directory):
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            switch.activate(directory)
+            connect.return_value.request.assert_called_once_with("GET", "/healthz")
+            connect.return_value.close.assert_called_once()
+
     def test_reader_keeps_its_generation_and_new_cold_cache_starts_empty(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

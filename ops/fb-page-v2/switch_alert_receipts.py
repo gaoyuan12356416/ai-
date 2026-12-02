@@ -32,10 +32,10 @@ def activate(directory):
     system("restart", UNIT)
     until = time.monotonic() + 15
     while time.monotonic() < until:
-        http = http.client.HTTPConnection("127.0.0.1", 19844, timeout=2)
+        client = http.client.HTTPConnection("127.0.0.1", 19844, timeout=2)
         try:
-            http.request("GET", "/healthz")
-            response = http.getresponse()
+            client.request("GET", "/healthz")
+            response = client.getresponse()
             pid = system("show", "--value", "-p", "MainPID", UNIT)
             if (response.status == 200 and json.loads(response.read()).get("ok")
                     and Path("/proc", pid, "cwd").resolve() == directory):
@@ -43,7 +43,7 @@ def activate(directory):
         except (OSError, ValueError):
             pass
         finally:
-            http.close()
+            client.close()
         time.sleep(.25)
     raise RuntimeError("alert relay did not become healthy")
 
