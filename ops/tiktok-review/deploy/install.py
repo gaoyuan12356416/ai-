@@ -8,7 +8,9 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+from urllib.request import urlopen
 
 from cryptography.fernet import Fernet
 
@@ -82,6 +84,17 @@ try:
     subprocess.check_call(["systemctl", "daemon-reload"])
     subprocess.check_call(["systemctl", "enable", "tiktok-review.service"])
     subprocess.check_call(["systemctl", "restart", "tiktok-review.service"])
+    for attempt in range(10):
+        try:
+            with urlopen("http://127.0.0.1:8897/tiktok-review/health", timeout=2) as response:
+                health = json.load(response)
+            if health.get("version") == version:
+                break
+        except OSError:
+            pass
+        time.sleep(1)
+    else:
+        raise RuntimeError("Review service health did not confirm the deployed version")
     subprocess.check_call(["systemctl", "reload", "nginx"])
 except Exception:
     for file in (nginx_file, unit_file):
