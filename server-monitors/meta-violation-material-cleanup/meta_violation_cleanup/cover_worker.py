@@ -12,7 +12,7 @@ import threading
 import time
 
 from .cover_payload import (PayloadError, build_payload, payload_key,
-                            verify_ad_binding, verify_creative)
+                            verify_ad_binding, verify_creative, creative_name_only_mismatch)
 from .cover_store import CoverStoreError
 from .graph import GraphError
 from .policy import _feedback_empty, ROOT_PRODUCT_IDS
@@ -247,8 +247,11 @@ class CoverWorker:
                     with self.mutex:
                         self.verified_resources.add(key)
                 except PayloadError as exc:
-                    result = dict(result, status='unknown', error=_error(exc), reason='creative_parameters_changed')
-                    self._halt('creative_parameters_changed')
+                    name_only = creative_name_only_mismatch(actual, payload, exc)
+                    result = dict(result, status='unknown', error=_error(exc),
+                                  reason='creative_name_mismatch' if name_only else 'creative_parameters_changed')
+                    if not name_only:
+                        self._halt('creative_parameters_changed')
                 except Exception as exc:
                     result = dict(result, status='unknown', error=_error(exc), reason='creative_readback_unavailable')
             self.store.finish_resource(key, result['status'], result)
@@ -872,8 +875,9 @@ class CoverWorker:
                 resumed = self.store.resolve_resource(resource['key'], proof)
                 counts['resources_confirmed'] += 1
                 counts['tasks_resumed'] += resumed
-            except PayloadError:
-                self._halt('creative_parameters_changed')
+            except PayloadError as exc:
+                if not creative_name_only_mismatch(actual, resource['payload'], exc):
+                    self._halt('creative_parameters_changed')
                 counts['unresolved_resources'] += 1
             except (GraphError, RequestNotSent):
                 counts['unresolved_resources'] += 1

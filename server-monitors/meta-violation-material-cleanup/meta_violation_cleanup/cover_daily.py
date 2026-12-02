@@ -56,6 +56,36 @@ def worker_state():
         return {'ActiveState': 'unavailable'}
 
 
+def worker_pause(root):
+    try:
+        value = json.loads((Path(root) / 'cover-write-paused.json').read_text(encoding='utf-8'))
+        return {'at': value.get('at'), 'code': (value.get('error') or {}).get('code')}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {'code': 'pause_record_unavailable'}
+
+
+def worker_health(data):
+    state = (data.get('worker_state') or {}).get('ActiveState', 'unavailable')
+    label = {'active': '运行中', 'inactive': '已停止', 'failed': '异常停止',
+             'activating': '启动中', 'deactivating': '停止中'}.get(state, '状态未获取')
+    text = '执行器状态（生成播报时）：' + label
+    pause = data.get('worker_pause')
+    if pause:
+        text += '；写入保护暂停'
+        if pause.get('at'):
+            try:
+                text += '，开始于 ' + datetime.fromisoformat(pause['at']).astimezone(CST).strftime('%m-%d %H:%M:%S')
+            except (TypeError, ValueError):
+                pass
+        if pause.get('code'):
+            text += '，原因：' + str(pause['code'])
+    if state != 'active' or pause:
+        text += '。本时段异常为 0 不代表执行器正常。'
+    return text, state != 'active' or bool(pause)
+
+
 def collect(path, start, end, *, workload_only=False):
     """Outcome events use [start,end); current backlog is labelled separately.
 
@@ -261,6 +291,7 @@ def workload_body(data):
             d.get('failed', 0) + d.get('delete_failed', 0), d.get('unknown', 0) + d.get('delete_unknown', 0)),
         '新增入队 %d 条；完成扫描 %d 批；扫描异常 %d 批；执行异常 %d 批' % (
             data['new_ads'], data['scan_completed'], data['scan_failed'], data['worker_errors']),
+        worker_health(data)[0],
         '按本时段内每个广告任务 / Creative 的最后一次处理结果去重；窗口外结果不计入。',
     ])
 
@@ -269,15 +300,16 @@ def workload_card(data):
     t, d = data['tasks'], data['deletions']
     lines = workload_body(data).splitlines()
     return {'config': {'wide_screen_mode': True},
-            'header': {'template': 'blue', 'title': {'tag': 'plain_text', 'content': lines[0]}},
+            'header': {'template': 'red' if worker_health(data)[1] else 'blue',
+                       'title': {'tag': 'plain_text', 'content': lines[0]}},
             'elements': [
                 {'tag': 'note', 'elements': [{'tag': 'plain_text', 'content': lines[1] + '\n' + ROOT_PRODUCT_LABEL + ' · 每4小时播报'}]},
                 {'tag': 'div', 'fields': [
                     {'is_short': True, 'text': {'tag': 'lark_md', 'content': label + '\n**{:,} {}**'.format(count, unit)}}
                     for label, count, unit in [('替换成功', t.get('succeeded', 0), '条'),
                                                 ('旧 Creative 清理', d.get('deleted_verified', 0), '个')]]},
-                {'tag': 'markdown', 'content': '\n\n'.join(lines[2:5])},
-                {'tag': 'note', 'elements': [{'tag': 'plain_text', 'content': lines[5]}]},
+                {'tag': 'markdown', 'content': '\n\n'.join(lines[2:-1])},
+                {'tag': 'note', 'elements': [{'tag': 'plain_text', 'content': lines[-1]}]},
             ]}
 
 
@@ -457,6 +489,7 @@ def notify_daily(config, audit, at=None, dry_run=False):
             workload_only = hours == 4 and lookback_hours == 4
             data = collect(root / 'cover.sqlite3', start, end, workload_only=workload_only)
             data['worker_state'] = worker_state()
+            data['worker_pause'] = worker_pause(root)
             data['report_hours'] = hours
             data['report_lookback_hours'] = lookback_hours
             if not workload_only:

@@ -256,6 +256,14 @@ def verify_creative(actual, expected_payload):
             and re.fullmatch(r'\d{4}-\d{2}-\d{2}-[0-9a-f]{32}', returned_name[len(name) + 1:])):
         actual['name'] = name
     if isinstance(name, str) and isinstance(returned_name, str):
+        # Meta can regenerate an existing administrative date/hash suffix on
+        # a user-named Creative as well as append another one. The nonempty
+        # user label must remain byte-for-byte identical on both sides.
+        suffixes = r'(?: \d{4}-\d{2}-\d{2}-[0-9a-f]{32})+$'
+        base = re.sub(suffixes, '', name)
+        returned_base = re.sub(suffixes, '', returned_name)
+        if base and base != name and returned_base != returned_name and base == returned_base:
+            actual['name'] = name
         automatic = r'(?:video|image) Auto Creative \d{4}-\d{2}-\d{2}-[0-9a-f]{32}(?: \d{4}-\d{2}-\d{2}-[0-9a-f]{32})*'
         if re.fullmatch(automatic, name) and re.fullmatch(automatic, returned_name):
             # Observed Meta response can regenerate the hash in its own
@@ -292,6 +300,19 @@ def verify_creative(actual, expected_payload):
     # This verifies Media identity exists, not a hash of un-downloaded input bytes.
     expected['object_story_spec']['link_data'].pop('picture', None)
     _assert_subset(actual, expected, 'creative')
+
+
+def creative_name_only_mismatch(actual, expected, error):
+    """Classify a still-unverified name; never accept it or hide other drift."""
+    if getattr(error, 'code', None) != 'creative_readback_mismatch:creative.name':
+        return False
+    diagnostic = deepcopy(actual)
+    diagnostic['name'] = expected.get('name')
+    try:
+        verify_creative(diagnostic, expected)
+    except PayloadError:
+        return False
+    return True
 
 
 def _tracking_after_story_change(actual, expected, old_story_id, new_story_id, *, pending=False):

@@ -146,6 +146,58 @@ class Graph:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_unverified_name_isolated_and_reconciled_without_recreating(self):
+        ads = [ad(), ad('11', '21', account='200')]
+        self.enqueue(ads)
+
+        class RenamedGraph(Graph):
+            renamed = True
+
+            def get_creative(self, cid, user, account):
+                value = super().get_creative(cid, user, account)
+                if self.renamed and int(cid) >= 1000 and account == '100':
+                    value['name'] = 'unverified label'
+                return value
+
+        graph = RenamedGraph(ads, [creative(), creative('21', account='200')])
+        worker = self.worker(graph)
+        report = worker.run_once(max_ads=2, process_deletes=False)
+        self.assertFalse(report['halted'])
+        self.assertEqual(self.store.get_task(1)['status'], 'unknown')
+        self.assertEqual(self.store.get_task(2)['status'], 'succeeded')
+        self.assertFalse(self.store.get_task(1)['request_sent'])
+        self.assertIsNone(self.store.get_delete('100', '20'))
+        writes = [x for x in graph.calls if x[0] in ('create', 'bind', 'delete')]
+        self.assertEqual(worker.reconcile_unknown()['unresolved_resources'], 1)
+        self.assertFalse(worker.halted.is_set())
+        self.assertEqual(writes, [x for x in graph.calls if x[0] in ('create', 'bind', 'delete')])
+        graph.renamed = False
+        self.assertEqual(worker.reconcile_unknown()['resources_confirmed'], 1)
+        worker.run_once(max_ads=1, process_deletes=False)
+        self.assertEqual(self.store.get_task(1)['status'], 'succeeded')
+        self.assertEqual(sum(x[0] == 'create' and x[1] == '100' for x in graph.calls), 1)
+        self.assertEqual(sum(x[0] == 'bind' and x[1] == '10' for x in graph.calls), 1)
+
+    def test_name_difference_cannot_hide_changed_attribution(self):
+        self.enqueue([ad()])
+
+        class ChangedGraph(Graph):
+            def get_creative(self, cid, user, account):
+                value = super().get_creative(cid, user, account)
+                if int(cid) >= 1000:
+                    value.update(name='unverified label', url_tags='changed=attribution')
+                return value
+
+        graph = ChangedGraph([ad()], [creative()])
+        worker = self.worker(graph)
+        report = worker.run_once(max_ads=1, process_deletes=False)
+        self.assertTrue(report['halted'])
+        self.assertEqual(report['halt_reason'], 'creative_parameters_changed')
+        self.assertFalse(any(x[0] in ('bind', 'delete') for x in graph.calls))
+        fresh = self.worker(graph)
+        fresh.reconcile_unknown()
+        self.assertTrue(fresh.halted.is_set())
+
     def test_cooldown_before_bind_defers_without_consuming_write_or_recreating(self):
         self.enqueue([ad()])
         class CoolingGraph(Graph):

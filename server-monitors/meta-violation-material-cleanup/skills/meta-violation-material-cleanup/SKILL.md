@@ -5,6 +5,20 @@ description: Maintain the hourly Meta violation-material cover replacement and o
 
 # Meta violation-material cover replacement
 
+For the December 2 Creative-name pause and slow workload reporter, read
+[name recovery and reporter health](../../../../doc/20261202.meta-cover-name-repair.md).
+Meta may regenerate trailing date/hash suffixes on an otherwise identical
+nonempty user label. Preserve the exact base label and all business fields.
+An unrecognized name-only mismatch before Ad binding remains unknown for that
+resource and its dependents; other Ads continue. Verify all non-name fields
+before classifying it as name-only, including during GET-only reconciliation.
+Actual payload drift retains the existing halt. No CREATE or binding replay.
+Four-hour workload cards show current worker/pause health even if the pause
+began outside the reporting window; they do not add historical workload totals.
+Create the additive reporting indexes during a backed-up, cover-only idle
+maintenance window, not while a live writer is being drained. Keep frozen
+reports, delivery receipts and the four-hour schedule unchanged.
+
 As of 2026-11-18, the operator requires each four-hour report to contain only
 the preceding completed four-hour workload. Set both report hours and lookback
 hours to 4. Omit cumulative backlog/history and historical queue latency; count

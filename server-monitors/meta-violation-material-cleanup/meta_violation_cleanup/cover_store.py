@@ -94,6 +94,8 @@ _SCHEMA = (
     'CREATE INDEX IF NOT EXISTS tasks_creative_status ON tasks(account_id,old_creative_id,status)',
     'CREATE INDEX IF NOT EXISTS deletions_ready ON deletions(status,next_check_at)',
     'CREATE INDEX IF NOT EXISTS events_batch ON events(batch_id,id)',
+    'CREATE INDEX IF NOT EXISTS events_reporting ON events(created_at,id,object_key,action)',
+    'CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at)',
 )
 
 

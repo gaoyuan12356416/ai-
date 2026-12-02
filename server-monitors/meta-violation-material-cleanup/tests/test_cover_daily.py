@@ -73,6 +73,30 @@ class DailyTests(unittest.TestCase):
             self.assertIn(product, text)
         self.assertEqual(data['scan_completed'], 0)
 
+    def test_out_of_window_pause_is_visible_without_changing_window_counts(self):
+        data = daily.collect(self.store.path, *daily.window(self.at, 4, 4), workload_only=True)
+        data['worker_state'] = {'ActiveState': 'failed', 'Result': 'exit-code'}
+        data['worker_pause'] = {'at': '2026-10-29T02:52:40+08:00', 'code': 'creative_parameters_changed'}
+        card = daily.report_card(data)
+        text = json.dumps(card, ensure_ascii=False)
+        self.assertEqual(card['header']['template'], 'red')
+        self.assertIn('异常停止', text)
+        self.assertIn('10-29 02:52:40', text)
+        self.assertIn('执行异常 0 批', text)
+        self.assertIn('本时段异常为 0 不代表执行器正常', text)
+        data['worker_state'] = {'ActiveState': 'active'}
+        data['worker_pause'] = None
+        self.assertEqual(daily.report_card(data)['header']['template'], 'blue')
+
+    def test_reporting_window_uses_covering_time_indexes(self):
+        with self.store._tx(write=False) as db:
+            events = db.execute('EXPLAIN QUERY PLAN SELECT object_key,action,created_at FROM events '
+                                'WHERE created_at<? AND created_at>=? ORDER BY id', ('z', 'a')).fetchall()
+            tasks = db.execute('EXPLAIN QUERY PLAN SELECT count(*) FROM tasks '
+                               'WHERE created_at>=? AND created_at<?', ('a', 'z')).fetchall()
+        self.assertTrue(any('COVERING INDEX events_reporting' in row[3] for row in events))
+        self.assertTrue(any('COVERING INDEX tasks_created' in row[3] for row in tasks))
+
     def test_four_hour_workload_excludes_history_and_deduplicates_review_and_cleanup(self):
         start, end = daily.window(self.at, 4, 4)
         self.event('task:1', 'unknown', (start - timedelta(seconds=1)).astimezone(timezone.utc).isoformat(timespec='microseconds'))

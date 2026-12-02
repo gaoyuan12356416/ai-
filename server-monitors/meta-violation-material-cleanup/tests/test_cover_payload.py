@@ -29,6 +29,27 @@ def video():
 
 
 class PayloadTests(unittest.TestCase):
+    def test_regenerated_suffix_keeps_exact_unicode_label_and_business_fields(self):
+        old = video()
+        label = 'Dramă în limba română (Dublat)'
+        old['name'] = label + ' 2026-12-01-' + 'a' * 32
+        expected = build_payload(old, 'https://cdn.example/new.jpg')
+        actual = copy.deepcopy(expected)
+        actual['name'] = label + ' 2026-12-01-' + 'b' * 32 + ' 2026-12-01-' + 'c' * 32
+        verify_creative(actual, expected)
+        for name in (actual['name'].replace(label, 'Different drama'),
+                     actual['name'] + ' extra', label,
+                     label + ' 2026-12-01-' + 'A' * 32):
+            changed = copy.deepcopy(actual)
+            changed['name'] = name
+            with self.assertRaises(PayloadError):
+                verify_creative(changed, expected)
+        for key in ('name', 'message'):
+            changed = copy.deepcopy(actual)
+            changed['object_story_spec']['link_data'][key] = 'changed business text'
+            with self.assertRaises(PayloadError):
+                verify_creative(changed, expected)
+
     def test_meta_auto_label_hash_can_change_but_business_names_cannot(self):
         old=video();old['name']='video Auto Creative 2026-10-27-'+'a'*32
         expected=build_payload(old,'https://cdn.example/new.jpg')
