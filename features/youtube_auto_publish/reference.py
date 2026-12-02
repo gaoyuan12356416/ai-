@@ -20,6 +20,7 @@ from .templates import WorkflowError
 
 REFERENCE_HOSTS = DEFAULT_HOSTS + (
     'static-v1.mydramawave.com', 'static-v2.mydramawave.com',
+    'static-v10.mydramawave.com',
     'cdn.usrgrow.com', 'ads-cdn.yingliang.tech',
     'video-cdn3.cdreader.com',
 )
