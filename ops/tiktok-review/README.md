@@ -4,7 +4,9 @@ Independent service for reviewing Yingliang AI Backend's Accounts API integratio
 Public URL: `https://ai.yingliangads.com/tiktok-review/`.
 Reviewer sign-in: `/tiktok-review/login`; private reviewer credentials are generated
 on the server and never committed. Public company/product information, review guide,
-privacy notice and terms require no login.
+privacy notice and terms require no login. The public guide embeds the English-captioned
+recording at `/tiktok-review/demo.mp4` (2 minutes 50 seconds), captured from the live review
+portal on 2026-12-02. The recording uses synthetic data and contains no reviewer password.
 
 ## Isolation
 

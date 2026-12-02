@@ -447,7 +447,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         else:
             files = {BASE + "/app.js": ("app.js", "application/javascript"), BASE + "/style.css": ("style.css", "text/css"),
-                     BASE + "/logo.jpg": ("logo.jpg", "image/jpeg"), BASE + "/sample.mp4": ("sample.mp4", "video/mp4")}
+                     BASE + "/logo.jpg": ("logo.jpg", "image/jpeg"), BASE + "/sample.mp4": ("sample.mp4", "video/mp4"),
+                     BASE + "/demo.mp4": ("demo.mp4", "video/mp4")}
             if path not in files:
                 raise ReviewError("route_not_found", "This function is not available in the review workspace.", 404)
             name, mime = files[path]
