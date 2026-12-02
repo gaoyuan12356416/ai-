@@ -46,6 +46,7 @@ MESSAGES = {
     'response_invalid': 'Meta读取响应无效',
     'budget_exhausted': '本轮读取时间已到，下一轮继续',
     'receipt_conflict': '原帖已关联其他任务，需人工核对',
+    'inspection_error': '本条核对发生异常，已记录并延后重查',
 }
 
 
@@ -58,7 +59,9 @@ def iso(value):
 
 
 def parsed(value):
-    result = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    # Graph emits +0000; the production Python 3.9 requires +00:00.
+    text = re.sub(r'([+-]\d{2})(\d{2})$', r'\1:\2', str(value).replace('Z', '+00:00'))
+    result = datetime.fromisoformat(text)
     if result.tzinfo is None:
         raise ValueError('timezone_missing')
     return result.astimezone(UTC)
@@ -365,6 +368,13 @@ def run(args, pages, graph):
         except Exception as exc:
             # A local malformed row cannot prevent the rest of the batch.
             item = {'task_id': task['id'], 'outcome': 'inspection_error', 'error_type': type(exc).__name__}
+            if args.apply:
+                try:
+                    record(args.db, task, {'outcome': 'inspection_error',
+                                          'error_type': type(exc).__name__}, now())
+                except Exception:
+                    # A database outage is logged, never replaced by an invented receipt.
+                    item['audit_unavailable'] = True
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
     return results

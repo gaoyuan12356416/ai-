@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ops.fb_unknown_reconcile import worker as w
@@ -181,6 +182,16 @@ class StateTests(unittest.TestCase):
                 raise RuntimeError('contains secret')
         result = w.lookup(self.frozen, Pages(), None)
         self.assertEqual(result, {'outcome': 'source_unavailable'})
+
+    def test_malformed_task_is_delayed_so_other_tasks_are_not_starved(self):
+        args = SimpleNamespace(apply=True, db=self.path, run_id=[7], max_tasks=20)
+        with patch.object(w, 'lookup', side_effect=ValueError('secret details')):
+            results = w.run(args, None, SimpleNamespace(deadline=float('inf')))
+        self.assertEqual(results[0]['outcome'], 'inspection_error')
+        message = self.conn.execute('SELECT error_message FROM fb_auto_task').fetchone()[0]
+        self.assertIn('核对发生异常', message)
+        self.assertNotIn('secret details', message)
+        self.assertFalse(w.candidates(self.path, [7], 20, w.now()))
 
 
 if __name__ == '__main__':
