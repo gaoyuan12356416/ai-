@@ -108,6 +108,10 @@ class PercentileTest(unittest.TestCase):
                    material_name='m',video_duration=30,language='en',product='Dramawave')
               for cid,mid in [('C1',101),('C1',102),('C2',201),('C2',202),('C3',301)]]
         def query(sql,args):
+            if 'SELECT d.content_id,MAX(d.id)' in sql:
+                return [dict(id=i,content_id=cid) for i,cid in enumerate(('C1','C2','C3'),1)]
+            if 'SELECT d.id,TRIM(d.content_id)' in sql:
+                return [dict(id=i,content_id=cid,language='en') for i,cid in enumerate(('C3','C2','C1'),1)]
             if 'SELECT /*+ MAX_EXECUTION_TIME(45000) */ DISTINCT' in sql:
                 return [dict(content_id=cid) for cid in ('C1','C2','C3')]
             if 'FROM `s`.ads_custom_source s FORCE INDEX(idx_source_type_source_id)' in sql:return rows
