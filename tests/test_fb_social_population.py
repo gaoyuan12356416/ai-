@@ -27,9 +27,13 @@ class PopulationTest(unittest.TestCase):
             content_id TEXT, type INTEGER, is_delete INTEGER)''')
         self.mysql = SimpleNamespace(schema='kunlunads_dev', blacklist_schema='ads_setting', select=self.select)
         self.config = dict(app_id='1479', drama_rule=dict(resource_type_v2=[],
-            spend_min=None, spend_max=None, roas_min=None, roas_max=None))
+            spend_min=None, spend_max=None, roas_min=None, roas_max=None,
+            social_top_percent=dict(metric='likes',percent=10)))
         self.metrics = SimpleNamespace(by_drama={})
-        self.socials = {lang: SimpleNamespace(matches=lambda level,cid:cid!='social-excluded')
+        self.known = {}
+        self.socials = {lang: SimpleNamespace(matches=lambda level,cid:cid!='social-excluded',
+            rules={'drama':(self.known,)}, catalog='dramawave',
+            percentile_value=lambda level,cid,metric:self.known.get(('dramawave',cid)))
                         for lang in ('en','ja')}
         self.reads = []
 
@@ -45,6 +49,7 @@ class PopulationTest(unittest.TestCase):
     def add(self, identity, cid, lang='en', app='1479', released=1, deployed=50, kind='1', series=''):
         self.db.execute('INSERT INTO kunlunads_dev.ads_drama_info VALUES(?,?,?,?,?,?,?,?)',
                         (identity,app,cid,lang,released,deployed,kind,series))
+        self.known['dramawave',cid] = 1
 
     def test_latest_eligible_row_languages_blacklists_and_pages(self):
         self.add(1,'changed','en'); self.add(2,'changed','japanese')
@@ -76,11 +81,20 @@ class PopulationTest(unittest.TestCase):
     def test_population_is_not_cut_at_broker_row_limit(self):
         self.db.executemany('INSERT INTO kunlunads_dev.ads_drama_info VALUES(?,?,?,?,?,?,?,?)',
             ((i,'1479',str(i),'en',1,50,'1','') for i in range(1,20002)))
+        self.known.update({('dramawave',str(i)):1 for i in range(1,20002)})
         # The server's older SQLite fixture has 999 bind slots; production uses MySQL.
         with patch.object(population,'PAGE_SIZE',800):
             result = population.drama_populations(self.mysql,self.config,self.metrics,self.socials,0,100)
         self.assertEqual(len(result['en']),20001)
         self.assertLessEqual(max(self.reads),1000)
+
+    def test_unknown_is_excluded_and_known_zero_stays(self):
+        self.add(1,'known-zero'); self.add(2,'unknown'); self.add(3,'no-effect-row')
+        self.known['dramawave','known-zero'] = 0
+        self.known['dramawave','unknown'] = None
+        del self.known['dramawave','no-effect-row']
+        self.assertEqual(population.drama_populations(self.mysql,self.config,self.metrics,self.socials,0,100),
+                         dict(en={'known-zero'},ja=set()))
 
 
 if __name__ == '__main__':
