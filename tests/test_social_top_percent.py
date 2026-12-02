@@ -198,6 +198,37 @@ class PercentileTest(unittest.TestCase):
         with patch.object(social,'load',side_effect=fake_load), patch('features.x_material_effects.reuse.client',return_value={'blocked':[]}):
             with self.assertRaises(xf.NoEligibleMaterial):sel.preview(xf.request(rules))
 
+    def test_x_percent_blacklist_alternative_and_resolved_hold(self):
+        from features.x_auto_posts.selector import MaterialAvailabilityWait
+        rules = xf.rules(drama={'social_top_percent':dict(metric='views', percent=100)},
+                         material={'social_top_percent':dict(metric='views', percent=100)})
+        request = xf.request(rules, wait_for_availability=True)
+        source = xf.FakeSource([xf.drama('C1'), xf.drama('C2')],
+            {'C1':[xf.material(101,'C1'), xf.material(102,'C1')], 'C2':[xf.material(201,'C2')]},
+            [xf.blacklist(dramas=['S-C1'], materials=['C2'])])
+        selector = xf.selector(source, xf.FakeMetricStore())
+        held = {'101':'active','102':'receipt'}
+        def check(action, *, material_ids, explain, **kwargs):
+            self.assertEqual((action, explain), ('check', True))
+            reasons = {mid:held[mid] for mid in material_ids if mid in held}
+            return dict(blocked=list(reasons), reasons=reasons)
+        with patch.object(social,'load',side_effect=fake_load), patch('features.x_material_effects.reuse.client',side_effect=check):
+            with self.assertRaises(MaterialAvailabilityWait) as busy:
+                selector.select_and_reserve(request)
+            self.assertEqual(busy.exception.code, 'x_auto_material_busy')
+            held['101'] = 'history'
+            with self.assertRaises(MaterialAvailabilityWait) as receipt:
+                selector.select_and_reserve(request)
+            self.assertEqual(receipt.exception.code, 'x_auto_material_receipt_pending')
+            del held['101']
+            selected = selector.select_and_reserve(request)
+            self.assertEqual(selected.material.source.material_id,'101')
+            self.assertNotIn(('C2','en'),source.material_calls)
+            source.blacklists = [xf.blacklist(dramas=['S-C1']), xf.blacklist(materials=['C1','C2'])]
+            source.blacklist_calls = 0
+            with self.assertRaises(xf.NoEligibleMaterial):
+                selector.preview(request)
+
     def test_x_config_round_trip_and_legacy_window_compatibility(self):
         rules=xf.rules(material={'social_top_percent':dict(metric='views',percent=10)})
         self.assertEqual(xf.SelectionRules.from_mapping(rules.as_dict()).material.social_top_percent,dict(metric='views',percent=10))

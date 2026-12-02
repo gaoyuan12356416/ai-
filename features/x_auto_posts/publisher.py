@@ -27,6 +27,7 @@ from .core import PREP_RUN_PREFIX, TERMINAL_TASK_STATUSES, TaskRecord, XAutoPost
 from .dispatch_reader import read_dispatch_state
 from .operator_retry import execution_key
 from .selector import (
+    MaterialAvailabilityWait,
     MoboUpcomingWait,
     NoEligibleMaterial,
     SelectionRequest,
@@ -388,6 +389,7 @@ class AutoPostExecutor:
         template = self.store.get_template(
             task.template_id, version=task.template_version
         )
+        run = self.store.get_run(task.run_id)
         request = SelectionRequest(
             run_id=task.run_id,
             task_id=task.id,
@@ -395,7 +397,8 @@ class AutoPostExecutor:
             template_version=task.template_version,
             account_id=task.account_id,
             language=task.language,
-            rules=selector_rules(template.config, account=task.account_snapshot, policy_version=self.store.get_run(task.run_id).duration_policy_version),
+            rules=selector_rules(template.config, account=task.account_snapshot, policy_version=run.duration_policy_version),
+            wait_for_availability=run.trigger_type == "auto",
             now=self._now(),
         )
         self._phase_selector(claim_token).select_and_reserve(request)
@@ -996,7 +999,19 @@ class AutoPostExecutor:
         waiting = phase == "selection" and isinstance(exc, MoboUpcomingWait)
         preview_miss = (isinstance(exc, NoEligibleMaterial) and phase == "selection"
                         and self.store.get_run(task.run_id).run_key.startswith(PREP_RUN_PREFIX))
-        if status >= 500 or waiting or preview_miss:
+        material_wait = phase == "selection" and isinstance(exc, MaterialAvailabilityWait)
+        if status >= 500 or waiting or preview_miss or material_wait:
+            event_type = "task_x_transient_failure"
+            retry_at = self._now() + timedelta(minutes=5)
+            if waiting:
+                event_type = "task_x_mobo_upcoming_wait"
+                retry_at = exc.retry_at
+            elif preview_miss:
+                retry_at = task.scheduled_at_utc
+            elif material_wait:
+                event_type = code
+                if code == "x_auto_material_receipt_pending":
+                    retry_at = self._now() + timedelta(minutes=30)
             return self.store.transition_task(
                 task.id,
                 "retry_wait",
@@ -1007,12 +1022,11 @@ class AutoPostExecutor:
                     "claim_worker": "",
                     "claim_token": "",
                     "lease_expires_at_utc": "",
-                    "next_attempt_at_utc": (task.scheduled_at_utc if preview_miss else
-                                            exc.retry_at if waiting else self._now() + timedelta(minutes=5)),
+                    "next_attempt_at_utc": retry_at,
                     "error_code": code,
                     "error_message": message,
                 },
-                event_type="task_x_mobo_upcoming_wait" if waiting else "task_x_transient_failure",
+                event_type=event_type,
             )
         canonical_failure_recorded = False
         if task.execution_run_id:

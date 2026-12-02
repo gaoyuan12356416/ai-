@@ -23,7 +23,7 @@ from features.x_auto_posts.publisher import (  # noqa: E402
     account_duration_limit_seconds,
     selector_rules,
 )
-from features.x_auto_posts.selector import NoEligibleMaterial  # noqa: E402
+from features.x_auto_posts.selector import MaterialAvailabilityWait, NoEligibleMaterial  # noqa: E402
 from features.x_auto_posts.x_sidecar import XPostBridgeError  # noqa: E402
 
 
@@ -391,6 +391,21 @@ class XAutoPostPublisherTests(unittest.TestCase):
         self.assertEqual(bridge.publish_calls, 0)
         self.assertFalse(result.material_id)
         self.assertFalse(result.publish_id)
+
+    def test_material_receipt_wait_reclaims_only_selection_without_writing(self):
+        claim = self.store.claim_next_executable_task(worker_id="first", lease_seconds=120, now=self.clock())
+        task = self.store.get_task(self.task.id)
+        bridge = FakeBridge(task)
+        result = self._executor(bridge)._retry_or_fail(task, "selection", MaterialAvailabilityWait({"material_receipt":1}),
+                                                     claim.reveal_claim_token())
+        self.assertEqual((result.status, result.claim_phase, result.error_code),
+                         ("retry_wait", "selection", "x_auto_material_receipt_pending"))
+        self.assertFalse(result.unknown_outcome or result.material_id or result.execution_queue_id)
+        self.assertEqual(bridge.publish_calls, 0)
+        self.assertIsNone(self.store.claim_next_executable_task(worker_id="early", lease_seconds=120, now=self.clock()))
+        claim = self.store.claim_next_executable_task(worker_id="next", lease_seconds=120,
+                                                     now=self.clock() + timedelta(minutes=31))
+        self.assertEqual(claim.claim_phase, "selection")
 
     def test_failure_record_outage_keeps_task_and_material_retryable(self):
         token, task = self._preparing()

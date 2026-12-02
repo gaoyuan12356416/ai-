@@ -75,6 +75,23 @@ class TargetMidnightTests(unittest.TestCase):
         scheduled = runtime.plan_next("planner")
         self.assertEqual(scheduled["summary"]["queued_tasks"], 2)
 
+    def test_later_slot_waits_for_earlier_plan_across_deferral_and_lease(self):
+        self.store.enqueue_due_slots(live_enabled=True, prebuild_days_ahead=1)
+        first = self.store.claim_due_slot("first")
+        self.assertTrue(first["slot_key"].endswith(":0"))
+        self.store.defer_due_slot(first["id"], "fb_auto_metric_window_not_ready", delay_seconds=120)
+        self.store.enqueue_manual_due_slot(self.template["id"], self.actor, expected_template_version=1,
+                                          operation_id="unrelated-manual")
+        independent = self.store.claim_due_slot("other")
+        self.assertEqual(independent["trigger_type"], "manual")
+        self.assertIsNone(self.store.claim_due_slot("later"))
+        self.now += timedelta(minutes=3)
+        again = self.store.claim_due_slot("first-retry")
+        self.assertEqual(again["id"], first["id"])
+        self.assertIsNone(self.store.claim_due_slot("concurrent"))
+        self.assertTrue(self.store.complete_due_slot(again["id"], error_code="fixture_finished"))
+        self.assertTrue(self.store.claim_due_slot("later")["slot_key"].endswith(":1"))
+
     def test_midnight_independent_times_and_restart(self):
         self.assertEqual(len(self.plan()),2)
         tasks=self.tasks();self.assertEqual(len(tasks),4)

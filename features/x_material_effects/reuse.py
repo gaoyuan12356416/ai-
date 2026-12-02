@@ -94,10 +94,14 @@ def lane():return 'tag' if '/x-tag-publisher/' in os.environ.get('X_AUTO_POST_DB
 
 def client(action,**payload):
     if action=='check' and len(payload.get('material_ids',[]))>500:
-        ids=payload['material_ids'];blocked=set()
+        ids=payload['material_ids'];blocked=set();reasons={}
         for offset in range(0,len(ids),500):
-            blocked.update(client(action,**dict(payload,material_ids=ids[offset:offset+500]))['blocked'])
-        return dict(ok=True,blocked=sorted(blocked))
+            part = client(action,**dict(payload,material_ids=ids[offset:offset+500]))
+            blocked.update(part['blocked'])
+            reasons.update(part.get('reasons', {}))
+        result = dict(ok=True,blocked=sorted(blocked))
+        if payload.get('explain'):result['reasons'] = reasons
+        return result
     token=os.environ.get('X_POST_AUTO_INTERNAL_TOKEN') or os.environ.get('X_AUTO_POST_INTERNAL_TOKEN') or os.environ.get('X_TAG_ACCOUNT_BROKER_TOKEN')
     if not token:raise RuntimeError('x_effect_broker_credentials_missing')
     result=request('http://127.0.0.1:8899/internal/x-material-effects/reuse',token,dict(action=action,**payload))
@@ -162,8 +166,17 @@ def task(lane_name,task_id):
         if window is not None:data['_material_window_days'] = window
         return data
 
-def conflicts(material_ids,account_id,*,own_lane='',own_task=0,own_external='',source=None):
-    blocked=set();ids=list(dict.fromkeys(str(v) for v in material_ids));marks=','.join('?' for _ in ids)
+def conflicts(material_ids,account_id,*,own_lane='',own_task=0,own_external='',source=None,explain=False):
+    blocked = {} if explain else set()
+    priorities = {'active': 1, 'receipt': 2, 'history': 3, 'manual_pool': 4}
+    def block(material_id, reason):
+        key = str(material_id)
+        if not explain:
+            blocked.add(key)
+        elif key not in blocked or priorities[reason] > priorities[blocked[key]]:
+            blocked[key] = reason
+
+    ids=list(dict.fromkeys(str(v) for v in material_ids));marks=','.join('?' for _ in ids)
     if not ids:return blocked
     for lane_name,path in zip(('ordinary','tag'),LEDGERS):
         with closing(readonly(path)) as db:
@@ -177,25 +190,32 @@ def conflicts(material_ids,account_id,*,own_lane='',own_task=0,own_external='',s
                     WHERE q.material_key IN ({marks})''',ids):
                 if lane_name==own_lane and own_external and r['external_task_key']==own_external:continue
                 if sibling_context(source, r['reuse_context_json'], r['account_id']):continue
-                if (r['status'] not in ('published','failed','cancelled') or r['unknown_outcome']
-                    or r['log_status'] in ('post_creating','repost_creating') or r['relay_unknown'] or r['relay_status']=='needs_review'
-                    or history_conflict(source or dict(account_id=account_id), r['account_id'], r['completed_at'])):
-                    blocked.add(str(r['material_key']))
+                if r['unknown_outcome'] or r['relay_unknown'] or r['relay_status']=='needs_review' or r['status']=='unknown':
+                    block(r['material_key'], 'receipt')
+                elif r['status'] not in ('published','failed','cancelled') or r['log_status'] in ('post_creating','repost_creating'):
+                    block(r['material_key'], 'active')
+                elif history_conflict(source or dict(account_id=account_id), r['account_id'], r['completed_at']):
+                    block(r['material_key'], 'history')
             for r in db.execute(f'''SELECT p.material_key FROM x_post_material_pool p WHERE p.material_key IN ({marks})
-                    AND NOT EXISTS(SELECT 1 FROM x_post_queue q WHERE q.pool_item_id=p.id)''',ids):blocked.add(str(r[0]))
+                    AND NOT EXISTS(SELECT 1 FROM x_post_queue q WHERE q.pool_item_id=p.id)''',ids):
+                block(r[0], 'manual_pool')
             for r in db.execute(f'''SELECT r.material_key,m.external_task_key,m.reuse_context_json,m.account_ids_json FROM x_post_manual_material_reservation r
                     JOIN x_post_manual_run m ON m.id=r.manual_run_id WHERE r.state='active' AND r.material_key IN ({marks})''',ids):
                 accounts = json.loads(r['account_ids_json'])
                 if len(accounts) == 1 and sibling_context(source, r['reuse_context_json'], accounts[0]):continue
-                if lane_name!=own_lane or not own_external or r['external_task_key']!=own_external:blocked.add(str(r[0]))
+                if lane_name!=own_lane or not own_external or r['external_task_key']!=own_external:
+                    block(r[0], 'active')
     for name,path in AUTO_PATHS.items():
         with closing(readonly(path)) as db:
             for r in db.execute(f'SELECT id,account_id,material_id,status,unknown_outcome,published_at_utc,finished_at_utc,updated_at FROM x_auto_task WHERE material_id IN ({marks})',ids):
                 if name==own_lane and int(r['id'])==int(own_task):continue
                 if same_pool(source,name,r['id'],r['account_id']):continue
-                if (r['unknown_outcome'] or r['status'] not in ('published','failed','canceled','no_candidate','skipped')
-                    or history_conflict(source or dict(account_id=account_id), r['account_id'], task_completed_at(dict(r)))):
-                    blocked.add(str(r['material_id']))
+                if r['unknown_outcome'] or r['status']=='unknown':
+                    block(r['material_id'], 'receipt')
+                elif r['status'] not in ('published','failed','canceled','no_candidate','skipped'):
+                    block(r['material_id'], 'active')
+                elif history_conflict(source or dict(account_id=account_id), r['account_id'], task_completed_at(dict(r))):
+                    block(r['material_id'], 'history')
     return blocked
 
 def handle(payload,root=ROOT):
@@ -218,7 +238,11 @@ def handle(payload,root=ROOT):
             # reload the real task's immutable template version below.
             source = dict(account_id=account, _pool_run=0, _effect_policy=False, _lane=name,
                           _material_window_days=days(payload['material_window_days']))
-        return dict(ok=True,blocked=sorted(conflicts(ids,account,own_lane=name,source=source)))
+        explain = payload.get('explain') is True
+        blocked = conflicts(ids,account,own_lane=name,source=source,explain=explain)
+        result = dict(ok=True,blocked=sorted(blocked))
+        if explain:result['reasons'] = blocked
+        return result
     if action not in ('reserve','execution'):raise ValueError('invalid_action')
     source=task(name,tid);mid=str(payload.get('material_id',''))
     if not mid.isdigit() or str(source['account_id'])!=account:raise ValueError('identity_mismatch')

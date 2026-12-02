@@ -1645,7 +1645,26 @@ class FBAutoPostStore:
         with self._lock, self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._expire_late_auto_work(conn, now, cutoff)
-            row = conn.execute("SELECT d.*,t.owner_user_id,t.scope_is_admin FROM fb_auto_due_slot d JOIN fb_auto_template t ON t.id=d.template_id AND t.status='enabled' AND (t.current_version=d.template_version OR d.schedule_policy='target_midnight_v1') WHERE (((d.status='pending' AND (d.available_at_utc='' OR d.available_at_utc<=?)) OR (d.status='preparing' AND d.lease_expires_at_utc<?))) AND (d.schedule_policy='target_midnight_v1' OR d.trigger_type='manual' OR d.planned_publish_at_utc>=?) ORDER BY MAX(d.planned_publish_at_utc,d.available_at_utc),d.id LIMIT 1", (now, now, cutoff)).fetchone()
+            # Every target slot for a template/day is admitted at the same midnight.
+            # Freeze earlier selections first, even when their retry or lease is later.
+            row = conn.execute("""
+                SELECT d.*,t.owner_user_id,t.scope_is_admin FROM fb_auto_due_slot d
+                JOIN fb_auto_template t ON t.id=d.template_id AND t.status='enabled'
+                    AND (t.current_version=d.template_version OR d.schedule_policy='target_midnight_v1')
+                WHERE ((d.status='pending' AND (d.available_at_utc='' OR d.available_at_utc<=?))
+                    OR (d.status='preparing' AND d.lease_expires_at_utc<?))
+                  AND (d.schedule_policy='target_midnight_v1' OR d.trigger_type='manual' OR d.planned_publish_at_utc>=?)
+                  AND (d.schedule_policy<>'target_midnight_v1' OR NOT EXISTS (
+                      SELECT 1 FROM fb_auto_due_slot earlier
+                      WHERE earlier.template_id=d.template_id AND earlier.schedule_policy=d.schedule_policy
+                        AND earlier.status IN ('pending','preparing')
+                        -- Target keys have the form auto:target:YYYY-MM-DD:<ordinal>.
+                        AND earlier.slot_key>=substr(d.slot_key,1,23)
+                        AND earlier.slot_key<substr(d.slot_key,1,23)||':'
+                        AND CAST(substr(earlier.slot_key,24) AS INTEGER)<CAST(substr(d.slot_key,24) AS INTEGER)
+                  ))
+                ORDER BY MAX(d.planned_publish_at_utc,d.available_at_utc),d.id LIMIT 1
+            """, (now, now, cutoff)).fetchone()
             if row is None:
                 conn.commit(); return None
             updated = conn.execute("UPDATE fb_auto_due_slot SET status='preparing',lease_owner=?,lease_expires_at_utc=?,updated_at_utc=? WHERE id=? AND EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_due_slot.template_id AND t.status='enabled' AND (t.current_version=fb_auto_due_slot.template_version OR fb_auto_due_slot.schedule_policy='target_midnight_v1'))", (worker_id, lease, now, int(row["id"]))).rowcount

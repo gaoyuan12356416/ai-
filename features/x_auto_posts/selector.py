@@ -77,6 +77,19 @@ class CandidateRejected(SelectionError):
     """One candidate is unusable; deterministic scanning may continue."""
 
 
+class MaterialAvailabilityWait(SelectionError):
+    def __init__(self, counts):
+        active = counts.get("material_active", 0)
+        receipts = counts.get("material_receipt", 0)
+        reasons = []
+        if active:
+            reasons.append(f"{active} 个候选素材正由其他任务使用")
+        if receipts:
+            reasons.append(f"{receipts} 个候选素材等待原发布回执核对")
+        code = "x_auto_material_busy" if active else "x_auto_material_receipt_pending"
+        super().__init__(code, "，".join(reasons) + "，稍后重新选材")
+
+
 class MoboUpcomingWait(SelectionError):
     def __init__(self, upcoming):
         self.upcoming = upcoming
@@ -98,6 +111,12 @@ class NoEligibleMaterial(SelectionError):
             "material_hard_gate": "素材地址、时长或基础条件不符",
             "material_d0_roas": "素材ROAS不达标", "material_spend": "素材消耗不达标",
             "material_history_seen": "素材已有发布记录", "material_auto_seen": "素材已被预占",
+            "material_history_seen_final": "素材处于发布去重期",
+            "material_active": "候选素材正由其他任务使用",
+            "material_receipt": "候选素材等待原发布回执核对",
+            "material_manual_pool": "素材已进入手动素材池",
+            "material_blacklist": "资源已被素材黑名单排除",
+            "material_blacklist_final": "资源已被素材黑名单排除",
             "material_strict_rejected": "素材预检未通过",
             "account_duration_limit": "素材超过账号时长上限",
             "x_mobo_upcoming_daily_full": "该账号今日模板次数已用完",
@@ -429,6 +448,7 @@ class SelectionRequest:
     claim_token: str = ""
     preview_upcoming: Optional[Mapping[str, Any]] = None
     candidate_pool: Optional[Mapping[str, Any]] = None
+    wait_for_availability: bool = False
 
     def __post_init__(self) -> None:
         for value, label in (
@@ -1056,9 +1076,11 @@ class TwoStageSelector:
         percentile_materials = None
         if top_percent_enabled(request.rules):
             from features.x_material_effects.selection import retain_percent
-            dramas = [d for d in dramas if d.catalog == "moboreels" or
-                      (d.content_id not in initial_blacklist.material_data_source_ids and
-                       d.series_code not in initial_blacklist.drama_series_codes)]
+            allowed = [d for d in dramas if d.catalog == "moboreels"
+                       or d.content_id not in initial_blacklist.material_data_source_ids]
+            if len(allowed) != len(dramas):
+                rejection_counts["material_blacklist"] = len(dramas) - len(allowed)
+            dramas = allowed
             dramas = retain_percent(dramas, request.rules.drama, "drama", language)
             all_materials = {}
             for drama in dramas:
@@ -1076,7 +1098,10 @@ class TwoStageSelector:
                 blocked = {str(cid) for cid in self.store.cooldown_content_ids(
                     template_id=int(request.template_id), account_id=str(request.account_id),
                     content_ids=[d.content_id for d in dramas], since_utc=cooldown_since)}
-                dramas = [d for d in dramas if d.content_id not in blocked]
+                allowed = [d for d in dramas if d.content_id not in blocked]
+                if len(allowed) != len(dramas):
+                    rejection_counts["drama_cooldown"] = len(dramas) - len(allowed)
+                dramas = allowed
 
         for drama in dramas:
             if percentile_materials is not None:
@@ -1106,20 +1131,23 @@ class TwoStageSelector:
                 # deliberately not introduced; this is a fresh exclusion
                 # check only.
                 final_blacklist = self.source.blacklist_snapshot()
-                if drama.catalog != "moboreels" and (drama.content_id in final_blacklist.material_data_source_ids or
-                        (top_percent_enabled(request.rules) and drama.series_code in final_blacklist.drama_series_codes)):
+                if drama.catalog != "moboreels" and drama.content_id in final_blacklist.material_data_source_ids:
                     self._reject(rejection_counts, "material_blacklist_final")
                     break
                 from features.x_material_effects.selection import enabled
                 if enabled(request.rules) or request.candidate_pool or request.rules.material_window_days is not None:
                     from features.x_material_effects.reuse import client, lane
-                    seen = client('check', lane=lane(), task_id=request.task_id, account_id=request.account_id,
+                    check_args = dict(lane=lane(), task_id=request.task_id, account_id=request.account_id,
                         material_ids=[material.source.material_id], candidate_pool=bool(request.candidate_pool),
-                        material_window_days=request.rules.material_window_days)['blocked']
+                        material_window_days=request.rules.material_window_days, explain=percentile_materials is not None)
+                    check = client('check', **check_args)
+                    seen = check['blocked']
+                    reason = check.get('reasons', {}).get(str(material.source.material_id))
                 else:
                     seen = self.history.seen_material_ids([material.source.material_id])
+                    reason = None
                 if material.source.material_id in {str(value) for value in seen}:
-                    self._reject(rejection_counts, "material_history_seen_final")
+                    self._reject(rejection_counts, self._conflict_reason(reason))
                     continue
 
                 from features.x_material_effects.selection import audit
@@ -1170,15 +1198,21 @@ class TwoStageSelector:
                     )
                 except Exception as exc:
                     conflict_code = str(getattr(exc, "code", ""))
-                    if conflict_code == "x_auto_material_already_reserved":
-                        self._reject(rejection_counts, "material_reservation_race")
-                        continue
                     if conflict_code == "x_auto_drama_in_cooldown":
                         self._reject(rejection_counts, "drama_cooldown_race")
                         break
-                    raise
+                    if conflict_code != "x_auto_material_already_reserved":
+                        raise
+                    reservation = None
                 if reservation is None:
-                    self._reject(rejection_counts, "material_reservation_race")
+                    reason = "material_reservation_race"
+                    if percentile_materials is not None:
+                        # A grant can land between check and reserve. Re-read the
+                        # owner; if already released, select again on the next tick.
+                        check = client('check', **check_args)
+                        cause = check.get('reasons', {}).get(str(material.source.material_id), 'active')
+                        reason = self._conflict_reason(cause)
+                    self._reject(rejection_counts, reason)
                     continue
                 reservation_mapping = _object_mapping(reservation)
                 if reservation_mapping is None:
@@ -1195,7 +1229,14 @@ class TwoStageSelector:
                     initial_blacklist_sha256=initial_blacklist.sha256,
                     final_blacklist_sha256=final_blacklist.sha256,
                 )
+        if request.wait_for_availability and (rejection_counts.get("material_active") or rejection_counts.get("material_receipt")):
+            raise MaterialAvailabilityWait(rejection_counts)
         raise NoEligibleMaterial(rejection_counts)
+
+    @staticmethod
+    def _conflict_reason(cause):
+        return {"active": "material_active", "receipt": "material_receipt",
+                "manual_pool": "material_manual_pool"}.get(cause, "material_history_seen_final")
 
     def preview(self, request: SelectionRequest) -> ReservedSelection:
         """Return the deterministic current winner without reserving anything."""
