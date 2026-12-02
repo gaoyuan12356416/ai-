@@ -7,8 +7,9 @@ An interrupted or malformed Graph response can leave a successful publication in
 The existing five-minute reconciliation unit now runs a bounded GET-only lookup
 after its normal work. No publication owner restart or platform POST is needed.
 Each cycle checks up to 20 unknown automatic-template tasks in 180 seconds;
-uninspected tasks are visited first and each unsuccessful check gets a durable
-next-check time. The first three checks use five-minute backoff, then thirty
+each cycle shares capacity between due retries and uninspected tasks, so a large
+historical backlog cannot starve either group. Every unsuccessful check gets a
+durable next-check time. The first three checks use five-minute backoff, then thirty
 minutes, and after six checks six hours. One task or credential failure does not
 block the remaining tasks or the normal reconciliation job.
 

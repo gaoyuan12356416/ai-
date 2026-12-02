@@ -193,6 +193,18 @@ class StateTests(unittest.TestCase):
         self.assertNotIn('secret details', message)
         self.assertFalse(w.candidates(self.path, [7], 20, w.now()))
 
+    def test_due_retry_is_not_starved_by_uninspected_history(self):
+        w.record(self.path, self.frozen, {'outcome': 'not_found'}, CHECKED - timedelta(minutes=10))
+        values = list(self.conn.execute('SELECT * FROM fb_auto_task').fetchone())
+        for identity in range(43, 63):
+            values[0] = identity
+            self.conn.execute('INSERT INTO fb_auto_task VALUES(' + ','.join('?' for _ in values) + ')', values)
+        self.conn.commit()
+        rows = w.candidates(self.path, [7], 4, CHECKED)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]['id'], 42)
+        self.assertEqual(rows[1]['id'], 62)
+
 
 if __name__ == '__main__':
     unittest.main()

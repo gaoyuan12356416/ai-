@@ -105,17 +105,27 @@ def candidates(path, run_ids, limit, checked):
         has_state = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                  "AND name='fb_auto_receipt_lookup_state'").fetchone()
         join = ' LEFT JOIN fb_auto_receipt_lookup_state s ON s.task_id=t.id' if has_state else ''
-        due = " AND (s.task_id IS NULL OR s.next_check_at_utc<=?)" if has_state else ''
-        params = [iso(checked)] if has_state else []
+        params = []
         scope = ''
         if run_ids:
             scope = ' AND t.run_id IN (' + ','.join('?' for _ in run_ids) + ')'
             params += run_ids
-        order = "COALESCE(s.checked_at_utc,''),t.id DESC" if has_state else 't.id DESC'
-        rows = conn.execute("SELECT t.* FROM fb_auto_task t" + join +
-                            " WHERE t.status='unknown' AND t.unknown_outcome=1" + due + scope +
-                            " AND (t.lease_expires_at_utc='' OR julianday(t.lease_expires_at_utc)<=julianday(?))" +
-                            ' ORDER BY ' + order + ' LIMIT ?', params + [iso(checked), limit]).fetchall()
+        base = ("SELECT t.* FROM fb_auto_task t" + join +
+                " WHERE t.status='unknown' AND t.unknown_outcome=1" + scope +
+                " AND (t.lease_expires_at_utc='' OR julianday(t.lease_expires_at_utc)<=julianday(?))")
+        params.append(iso(checked))
+        if has_state:
+            due = conn.execute(base + ' AND s.next_check_at_utc<=? '
+                               'ORDER BY s.next_check_at_utc,t.id DESC LIMIT ?',
+                               params + [iso(checked), limit]).fetchall()
+            fresh = conn.execute(base + ' AND s.task_id IS NULL ORDER BY t.id DESC LIMIT ?',
+                                 params + [limit]).fetchall()
+            # A historical backlog must not starve retries that are due now.
+            reserved = min(len(due), max(1, limit // 2))
+            rows = due[:reserved] + fresh[:limit - reserved]
+            rows += due[reserved:reserved + limit - len(rows)]
+        else:
+            rows = conn.execute(base + ' ORDER BY t.id DESC LIMIT ?', params + [limit]).fetchall()
         result = []
         for row in rows:
             task = snapshot(conn, dict(row))
