@@ -63,7 +63,7 @@ before["production_pids"] = {x: run("systemctl", "show", x, "-p", "MainPID", "--
 if not env_file.exists():
     password, salt = secrets.token_urlsafe(22), secrets.token_hex(16)
     hashed = salt + ":" + hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 310000).hex()
-    settings = {"REVIEW_ORIGIN": "https://ai.yingliangads.com", "REVIEW_PORT": "8897", "REVIEW_DATA_DIR": str(state),
+    settings = {"REVIEW_ORIGIN": "https://ai.yingliangads.com", "REVIEW_PORT": "8897", "REVIEW_DATA_DIR": "/run/tiktok-review-state",
                 "REVIEW_USERNAME": "tiktok-reviewer", "REVIEW_PASSWORD_HASH": hashed,
                 "REVIEW_ENCRYPTION_KEY": Fernet.generate_key().decode(), "REVIEW_VERSION": version,
                 "TT_REVIEW_CLIENT_ID": "", "TT_REVIEW_CLIENT_SECRET": "", "TT_REVIEW_AUTHORIZATION_URL": ""}
@@ -75,8 +75,8 @@ if not env_file.exists():
     (private / "reviewer-access.json").write_text(json.dumps(delivery, indent=2))
     (private / "reviewer-access.json").chmod(0o600)
 else:
-    lines = [line for line in env_file.read_text().splitlines() if not line.startswith("REVIEW_VERSION=")]
-    env_file.write_text("\n".join(lines + ["REVIEW_VERSION=" + version]) + "\n")
+    lines = [line for line in env_file.read_text().splitlines() if not line.startswith(("REVIEW_VERSION=", "REVIEW_DATA_DIR="))]
+    env_file.write_text("\n".join(lines + ["REVIEW_VERSION=" + version, "REVIEW_DATA_DIR=/run/tiktok-review-state"]) + "\n")
 shutil.copy2(source / "deploy/tiktok-review.service", unit_file)
 shutil.copy2(source / "deploy/tiktok-review.conf", nginx_file)
 candidate = current.with_name("current.next")
