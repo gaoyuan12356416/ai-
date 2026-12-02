@@ -127,6 +127,51 @@ class HTTPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post({"external_task_id":"a","drama_ids":["b"]}))[0],400)
         self.assertEqual(self.calls,[])
 
+    async def test_timeout_then_different_success_has_distinct_receipts_even_after_late_worker(self):
+        from features.fb_page_assignment_v2.alerts import AlertHub, text_for
+        entered, release = asyncio.Event(), asyncio.Event()
+        real_compute = self.app.compute
+
+        async def compute(requests, deadline):
+            if requests[0]["external_task_id"] == "first":
+                entered.set()
+                await release.wait()
+                return [(503, "selection_deadline")]
+            return await real_compute(requests, deadline)
+
+        self.app.compute = compute
+        value = {"page_group_id": 24, "external_task_id": "first", "drama_ids": ["D"]}
+        with patch("features.fb_page_assignment_v2.server.log") as logger:
+            with patch("features.fb_page_assignment_v2.server.SERVER_BUDGET", .20):
+                waiting = asyncio.create_task(self.post(value))
+                await asyncio.wait_for(entered.wait(), 1)
+                self.assertEqual((await waiting)[0], 503)
+            try:
+                status, success = await self.post({**value, "external_task_id": "second"})
+                self.assertEqual(status, 200)
+            finally:
+                release.set()
+            if self.app.groups:
+                await asyncio.gather(*tuple(self.app.groups))
+            if self.app.notifications:
+                await asyncio.gather(*tuple(self.app.notifications))
+            timeout = next(c.kwargs for c in logger.call_args_list if c.kwargs.get("status") == 503)
+            self.assertEqual((timeout["external_task_id"], timeout["page_group_id"], timeout["timeout_phase"]),
+                             ("first", 24, "select_pages"))
+        with self.store.db() as db:
+            events = [json.loads(row[0]) for row in db.execute("SELECT body FROM alert_outbox ORDER BY rowid")]
+        events = [e for e in events if e["kind"] == "timeout"]
+        self.assertEqual([e["action"] for e in events], ["fault", "recovered"])
+        hub = AlertHub(self.temp.name)
+        hub.accept({"events": events})
+        fault = hub.claim()
+        self.assertIn(timeout["request_id"], text_for(fault["payload"]))
+        hub.finish(fault, "sent", "fixture")
+        recovery = hub.claim()["payload"]
+        self.assertEqual(recovery["successful_response"], dict(external_task_id="second", page_group_id=24,
+                                                               receipt_task_id=success["task_id"]))
+        self.assertIn("须核对原回执", text_for(recovery))
+
     async def test_empty_inventory_and_stale_snapshot_revoke_remote(self):
         src=self.endpoint.sources
         self.assertTrue(src.allows("10.89.0.17"))

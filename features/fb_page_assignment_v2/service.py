@@ -76,11 +76,17 @@ def select_process(requests, deadline):
 
 
 @dataclass
+class RequestTrace:
+    phase: str = "admission"
+
+
+@dataclass
 class Request:
     payload: dict
     fingerprint: str
     deadline: float
     future: asyncio.Future
+    trace: RequestTrace
 
 
 class Assignment:
@@ -170,11 +176,11 @@ class Assignment:
         return self._schedule_notice(self.alerts.incident, kind, external_task_id=external,
                                      page_group_id=group, detail=code, event_id=event_id)
 
-    def recover(self, *kinds):
+    def recover(self, *kinds, **evidence):
         for kind in kinds:
             if kind in self.recoverable:
                 self.recoverable.discard(kind)
-                self._schedule_notice(self.alerts.recovery, kind)
+                self._schedule_notice(self.alerts.recovery, kind, **evidence)
 
     @staticmethod
     async def _wait_key_notices(notices, deadline):
@@ -222,7 +228,7 @@ class Assignment:
         task.add_done_callback(self.notifications.discard)
         return task
 
-    async def submit(self, payload, deadline, *, request_id=None):
+    async def submit(self, payload, deadline, *, request_id=None, trace=None):
         try:
             request, fingerprint = normalize(payload)
         except InvalidRequest as exc:
@@ -236,19 +242,19 @@ class Assignment:
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 try:
-                    response = await asyncio.wait_for(self._submit(request, fingerprint, deadline), remaining)
+                    response = await asyncio.wait_for(
+                        self._submit(request, fingerprint, deadline, trace or RequestTrace()), remaining)
                     if time.monotonic() < deadline:
                         if observed and response[0] == 200:
                             await self._recover_success(key, observed, deadline)
                         return response
                 except asyncio.TimeoutError:
                     pass
-            self.notify("timeout", key, group, "request_deadline", event_id="timeout-" + request["request_id"])
             return private_error(503, "request_deadline")
         finally:
             self.active -= 1
 
-    async def _submit(self, request, fingerprint, deadline):
+    async def _submit(self, request, fingerprint, deadline, trace):
         key, group = request["external_task_id"], request["page_group_id"]
         if time.monotonic() >= deadline:
             return private_error(503, "request_deadline")
@@ -256,7 +262,8 @@ class Assignment:
             self.notify("saturation", key, group, "queue_full")
             return private_error(503, "queue_full")
         future = asyncio.get_running_loop().create_future()
-        job = Request(request, fingerprint, deadline, future)
+        trace.phase = "waiting_for_worker"
+        job = Request(request, fingerprint, deadline, future, trace)
         self.pending[id(job)] = job
         self.incoming.put_nowait(job)
         # Finish an accepted computation or audit write even if its caller disconnects.
@@ -298,11 +305,9 @@ class Assignment:
                 fresh = []
                 for job in jobs:
                     if job.deadline <= time.monotonic():
-                        self.notify("timeout", job.payload["external_task_id"],
-                                    job.payload["page_group_id"], "request_deadline",
-                                    event_id='timeout-'+job.payload['request_id'])
                         self._done(job, private_error(503, "request_deadline"))
                     else:
+                        job.trace.phase = "select_pages"
                         fresh.append(job)
                 if not fresh:
                     return
@@ -333,18 +338,18 @@ class Assignment:
         key, group = job.payload["external_task_id"], job.payload["page_group_id"]
         now = time.monotonic()
         if job.deadline <= now:
-            self.notify("timeout", key, group, "request_deadline", event_id='timeout-'+job.payload['request_id'])
             self._done(job, private_error(503, "request_deadline"))
             return
         if status != 200:
             if status == 403:
                 notice = self.notify("pool_authorization", key, group, str(selection))
                 await self._wait_key_notices([notice],job.deadline)
-            else:
+            elif selection != "selection_deadline":
                 self.notify("page_source", key, group, str(selection))
             self._done(job, private_error(status, str(selection)))
             return
         try:
+            job.trace.phase = "save_receipt"
             selection = dict(selection, snapshot=dict(selection["snapshot"], request_id=job.payload["request_id"]))
             status_body = await asyncio.to_thread(self.store.record, key, job.fingerprint, group,
                                                   job.payload["drama_ids"], selection)
@@ -355,8 +360,9 @@ class Assignment:
             return
         if status_body[0] == 200:
             log("v2_selection_recorded", external_task_id=key, request_id=job.payload["request_id"],
-                task_id=status_body[1].get("task_id"))
-            self.recover("page_source", "persistence", "timeout", "saturation")
+                task_id=status_body[1].get("task_id"),
+                deadline_overrun_ms=round(max(0., time.monotonic()-job.deadline)*1000,1))
+            self.recover("page_source", "persistence", "saturation")
         self._done(job, status_body)
 
     async def close(self):

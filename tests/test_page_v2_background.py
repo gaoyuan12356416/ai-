@@ -14,6 +14,25 @@ from tests.test_page_v2_catalog import data, make_snapshot
 
 
 class BackgroundCatalogTests(unittest.TestCase):
+    def test_reader_keeps_its_generation_and_new_cold_cache_starts_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_snapshot(root, data())
+            selector = Selector(Catalog(root), connection=lambda **_: None)
+            selector._refresh()
+            saved = selector._snapshot
+            saved[1].cold["979", "title"] = {"de": ["revenge"]}
+            with selector._selecting:
+                updated = data()
+                updated["version"] = "20261202T000000000000Z"
+                make_snapshot(root, updated)
+                self.assertTrue(selector._refresh())
+                self.assertIs(selector._retired[0], saved)
+                self.assertEqual(saved[1].cold["979", "title"]["de"], ["revenge"])
+                self.assertFalse(selector._snapshot[1].cold)
+            selector._refresh()
+            self.assertFalse(selector._retired)
+
     def test_compact_roundtrip_preserves_every_exact_direction_and_page_decision(self):
         value=data()
         value['directions']['1479']['a']=['female',['en']]

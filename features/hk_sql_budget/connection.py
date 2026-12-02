@@ -47,16 +47,17 @@ class _Session:
             if first not in ("SELECT", "SHOW", "EXPLAIN") and cmd.upper() not in ("COMMIT", "ROLLBACK"):
                 raise BudgetError("business_statement_must_be_read_only")
 
+    def abort(self):
+        self.locally_aborted = True
+        wire = getattr(self.connection, "_sock", None)
+        if wire is not None:
+            try:
+                wire.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def start_deadline(self):
-        def abort():
-            self.locally_aborted = True
-            wire = getattr(self.connection, "_sock", None)
-            if wire is not None:
-                try:
-                    wire.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-        self.timer = threading.Timer(self.remaining(), abort)
+        self.timer = threading.Timer(self.remaining(), self.abort)
         self.timer.daemon = True
         self.timer.start()
 
@@ -101,6 +102,18 @@ def _ordinary_connection(session, user, password, database, dict_cursor):
     from pymysql.constants import COMMAND
 
     class Connection(pymysql.connections.Connection):
+        def abort_read_stream(self):
+            # An expired read has no more business statements. Do not drain a
+            # large result during cursor.close(). Lease release still requires
+            # the normal independent proof that the server session has ended.
+            if session.role != "read":
+                raise BudgetError("cannot_abort_write_stream")
+            session.abort()
+            result = self._result
+            if result is not None and result.unbuffered_active:
+                result.unbuffered_active = False
+                result.connection = None
+
         def _request_authentication(self):
             # PyMySQL has read the server greeting; no credentials were sent.
             # A first-packet timeout needs no unknown session reservation.

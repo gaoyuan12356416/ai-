@@ -137,6 +137,9 @@ def validate(payload, now):
             raise ValueError("invalid_event_fields")
         checked.append(dict(id=key, kind=kind, action=action, at=min(float(at), now + 60),
                             external_task_id=external, page_group_id=group, detail=safe_code(event.get("detail"))))
+        receipt = event.get("receipt_task_id")
+        if action == "recovered" and kind == "timeout" and isinstance(receipt, str) and re.fullmatch(r"v2_[a-f0-9]{32}", receipt):
+            checked[-1]["receipt_task_id"] = receipt
     return checked
 
 
@@ -183,12 +186,14 @@ class AlertHub:
         with self.db(True) as db:
             db.execute("UPDATE message SET state='unknown',last_error='interrupted_send' WHERE state='sending'")
 
-    def _message(self, db, eid, mode, now):
+    def _message(self, db, eid, mode, now, recovery=None):
         row = db.execute("SELECT * FROM episode WHERE id=?", (eid,)).fetchone()
         note = {"kind": row["kind"], "reason": row["reason"], "mode": mode, "affected": row["affected"],
                 "occurrences": row["occurrences"], "new_occurrences": row["occurrences"]-row["announced_occurrences"],
                 "since_last": row["affected"] - row["announced"], "started": row["start"],
                 "at": now, "last_seen": row['last'], "examples": json.loads(row["example"])}
+        if recovery and recovery.get("receipt_task_id"):
+            note["successful_response"] = {k: recovery[k] for k in ("external_task_id", "page_group_id", "receipt_task_id")}
         db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
                    (uuid.uuid4().hex, eid, mode, encoded(note), now))
         db.execute("UPDATE episode SET announced=affected,announced_occurrences=occurrences,due=? WHERE id=?",
@@ -208,7 +213,7 @@ class AlertHub:
                     for ep in db.execute("SELECT id FROM episode WHERE kind=? AND closed IS NULL AND last<=?",
                                          (kind, at)).fetchall():
                         db.execute("UPDATE episode SET closed=? WHERE id=?", (at, ep["id"]))
-                        self._message(db, ep["id"], "recovered", now)
+                        self._message(db, ep["id"], "recovered", now, event)
                     continue
                 reason = event["detail"]
                 healthy = db.execute("SELECT at FROM healthy_through WHERE kind=?", (kind,)).fetchone()
@@ -236,6 +241,8 @@ class AlertHub:
                 count = db.execute("INSERT OR IGNORE INTO affected VALUES(?,?)", (eid, subbatch)).rowcount
                 if count and len(examples) < 4:
                     examples.append({k: event[k] for k in ("external_task_id", "page_group_id", "detail")})
+                    if kind == "timeout" and re.fullmatch(r"timeout-[0-9a-f]{32}", event["id"]):
+                        examples[-1]["request_id"] = event["id"][8:]
                 db.execute("UPDATE episode SET last=max(last,?),affected=affected+?,occurrences=occurrences+1,"
                            "example=? WHERE id=?",
                            (at, count, encoded(examples), eid))
@@ -298,7 +305,12 @@ def text_for(payload):
         lines.append('故障实际发生时间（北京）：%s 至 %s' %
                      (stamp(payload['started']),stamp(payload.get('last_seen',payload['started']))))
     if payload['kind']=='timeout' and payload['mode'] in ('recovered','late_recovered'):
-        lines.append('恢复仅表示后续接口调用成功；原超时子批是否完成须核对原回执，不会自动重发已有广告。')
+        lines.append('原超时子批是否完成须核对原回执。广告发布状态以该子批的发布队列回执为准。')
+        success = payload.get("successful_response")
+        if success:
+            label = "".join(ch for ch in success["external_task_id"] if ch.isprintable()) or "未知"
+            lines.append("后续 HTTP 200 对应子批 %s，Page 池 %s，选页回执 %s" %
+                         (label, success["page_group_id"] or "未知", success["receipt_task_id"]))
     if payload["mode"] == "summary":
         lines.append("本次新增异常 %s 次，新增受影响子批 %s 个" % (payload["new_occurrences"], payload["since_last"]))
     for example in payload["examples"]:
@@ -306,6 +318,8 @@ def text_for(payload):
         lines.append("子批 %s，Page 池 %s，原因：%s" % (
             external, example["page_group_id"] or "未知",
             chinese_code(example["detail"], REASON_ZH, "未识别的异常，请核查服务日志")))
+        if example.get("request_id"):
+            lines.append("原请求编号 " + example["request_id"])
     if payload["reason"] in ("idempotency_conflict", "queue_drama_pool_conflict") and payload["mode"] in ("first", "summary"):
         lines.append("处理说明：当前接口已取消任务查重，每次请求都会重新筛选 Page；此类历史冲突保留供核对，后续以实际执行结果判断恢复。")
     return "\n".join(lines)

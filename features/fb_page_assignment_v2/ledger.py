@@ -42,10 +42,14 @@ def safe_code(value):
     return value if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", value) else "unspecified"
 
 
-def event_payload(kind, external_task_id="", page_group_id=None, detail="", event_id=None, action="fault"):
-    return dict(id=event_id or uuid.uuid4().hex, kind=safe_code(kind), action=action,
-                external_task_id=str(external_task_id or "")[:128],
-                page_group_id=page_group_id, detail=safe_code(detail), at=time.time())
+def event_payload(kind, external_task_id="", page_group_id=None, detail="", event_id=None,
+                  action="fault", receipt_task_id=None):
+    event = dict(id=event_id or uuid.uuid4().hex, kind=safe_code(kind), action=action,
+                 external_task_id=str(external_task_id or "")[:128],
+                 page_group_id=page_group_id, detail=safe_code(detail), at=time.time())
+    if receipt_task_id:
+        event["receipt_task_id"] = receipt_task_id
+    return event
 
 
 class Store:
@@ -176,7 +180,7 @@ class Store:
                 db.execute("INSERT INTO failure_key VALUES(?,?,?) ON CONFLICT(kind,external_id) "
                            "DO UPDATE SET event_id=excluded.event_id",(kind,external_task_id,event["id"]))
 
-    def recovery(self, kind):
+    def recovery(self, kind, **evidence):
         kind = safe_code(kind)
         if kind in KEYED_INCIDENTS:
             return
@@ -185,7 +189,7 @@ class Store:
                 return
         with self.db(write=True) as db:
             if db.execute("DELETE FROM failure_signal WHERE kind=?", (kind,)).rowcount:
-                event = event_payload(kind, action="recovered")
+                event = event_payload(kind, action="recovered", **evidence)
                 db.execute("INSERT INTO alert_outbox(id,body) VALUES(?,?)", (event["id"], encoded(event)))
 
     def active_incidents(self):

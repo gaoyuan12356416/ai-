@@ -203,15 +203,15 @@ class Workers:
                 if self._emergency_keys.get((kind,key)) == event_id:
                     del self._emergency_keys[kind,key]
 
-    def recovery(self, kind):
+    def recovery(self, kind, **evidence):
         try:
-            self.store.recovery(kind)
+            self.store.recovery(kind, **evidence)
         except Exception as exc:
             LOG.error("v2_alert_local_recovery_failed class=%s", type(exc).__name__)
         with self._emergency_lock:
             active = kind in self._emergency_open
         if active:
-            self._remember(event_payload(kind, action="recovered"))
+            self._remember(event_payload(kind, action="recovered", **evidence))
 
     def start(self):
         if self.threads:

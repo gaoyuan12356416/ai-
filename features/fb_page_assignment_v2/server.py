@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import time
 import uuid
@@ -16,11 +17,25 @@ import uuid
 import h11
 
 from features.fb_page_assignment.runtime import log
-from .service import Assignment, private_error
+from .service import Assignment, RequestTrace, private_error
 
 ROUTE = b"/api/integrations/v2/drama-page-assignments"
 BODY_LIMIT = 65536
 SERVER_BUDGET = 47.
+DEADLINE_ERRORS = {"request_deadline", "response_deadline", "selection_deadline"}
+
+
+def log_ids(payload):
+    if not isinstance(payload, dict):
+        return "", None
+    external = payload.get("external_task_id")
+    if (not isinstance(external, str) or not external.strip() or len(external) > 128
+            or not external.isprintable()):
+        external = ""
+    group = payload.get("page_group_id")
+    if type(group) is str and re.fullmatch("[0-9]{1,10}", group):
+        group = int(group)
+    return external, group if type(group) is int and 0 < group < 2**32 else None
 
 
 class Sources:
@@ -143,28 +158,36 @@ class Endpoint:
                         self.service.notify("contract", code="body_too_large", event_id=request_id)
                         await reply(http, writer, 413, {"error":"body_too_large"}, request_id, True)
                         return
+                trace = RequestTrace()
                 try:
                     payload = json.loads(raw.decode("utf-8"))
                 except (ValueError, UnicodeError, RecursionError):
+                    payload = None
                     self.service.notify("contract", code="invalid_json", event_id=request_id)
                     status, body = private_error(400, "invalid_json")
                 else:
                     deadline = started + SERVER_BUDGET
                     try:
-                        status, body = await asyncio.wait_for(self.service.submit(payload, deadline, request_id=request_id),
-                                                             max(0., deadline-time.monotonic()))
+                        status, body = await asyncio.wait_for(
+                            self.service.submit(payload, deadline, request_id=request_id, trace=trace),
+                            max(0., deadline-time.monotonic()))
                     except asyncio.TimeoutError:
-                        self.service.notify("timeout", external=str(payload.get('external_task_id','')) if isinstance(payload,dict) else '',
-                                            group=payload.get('page_group_id') if isinstance(payload,dict) else None,
-                                            code="response_deadline", event_id='timeout-'+request_id)
                         status, body = private_error(503, "response_deadline")
-                    if status == 200:
-                        self.service.recover("contract")
-                        self.service.recover("request_transport")
-                        self.service.recover("request_internal")
-                        self.service.recover("timeout")
+                external, group = log_ids(payload)
+                error = body.get("error")
+                phase = None
+                if error in DEADLINE_ERRORS:
+                    phase = trace.phase
+                    # Only the HTTP owner raises this incident. A late worker
+                    # completion cannot re-open a previously relayed timeout.
+                    self.service.notify("timeout", external, group, error, event_id="timeout-"+request_id)
                 await reply(http, writer, status, body, request_id)
+                if status == 200:
+                    self.service.recover("contract", "request_transport", "request_internal")
+                    self.service.recover("timeout", external_task_id=external, page_group_id=group,
+                                         receipt_task_id=body.get("task_id"))
                 log("v2_http_response", request_id=request_id, task_id=body.get("task_id"), status=status,
+                    external_task_id=external, page_group_id=group, error=error, timeout_phase=phase,
                     elapsed_ms=round((time.monotonic()-started)*1000,1))
                 if http.our_state is h11.MUST_CLOSE or http.their_state is h11.MUST_CLOSE:
                     break

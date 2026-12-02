@@ -151,8 +151,9 @@ def manifest(path):
     return head
 
 
-def read_bundle(source, head):
-    packed = (source / (head["sha256"] + ".json.gz")).read_bytes()
+def read_bundle(source, head, *, archive=None):
+    packed = (archive.read() if archive is not None
+              else (source / (head["sha256"] + ".json.gz")).read_bytes())
     if head.get("packed_sha256") and sha(packed) != head["packed_sha256"]:
         raise ValueError("catalog_archive_hash_mismatch")
     raw = gzip.decompress(packed)
@@ -188,10 +189,11 @@ def install(staging, home):
 
 
 class Catalog:
-    def __init__(self, home=None):
+    def __init__(self, home=None, prepare=None):
         self.home = Path(home or os.environ.get("FB_PAGE_V2_CATALOG", DEFAULT_ROOT))
         self.head = self.data = self._stamp = None
         self.lock = threading.Lock()
+        self.prepare = prepare
 
     def current(self):
         pointer = self.home / "current.json"
@@ -201,7 +203,20 @@ class Catalog:
             if self._stamp != stamp:
                 head = manifest(pointer)
                 if self.head is None or self.head["sha256"] != head["sha256"]:
-                    self.data = read_bundle(self.home, head)[0]
+                    with (self.home / (head["sha256"] + ".json.gz")).open("rb") as archive:
+                        if self.prepare is not None and os.name == "posix":
+                            # Only loaders of the same version contend. Serving a verified
+                            # snapshot and publishing the next manifest do not take this lock.
+                            import fcntl
+                            flags = fcntl.LOCK_EX
+                            if self.head is not None:
+                                flags |= fcntl.LOCK_NB
+                            try:
+                                fcntl.flock(archive, flags)
+                            except BlockingIOError:
+                                return self.head, self.data
+                        data = read_bundle(self.home, head, archive=archive)[0]
+                        self.data = self.prepare(data) if self.prepare is not None else data
                 self.head, self._stamp = head, stamp
             return self.head, self.data
 

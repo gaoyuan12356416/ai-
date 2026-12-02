@@ -20,6 +20,11 @@ class SelectionError(Exception):
         super().__init__(self.status, self.code)
 
 
+def check_deadline(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise SelectionError(503, "selection_deadline")
+
+
 @dataclass(frozen=True)
 class Task:
     kind: str
@@ -75,12 +80,14 @@ class Reads:
     def __init__(self, cursor, deadline):
         self.cursor, self.deadline = cursor, deadline
 
-    def query(self, template, args=(), *, timeout=8000):
+    def statement(self, template, timeout):
         remaining = int((self.deadline - time.monotonic()) * 1000)
         if remaining < 1:
             raise SelectionError(503, "selection_deadline")
-        sql = template.replace("SELECT ", "SELECT /*+ MAX_EXECUTION_TIME(%d) */ " % min(remaining, timeout), 1)
-        self.cursor.execute(sql, args)
+        return template.replace("SELECT ", "SELECT /*+ MAX_EXECUTION_TIME(%d) */ " % min(remaining, timeout), 1)
+
+    def query(self, template, args=(), *, timeout=8000):
+        self.cursor.execute(self.statement(template, timeout), args)
         cols = [v[0] for v in self.cursor.description]
         return [dict(zip(cols, row)) for row in self.cursor.fetchall()]
 
@@ -92,6 +99,39 @@ class Reads:
             stmt = sql.replace("{ids}", ",".join(["%s"] * len(batch)))
             rows.extend(self.query(stmt, (*before, *batch, *after), timeout=timeout))
         return rows
+
+    def stream_pages(self, sql, groups, consume, metrics):
+        from pymysql.cursors import SSCursor
+        conn = self.cursor.connection
+        groups = sorted(set(groups))
+        for offset in range(0, len(groups), 32):
+            part = groups[offset:offset+32]
+            statement = self.statement(sql.replace("{ids}", ",".join(["%s"] * len(part))), 8000)
+            cur = conn.cursor(SSCursor)
+            phase = "execute"
+            tick = time.monotonic()
+            try:
+                cur.execute(statement, part)  # Returns after the result header, before reading the rows.
+                metrics["execute_ms"] += (time.monotonic()-tick)*1000
+                while True:
+                    phase, tick = "fetch_decode", time.monotonic()
+                    check_deadline(self.deadline)
+                    rows = cur.fetchmany(128)
+                    metrics["fetch_decode_ms"] += (time.monotonic()-tick)*1000
+                    metrics["rows"] += len(rows)
+                    phase, tick = "group_rows", time.monotonic()
+                    check_deadline(self.deadline)
+                    consume(rows)
+                    metrics["group_rows_ms"] += (time.monotonic()-tick)*1000
+                    if len(rows) < 128:
+                        break
+            except BaseException:
+                metrics["interrupted_at"] = phase
+                metrics[phase+"_ms"] += (time.monotonic()-tick)*1000
+                conn.abort_read_stream()
+                raise
+            finally:
+                cur.close()
 
 
 TABLE = "kunlunads_dev."
@@ -209,25 +249,56 @@ def pool_products(reader, groups):
         if int(r["app_id"] or 0) in SUPPORTED_PRODUCTS}
 
 
-def page_states(reader, groups, *, products=None):
+def page_states(reader, groups, *, products=None, deadline=None, metrics=None):
     headers = pool_products(reader, groups) if products is None else products
-    raw = reader.many("SELECT i.group_id,i.page_id,i.language,p.id source_id,p.status,p.forbidden_status,"
-                      "p.is_permission,p.active_ad_count,p.fan_ccount,p.updated_at FROM " + TABLE +
-                      "ads_facebook_page_group_ins i JOIN " + TABLE +
-                      "ads_facebook_page_group g ON g.id=i.group_id AND g.is_delete=0 LEFT JOIN " + TABLE +
-                      "ads_facebook_page_ins p ON p.page_id=i.page_id WHERE i.group_id IN ({ids}) "
-                      "AND i.deleted_at=0", headers, size=32)
-    by_page = defaultdict(list)
-    for r in raw:
-        pid = str(r["page_id"] or "").strip()
-        if re.fullmatch(r"[1-9][0-9]{0,31}", pid):
-            by_page[int(r["group_id"]), pid].append(r)
+    sql = ("SELECT i.group_id,i.page_id,i.language,p.id source_id,p.status,p.forbidden_status,"
+           "p.is_permission,p.active_ad_count,p.fan_ccount,p.updated_at FROM " + TABLE +
+           "ads_facebook_page_group_ins i JOIN " + TABLE +
+           "ads_facebook_page_group g ON g.id=i.group_id AND g.is_delete=0 LEFT JOIN " + TABLE +
+           "ads_facebook_page_ins p ON p.page_id=i.page_id WHERE i.group_id IN ({ids}) AND i.deleted_at=0")
+    metrics = {} if metrics is None else metrics
+    metrics.update(rows=0, execute_ms=0., fetch_decode_ms=0., group_rows_ms=0., sort_pages_ms=0.)
+    latest = {}
+    conflicting_languages = set()
+
+    def consume(rows):
+        for group, pid, raw_lang, source_id, status, forbidden, permission, active, fans, updated in rows:
+            pid = str(pid or "").strip()
+            if not re.fullmatch(r"[1-9][0-9]{0,31}", pid):
+                continue
+            key, lang = (int(group), pid), language(raw_lang)
+            stamp = str(updated or "")
+            rank = (stamp, int(source_id or 0))
+            previous = latest.get(key)
+            if previous is not None:
+                if previous[1][1] != lang:
+                    conflicting_languages.add(key)
+                if rank <= previous[0]:
+                    continue
+            latest[key] = rank, [pid, lang, status, forbidden, permission, active, fans, stamp]
+
     pools = {k: [] for k in headers}
-    for (group, pid), rows in sorted(by_page.items()):
-        row = max(rows, key=lambda r: (str(r["updated_at"] or ""), int(r["source_id"] or 0)))
-        langs = {language(r["language"]) for r in rows}
-        lang = next(iter(langs)) if len(langs) == 1 else ""
-        status = row["status"] if len(langs) == 1 and lang not in ("unknown", "__unknown__") else 1
-        pools[group].append([pid, lang, status, row["forbidden_status"], row["is_permission"],
-                             row["active_ad_count"], row["fan_ccount"], str(row["updated_at"] or "")])
+    try:
+        reader.stream_pages(sql, headers, consume, metrics)
+        started = time.monotonic()
+        try:
+            check_deadline(deadline)
+            for index, key in enumerate(sorted(latest)):
+                if index % 128 == 0:
+                    check_deadline(deadline)
+                row = latest[key][1]
+                if key in conflicting_languages:
+                    row[1:3] = ["", 1]
+                elif row[1] in ("unknown", "__unknown__"):
+                    row[2] = 1
+                pools[key[0]].append(row)
+            check_deadline(deadline)
+        except SelectionError:
+            metrics["interrupted_at"] = "sort_pages"
+            raise
+        finally:
+            metrics["sort_pages_ms"] = (time.monotonic()-started)*1000
+    finally:
+        for key in ("execute_ms", "fetch_decode_ms", "group_rows_ms", "sort_pages_ms"):
+            metrics[key] = round(metrics[key], 1)
     return pools
