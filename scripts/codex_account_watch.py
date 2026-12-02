@@ -22,6 +22,8 @@ import uuid
 
 RESET_ACCEPTED = ("reset", "alreadyRedeemed")
 RESET_DECLINED = ("noCredit", "nothingToReset")
+WEEKLY_WINDOW_MINS = 7 * 24 * 60
+DEFAULT_THRESHOLD_PERCENT = 10
 
 
 class RpcError(RuntimeError):
@@ -102,6 +104,8 @@ def summarize_usage(result):
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
         count = None
     return {"remainingPercent": min((w["remainingPercent"] for w in windows), default=None),
+            "weeklyRemainingPercent": min((w["remainingPercent"] for w in windows
+                                           if w["windowDurationMins"] == WEEKLY_WINDOW_MINS), default=None),
             "windows": windows, "resetCredits": count,
             "planType": (bucket or {}).get("planType")}
 
@@ -266,6 +270,11 @@ class Watch:
     def expected(self, account):
         return self.state["identities"][account]
 
+    def primary_ready(self, summary):
+        weekly = summary["weeklyRemainingPercent"]
+        return (weekly is not None and weekly > self.state["thresholdPercent"]
+                and (summary["remainingPercent"] or 0) > 0)
+
     def usage(self, home, expected):
         auth = read_json(home / "auth.json")
         if auth_identity(auth) != expected:
@@ -354,7 +363,7 @@ class Watch:
         self.state["identities"]["new"] = identity
         if summary["remainingPercent"] is None:
             self.event("usage_unknown", account="new")
-        elif summary["remainingPercent"] >= self.state["thresholdPercent"]:
+        elif self.primary_ready(summary):
             self.switch("new", "new_login_verified", summary)
         else:
             self.state["phase"] = "fallback_complete"
@@ -374,12 +383,18 @@ class Watch:
             # receipt, even if usable quota and a lower credit balance are visible.
             before, now = pending.get("creditsBefore"), summary["resetCredits"]
             if not pending.get("recoveryObserved") and before is not None and now is not None and now < before:
-                if self.state["active"] == "original" and remaining >= self.state["thresholdPercent"]:
+                if self.state["active"] == "original" and self.primary_ready(summary):
                     self.switch("new", "new_quota_available_after_request", summary)
                     return True
                 pending["recoveryObserved"] = True
             return False
         if self.state["active"] == "original":
+            if not self.primary_ready(summary):
+                # A confirmed reset receipt must not bypass weekly preference.
+                # If the fallback is also empty, tick can still use this quota.
+                self.state.pop("pendingReset")
+                self.event("reset_verified", account="new", usage=summary)
+                return False
             self.switch("new", "reset_verified", summary)
         else:
             self.state.pop("pendingReset")
@@ -458,7 +473,7 @@ class Watch:
             new_summary = summarize_usage(new_usage)
             if self.verify_reset(new_summary):
                 return
-            if (new_summary["remainingPercent"] or 0) >= self.state["thresholdPercent"]:
+            if self.primary_ready(new_summary):
                 self.state.pop("resetNotEligibleAt", None)
                 self.switch("new", "new_quota_available", new_summary)
                 return
@@ -471,9 +486,13 @@ class Watch:
             self.event("usage_unknown", account=active)
             return
         if active == "new":
-            if self.verify_reset(current):
+            if self.verify_reset(current) and self.primary_ready(current):
                 return
-            if remaining >= self.state["thresholdPercent"]:
+            weekly = current["weeklyRemainingPercent"]
+            if remaining > 0 and weekly is None:
+                self.event("weekly_usage_unknown", account="new", usage=current)
+                return
+            if remaining > 0 and weekly >= self.state["thresholdPercent"]:
                 self.state.pop("resetNotEligibleAt", None)
                 self.event("new_account_healthy", usage=current)
                 return
@@ -491,7 +510,7 @@ class Watch:
                 self.event("usage_unknown", account="new")
                 return
             if remaining > 0:
-                self.event("fallback_active", usage=current)
+                self.event("fallback_active", usage=current, primaryUsage=new_summary)
                 return
         if new_summary["remainingPercent"] > 0:
             self.state.pop("resetNotEligibleAt", None)
@@ -525,7 +544,8 @@ def main():
             identity = auth_identity(original)
             atomic_json(args.root / "accounts/original/home/auth.json", original)
             atomic_json(args.root / "state.json", {"version": 1, "active": "original", "phase": "waiting_new_login",
-                                                   "thresholdPercent": 1, "identities": {"original": identity}})
+                                                   "thresholdPercent": DEFAULT_THRESHOLD_PERCENT,
+                                                   "identities": {"original": identity}})
             print('{"event":"initialized_waiting_new_login"}')
             return 0
         watch = Watch(args.root, args.active_home)

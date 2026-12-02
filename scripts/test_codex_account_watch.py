@@ -76,7 +76,7 @@ class AccountWatchTests(unittest.TestCase):
         for account in ("original", "new"):
             m.atomic_json(self.root / "accounts" / account / "home/auth.json", auth(account))
         m.atomic_json(self.active / "auth.json", auth("new"))
-        m.atomic_json(self.root / "state.json", {"active": "new", "phase": "watching", "thresholdPercent": 1,
+        m.atomic_json(self.root / "state.json", {"active": "new", "phase": "watching", "thresholdPercent": 10,
                                                 "identities": {k: m.auth_identity(auth(k)) for k in ("original", "new")}})
         self.guard = patch.object(m, "credential_switch_window", lambda home: nullcontext())
         self.guard.start()
@@ -95,10 +95,12 @@ class AccountWatchTests(unittest.TestCase):
         watch.save()
         return watch
 
-    def test_secondary_window_can_trigger_one_percent(self):
+    def test_short_window_does_not_replace_weekly_remaining(self):
         result = limits(15)
-        result["rateLimits"]["secondary"] = {"usedPercent": 99}
-        self.assertEqual(m.summarize_usage(result)["remainingPercent"], 1)
+        result["rateLimits"]["secondary"] = {"usedPercent": 99, "windowDurationMins": 300}
+        summary = m.summarize_usage(result)
+        self.assertEqual(summary["remainingPercent"], 1)
+        self.assertEqual(summary["weeklyRemainingPercent"], 85)
 
     def test_unknown_usage_is_not_zero(self):
         self.assertIsNone(m.summarize_usage({})["remainingPercent"])
@@ -129,12 +131,100 @@ class AccountWatchTests(unittest.TestCase):
             watch.usage(self.active, watch.expected("new"))
         self.assertEqual(calls, [(home, True), (self.active, False)])
 
-    def test_exactly_one_percent_stays_on_new(self):
-        self.readbacks = [limits(99, 3)]
+    def test_exactly_ten_percent_stays_on_new(self):
+        self.readbacks = [limits(90, 3)]
         watch = self.watch()
         watch.tick()
         self.assertEqual(watch.state["active"], "new")
         self.assertEqual(self.usage_accounts, ["new"])
+        self.assertEqual(self.reset_calls, [])
+
+    def test_at_or_below_ten_stays_on_usable_fallback(self):
+        watch = self.start_on_original()
+        for used in (90.25, 90):
+            with self.subTest(used=used):
+                self.readbacks = [limits(used, 3)]
+                watch.tick()
+                self.assertEqual(watch.state["active"], "original")
+                self.assertEqual(watch.state["lastEvent"]["primaryUsage"]["weeklyRemainingPercent"], 100 - used)
+        self.assertEqual(self.reset_calls, [])
+
+    def test_positive_short_quota_below_ten_does_not_leave_primary(self):
+        usage = limits(50, 3)
+        usage["rateLimits"]["secondary"] = {"usedPercent": 99, "windowDurationMins": 300}
+        self.readbacks = [usage]
+        watch = self.watch()
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertEqual(self.usage_accounts, ["new"])
+        self.assertEqual(self.reset_calls, [])
+
+    def test_weekly_secondary_above_ten_returns_despite_low_positive_short_quota(self):
+        usage = limits(99, 3)
+        usage["rateLimits"]["primary"]["windowDurationMins"] = 300
+        usage["rateLimits"]["secondary"] = {"usedPercent": 89, "windowDurationMins": 10080}
+        self.readbacks = [usage]
+        watch = self.start_on_original()
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertEqual(self.usage_accounts, ["new"])
+        self.assertEqual(self.reset_calls, [])
+
+    def test_exhausted_short_window_uses_fallback_without_oscillating(self):
+        usage = limits(50, 3)
+        usage["rateLimits"]["secondary"] = {"usedPercent": 100, "windowDurationMins": 300}
+        self.readbacks = [usage]
+        watch = self.watch()
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_unknown_weekly_quota_preserves_current_usable_account(self):
+        usage = limits(95, 3)
+        usage["rateLimits"]["primary"]["windowDurationMins"] = 300
+        self.readbacks = [usage]
+        watch = self.watch()
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertEqual(watch.state["lastEvent"]["event"], "weekly_usage_unknown")
+        watch = self.start_on_original()
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.assertIsNone(watch.state["lastEvent"]["primaryUsage"]["weeklyRemainingPercent"])
+        self.assertEqual(self.reset_calls, [])
+
+    def test_unconfirmed_reset_at_ten_does_not_override_fallback(self):
+        watch = self.start_on_original()
+        watch.state["pendingReset"] = {"idempotencyKey": "existing-request", "creditsBefore": 3}
+        self.readbacks = [limits(90, 2)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.assertEqual(watch.state["pendingReset"]["idempotencyKey"], "existing-request")
+        self.assertTrue(watch.state["pendingReset"]["recoveryObserved"])
+        self.readbacks = [limits(89, 2)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertEqual(watch.state["pendingReset"]["idempotencyKey"], "existing-request")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_confirmed_reset_at_ten_preserves_healthy_fallback(self):
+        watch = self.start_on_original()
+        watch.state["pendingReset"] = {"idempotencyKey": "confirmed-request", "outcome": "reset"}
+        self.readbacks = [limits(90, 2)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.assertNotIn("pendingReset", watch.state)
+        self.assertEqual(self.reset_calls, [])
+
+    def test_confirmed_reset_below_ten_still_leaves_primary_in_same_tick(self):
+        watch = self.watch()
+        watch.state["pendingReset"] = {"idempotencyKey": "confirmed-request", "outcome": "reset"}
+        self.readbacks = [limits(91, 2)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.assertNotIn("pendingReset", watch.state)
         self.assertEqual(self.reset_calls, [])
 
     def test_fallback_then_reset_from_original_uses_new_accounts_expiring_card(self):
@@ -158,8 +248,8 @@ class AccountWatchTests(unittest.TestCase):
         self.assertEqual(watch.state["active"], "new")
         self.assertEqual(m.auth_identity(m.read_json(self.active / "auth.json")), m.auth_identity(auth("new")))
 
-    def test_below_one_uses_even_fractional_original_allowance(self):
-        self.readbacks = [limits(99.25, 0)]
+    def test_below_ten_uses_even_fractional_original_allowance(self):
+        self.readbacks = [limits(90.25, 0)]
         self.original_limits = limits(99.75, 5)
         watch = self.watch()
         watch.tick()
@@ -202,10 +292,10 @@ class AccountWatchTests(unittest.TestCase):
         self.assertEqual(watch.state["active"], "original")
         self.assertEqual(self.reset_calls, [])
 
-    def test_first_positive_primary_check_leaves_healthy_fallback(self):
+    def test_first_weekly_above_ten_check_leaves_healthy_fallback(self):
         watch = self.start_on_original()
         self.original_limits = limits(10)
-        self.readbacks = [limits(100), limits(99)]
+        self.readbacks = [limits(100), limits(89.75)]
         watch.tick()
         self.assertEqual(watch.state["active"], "original")
         watch.tick()
@@ -274,6 +364,10 @@ class AccountWatchTests(unittest.TestCase):
         self.original_limits = limits(60)
         watch.tick()
         self.assertEqual(len(self.reset_calls), 1)
+        self.assertEqual(watch.state["active"], "original")
+        self.assertNotIn("pendingReset", watch.state)
+        self.readbacks = [limits(89, 1)]
+        watch.tick()
         self.assertEqual(watch.state["active"], "new")
 
     def test_lost_receipt_with_observed_recovery_reconciles_before_next_credit(self):
