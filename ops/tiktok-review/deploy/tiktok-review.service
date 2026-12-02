@@ -11,6 +11,7 @@ Group=tiktok-review
 WorkingDirectory=/run/tiktok-review-code
 EnvironmentFile=/etc/tiktok-review.env
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/run/tiktok-review-deps
 ExecStart=/usr/bin/python3 /run/tiktok-review-code/server.py
 Restart=on-failure
 RestartSec=5
@@ -22,6 +23,7 @@ ProtectHome=true
 TemporaryFileSystem=/mnt/data-disk:ro
 TemporaryFileSystem=/var/lib:ro
 BindReadOnlyPaths=/opt/tiktok-review/current:/run/tiktok-review-code
+BindReadOnlyPaths=/opt/tiktok-review/dependencies:/run/tiktok-review-deps
 BindPaths=/mnt/data-disk/tiktok-review/state
 ReadWritePaths=/mnt/data-disk/tiktok-review/state
 InaccessiblePaths=/usr/share/nginx/html

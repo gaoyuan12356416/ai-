@@ -26,6 +26,11 @@ if disk_uuid != "3e8ac4e8-7770-456d-9e89-2ec5dd405fa8":
     raise SystemExit("Expected data disk is not mounted")
 if shutil.disk_usage("/mnt/data-disk").free < 1024 ** 3:
     raise SystemExit("Insufficient data disk space")
+dependencies = Path("/opt/tiktok-review/dependencies")
+if not (dependencies / "cryptography-49.0.0.dist-info").exists():
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                           "--index-url", "https://pypi.org/simple", "--only-binary=:all:", "--no-deps",
+                           "--target", str(dependencies), "-r", str(source / "requirements.txt")])
 root = Path("/mnt/data-disk/tiktok-review")
 state = root / "state"
 state.mkdir(parents=True, exist_ok=True, mode=0o700)
