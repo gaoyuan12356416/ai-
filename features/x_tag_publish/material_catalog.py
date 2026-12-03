@@ -74,6 +74,10 @@ class CatalogSource:
 
     def list_drama_rows(self, **kwargs):
         rows = list(self.original.list_drama_rows(**kwargs)) if self.has_dramawave else []
+        if self.watching and self.upcoming is None:
+            # ProfileSelector retains the discovery error for a Mobo-only/empty
+            # result. A failed Mobo read must not hide an eligible sibling product.
+            return rows
         if self.upcoming is not None:
             for sid, detail in self.upcoming.ready.items():
                 self.mobo_ids.add(sid)
