@@ -1,0 +1,17 @@
+[Unit]
+Description=Reconcile prior TikTok publish receipts against their original tasks
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tt-auto-post/current
+Environment=PYTHONPATH=/opt/tt-auto-post/current
+EnvironmentFile=/etc/tt-auto-post.env
+EnvironmentFile=/etc/tt-auto-post.secrets
+ExecStart=/usr/bin/python3 -B @RECOVERY_SCRIPT@ run --state-dir /mnt/data-disk/tt-legacy-receipts
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full
