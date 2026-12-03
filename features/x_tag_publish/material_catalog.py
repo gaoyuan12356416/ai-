@@ -40,6 +40,8 @@ class CatalogSource:
         self.mobo_products = tuple(p for p in products if p.casefold() in MOBO_PRODUCTS)
         self.has_dramawave = any(p.casefold() not in MOBO_PRODUCTS for p in products)
         self.mobo_ids = set()
+        self.dramawave_ids = set()
+        self.mobo_metric_error = None
         self.upcoming = None
         self.watching = False
         self.source_material_count = None
@@ -74,6 +76,7 @@ class CatalogSource:
 
     def list_drama_rows(self, **kwargs):
         rows = list(self.original.list_drama_rows(**kwargs)) if self.has_dramawave else []
+        self.dramawave_ids = {row.content_id for row in rows}
         if self.watching and self.upcoming is None:
             # ProfileSelector retains the discovery error for a Mobo-only/empty
             # result. A failed Mobo read must not hide an eligible sibling product.
@@ -134,10 +137,22 @@ class CatalogMetrics:
         self.original, self.source = original, source
 
     def load(self, **kwargs):
-        ids = tuple(i for i in kwargs['content_ids'] if i not in self.source.mobo_ids)
+        from .paid_metrics import CatalogWindow, load
+        ids = tuple(i for i in kwargs['content_ids'] if i in self.source.dramawave_ids)
+        original = MetricWindowSnapshot(kwargs['platform'], (), {}, {})
         if self.source.has_dramawave:
-            return self.original.load(**dict(kwargs, content_ids=ids))
-        return MetricWindowSnapshot(kwargs['platform'], (), {}, {})
+            original = self.original.load(**dict(kwargs, content_ids=ids))
+        self.source.mobo_metric_error = None
+        try:
+            mobo = load(self.source, **kwargs)
+        except Exception as exc:
+            if not self.source.has_dramawave:
+                raise
+            # A Mobo read failure cannot change a healthy sibling product's
+            # ranking or turn missing paid metrics into fabricated zeros.
+            self.source.mobo_metric_error = exc
+            mobo = None
+        return CatalogWindow(original, mobo)
 
 
 def for_request(selector, request):

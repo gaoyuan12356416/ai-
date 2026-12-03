@@ -715,8 +715,8 @@ def _drama_snapshot(item: DramaCandidate) -> Dict[str, Any]:
         "deploy_time": item.deploy_time,
         "name": item.name,
         "metrics": {
-            "spend": format(item.metrics.spend, "f"),
-            "af_revenue0": format(item.metrics.af_revenue0, "f"),
+            "spend": None if item.metrics.spend is None else format(item.metrics.spend, "f"),
+            "af_revenue0": None if item.metrics.af_revenue0 is None else format(item.metrics.af_revenue0, "f"),
             "d0_roas": None
             if item.metrics.d0_roas is None
             else format(item.metrics.d0_roas, "f"),
@@ -733,8 +733,8 @@ def _material_snapshot(item: MaterialCandidate) -> Dict[str, Any]:
         "video_duration": format(item.source.video_duration, "f"),
         "material_name": item.source.material_name,
         "metrics": {
-            "spend": format(item.metrics.spend, "f"),
-            "af_revenue0": format(item.metrics.af_revenue0, "f"),
+            "spend": None if item.metrics.spend is None else format(item.metrics.spend, "f"),
+            "af_revenue0": None if item.metrics.af_revenue0 is None else format(item.metrics.af_revenue0, "f"),
             "d0_roas": None
             if item.metrics.d0_roas is None
             else format(item.metrics.d0_roas, "f"),
@@ -828,7 +828,8 @@ class TwoStageSelector:
                 self._reject(rejection_counts, "drama_identity_ambiguous")
                 continue
             catalog, series_code, row_language, resource_type, name = next(iter(identities))
-            totals = MetricTotals() if catalog == "moboreels" else metrics.drama(content_id)
+            from features.x_tag_publish.paid_metrics import totals as catalog_totals
+            totals = catalog_totals(metrics, catalog, content_id)
             if not request.rules.drama.spend.contains(totals.spend):
                 self._reject(rejection_counts, "drama_spend")
                 continue
@@ -932,7 +933,8 @@ class TwoStageSelector:
             if (row.product.casefold() in MOBO_PRODUCTS) != (drama.catalog == "moboreels"):
                 self._reject(rejection_counts, "material_catalog_mismatch")
                 continue
-            totals = MetricTotals() if drama.catalog == "moboreels" else metrics.material(drama.content_id, material_id)
+            from features.x_tag_publish.paid_metrics import totals as catalog_totals
+            totals = catalog_totals(metrics, drama.catalog, drama.content_id, material_id)
             if not rule.spend.contains(totals.spend):
                 self._reject(rejection_counts, "material_spend")
                 continue

@@ -34,6 +34,10 @@ class Source(FakeSource):
         self.unavailable = False
 
     def _stream_select(self, sql, params):
+        if 'ads_custom_source_insight' in sql:
+            if self.unavailable:
+                raise OSError('fixture source unavailable')
+            return []
         if 'example_id' in sql:
             return [{'content_id': '77', 'lang': 'en', 'n': 1, 'example_id': '220'}]
         if 'AND d.story_id IN' not in sql and 'AND d.is_show=1' not in sql:
@@ -68,6 +72,7 @@ class UpcomingTests(unittest.TestCase):
         for active in [
             patch.dict(os.environ, X_POST_AUTOMATION_INTERNAL_URL='http://fixture', X_POST_AUTO_INTERNAL_TOKEN='fixture'),
             patch('features.moboreels_upcoming.institution_id', return_value='fixture'),
+            patch('features.moboreels_hit.institution_id', return_value='fixture'),
             patch('features.x_tag_publish.selection.XPostAutoBridgeClient'),
             patch('features.x_tag_publish.selection.Decision', return_value=self.decision),
             patch('features.x_tag_publish.selection.ranked_dramas', side_effect=lambda source, rows, context: rows),

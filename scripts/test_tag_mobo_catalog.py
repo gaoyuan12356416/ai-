@@ -25,6 +25,8 @@ class MoboTests(unittest.TestCase):
             schema='fixture'
             material_data_source=6
             def _stream_select(self, sql, params):
+                if 'ads_custom_source_insight' in sql:
+                    return []
                 self.query=(sql,params)
                 return [dict(story_id='147905322',story_name='Mobo story')]
             def list_material_rows(self, *, content_id, language, products=('Dramawave',)):

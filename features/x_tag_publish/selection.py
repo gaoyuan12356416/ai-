@@ -25,7 +25,8 @@ class AuditStore:
         if context:
             key = (str(kwargs['content_id']), context['language'])
             metadata = context['catalog'].get(key, {})
-            audit = context['decision'].audit(metadata, fallback=context.get('fallback', ''))
+            audit = (dict(context['paid_order']) if context.get('paid_order') else
+                     context['decision'].audit(metadata, fallback=context.get('fallback', '')))
             snapshot = dict(kwargs.get('selection_snapshot') or {})
             snapshot['tag_profile'] = audit
             if context.get('upcoming') is not None:
@@ -56,6 +57,10 @@ class ProfileSelector(TwoStageSelector):
 
     def _eligible_dramas(self, request, rows, metrics, rejection_counts):
         from .hit_drama import MARKER, match_reason
+        if getattr(self.source, 'mobo_metric_error', None) is not None:
+            rejected = sum(row.catalog == 'moboreels' for row in rows)
+            rows = [row for row in rows if row.catalog != 'moboreels']
+            rejection_counts['mobo_paid_metrics_unavailable'] = rejected
         get_run = getattr(self._run_store, 'get_run', None)
         frozen = get_run(request.run_id).blacklist_snapshot if callable(get_run) else {}
         pool = frozen.get('candidate_pool')
@@ -73,6 +78,16 @@ class ProfileSelector(TwoStageSelector):
             catalog = target['target'].get('catalog', 'dramawave')
             rows = [row for row in rows if row.content_id in allowed and getattr(row, 'catalog', 'dramawave') == catalog]
         candidates = super()._eligible_dramas(request, rows, metrics, rejection_counts)
+        if (not target and getattr(metrics, 'moboreels', None) is not None
+                and not getattr(self.source, 'has_dramawave', True)
+                and request.rules.drama.sort.field in ('spend', 'd0_roas')):
+            from .paid_metrics import audit
+            context = dict(catalog={}, language=language(request.language), hit=None, now=request.now,
+                           paid_order=audit(request, metrics.moboreels))
+            if getattr(self.source, 'watching', False):
+                context['upcoming'] = self.source.upcoming_summary()
+            self._profile_context.value = context
+            return candidates
         bridge = XPostAutoBridgeClient(os.environ['X_POST_AUTOMATION_INTERNAL_URL'],
                                       os.environ['X_POST_AUTO_INTERNAL_TOKEN'])
         account = dict(bridge.account_snapshot(request.account_id))
@@ -97,6 +112,8 @@ class ProfileSelector(TwoStageSelector):
     def _rank_for_publication(self, request, candidates, rejection_counts):
         from .hit_drama import match_reason
         context = self._profile_context.value
+        if context.get('paid_order'):
+            return candidates
         decision, target = context['decision'], context['hit']
         if target:
             from .policy import catalog_labels
@@ -176,6 +193,8 @@ class ProfileSelector(TwoStageSelector):
                 with future_scope(hit.get('release_times', {})):
                     result = super()._select(request, reserve=reserve)
             except NoEligibleMaterial as exc:
+                if getattr(self.source, 'mobo_metric_error', None) is not None:
+                    raise self.source.mobo_metric_error
                 if 'x_mobo_upcoming_daily_full' in exc.rejection_counts or 'x_mobo_upcoming_paused' in exc.rejection_counts:
                     raise
                 if read_error is not None:

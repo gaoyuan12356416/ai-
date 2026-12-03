@@ -1,0 +1,8 @@
+{
+  "x": {
+    "features/x_auto_posts/selector.py": "b59455303f0df51d42a748eb3f9a9e7a60e94e956a6a4073299ad97091761b10",
+    "features/x_tag_publish/material_catalog.py": "fa45e4dceb95fe9009bf239717612cdc7d493efc6dddaeb74eb45f5cdf6cf2d0",
+    "features/x_tag_publish/selection.py": "8f0169bb60c2b95ab20055ba357b5bb14cd3e48bae0c7de10c041baf10c0f81e",
+    "features/x_tag_publish/paid_metrics.py": ""
+  }
+}
