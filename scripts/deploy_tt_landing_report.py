@@ -60,7 +60,24 @@ def stage(manifest, revision):
         return
     assert subprocess.check_output(['findmnt','-no','UUID','/mnt/data-disk'],text=True).strip()=='3e8ac4e8-7770-456d-9e89-2ec5dd405fa8'
     assert shutil.disk_usage(ROOT).free>512*1024**2
-    assert not CURRENT.exists() and not CURRENT.is_symlink(), 'existing release needs review'
+    if CURRENT.is_symlink():
+        previous=CURRENT.resolve()
+        original=ROOT/'deployments'/previous.name/'manifest.json'
+        prior=values(original)
+        items=[]
+        for record in prior:
+            item=dict(record)
+            assert digest(item['path'])==item['new'], 'concurrent change: '+item['path']
+            candidate=SOURCE/Path(item['source']).relative_to(previous)
+            new=digest(candidate)
+            assert new and (new==item['new'] or Path(item['path']).name=='tt-landing-collect.service'), 'unexpected web or API update'
+            item.update(source=str(candidate),new=new)
+            items.append(item)
+        manifest.parent.mkdir(parents=True,exist_ok=True)
+        manifest.write_text(json.dumps(dict(revision=revision,previous=str(previous),items=items),indent=2))
+        print('Staged collector update; original rollback retained')
+        return
+    assert not CURRENT.exists(), 'existing release needs review'
     items=[]
     for src,dest,old in plan():
         existing=digest(dest)
@@ -90,6 +107,23 @@ def set_tracking(action):
 
 
 def apply(manifest):
+    stage_info=json.loads(manifest.read_text())
+    if stage_info.get('previous'):
+        previous=Path(stage_info['previous'])
+        assert CURRENT.resolve()==previous
+        previous_items=values(ROOT/'deployments'/previous.name/'manifest.json')
+        prior={item['path']:item['new'] for item in previous_items}
+        for item in stage_info['items']:
+            assert digest(item['source'])==item['new'] and digest(item['path'])==prior[item['path']]
+            if prior[item['path']]!=item['new']:
+                copy(item['source'],item['path'])
+        new_link=CURRENT.with_name('current.next')
+        new_link.symlink_to(SOURCE,target_is_directory=True)
+        os.replace(new_link,CURRENT)
+        run('systemctl','daemon-reload')
+        run('systemctl','start','tt-landing-collect.service')
+        print('Updated collector and completed incremental run')
+        return
     items=values(manifest)
     assert (ROOT/'events.sqlite3').is_file(), 'initial log projection required'
     if CURRENT.is_symlink():

@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from features.tt_landing.collect import database, ingest
+from features.tt_landing.collect import database, ingest, recover_routes
 from features.tt_landing.report import render
 
 
@@ -90,6 +90,14 @@ class BridgeTest(unittest.TestCase):
         with closing(database(self.path)) as db:
             ingest(db,self.log,self.key,self.routes)
         self.assertEqual(self.view()['total']['metrics']['pv'],4)
+
+    def test_deferred_routing(self):
+        with closing(database(self.path)) as db:
+            with db: db.execute("UPDATE event SET route_queue='',route_key=''")
+            recover_routes(db,self.routes)
+            recover_routes(db,self.routes)
+        metrics=self.view()['total']['metrics']
+        self.assertEqual((metrics['pv'],metrics['matched']),(2,1))
 
 
 if __name__=='__main__':

@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import hmac
 import ipaddress
+import logging
 import os
 import re
 import sqlite3
@@ -16,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from features.social_analytics.tiktok import (POST_DB, AUTO_DB, AUTO_QUEUE_ID_NAMESPACE, campaign_key,
                                             _legacy_sources, _auto_sources, _promotion_sources)
+from features.social_analytics.report import ReportError
 
 ROOT = Path('/mnt/data-disk/tt-landing-analytics')
 DB = ROOT / 'events.sqlite3'
@@ -202,12 +204,31 @@ def project(line, key, routes):
     row['device'], row['os'], row['browser'], row['traffic'] = client(agent.decode('utf-8','replace'))
     row.update(stamp=stamp, country=country(addr), visitor=hmac.new(key, stamp[:10].encode() + b'|' +
                addr.encode() + b'|' + agent, hashlib.sha256).hexdigest()[:32])
-    route = routes.get(row['code'])
-    exact = ((row['kind'] == 'resolve' and status == '200') or
-             (row['kind'] in ('result','continue') and row['mode'] == 'code_exact' and row['content']))
-    if route and exact and route[3] <= stamp and (not row['content'] or row['content'] == route[1]):
-        row.update(route_queue=route[0], content=route[1], route_key=route[2])
+    attach_route(row, routes)
     return row
+
+
+def attach_route(row, routes):
+    route = routes.get(row['code'])
+    exact = ((row['kind'] == 'resolve' and row['status'] == '200') or
+             (row['kind'] in ('result','continue') and row['mode'] == 'code_exact' and row['content']))
+    if route and exact and route[3] <= row['stamp'] and (not row['content'] or row['content'] == route[1]):
+        row.update(route_queue=route[0], content=route[1], route_key=route[2])
+
+
+def recover_routes(db, routes):
+    pending = db.execute("""SELECT file_key,offset,kind,status,stamp,code,content,mode FROM event
+        WHERE route_key='' AND code<>'' AND ((kind='resolve' AND status='200')
+        OR (kind IN ('result','continue') AND mode='code_exact'))""")
+    columns = [c[0] for c in pending.description]
+    updates = []
+    for raw in pending:
+        row = dict(zip(columns,raw))
+        attach_route(row,routes)
+        if row.get('route_key'):
+            updates.append((row['route_queue'],row['route_key'],row['content'],row['file_key'],row['offset']))
+    with db:
+        db.executemany("UPDATE event SET route_queue=?,route_key=?,content=? WHERE file_key=? AND offset=? AND route_key=''",updates)
 
 
 def ingest(db, path, key, routes):
@@ -262,10 +283,16 @@ def main():
     with closing(database()) as db:
         if args.action == 'collect':
             log = Path('/var/log/nginx')
-            routes = route_index(POST_DB)
+            try:
+                routes = route_index(POST_DB)
+            except (OSError, sqlite3.Error, ValueError, ReportError) as error:
+                logging.warning('TT route evidence pending (%s); retaining site events for reconciliation',type(error).__name__)
+                routes = {}
             key = salt(ROOT)
             for path in sorted(log.glob('access.log-????????.gz')) + [log/'access.log']:
                 ingest(db, path, key, routes)
+            if routes:
+                recover_routes(db, routes)
         elif args.action == 'enable':
             with db:
                 if not db.execute('SELECT 1 FROM instrumentation WHERE stop IS NULL').fetchone():

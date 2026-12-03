@@ -12,4 +12,6 @@ IOSchedulingPriority=7
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/mnt/data-disk/tt-landing-analytics
+# SQLite mode=ro still needs its shared-memory sidecar when a live WAL ledger is idle.
+ReadWritePaths=/mnt/data-disk/tt-post-publisher /mnt/data-disk/tt-auto-post-publisher /mnt/data-disk/tt-promotion
 PrivateTmp=true
