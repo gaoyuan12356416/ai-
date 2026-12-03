@@ -4,11 +4,27 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from features.tt_discovery import build
+from features.tt_discovery import build, source
 from features.tt_discovery.server import folded, search
 
 
 class ResourceDiscoveryTest(unittest.TestCase):
+    def test_income_and_codes_are_grouped_by_resource_before_localization(self):
+        ids=['FirstEnglish01','FirstChinese01','SecondEnglish1','ThirdEnglish01']
+        versions={'A':{},'B':{},'C':{}}
+        mapping=dict(zip(ids,('A','A','B','C')))
+        for cid,series in mapping.items():
+            lang='zh-tw' if cid==ids[1] else 'en'
+            versions[series][(lang,cid)]=((1,),dict(cid=cid,lang=lang,title=cid,cover='',tags=[]))
+        evidence=({cid:{'B%03d'%i:i} for i,cid in enumerate(ids)},
+                  dict(zip(ids,('2026-11-30','2026-12-01','2026-12-02','2026-12-03'))),
+                  dict(zip(ids,(500,400,800,0))),['day1','day2','day3'])
+        with patch.object(source,'evidence',return_value=evidence), patch.object(source,'resource_metadata',return_value=(mapping,versions)):
+            ranked,days=source.catalog(None)
+        self.assertEqual([(r['series'],r['revenue']) for r in ranked],[('A',900),('B',800),('C',0)])
+        self.assertEqual(len(ranked[0]['codes']),2)
+        self.assertEqual(ranked[0]['published'],'2026-12-01')
+
     def test_localized_resource_paging_and_fuzzy_identities(self):
         resources=[]
         for i in range(15):

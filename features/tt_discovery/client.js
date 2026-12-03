@@ -142,14 +142,24 @@
       return true;
     } finally {task.stop();}
   }
-  async function choose(q,source,expected,rank) {
-    const token=cancel();
+  async function choose(q,source,expected,rank,button) {
+    const token=++serial;
+    clearTimeout(debounce); closeSuggest(); status('');
+    if (searchRequest) searchRequest.abort();
+    searchRequest=new AbortController();
+    $('results-more').disabled=false;
+    if (button) {
+      if (button.dataset.queryError) {button.lastElementChild.remove();delete button.dataset.queryError;}
+      button.disabled=true; button.setAttribute('aria-busy','true');
+    }
     try {await openItem(q,source,expected,rank);}
     catch(error) {
       if (serial!==token) return;
-      status(error.status===404?copy.empty:copy.retry);
+      const message=error.status===404?copy.empty:copy.retry;
+      if(button){button.append(node('small','info',message));button.dataset.queryError='1';}
+      else status(message);
       track('ui_error',{source,q,cid:expected,rank:rank||'',reason:String(error.status||'network')});
-    }
+    } finally {if(button){button.disabled=false;button.removeAttribute('aria-busy');}}
   }
   function renderMatches(data,append) {
     if (!append) $('results-list').replaceChildren();
@@ -231,7 +241,7 @@
   });
   document.addEventListener('click',e=>{
     const b=e.target.closest('button.card');
-    if (b) choose(b.dataset.query||b.dataset.cid,b.dataset.source,b.dataset.expected||b.dataset.cid,b.dataset.rank);
+    if (b) choose(b.dataset.query||b.dataset.cid,b.dataset.source,b.dataset.expected||b.dataset.cid,b.dataset.rank,b);
   });
   $('watch').addEventListener('click',()=>{if(selection)track('continue',selection);});
   $('guide').addEventListener('toggle',()=>{

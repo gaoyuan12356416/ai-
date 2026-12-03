@@ -104,7 +104,11 @@ def activate(version):
             before=dst.read_text()
             reference='alias /usr/share/nginx/html/tt-drama-code-locales/$tt_drama_code_locale.html;'
             change='root /mnt/data-disk/tt-resource-discovery/current/html;\n    try_files /$tt_discovery_lang.html /other.html =503;'
-            if before.replace(reference,change)!=src.read_text():
+            upgraded=before.replace(reference,change)
+            if 'https://static-v10.mydramawave.com data:' not in upgraded:
+                upgraded=upgraded.replace('https://static-v2.mydramawave.com data:',
+                    'https://static-v2.mydramawave.com https://static-v10.mydramawave.com data:',1)
+            if upgraded!=src.read_text():
                 raise RuntimeError(f'Concurrent Nginx change in {dst}')
     manifest=dict(commit=commit,snapshot=version,files=originals,
                   units={u:dict(active=state(u,'is-active'),enabled=state(u,'is-enabled')) for u in (READER,TIMER)},

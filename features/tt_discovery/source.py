@@ -18,7 +18,7 @@ CID = re.compile(r'[A-Za-z0-9_-]{10,32}')
 CODE = re.compile(r'[A-Z0-9]{4}')
 SERIES = re.compile(r'[A-Za-z0-9_-]{1,64}')
 APPS = "('com.dramawave.app','6670430706')"
-COVER_HOSTS = {'static-v1.mydramawave.com', 'static-v2.mydramawave.com', 'static.mydramawave.com',
+COVER_HOSTS = {'static-v10.mydramawave.com', 'static-v1.mydramawave.com', 'static-v2.mydramawave.com', 'static.mydramawave.com',
                'cdn.usrgrow.com', 'ads-cdn.yingliang.tech'}
 
 

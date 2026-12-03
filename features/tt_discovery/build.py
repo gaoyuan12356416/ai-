@@ -24,7 +24,7 @@ ESC=html.escape
 
 
 def picture(url):
-    if url and urlsplit(url).hostname in ('static-v1.mydramawave.com','static-v2.mydramawave.com','static.mydramawave.com') and '?' not in url:
+    if url and urlsplit(url).hostname in ('static-v10.mydramawave.com','static-v1.mydramawave.com','static-v2.mydramawave.com','static.mydramawave.com') and '?' not in url:
         return url+'?x-oss-process=image/resize,w_320/quality,q_71/format,webp'
     return url
 
