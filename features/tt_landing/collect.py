@@ -261,7 +261,9 @@ def ingest(db, path, key, routes):
                     except (UnicodeError, ValueError):
                         event = None
                     if event:
-                        batch.append((file_key,offset,*(event[k] for k in FIELDS)))
+                        from .edgeone import identity
+                        event_key,event_offset = identity(line,file_key,offset)
+                        batch.append((event_key,event_offset,*(event[k] for k in FIELDS)))
                 offset += len(line)
             if lines:
                 last = line_time(lines[-1]) or last
@@ -291,6 +293,8 @@ def main():
             key = salt(ROOT)
             for path in sorted(log.glob('access.log-????????.gz')) + [log/'access.log']:
                 ingest(db, path, key, routes)
+            from .edgeone import import_pages
+            import_pages(db,key,routes)
             if routes:
                 recover_routes(db, routes)
         elif args.action == 'enable':

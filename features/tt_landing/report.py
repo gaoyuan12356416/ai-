@@ -210,6 +210,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         history = spans(db.execute('SELECT first,last FROM cursor'),grace=90)
         now = utc_now()
         telemetry = spans([(r[0],r[1] or now) for r in db.execute('SELECT start,stop FROM instrumentation')])
+        edge_delivery = (dict(db.execute('SELECT key,value FROM edge_delivery'))
+                         if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge_delivery'").fetchone() else {})
         measured = spans([(max(a,c),min(b,d)) for a,b in history for c,d in telemetry if max(a,c)<=min(b,d)])
         grouped, names, total = defaultdict(Totals), {}, Totals()
         records = db.execute('SELECT * FROM event WHERE stamp>=? AND stamp<=? ORDER BY stamp',(start,end))
@@ -261,4 +263,5 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
     return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows,
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,
-                tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only)
+                tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only,
+                edge_delivery=edge_delivery)
