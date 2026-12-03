@@ -24,8 +24,11 @@ Return one JSON object on one line, with the exact supplied id and language, and
   For example in English: On that page, search "{code}" to see what [character] chooses. Use your own
   wording, the target language's punctuation and only the supplied story. Include {code} exactly once,
   unchanged with single braces; never invent a real code, print a URL or ask the viewer to search TikTok.
-- opening and turn: two short narrative beats. Lead with a concrete conflict or predicament, then advance
-  it or leave a grounded question. Aim for 40–80 characters total in Chinese, Japanese or Korean and
+- opening and turn: write exactly one short sentence in each field. Begin with the earliest concrete
+  conflict. In the second sentence, stay with the immediate pressure, choice or a grounded question.
+  A series synopsis often tells the whole arc: keep later betrayals, twists, rescues and identity reveals
+  out of both the caption and the search invitation. Stop before the answer, even when it is in the synopsis.
+  Aim for 40–80 characters total in Chinese, Japanese or Korean and
   100–200 in other languages; these are writing targets. Do not repeat the instructions to watch or search.
 - tags: an array of 2 or 3 distinct, short hashtags in the target language, chosen for THIS story's
   genre, relationships, conflict or mood. Return bare tag words using letters, marks, numbers or
