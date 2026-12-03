@@ -31,6 +31,13 @@ class EdgeTests(unittest.TestCase):
         self.db_path=self.root/'events.sqlite3'
         self.key=b'k'*32
 
+    def test_delivery_json_array_and_json_lines(self):
+        rows=[row(),row('22345678901','/tt-code')]
+        self.assertEqual(e.decode_batch(json.dumps(rows).encode()),rows)
+        self.assertEqual(e.decode_batch(('\n'.join(json.dumps(r)for r in rows)+'\n').encode()),rows)
+        with self.assertRaises(json.JSONDecodeError):
+            e.decode_batch(b'{broken}\n')
+
     def test_authentication(self):
         cfg=dict(access_id='testid',access_key='k'*32)
         stamp=1796295600

@@ -144,6 +144,14 @@ def store_rows(rows, path=SPOOL):
     return dict(received=len(rows), retained=len(records), added=added, invalid=invalid)
 
 
+def decode_batch(body):
+    """Accept both documented HTTP delivery formats: JSON array and JSON Lines."""
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError:
+        return [json.loads(line) for line in body.splitlines() if line.strip()]
+
+
 def identity(line, file_key, offset):
     marker = MARKER.search(line)
     # Only page events are supplied from the edge; dynamic business events keep
@@ -222,14 +230,19 @@ class Handler(BaseHTTPRequestHandler):
                             body = stream.read(MAX_EXPANDED + 1)
                         if len(body) > MAX_EXPANDED:
                             raise ValueError('expanded_body_size')
-                    stats = store_rows(json.loads(body))
+                    stats = store_rows(decode_batch(body))
+                    logging.info('EdgeOne delivery received=%s retained=%s added=%s invalid=%s',
+                                 stats['received'], stats['retained'], stats['added'], stats['invalid'])
                     if stats['invalid']:
                         logging.warning('EdgeOne batch contained %s invalid rows', stats['invalid'])
                     code, result = 200, dict(respCode=0, respMsg='ok', **stats)
-        except (ValueError, TypeError, UnicodeError, gzip.BadGzipFile, EOFError):
+        except (ValueError, TypeError, UnicodeError, gzip.BadGzipFile, EOFError) as exc:
+            logging.warning('EdgeOne receiver rejected payload: %s', type(exc).__name__)
             code, result = 400, {'error': 'invalid_request'}
         except Exception:
             logging.exception('EdgeOne log receiver unavailable')
+        if code == 403:
+            logging.warning('EdgeOne receiver rejected unauthenticated delivery')
         encoded = json.dumps(result, separators=(',', ':')).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
@@ -247,4 +260,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     os.umask(0o077)
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     ThreadingHTTPServer(('127.0.0.1', 18948), Handler).serve_forever()
