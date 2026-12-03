@@ -462,7 +462,7 @@
       try {
         if(!window.FbExcelPublish){
           if(!excelAsset)excelAsset=new Promise((resolve,reject)=>{
-            const script=document.createElement("script");script.src="/fb-excel-publish.js?v=20261130-episode-v1";
+            const script=document.createElement("script");script.src="/fb-excel-publish.js?v=20261203-moboreels-v1";
             script.onload=resolve;script.onerror=()=>{script.remove();reject(new Error("Excel 发布组件加载失败，请点击重试。"));};
             document.head.append(script);
           }).catch(error=>{excelAsset=null;throw error;});

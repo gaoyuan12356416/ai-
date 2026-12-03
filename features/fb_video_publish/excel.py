@@ -145,8 +145,8 @@ def read_workbook(filename, content_base64):
                     fail("excel_formula_not_allowed", "不支持公式，请粘贴为实际值后重试")
                 if any(v is not None for v in values[8:]):
                     fail("excel_extra_columns", "模板只支持8列，请移除多余数据")
-                if text(values[0], "product", maximum=128).casefold() != "dramawave":
-                    fail("product_not_supported", "product必填且仅支持Dramawave")
+                if text(values[0], "product", maximum=128).casefold() not in {"dramawave", "moboreels"}:
+                    fail("product_not_supported", "product必填且仅支持Dramawave或Moboreels")
                 pid, mid = cell_id(pid, "page_id"), resource_id(mid)
                 mode = text(values[2], "制作模板id", maximum=64) or "原片"
                 credential = text(values[3], "是否使用默认token", maximum=64) or "是"
