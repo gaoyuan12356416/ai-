@@ -50,10 +50,10 @@ After the commit is pushed and fetched into a clean CPU checkout:
 
 ```sh
 python3 scripts/deploy_mobo_social_window.py stage --lane fb --folder /mnt/data-disk/mobo-social-window-20261203/release/fb
-python3 scripts/deploy_mobo_social_window.py stage --lane x --folder /mnt/data-disk/mobo-social-window-20261203/release/x
+python3 scripts/deploy_mobo_social_window.py stage --lane x --folder /mnt/data-disk/mobo-social-window-20261203/release/x-v2
 python3 scripts/deploy_mobo_social_window.py stage --lane legacy_x --folder /mnt/data-disk/mobo-social-window-20261203/release/legacy_x
 python3 scripts/deploy_mobo_social_window.py apply --lane fb --folder /mnt/data-disk/mobo-social-window-20261203/release/fb
-python3 scripts/deploy_mobo_social_window.py apply --lane x --folder /mnt/data-disk/mobo-social-window-20261203/release/x
+python3 scripts/deploy_mobo_social_window.py apply --lane x --folder /mnt/data-disk/mobo-social-window-20261203/release/x-v2
 python3 scripts/deploy_mobo_social_window.py apply --lane legacy_x --folder /mnt/data-disk/mobo-social-window-20261203/release/legacy_x
 ```
 
@@ -63,3 +63,6 @@ databases, tokens, reservations and receipts. It intentionally reinstates the
 old time behavior and is for deployment recovery only. If another release or
 source edit has occurred since this release, reconcile it before rollback.
 No real test publication or historical replay is part of acceptance.
+
+The completed deployment, exact active folders and recovery commands are in
+[`deployment.md`](deployment.md). Do not restage an already active folder.
