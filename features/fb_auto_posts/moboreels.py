@@ -53,12 +53,6 @@ def ensure_link(store, task):
 
 def validate_rules(config):
     from .repositories import RepositoryError
-    from decimal import Decimal
-    for rule in (config.get("drama_rule", {}), config.get("material_rule", {})):
-        for metric in ("spend", "roas"):
-            low, high=rule.get(metric+"_min"),rule.get(metric+"_max")
-            if (low is not None and Decimal(str(low))>0) or high is not None:
-                raise RepositoryError("moboreels_metrics_unsupported", "Moboreels暂不支持Dramawave消耗或ROAS筛选，请清空这些筛选", 409)
     hit = config.get('hit_drama_publish') or {}
     mobo_hit = hit.get('catalog') == 'moboreels' and bool(hit.get('content_ids'))
     if config.get("drama_rule", {}).get("resource_type_v2"):
@@ -192,8 +186,14 @@ def candidate_snapshot(repo, config):
             candidates.append(MaterialCandidate(**{key:value for key,value in values.items() if key in MaterialCandidate.__dataclass_fields__}))
         if len(rows)<page_size:
             break
-    for level in ('material','drama'):
-        if social.sorts(level):
-            candidates.sort(key=lambda item:social.rank(level,item.content_id,item.material_id))
+    from .mobo_paid_metrics import enrich, rank, requested
+    dates = ()
+    if requested(config):
+        dates, candidates = enrich(repo, config, candidates, config.get('_social_now') or repo.now_fn(), institution)
+        candidates = rank(candidates, config, social)
+    else:
+        for level in ('material','drama'):
+            if social.sorts(level):
+                candidates.sort(key=lambda item:social.rank(level,item.content_id,item.material_id))
     candidates = social.filter_candidates(candidates, drama_population)
-    return CandidateSnapshot(tuple(candidates[:limit]),(),())
+    return CandidateSnapshot(tuple(candidates[:limit]),(),dates)

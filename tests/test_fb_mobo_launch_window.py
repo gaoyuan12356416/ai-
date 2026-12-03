@@ -24,6 +24,9 @@ class MoboLaunchWindowTests(unittest.TestCase):
                 id INTEGER PRIMARY KEY, data_source_id TEXT, data_source INTEGER,
                 product TEXT, type INTEGER, is_delete INTEGER, url TEXT,
                 name TEXT, tag_name TEXT, language TEXT, video_duration INTEGER);
+            CREATE TABLE ads_custom_source_insight (
+                product TEXT COLLATE NOCASE, platform INTEGER, dt TEXT, data_source INTEGER,
+                source_type INTEGER, data_source_id TEXT, resource_id TEXT, spend NUMERIC, af_revenue0 NUMERIC);
         """)
         self.db = db
 

@@ -125,6 +125,9 @@ def load_scores(conn, config, now):
 
 
 def choose_material(candidates, excluded, *, materials, config, page_id, slot_key, scores):
+    from .mobo_paid_metrics import priority, choose
+    if priority(config):
+        return choose(candidates, excluded, config)
     rule = config.get('feedback_selection', {})
     available = [m for m in candidates if m.material_id not in excluded]
     if not available:

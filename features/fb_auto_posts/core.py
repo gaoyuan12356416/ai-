@@ -682,7 +682,9 @@ class FBAutoPostStore:
             max_reserved=max((len(self._cooldown_material_ids(conn,p.page_id,int(config['cooldown_days']))) for p in source_pages),default=0)
             caption_snapshot=page_caption.load(conn,template['created_by'],[p.page_id for p in source_pages])
         candidate_limit=min(5000,max(1000 if config.get("drama_cooldown_hours") else 500,max_reserved+100))
-        profile_supported = (not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479'
+        from .mobo_paid_metrics import priority as mobo_paid_priority
+        paid_priority = mobo_paid_priority(config)
+        profile_supported = not paid_priority and (not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479'
         profile_snapshot = load_profiles([p.page_id for p in page_rows]) if profile_supported else ({'pages': {}}, {})
         profile_identity = [template_id, int(template['current_version']), slot_key]
         profile_enabled = profile_supported and any(not Decision(p.page_id, profile_identity, profile_snapshot).reason for p in page_rows)
@@ -817,7 +819,7 @@ class FBAutoPostStore:
                     page_snapshot = candidate_snapshots[page.page_id]
                     decision = Decision(page.page_id, profile_identity, profile_snapshot)
                     candidate_pool = page_snapshot.candidates
-                    if (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
+                    if not paid_priority and (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
                         candidate_pool = diverse_candidates(candidate_pool, candidate_limit,
                             20 if int(config.get('drama_cooldown_hours', 0)) else 0)
                     scoped_candidates = [item for item in candidate_pool if (allowed is None or item.content_id in allowed)
@@ -832,6 +834,8 @@ class FBAutoPostStore:
                         material, selection = choose_profile_material(candidates, excluded,
                             decision=decision, snapshot=page_snapshot, candidate_limit=candidate_limit,
                             materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
+                    if paid_priority and selection.get('tag_profile'):
+                        selection['tag_profile']['metric_dates'] = list(page_snapshot.metric_dates)
                     if material is None and scoped_candidates:
                         if not candidates:
                             pre_reason = "fb_auto_no_video_after_drama_cooldown"
