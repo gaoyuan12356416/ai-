@@ -1,5 +1,40 @@
 # FB Mobo production acceptance — 2026-12-03
 
+## Current allocation release, 19:06 Beijing
+
+FB code `b9571be3c998d2023428e9686072a6c9ac8ac885` is active on
+`43.166.187.96` at `/mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v3/candidate`.
+The native service and its FB scheduler dependencies passed activation checks.
+All 55 FB/catalog tests passed on the staged composite runtime. Profile access
+was verified under the FB service account using the versioned MySQL portrait reader.
+
+The read-only template 12 v3 preview at 19:06:49–19:07:57 Beijing covered 406 Pages.
+It assigned 25 unique original IDs and 25 distinct source URLs across 11 localized
+stories. English used 24 materials on 24 Pages and German used one on one Page.
+All 25 selections matched positive audience and theme evidence, including five
+that used a positive alternative to the Page's first preference. The snapshot
+contained 27 materials, including two Japanese edits whose drama was on cooldown.
+233 Pages exhausted eligible unassigned material, 138 had no eligible asset in
+their language, four were on same-drama cooldown and six had no eligible Page
+authorization. Independent replica reads matched all 25 story and material
+spends for November 26–December 2, durations, product, visibility and language.
+The template stayed disabled. Its run, task and publication counts stayed at zero.
+Raw preview and deployment receipts are in `release/fb-v3`.
+
+To revert only this allocation release, check for a subsequent deployment then run
+the command on the CPU host. The prior runtime is `release/fb-v2/candidate`.
+Keep the current ledger, authorizations and receipts.
+
+```sh
+python3 /mnt/data-disk/fb-mobo-paid-metrics-20261203/source/scripts/deploy_fb_mobo_paid_metrics.py rollback --folder /mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v3
+```
+
+## Earlier spend integration and repeated-selection diagnosis
+
+The earlier preview below exposed a distribution defect. Its per-Page top
+choice allowed two originals to be recommended on 258 Pages. It was superseded
+by the run-wide allocation above.
+
 The initial support commit `0f417c3b716e447676fc459a10e7c5ada265efd2` passed
 54 relevant local and actual-runtime tests and was deployed to CPU
 `43.166.187.96`. The full read-only preview then exposed an existing unrestricted
