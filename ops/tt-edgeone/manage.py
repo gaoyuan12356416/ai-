@@ -20,6 +20,8 @@ ORIGIN = Path('/etc/nginx/default.d/00-tt-edgeone-origin.conf')
 LOG_LOCATION = Path('/etc/nginx/snippets/tt-edgeone-log-ingest.conf')
 GY = Path('/etc/nginx/conf.d/gy.g2flow.com.conf')
 CURRENT = ANALYTICS/'current'
+COLLECTOR_OVERRIDE = Path('/etc/systemd/system/tt-landing-collect.service.d/zz-tt-edgeone.conf')
+COLLECTOR_CONFIG = '[Service]\nWorkingDirectory=/mnt/data-disk/tt-landing-analytics/current\n'
 
 
 def run(*args):
@@ -110,6 +112,8 @@ def deploy():
     assert count in (1,2), 'Unexpected direct log delivery virtual host'
     changes = {FORMAT:fmt, ORIGIN:origin, LOG_LOCATION:logs, GY:gy_new,
                Path('/etc/systemd/system/tt-edgeone-log-receiver.service'):(SOURCE/'deploy/tt-edgeone-log-receiver.service').read_text()}
+    COLLECTOR_OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
+    changes[COLLECTOR_OVERRIDE] = COLLECTOR_CONFIG
     for dest in (Path('/usr/share/nginx/html'), Path('/root/drama_material_service/static')):
         target = dest/'tt-landing-report.js'
         assert digest(target) == digest(previous/'static/tt-landing-report.js'), 'Report asset changed'
@@ -157,6 +161,26 @@ def restore_files(manifest):
             atomic(path,Path(item['backup']).read_bytes())
         elif path.exists():
             path.unlink()
+
+
+def collector():
+    """Resume an installed rollout when an older service drop-in overrides its code."""
+    manifest = json.loads(MANIFEST.read_text())
+    assert CURRENT.resolve() == SOURCE
+    records = [x for x in manifest['files'] if x['path'] == str(COLLECTOR_OVERRIDE)]
+    if not records:
+        assert not COLLECTOR_OVERRIDE.exists(), 'Preserve concurrent collector configuration'
+        manifest['files'].append(dict(path=str(COLLECTOR_OVERRIDE), old=None,
+            new=hashlib.sha256(COLLECTOR_CONFIG.encode()).hexdigest(),
+            backup=str(ROOT/'origin-backup-collector')))
+        atomic(MANIFEST, json.dumps(manifest, indent=2), 0o600)
+    COLLECTOR_OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
+    atomic(COLLECTOR_OVERRIDE, COLLECTOR_CONFIG)
+    run('systemctl', 'daemon-reload')
+    actual = run('systemctl', 'show', 'tt-landing-collect.service', '-p', 'WorkingDirectory', '--value').strip()
+    assert actual == str(CURRENT)
+    print(run('systemctl', 'start', 'tt-landing-collect.service').strip())
+    print('Collector uses the EdgeOne-aware release; existing ranking behavior retained.')
 
 
 def rollback():
@@ -217,6 +241,6 @@ def finalize():
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
-    p.add_argument('action',choices=['deploy','rollback','sync','finalize'])
+    p.add_argument('action',choices=['deploy','rollback','sync','finalize','collector'])
     a = p.parse_args()
     globals()[a.action]()
