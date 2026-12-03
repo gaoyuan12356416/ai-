@@ -63,6 +63,8 @@ def configs(nets):
 log_format tt_edgeone '$remote_addr - $remote_user [$time_local] "$request" '
                       '$status $body_bytes_sent "$http_referer" '
                       '"$http_user_agent" "$http_x_forwarded_for" "eo=$tt_eo_request_id"';
+log_format tt_edgeone_delivery '$time_iso8601 status=$status upstream=$upstream_status '
+                              'bytes=$request_length seconds=$request_time';
 '''
     origin = ('# Only the AI/default vhosts include this directory.\nreal_ip_header EO-Connecting-IP;\n'
               'real_ip_recursive off;\n' + ''.join('set_real_ip_from %s;\n' % n for n in nets)
@@ -77,7 +79,7 @@ location = /__edgeone_canary {
 }
 ''')
     logs = '''location = /__edgeone_log_ingest {
-    access_log off;
+    access_log /var/log/nginx/tt-edgeone-delivery.log tt_edgeone_delivery;
     client_max_body_size 32m;
     proxy_pass http://127.0.0.1:18948;
     proxy_cache off;
@@ -206,8 +208,8 @@ def sync():
     manifest = json.loads(MANIFEST.read_text())
     assert CURRENT.resolve() == Path(manifest['source'])
     nets, receipt = networks()
-    fmt, origin, _ = configs(nets)
-    updates = {FORMAT:fmt, ORIGIN:origin}
+    fmt, origin, logs = configs(nets)
+    updates = {FORMAT:fmt, ORIGIN:origin, LOG_LOCATION:logs}
     originals = {p:p.read_bytes() for p in updates}
     if all(originals[p] == data.encode() for p,data in updates.items()):
         print('Origin ranges unchanged')
