@@ -1,5 +1,6 @@
 """Read a pinned TikTok report and enrich its resource families on the read replica."""
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -10,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from features.tt_drama_resources import ResourceNotFoundError, ResourceSourceError, W2AHTMLClient
 from features.social_analytics.tiktok import (AUTO_QUEUE_ID_NAMESPACE, POST_DB, AUTO_DB,
     _legacy_sources, _auto_sources, _promotion_sources, _route_key)
 
@@ -127,6 +129,8 @@ def resource_metadata(ids):
                 mapping[cid].add(str(series))
     families = {cid:next(iter(series)) for cid,series in mapping.items() if len(series)==1}
     versions = defaultdict(dict)
+    public_covers = {}
+    cover_source = W2AHTMLClient(timeout_seconds=4, allowed_cover_hosts=COVER_HOSTS)
     for batch in batches(set(families.values()), 8):
         rows = batch_select(f"""SELECT JSON_ARRAY(i.series_code,i.content_id,i.language,i.name,
             COALESCE(NULLIF(r.cover,''),NULLIF(i.cover_url,''),i.info_cover,''),COALESCE(r.labels,''),
@@ -139,7 +143,19 @@ def resource_metadata(ids):
             if not CID.fullmatch(cid or '') or not title or not re.fullmatch('[a-z]{2,3}(-[a-z0-9]{2,8})?',lang):
                 continue
             tags = list(dict.fromkeys(x.strip() for x in re.split('[,，]',labels or '') if x.strip()))
-            item = dict(cid=cid,lang=lang,title=title,cover=safe_cover(cover),tags=tags)
+            cover = safe_cover(cover)
+            if not cover:
+                # A listed ID without artwork can also be absent from the public player.
+                if cid not in public_covers:
+                    try:
+                        public_covers[cid] = safe_cover(cover_source.fetch(cid)['cover_url'])
+                    except (ResourceNotFoundError, ResourceSourceError) as exc:
+                        logging.info('No public artwork for %s (%s)', cid, type(exc).__name__)
+                        public_covers[cid] = ''
+                cover = public_covers[cid]
+                if not cover:
+                    continue
+            item = dict(cid=cid,lang=lang,title=title,cover=cover,tags=tags)
             priority = (bool(item['cover']),bool(tags),app=='com.dramawave.app',str(stamp or ''),cid)
             key = (lang,cid)
             prev = versions[str(series)].get(key)

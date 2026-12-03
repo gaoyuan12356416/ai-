@@ -25,6 +25,22 @@ class ResourceDiscoveryTest(unittest.TestCase):
         self.assertEqual(len(ranked[0]['codes']),2)
         self.assertEqual(ranked[0]['published'],'2026-12-01')
 
+    def test_missing_catalog_artwork_checks_the_public_player_before_fallback(self):
+        ids=['EnglishCID01','NorwegianCID01','FrenchCID01']
+        art='https://static-v1.mydramawave.com/en.jpg'
+        public_art='https://cdn.usrgrow.com/fr.jpg'
+        rows=[['100',cid,lang,title,cover,'Drama','com.dramawave.app','2026-12-01']
+              for cid,lang,title,cover in zip(ids,('en','nb','fr'),('English','Norwegian','French'),(art,'',''))]
+        with patch.object(source,'batch_select',side_effect=([[cid,'100'] for cid in ids],rows+[rows[1]])), \
+                patch.object(source,'W2AHTMLClient') as client:
+            client.return_value.fetch.side_effect=[source.ResourceNotFoundError(),{'cover_url':public_art}]
+            _,versions=source.resource_metadata(set(ids))
+            self.assertEqual(client.return_value.fetch.call_count,2)
+        resource=dict(series='100',variants=[item for _,item in versions['100'].values()])
+        fallback=build.card(resource,'nb',8)
+        self.assertEqual((fallback['cid'],fallback['fallback']),(ids[0],True))
+        self.assertEqual(build.card(resource,'fr',8)['cover'],public_art)
+
     def test_localized_resource_paging_and_fuzzy_identities(self):
         resources=[]
         for i in range(15):
