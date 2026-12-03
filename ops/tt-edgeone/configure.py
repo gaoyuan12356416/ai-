@@ -75,10 +75,11 @@ def dns(rollback=False):
     assert info['SubDomain']=='ai' and info['RecordLineId']=='0'
     old='ai.yingliangads.com.eo.dnse0.com' if rollback else '43.166.187.96'
     target='43.166.187.96' if rollback else 'ai.yingliangads.com.eo.dnse0.com'
-    if info['Value']==target:
+    current=info['Value'].rstrip('.')
+    if current==target:
         print(json.dumps(dict(stage='dns_already_set',value=target)))
         return
-    assert info['Value']==old
+    assert current==old
     if not rollback:
         domain=call('DescribeAccelerationDomains',{'ZoneId':ZONE})['AccelerationDomains'][0]
         assert domain['DomainName']==HOST and domain['DomainStatus']=='online'
@@ -86,8 +87,9 @@ def dns(rollback=False):
         assert domain['Certificate']['List'][0]['Status']=='deployed'
     result=call('ModifyRecord',{'Domain':'yingliangads.com','RecordId':2279687298,'SubDomain':'ai',
                 'RecordType':'A' if rollback else 'CNAME','RecordLine':'默认','Value':target,'TTL':600},'dnspod')
+    save('dns-rollback-attempt.json' if rollback else 'dns-cutover-attempt.json',dict(receipt=result,unix=time.time()))
     after=call('DescribeRecord',{'Domain':'yingliangads.com','RecordId':2279687298},'dnspod')
-    assert after['RecordInfo']['Value']==target
+    assert after['RecordInfo']['Value'].rstrip('.')==target
     save('dns-rollback.json' if rollback else 'dns-cutover.json',dict(receipt=result,readback=after,unix=time.time()))
     print(json.dumps(dict(stage='dns_rollback' if rollback else 'dns_cutover',value=target,request_id=result['RequestId'])))
 
