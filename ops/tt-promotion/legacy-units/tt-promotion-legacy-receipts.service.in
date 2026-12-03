@@ -9,7 +9,7 @@ Type=oneshot
 WorkingDirectory=/opt/tt-auto-post/current
 Environment=PYTHONPATH=/opt/tt-auto-post/current
 EnvironmentFile=/etc/tt-auto-post.env
-EnvironmentFile=/etc/tt-auto-post.secrets
+EnvironmentFile=/etc/tt-post.secrets
 ExecStart=/usr/bin/python3 -B @RECOVERY_SCRIPT@ run --state-dir /mnt/data-disk/tt-legacy-receipts
 UMask=0077
 PrivateTmp=yes
