@@ -35,8 +35,8 @@ def prepare():
         rule['RuleName']=rule['RuleName'].replace('TT comparison','TT production')
         condition=rule['Branches'][0]['Condition']
         if '/api/public/tt-discovery/search' in condition:
-            if '${http.request.uri.query}' not in condition:
-                condition += " and ${http.request.uri.query} matches '(^|&)v=[a-f0-9]{24}(&|$)'"
+            if '${http.request.full_uri}' not in condition:
+                condition += " and ${http.request.full_uri} matches '[?&]v=[a-f0-9]{24}(&|$)'"
         rule['Branches'][0]['Condition']=condition
         call('ModifyL7AccRule',{'ZoneId':ZONE,'Rule':rule})
     if not any(r['RuleName']=='AI origin response timeout' for r in before['rules']['Rules']):
