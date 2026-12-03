@@ -365,7 +365,8 @@
         <button type="button" class="button" data-add-time>添加时间点</button></fieldset>
         <label id="random-count" class="field">每频道每日条数<input type="number" min="1" max="24" step="1" required name="count" value="${h(c.schedule?.daily_count??1)}"></label>`)}
       ${panel("发布文案",`<div class="form-grid"><label>文案来源<select name="ai_copy"><option value="no">模板文案</option><option value="yes">AI 优先，失败用模板稿</option></select></label>
-        <label class="stretch">模板文案<textarea name="caption_template" rows="3" maxlength="2200" required>${h(c.caption_template??"{desc} {code}")}</textarea></label></div>
+        <label class="stretch"><span data-caption-label>模板文案</span><textarea name="caption_template" rows="3" maxlength="2200" required>${h(c.caption_template??"{desc} {code}")}</textarea></label></div>
+        <p class="muted" data-ai-caption-help hidden>AI 按频道语言写主页引导、带 {code} 的页面搜索引导、两句剧情和 2–3 个剧情标签。正式发布时填入四位码。</p>
         <div class="macro-tools"><span>插入变量</span>${[["{desc}","素材描述"],["{{drama_name}}","剧名"],["{code}","四位码"],["{url}","归因链接"]].map(([v,label])=>`<button class="row-link" type="button" data-macro="${h(v)}">${label}</button>`).join("")}</div>`)}
       </div><aside class="panel editor-summary" tabindex="-1" aria-label="保存摘要"><h2>保存摘要</h2><div id="edit-volume"><strong id="edit-summary"></strong><small id="edit-times"></small></div>
       <dl>${[["version","模板版本"],["accounts","已选频道"],["languages","剧语言"],["model","选材方式"],["window","指标统计窗口"],["drama","剧目排序"],["material","素材排序"],["video","视频制作"],["copy","文案来源"]].map(([key,title])=>`<div><dt>${title}</dt><dd data-summary="${key}"></dd></div>`).join("")}</dl>
@@ -389,6 +390,9 @@
     const text=control=>control.selectedOptions[0]?.textContent||"—";
     function summary() {
       const ids=getIds(), fixed=e.schedule_mode.value==="fixed", times=getTimes().filter(Boolean);
+      const aiCopy=e.ai_copy.value==="yes";
+      form.querySelector("[data-caption-label]").textContent=aiCopy?"备用文案（AI 未生成时使用）":"模板文案";
+      form.querySelector("[data-ai-caption-help]").hidden=!aiCopy;
       const count=fixed?new Set(times).size:Number(e.count.value)||0;
       id("edit-summary").textContent=`${ids.length} 个频道 × 每日 ${count} 条 = ${ids.length*count} 条计划`;
       id("edit-times").textContent=fixed?`北京时间 · ${times.join("、")||"待设置时间点"}`:"北京时间 · 各频道随机排期";
