@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import time
+from datetime import timedelta
 from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 from features.tt_auto_posts.core import TTPostAutoStore
 from features.tt_promotion import pub_copy
 from features.tt_promotion.publishing import Publisher, PublicationError, initialize
-from features.tt_promotion.pub_store import connection, TASK_BASE
+from features.tt_promotion.pub_store import connection, iso, now, TASK_BASE
 
 
 class NativeFixture:
@@ -78,8 +79,8 @@ class PublisherTest(unittest.TestCase):
     def test_preview_has_no_reservation_copy_or_shortlink(self):
         self.runtime.blocked.add("13")
         rows = self.call("POST", self.base + "/preview", dict(expected_version=1))["items"]
-        self.assertEqual([r["status"] for r in rows], ["eligible", "skipped"])
-        self.assertTrue(rows[1]["conflicts"])
+        self.assertEqual([r["status"] for r in rows], ["eligible", "eligible"])
+        self.assertFalse(rows[1]["conflicts"])
         self.assertIn("〔正式四位码〕", rows[1]["caption"])
         self.assertFalse(self.rows("select * from ttp_slot"))
         self.assertFalse(self.rows("select * from ttp_copy"))
@@ -123,14 +124,16 @@ class PublisherTest(unittest.TestCase):
             self.call("POST", self.base + "/run", dict(args, manual_caption="Different"))
 
     def test_conflict_is_local_and_no_double_reservation(self):
-        self.runtime.blocked.add("12")
-        self.call("POST", self.base + "/run", dict(expected_version=1, operation_id="with-conflict"))
+        self.call("POST", self.base + "/run", dict(expected_version=1, operation_id="existing-slot",
+                  account_ids=["12"], mode="material", material_id="50"))
+        job = self.call("POST", self.base + "/run", dict(expected_version=1, operation_id="with-conflict"))
         self.p.work(lambda actor: self.channels)
-        states = self.rows("select account_id,state,reason from ttp_slot order by account_id")
+        with connection(self.path) as db:
+            states = db.execute("select state from ttp_slot where job_id=? order by account_id", (job["id"],)).fetchall()
         self.assertEqual([r["state"] for r in states], ["skipped", "reserved"])
         self.assertFalse(self.rows("SELECT * FROM tt_auto_task"))
 
-    def test_ai_failure_is_single_retry_and_fallback(self):
+    def test_ai_failure_is_reported_without_publishing_the_template(self):
         self.call("POST", self.base, dict(self.data, expected_version=1, ai_copy=True))
         self.call(
             "POST",
@@ -148,9 +151,39 @@ class PublisherTest(unittest.TestCase):
         pub_copy.process_one(self.path, fail)
         self.assertFalse(pub_copy.process_one(self.path, fail))
         self.assertEqual(
-            self.rows("select state,attempts,source from ttp_copy"),
-            [dict(state="final", attempts=2, source="template")],
+            self.rows("select state from ttp_copy"), [dict(state="failed")],
         )
+        self.p.work(lambda _: self.channels)
+        self.assertEqual(self.rows("select state,material_id from ttp_slot"), [dict(state="failed", material_id=None)])
+        self.assertFalse(self.rows("select id from tt_auto_task"))
+
+    def test_legacy_account_history_allows_native_admission_for_a_different_material(self):
+        self.runtime.blocked.add("12")
+        args = dict(expected_version=1, operation_id="legacy-history", account_ids=["12"], material_id="70", mode="material")
+        first = self.call("POST", self.base + "/run", args)
+        for _ in range(3):
+            self.p.work(lambda _: self.channels)
+        self.assertEqual(self.call("POST", self.base + "/run", args)["id"], first["id"])
+        self.assertEqual(self.rows("select account_id from tt_auto_task"), [dict(account_id="12")])
+
+    def test_waiting_for_ai_past_old_deadline_does_not_block_another_channel(self):
+        self.call("POST", self.base, dict(self.data, expected_version=1, ai_copy=True))
+        self.call("POST", self.base + "/run", dict(expected_version=2, operation_id="wait-for-ai",
+                  account_ids=["12"], mode="material", material_id="71"))
+        self.p.work(lambda _: self.channels)
+        with connection(self.path, write=True) as db:
+            due = iso(now() - timedelta(minutes=5))
+            db.execute("UPDATE ttp_slot SET scheduled_at=?,changed_at=?", (due, due))
+        self.call("POST", self.base + "/run", dict(expected_version=2, operation_id="manual-ready",
+                  account_ids=["13"], mode="material", material_id="72", manual_caption="Manual {code}"))
+        for _ in range(2):
+            self.p.work(lambda _: self.channels, limit=1)
+        self.assertEqual(self.rows("SELECT account_id FROM tt_auto_task"), [dict(account_id="13")])
+        self.assertEqual(self.rows("SELECT state FROM ttp_copy WHERE source=''"), [dict(state="waiting")])
+        pub_copy.process_one(self.path, lambda _: "AI text {code}")
+        self.p.work(lambda _: self.channels, limit=1)
+        self.assertEqual(self.rows("SELECT source FROM ttp_copy ORDER BY rowid"), [dict(source="ai"), dict(source="manual")])
+        self.assertEqual(len(self.rows("SELECT id FROM tt_auto_task")), 2)
 
     def test_scheduler_reentry_and_draft_default(self):
         self.p.schedule()
@@ -539,7 +572,7 @@ class PublisherTest(unittest.TestCase):
     def test_async_conflicts_appear_before_cold_eligible_selection(self):
         import threading
 
-        self.runtime.blocked.add("13")
+        self.call("POST", self.base + "/run", dict(expected_version=1, operation_id="same-minute", account_ids=["13"]))
         entered, release = threading.Event(), threading.Event()
         fn = self.runtime.preview
 

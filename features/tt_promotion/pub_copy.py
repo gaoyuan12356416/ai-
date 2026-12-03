@@ -2,15 +2,19 @@
 
 import argparse
 import hashlib
+import logging
+import math
 import os
 import re
 import sqlite3
 import time
 import unicodedata
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
+from . import copy_notices
 from .pub_store import connection, dump, iso, load, now
 
 
@@ -131,12 +135,37 @@ def submit(db, slot, channel, choice, config, manual, *, episode=None, adopted=N
     )
 
 
-def fallback(db, slot, reason, *, table="ttp_copy"):
+def install(db):
+    db.execute(copy_notices.SCHEMA)
+    db.execute("""CREATE TABLE IF NOT EXISTS ttp_copy_provider(
+               id INTEGER PRIMARY KEY CHECK(id=1),until_at REAL NOT NULL,delay INTEGER NOT NULL)""")
+    for table in ("ttp_copy", "ttp_draft"):
+        if "failures" not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN failures INTEGER NOT NULL DEFAULT 0")
+
+
+def fallback(db, slot, reason, *, table):
     db.execute(
         f"""UPDATE {table} SET state='final',caption_body=json_extract(facts,'$.caption_template'),
                source='template',reason=?,lease='' WHERE slot_key=? AND state<>'final'""",
         (reason, slot),
     )
+
+
+def fail_expansion(db, slot):
+    reason = "AI 成稿展开推广码后未通过文案校验"
+    changed = db.execute(
+        "UPDATE ttp_copy SET state='failed',reason=? WHERE slot_key=? AND source='ai' AND state='final'",
+        (reason, slot),
+    ).rowcount
+    if changed:
+        copy_notices.queue(db, slot, reason)
+
+
+class RateLimited(RuntimeError):
+    def __init__(self, *, until=0, retry_after=0):
+        super().__init__("provider_rate_limited")
+        self.until, self.retry_after = until, retry_after
 
 
 def generate(facts):
@@ -153,7 +182,7 @@ def generate(facts):
             if shared.execute("SELECT 1 FROM sqlite_master WHERE name='provider_backoff'").fetchone():
                 delay = shared.execute("SELECT until_at FROM provider_backoff WHERE id=1").fetchone()
                 if delay and delay[0] > time.time():
-                    raise RuntimeError("provider_rate_limited")
+                    raise RateLimited(until=delay[0])
     language = model.canonical_lang(facts.get("language") or "en")
     request = dict(
         id=facts["key"], language=language, title=facts["title"], synopsis=synopsis,
@@ -165,10 +194,75 @@ def generate(facts):
     def accept(item):
         drafts.append(render_ai_caption(item, facts["key"], language, script))
 
-    generator.run_request(TT_CAPTION_INSTRUCTIONS, dump(request), accept, {})
+    usage = {}
+    try:
+        try:
+            generator.run_request(TT_CAPTION_INSTRUCTIONS, dump(request), accept, usage)
+        except generator.ProviderError as error:
+            fallback_model = getattr(generator, "CAPACITY_FALLBACK_MODEL", None)
+            if not getattr(error, "at_capacity", False) or not fallback_model or usage.get("model") == fallback_model:
+                raise
+            drafts.clear()
+            generator.run_request(TT_CAPTION_INSTRUCTIONS, dump(request), accept, usage, model=fallback_model)
+    except generator.ProviderError as error:
+        if error.rate_limited:
+            raise RateLimited(retry_after=error.retry_after) from error
+        raise
     if len(drafts) != 1:
         raise ValueError("no_valid_draft")
     return drafts[0]
+
+
+def failure_reason(error):
+    known = {
+        "insufficient_evidence": "素材缺少可用剧情依据",
+        "no_valid_draft": "模型未返回可用的完整文案",
+        "quota_unavailable": "模型额度不可用",
+        "generation_timeout": "模型生成超时",
+        "codex_unavailable": "模型服务暂不可用",
+        "codex_request_failed": "模型服务请求失败",
+        "codex_generation_failed": "模型生成失败",
+        "generated_caption_too_long": "生成文案超长",
+    }
+    code = str(error)
+    if code in known:
+        return known[code]
+    if re.fullmatch(r"tt_caption_[a-z_]{1,60}", code):
+        return "模型输出未通过 TT 文案校验（" + code + "）"
+    return "AI 生成失败（" + type(error).__name__ + "）"
+
+
+def finish_failure(db, table, slot, reason, failures):
+    db.execute(f"UPDATE {table} SET failures=? WHERE slot_key=?", (failures, slot))
+    if table == "ttp_draft":
+        fallback(db, slot, reason, table=table)
+        return
+    db.execute("UPDATE ttp_copy SET state='failed',reason=?,lease='' WHERE slot_key=?", (reason, slot))
+    copy_notices.queue(db, slot, reason)
+
+
+def defer(db, table, slot, until, reason, *, undo_claim=False):
+    retry = datetime.fromtimestamp(math.ceil(until), timezone.utc)
+    db.execute(f"""UPDATE {table} SET state='waiting',reason=?,next_at=?,lease='',attempts=attempts-?
+                   WHERE slot_key=?""", (reason, iso(retry), int(undo_claim), slot))
+    if table == "ttp_copy":
+        copy_notices.queue(db, slot, reason, retry_at=retry)
+
+
+def rate_limited(db, table, slot, error):
+    if error.until:
+        defer(db, table, slot, error.until, "共享文案服务处于上游 429 冷却期", undo_claim=True)
+        return
+    current = time.time()
+    row = db.execute("SELECT until_at,delay FROM ttp_copy_provider WHERE id=1").fetchone()
+    if row and row["until_at"] > current:
+        delay, until = row["delay"], row["until_at"]
+    else:
+        delay = min(row["delay"] * 2, 300) if row else 30
+        until = current + delay
+    until = max(until, current + error.retry_after)
+    db.execute("INSERT OR REPLACE INTO ttp_copy_provider VALUES(1,?,?)", (until, delay))
+    defer(db, table, slot, until, "TT 文案模型返回 HTTP 429")
 
 
 def process_one(path, provider=generate, *, table="ttp_copy"):
@@ -179,54 +273,90 @@ def process_one(path, provider=generate, *, table="ttp_copy"):
     with connection(path, write=True) as db:
         row = db.execute(
             f"""SELECT * FROM {table} WHERE (state='waiting' AND next_at<=?)
-                      OR (state='generating' AND lease_at<?) ORDER BY rowid LIMIT 1""",
+                   OR (state='generating' AND lease_at<?) ORDER BY rowid LIMIT 1""",
             (iso(start), iso(start - timedelta(minutes=8))),
         ).fetchone()
         if not row:
             return False
-        if row["attempts"] >= 2:
-            fallback(db, row["slot_key"], "文案生成超时", table=table)
+        slot = row["slot_key"]
+        if row["state"] == "generating":
+            failures = row["failures"] + 1
+            if failures >= 2:
+                finish_failure(db, table, slot, "文案生成进程未在租约内完成", failures)
+                return True
+            db.execute(f"UPDATE {table} SET failures=? WHERE slot_key=?", (failures, slot))
+        gate = db.execute("SELECT until_at FROM ttp_copy_provider WHERE id=1").fetchone()
+        if gate and gate["until_at"] > time.time():
+            defer(db, table, slot, gate["until_at"], "TT 文案服务处于上游 429 冷却期")
             return True
         db.execute(
             f"UPDATE {table} SET state='generating',lease=?,lease_at=?,attempts=attempts+1 WHERE slot_key=?",
-            (token, iso(start), row["slot_key"]),
+            (token, iso(start), slot),
         )
     try:
         body = provider(load(row["facts"]))
     except Exception as error:
         with connection(path, write=True) as db:
-            current = db.execute(
-                f"SELECT * FROM {table} WHERE slot_key=? AND lease=?", (row["slot_key"], token)
-            ).fetchone()
-            if current:
-                if current["attempts"] >= 2:
-                    reason = (
-                        "AI 服务限流，采用模板稿"
-                        if str(error) == "provider_rate_limited"
-                        else "AI 生成失败：" + type(error).__name__
-                    )
-                    fallback(db, row["slot_key"], reason, table=table)
+            current = db.execute(f"SELECT failures FROM {table} WHERE slot_key=? AND lease=?", (slot, token)).fetchone()
+            if not current:
+                return True
+            if isinstance(error, RateLimited):
+                rate_limited(db, table, slot, error)
+            else:
+                reason = failure_reason(error)
+                failures = current["failures"] + 1
+                if failures >= 2:
+                    finish_failure(db, table, slot, reason, failures)
                 else:
                     db.execute(
-                        f"UPDATE {table} SET state='waiting',lease='',next_at=? WHERE slot_key=?",
-                        (iso(now() + timedelta(seconds=20)), row["slot_key"]),
+                        f"""UPDATE {table} SET state='waiting',lease='',next_at=?,reason=?,failures=?
+                            WHERE slot_key=?""", (iso(now() + timedelta(seconds=20)), reason, failures, slot),
                     )
     else:
         with connection(path, write=True) as db:
             db.execute(
-                f"""UPDATE {table} SET state='final',caption_body=?,source='ai',lease=''
-                       WHERE slot_key=? AND state='generating' AND lease=?""",
-                (body, row["slot_key"], token),
+                f"""UPDATE {table} SET state='final',caption_body=?,source='ai',lease='',reason='',next_at=''
+                    WHERE slot_key=? AND state='generating' AND lease=?""",
+                (body, slot, token),
             )
+            db.execute("DELETE FROM ttp_copy_provider WHERE id=1 AND until_at<=?", (start.timestamp(),))
     return True
 
 
-if __name__ == "__main__":
-    argparse.ArgumentParser().parse_args()
+def deliver_notice(path):
+    try:
+        return copy_notices.deliver_one(path)
+    except Exception as error:
+        logging.warning("TT caption notice delivery deferred: %s", type(error).__name__)
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--backfill-alert-batch", type=int)
+    args = parser.parse_args()
     path = os.environ.get("TT_PROMOTION_DB", "/mnt/data-disk/tt-promotion/promotion.sqlite3")
+    if args.backfill_alert_batch is not None:
+        event = copy_notices.queue_historical_batch(path, args.backfill_alert_batch)
+        copy_notices.deliver_one(path, event=event)
+        with connection(path) as db:
+            result = db.execute(
+                "SELECT event,state,message_id,attempts,next_try FROM ttp_copy_notice WHERE event=?", (event,),
+            ).fetchone()
+        print(dump(dict(result)))
+        return 0 if result["state"] == "sent" else 1
     if os.path.isfile(path):
-        for _ in range(4):
-            handled = process_one(path)
-            previewed = process_one(path, table="ttp_draft")
-            if not (handled or previewed):
-                break
+        with ThreadPoolExecutor(max_workers=1) as delivery:
+            previous = delivery.submit(deliver_notice, path)
+            for _ in range(4):
+                handled = process_one(path)
+                previewed = process_one(path, table="ttp_draft")
+                if not (handled or previewed):
+                    break
+                # Send newly recorded failures while subsequent drafts are generating.
+                if previous.done() and not previous.result():
+                    previous = delivery.submit(deliver_notice, path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

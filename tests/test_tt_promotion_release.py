@@ -1,13 +1,15 @@
 """Signed-window eligibility, exact planned release and rechecks on the original TT task."""
 
 from datetime import datetime, timedelta
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
+import sqlite3
 import unittest
 from unittest.mock import patch
 
-from features.tt_auto_posts.publisher import AutoPostExecutor
+from features.tt_auto_posts.publisher import AutoPostExecutor, AutoPostExecutionError
 from features.tt_auto_posts.selector import ResolverMaterialValidator
 from features.tt_promotion import pub_launch
 from features.tt_promotion.pub_native import Runtime, promotion_executor
@@ -148,10 +150,7 @@ class ReleaseTest(unittest.TestCase):
             ),
             self.path,
         )
-        with (
-            patch("features.tt_promotion.pub_native.conflicts", return_value=[]),
-            patch.object(AutoPostExecutor, "_publish") as publish,
-        ):
+        with patch.object(AutoPostExecutor, "_publish") as publish:
             updated = executor._publish(task)
             publish.assert_not_called()
             self.assertEqual(updated.id, task.id)
@@ -167,6 +166,29 @@ class ReleaseTest(unittest.TestCase):
             evidence = SimpleNamespace(publish_id="receipt", unknown_outcome=False)
             executor._publish(evidence)
             publish.assert_called_once()
+
+    def test_final_send_ignores_legacy_account_history_but_keeps_material_ownership(self):
+        legacy_path = Path(self.path).with_name("legacy.sqlite3")
+        with closing(sqlite3.connect(legacy_path)) as db, db:
+            db.execute("CREATE TABLE tt_auto_material_ledger(material_id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO tt_auto_material_ledger VALUES ('72')")
+        pool_materials = {"73"}
+        pool = SimpleNamespace(seen_material_ids=pool_materials.intersection)
+        native = SimpleNamespace(executor=SimpleNamespace(selector=SimpleNamespace(legacy_reader=pool)))
+        executor = promotion_executor(native, self.path)
+        executor.frozen = lambda _: dict(scheduled_at=iso(now()), choice="{}")
+        task = SimpleNamespace(status="ready", account_id="12", publish_id="", unknown_outcome=False, material_id="71")
+        with (
+            patch("features.tt_promotion.pub_native.old_databases", return_value=(legacy_path, legacy_path)),
+            patch.object(AutoPostExecutor, "_publish") as publish,
+        ):
+            executor._publish(task, "claim")
+            publish.assert_called_once_with(task, "claim")
+            for occupied in ("72", "73"):
+                task.material_id = occupied
+                with self.assertRaises(AutoPostExecutionError):
+                    executor._publish(task, "claim")
+            self.assertEqual(publish.call_count, 1)
 
     def test_native_select_uses_projected_rules_without_altering_version(self):
         t = self.pub.store.get_template(self.template["id"])

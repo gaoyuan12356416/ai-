@@ -9,7 +9,7 @@ from dataclasses import replace
 from copy import copy
 from datetime import datetime, timedelta
 from pathlib import Path
-from . import pub_launch
+from . import pub_copy, pub_launch
 
 from .pub_store import connection, iso, load, now
 
@@ -95,74 +95,6 @@ class MetricCache:
                 content_ids=None if ids == [None] else ids[i : i + 400],
                 product=product,
             )
-
-
-def conflicts(account, at):
-    """Read scheduled slots and unresolved writes from both previous owners."""
-    old, pool = old_databases()
-    results = []
-    acct = str(account)
-    with connection(old) as d:
-        for row in d.execute(
-            """SELECT id,status,scheduled_at_utc FROM tt_auto_task WHERE account_id=?
-            AND (status IN ('publishing','unknown','reconciling') OR unknown_outcome=1 OR
-            (coalesce(publish_id,'')<>'' AND status NOT IN ('published','failed')) OR
-            (status='retry_wait' AND claim_phase='reconcile') OR
-            (status IN ('selecting','preparing') AND julianday(lease_expires_at_utc)>julianday('now')) OR
-            (abs((julianday(scheduled_at_utc)-julianday(?))*86400)<60 AND
-             status NOT IN ('failed','cancelled','canceled','no_candidate'))) ORDER BY id LIMIT 5""",
-            (acct, at),
-        ):
-            results.append("旧自动任务 #%s (%s)" % (row[0], row[1]))
-        if d.execute(
-            """SELECT 1 FROM social_random_slot s JOIN tt_auto_template t
-            ON s.source_key='tt_auto:'||t.id AND t.enabled=1
-            WHERE s.target_id=? AND s.local_date=substr(datetime(?, '+8 hours'),1,10)
-            AND abs((julianday(s.planned_at)-julianday(?))*86400)<60 LIMIT 1""",
-            (acct, at, at),
-        ).fetchone():
-            results.append("旧自动模板随机时段")
-        local = at_local(at)
-        for row in d.execute("""SELECT v.config_json FROM tt_auto_template t JOIN tt_auto_template_version v
-                ON t.id=v.template_id AND t.current_version=v.version WHERE t.enabled=1"""):
-            cfg = load(row[0])
-            schedule = cfg.get("schedule", {})
-            if acct in map(str, cfg["account_ids"]) and local in schedule.get("times", []):
-                results.append("旧自动模板固定时段")
-    with connection(pool) as d:
-        for row in d.execute(
-            """SELECT id,status FROM tt_post_queue WHERE account_id=?
-            AND (status IN ('publishing','reconciling','unknown') OR unknown_outcome=1 OR
-            (coalesce(publish_id,'')<>'' AND status NOT IN ('published','failed')) OR
-            (abs((julianday(scheduled_at_utc)-julianday(?))*86400)<60 AND
-            status NOT IN ('failed','canceled','cancelled'))) ORDER BY id LIMIT 5""",
-            (acct, at),
-        ):
-            results.append("旧素材池任务 #%s (%s)" % (row[0], row[1]))
-        for row in d.execute(
-            "SELECT id,status FROM tt_post_direct_test WHERE account_id=? AND (status IN ('publishing','reconciling','unknown') OR unknown_outcome=1 OR (publish_id<>'' AND status NOT IN ('published','failed'))) LIMIT 3",
-            (acct,),
-        ):
-            results.append("旧立即测试 #%s (%s)" % (row[0], row[1]))
-        row = d.execute(
-            "SELECT publish_times_json,account_ids_json FROM tt_post_auto_publish_config WHERE enabled=1"
-        ).fetchone()
-        if row and acct in map(str, load(row[1])) and local in load(row[0]):
-            results.append("旧素材池固定时段")
-        if d.execute(
-            """SELECT 1 FROM social_random_slot WHERE target_id=? AND local_date=substr(datetime(?, '+8 hours'),1,10)
-                       AND abs((julianday(planned_at)-julianday(?))*86400)<60 LIMIT 1""",
-            (acct, at, at),
-        ).fetchone():
-            results.append("旧素材池随机时段")
-    return results
-
-
-def at_local(at):
-    from datetime import datetime
-    from .pub_store import BEIJING
-
-    return datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(BEIJING).strftime("%H:%M")
 
 
 def make_selector(native, store, spec, channel, seed, blocked=(), slot_key="", effects=None):
@@ -340,9 +272,6 @@ class Runtime:
         self.store = self.native.store
         self.native.selector.metrics = MetricWindowRepository(MetricCache(old_databases()[0]))
         self.executor = promotion_executor(self.native, path)
-
-    def conflicts(self, account, at):
-        return conflicts(account, at)
 
     def preview_session(self):
         runtime = copy(self)
@@ -672,7 +601,7 @@ def promotion_executor(native, path):
             code = self.code_route_broker.freeze_route(
                 task.id, content_id=task.content_id, long_url=url, created_at=str(stamp)
             )
-            tmpl = row["caption_body"] or load(row["config_json"])["caption_template"]
+            tmpl = row["caption_body"]
 
             def render(text):
                 return render_auto_caption(
@@ -687,17 +616,14 @@ def promotion_executor(native, path):
 
             try:
                 caption = render(tmpl)
-            except Exception:
+            except (ValueError, RuntimeError) as exc:
                 if task.caption or row["source"] != "ai":
                     raise
-                original = load(row["config_json"])["caption_template"]
-                caption = render(original)
                 with connection(path, write=True) as db:
-                    db.execute(
-                        """UPDATE ttp_copy SET source='template',caption_body=?,reason='AI 成稿展开宏后无效'
-                               WHERE slot_key=? AND source='ai'""",
-                        (original, row["slot_key"]),
-                    )
+                    pub_copy.fail_expansion(db, row["slot_key"])
+                raise AutoPostExecutionError(
+                    "tt_promotion_ai_caption_invalid", "AI 文案展开后未通过发布校验", 409
+                ) from exc
             if task.caption and task.caption != caption:
                 raise AutoPostExecutionError("tt_promotion_caption_conflict", "任务文案与定稿不一致", 409)
             if choice.get("code") != code:
@@ -735,14 +661,10 @@ def promotion_executor(native, path):
                     due, release_at = pub_launch.times(at, release)
                     if due > iso(self._now()):
                         if due != at:
-                            if conflicts(task.account_id, due):
-                                raise AutoPostExecutionError(
-                                    "tt_promotion_release_conflict", "调整后的上线时间与旧频道排期冲突", 409
-                                )
                             with connection(path, write=True) as db:
                                 if db.execute(
                                     """SELECT 1 FROM ttp_slot WHERE account_id=? AND slot_key<>?
-                                    AND state NOT IN ('skipped','missed') AND abs(julianday(scheduled_at)-julianday(?))*86400<60 LIMIT 1""",
+                                    AND state NOT IN ('skipped','missed','failed') AND abs(julianday(scheduled_at)-julianday(?))*86400<60 LIMIT 1""",
                                     (task.account_id, row["slot_key"], due),
                                 ).fetchone():
                                     raise AutoPostExecutionError(
@@ -772,10 +694,9 @@ def promotion_executor(native, path):
                             event_type="promotion_release_deferred",
                             message="原任务延至剧目上线",
                         )
-                hits = conflicts(task.account_id, at)
-                if hits or self.selector.legacy_reader.seen_material_ids([task.material_id]):
+                if self.selector.legacy_reader.seen_material_ids([task.material_id]):
                     raise AutoPostExecutionError(
-                        "tt_promotion_legacy_conflict", "原任务存在排期或素材冲突", 409
+                        "tt_promotion_legacy_material", "该素材已进入旧素材池发布账本", 409
                     )
                 with connection(old_databases()[0]) as db:
                     if db.execute(

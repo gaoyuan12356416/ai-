@@ -607,7 +607,7 @@ class Publisher:
                 # One new owner per account/minute. Older native run IDs remain separate.
                 dup = db.execute(
                     """SELECT slot_key FROM ttp_slot WHERE account_id=? AND
-                    abs((julianday(scheduled_at)-julianday(?))*86400)<60 AND state NOT IN ('skipped','missed') LIMIT 1""",
+                    abs((julianday(scheduled_at)-julianday(?))*86400)<60 AND state NOT IN ('skipped','missed','failed') LIMIT 1""",
                     (acct, at),
                 ).fetchone()
                 state, reason = ("skipped", "与新版已有排期重叠") if dup else ("planned", "")
@@ -695,12 +695,11 @@ class Publisher:
         if not channel.get("drama_language"):
             return "尚未设置剧语言", []
         self.runtime.settings(channel)
-        hits = self.runtime.conflicts(acct, at)
         with connection(self.path) as db:
             other = db.execute(
                 """SELECT 1 FROM ttp_slot s JOIN ttp_job j ON j.id=s.job_id
                 LEFT JOIN tt_auto_task t ON t.run_id=s.native_run_id AND t.account_id=s.account_id
-                WHERE s.account_id=? AND s.slot_key<>? AND s.state NOT IN ('skipped','missed') AND
+                WHERE s.account_id=? AND s.slot_key<>? AND s.state NOT IN ('skipped','missed','failed') AND
                 ((abs(julianday(s.scheduled_at)-julianday(?))*86400<60 AND NOT
                   (j.trigger_type='auto' AND j.template_id=? AND s.scheduled_at=?)) OR
                  t.status IN ('publishing','reconciling','unknown') OR t.unknown_outcome=1 OR
@@ -708,8 +707,9 @@ class Publisher:
                 (acct, own, at, day_template or -1, at),
             ).fetchone()
         if other:
-            hits = [*hits, "新版已有排期或待核对发布任务"]
-        return "；".join(hits), hits
+            reason = "新版已有排期或待核对发布任务"
+            return reason, [reason]
+        return "", []
 
     @staticmethod
     def cooling(db, acct, at, days, omit=""):
@@ -1087,7 +1087,7 @@ class Publisher:
             rows = db.execute(
                 f"""SELECT s.*,t.id task_id,t.status native_status,t.publish_id,t.publish_url,t.unknown_outcome,p.video_ids,{RESULT} result_bucket,
                        t.error_code,t.error_message,t.caption,t.content_id,t.material_id native_material,
-                       c.source copy_source,c.reason copy_reason
+                       c.source copy_source,c.reason copy_reason,c.state copy_state,c.next_at copy_next_at
                 FROM ttp_slot s LEFT JOIN tt_auto_task t ON t.run_id=s.native_run_id AND t.account_id=s.account_id
                 LEFT JOIN ttp_copy c ON c.slot_key=s.slot_key LEFT JOIN ttp_public_receipt p ON p.task_id=t.id WHERE s.job_id=? ORDER BY s.rowid""",
                 (job,),
@@ -1100,7 +1100,7 @@ class Publisher:
             opts = load(r["opts"])
             expected = opts.get("expected") or {}
             state = r["native_status"] or r["state"]
-            actual_mid = r["native_material"] or r["material_id"]
+            actual_mid = r["native_material"] or r["material_id"] or ch.get("material_id")
             actual_cid = r["content_id"] or ch.get("content_id", "")
             comparison = "not_previewed"
             detail = ""
@@ -1153,9 +1153,11 @@ class Publisher:
                     copy_provenance={k: v for k, v in (adopted or {}).items() if k != "caption"}
                     | ({"overridden_by_manual": bool(opts.get("manual_caption"))} if adopted else {}),
                     profile_version=ch.get("profile_version"),
-                    caption=r["caption"] or ch.get("caption", ""),
+                    caption=r["caption"] or "",
                     copy_source=r["copy_source"],
                     copy_reason=r["copy_reason"],
+                    copy_state=r["copy_state"],
+                    copy_next_at_utc=r["copy_next_at"] if r["copy_state"] == "waiting" else None,
                     code=ch.get("code"),
                     publish_id=r["publish_id"],
                     publish_url=r["publish_url"],
@@ -1207,7 +1209,10 @@ class Publisher:
         with connection(self.path) as db:
             slots = db.execute(
                 """SELECT s.*,j.template_id,j.version,j.actor,j.trigger_type FROM ttp_slot s
-                JOIN ttp_job j ON j.id=s.job_id WHERE s.state IN ('planned','reserved') AND s.next_at<=?
+                JOIN ttp_job j ON j.id=s.job_id LEFT JOIN ttp_copy c ON c.slot_key=s.slot_key
+                WHERE (s.state='planned' OR
+                      (s.state='reserved' AND (c.state IN ('final','failed') OR c.slot_key IS NULL)))
+                AND s.next_at<=?
                 AND (s.scheduled_at<=? OR (s.state='planned' AND json_extract(s.opts,'$._requested_at')<=?))
                 ORDER BY s.scheduled_at,s.job_id,s.rowid LIMIT ?""",
                 (
@@ -1298,7 +1303,7 @@ class Publisher:
                 if (
                     item["scheduled_at_utc"] != s["scheduled_at"]
                     and db.execute(
-                        """SELECT 1 FROM ttp_slot WHERE account_id=? AND slot_key<>? AND state NOT IN ('skipped','missed')
+                        """SELECT 1 FROM ttp_slot WHERE account_id=? AND slot_key<>? AND state NOT IN ('skipped','missed','failed')
                        AND abs(julianday(scheduled_at)-julianday(?))*86400<60 LIMIT 1""",
                         (s["account_id"], s["slot_key"], item["scheduled_at_utc"]),
                     ).fetchone()
@@ -1332,20 +1337,27 @@ class Publisher:
                         adopted=opts.get("adopted_draft"),
                     )
             return
-        if self.runtime.conflicts(s["account_id"], s["scheduled_at"]):
-            raise PublicationError("旧排期或原发布任务占用该频道", 409)
         with connection(self.path, write=True) as db:
             c = db.execute("SELECT * FROM ttp_copy WHERE slot_key=?", (s["slot_key"],)).fetchone()
             if not c:
                 raise PublicationError("任务文案尚未就绪", 503)
-            if c["state"] != "final":
-                deadline = max(
-                    datetime.fromisoformat(s["scheduled_at"]),
-                    datetime.fromisoformat(s["changed_at"]) + timedelta(seconds=90),
+            if c["state"] == "failed":
+                db.execute(
+                    """UPDATE ttp_slot SET state='failed',reason=?,material_id=NULL,changed_at=?
+                       WHERE slot_key=? AND state='reserved' AND native_run_id IS NULL""",
+                    (c["reason"] or "AI 文案生成失败", iso(current), s["slot_key"]),
                 )
-                if current < deadline:
-                    return
-                pub_copy.fallback(db, s["slot_key"], "发布截止时间到达")
+                return
+            if c["state"] != "final":
+                return
+            if (s["native_run_id"] is None and t.config.get("ai_copy") and c["source"] == "template"
+                    and c["reason"] and not load(s["opts"]).get("adopted_draft")):
+                # A pre-upgrade fallback can still be replaced before a native run exists.
+                db.execute(
+                    """UPDATE ttp_copy SET state='waiting',source='',caption_body='',reason='',
+                       next_at='',attempts=0,lease='',lease_at='' WHERE slot_key=?""", (s["slot_key"],)
+                )
+                return
         actor = load(s["actor"])
         frozen = load(s["account_json"])
         run_key = "promotion:" + s["slot_key"]

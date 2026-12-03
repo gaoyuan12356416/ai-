@@ -108,6 +108,8 @@ CREATE VIEW IF NOT EXISTS tt_promotion_report_task AS
 
 
 def install(path):
+    from . import pub_copy
+
     with connection(path, write=True) as db:
         for statement in DDL.split(";"):
             sql = statement.strip()
@@ -122,6 +124,7 @@ def install(path):
                 if current and current["sql"] != definition:
                     db.execute("DROP VIEW " + view)
             db.execute(sql)
+        pub_copy.install(db)
         # The reserved business ID range also separates GPU jobs, four-code
         # broker keys, immutable redirect files and campaign IDs from legacy.
         row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='tt_auto_task'").fetchone()

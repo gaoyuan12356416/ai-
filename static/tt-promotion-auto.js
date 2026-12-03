@@ -133,7 +133,7 @@
     return [...all.values()];
   }
   function picker(editor=false){
-    return `<fieldset class="group" data-picker>${editor?"":"<legend>目标频道</legend>"}<div class="picker-filters"><label>搜索频道<input type="search" data-search placeholder="昵称或频道 ID"></label>${editor?'<details class="picker-more"><summary>更多筛选</summary><div class="extra-filters">':""}<label>剧语言<select data-pick="language"></select></label><label>主要受众<select data-pick="audience"></select></label><label>发布资格<select data-pick="eligible"><option value="">全部资格</option><option value="yes">可发布</option><option value="no">受限</option></select></label><label>旧排期<select data-pick="conflict"><option value="">全部排期</option><option value="yes">有旧排期或冲突</option><option value="no">未见旧排期或冲突</option><option value="unknown">待核验</option></select></label>${channelRangeInputs("data-pick")}<label>排序<select data-pick="order"><option value="default">频道顺序</option>${channelSortOptions()}</select></label>${editor?"</div></details>":""}</div>
+    return `<fieldset class="group" data-picker>${editor?"":"<legend>目标频道</legend>"}<div class="picker-filters"><label>搜索频道<input type="search" data-search placeholder="昵称或频道 ID"></label>${editor?'<details class="picker-more"><summary>更多筛选</summary><div class="extra-filters">':""}<label>剧语言<select data-pick="language"></select></label><label>主要受众<select data-pick="audience"></select></label><label>发布资格<select data-pick="eligible"><option value="">全部资格</option><option value="yes">可发布</option><option value="no">受限</option></select></label><label>旧排期<select data-pick="conflict"><option value="">全部排期</option><option value="yes">有旧排期或在途任务</option><option value="no">未见旧排期或在途任务</option><option value="unknown">待核验</option></select></label>${channelRangeInputs("data-pick")}<label>排序<select data-pick="order"><option value="default">频道顺序</option>${channelSortOptions()}</select></label>${editor?"</div></details>":""}</div>
       <div class="inline"><button type="button" class="row-link" data-add>选当前结果</button><button type="button" class="row-link" data-clear>清空已选</button>${editor?'<label class="only-selected"><input type="checkbox" data-selected-only> 只看已选</label>':""}<span class="muted" data-count></span><button type="button" class="row-link" data-first-use hidden>确认所选新频道观看范围</button></div><div class="check-list" data-accounts></div></fieldset>`;
   }
   function setupPicker(form,rows,initial,onChange=()=>{}){
@@ -153,7 +153,7 @@
         const aid=byId(c);
         const qualification=c.eligible?"可发布":window.TTFirstUse.needed(c)?"待选观看范围":"受限";
         const details=[c.drama_language,audience(c),"28 天 "+money(c.revenue_28d),"累计 "+money(c.revenue_total),"粉丝 "+followersText(c.followers),
-          ({yes:"有旧排期/冲突",unknown:"旧排期待核验"})[conflicts(c)]].filter(Boolean);
+          ({yes:"有旧排期或在途任务",unknown:"旧排期待核验"})[conflicts(c)]].filter(Boolean);
         if(!onlySelected)return `<label><input type="checkbox" value="${h(aid)}" ${selected.has(aid)?"checked":""}><span>${h(name(c))} · #${h(aid)}<small class="secondary">${h([...details,qualification].join(" · "))}</small></span></label>`;
         return `<label><input type="checkbox" value="${h(aid)}" ${selected.has(aid)?"checked":""}><span><strong>${h(name(c))}</strong> <small>#${h(aid)}</small><small class="secondary">${h(details.join(" · "))}</small></span>${badge(qualification,c.eligible?"positive":"warning")}</label>`;
       }).join("")||'<span class="muted">无匹配频道</span>';
@@ -620,7 +620,7 @@
       if(adopted.has(k))return '<small class="secondary">已采用本条稿件</small>';
       if(!d)return `<button class="row-link" data-draft-one="${h(k)}">生成单条 AI 稿</button>`;
       if(d.state==="final"&&d.caption)return `<div class="batch-copy"><small>${h(sourceLabel(d))}</small><p class="caption">${h(d.caption)}</p><button class="row-link" data-adopt="${h(k)}">采用此条稿件</button></div>`;
-      if(d.state==="error")return `<small>${h(d.reason)}</small><button class="row-link" data-draft-one="${h(k)}">重试生成</button>`;
+      if(["error","failed"].includes(d.state))return `<small>${h(d.reason)}</small><button class="row-link" data-draft-one="${h(k)}">重试生成</button>`;
       return '<small class="secondary">AI 稿生成中…</small>';
     }
     function displayRow(row){
@@ -716,7 +716,7 @@
     }
     async function generateDrafts(rows){
       const epoch=seq,owner=draftSeq,target=rows.filter(r=>eligible(r)&&r.material_id).map(r=>({account_id:String(r.account_id),material_id:String(r.material_id)}));
-      const items=[...new Map(target.map(r=>[draftKey(r.account_id,r.material_id),r])).values()].filter(r=>{const key=draftKey(r.account_id,r.material_id);return !adopted.has(key)&&(!drafts.has(key)||drafts.get(key).state==="error");});
+      const items=[...new Map(target.map(r=>[draftKey(r.account_id,r.material_id),r])).values()].filter(r=>{const key=draftKey(r.account_id,r.material_id);return !adopted.has(key)&&(!drafts.has(key)||["error","failed"].includes(drafts.get(key).state));});
       if(!items.length)return;
       for(const r of items)drafts.set(draftKey(r.account_id,r.material_id),{...r,state:"waiting"});
       paint();
@@ -836,6 +836,9 @@
   }
   function copyLabel(row){
     const d=row.copy_provenance;
+    if(!d?.draft_id&&row.copy_state==="waiting")return "等待 AI 出稿";
+    if(!d?.draft_id&&row.copy_state==="generating")return "AI 生成中";
+    if(!d?.draft_id&&row.copy_state==="failed")return "AI 出稿失败";
     if(d?.draft_id){if(d.overridden_by_manual)return "整批人工定稿";const src=d.generated_source||d.source,origin=src==="ai"?"AI 生成":sourceNames[src]||src||"草稿";return `${origin}，人工${d.edited?"修改":"确认"}`;}
     return row.copy_reason&&row.copy_source==="template"?"模板回退":sourceNames[row.copy_source]||row.copy_source;
   }
@@ -852,7 +855,7 @@
       const filtered=rows.filter(row=>!bucket||rowBucket(row)===bucket);
       id("task-rows").innerHTML=filtered.map((row,i)=>{
         const account=channels.find(ch=>byId(ch)===String(row.account_id)),url=publicUrl(row.publish_url);
-        const fields=[["目标时间",time(row.scheduled_at_utc)],["预演与执行复核",proofLine(row)],["剧目",row.drama_name||row.content_id],["素材",row.material_id],["错误码",row.error_code],["选材 / 跳过原因",why(row.reason)],["首选受众 / 题材",audienceTheme(row.decision,"preferred")],["命中受众 / 题材",audienceTheme(row.decision,"selected")],["画像版本",row.profile_version],["文案来源",copyLabel(row)],["采用草稿 ID",row.copy_provenance?.draft_id],["文案回退原因",row.copy_reason],["推广四位码",row.code],["平台回执",row.publish_id],["平台作品 ID",(row.public_video_ids||[]).join("、")]];
+        const fields=[["目标时间",time(row.scheduled_at_utc)],["预演与执行复核",proofLine(row)],["剧目",row.drama_name||row.content_id],["素材",row.material_id],["错误码",row.error_code],["选材 / 跳过原因",why(row.reason)],["首选受众 / 题材",audienceTheme(row.decision,"preferred")],["命中受众 / 题材",audienceTheme(row.decision,"selected")],["画像版本",row.profile_version],["文案来源",copyLabel(row)],["采用草稿 ID",row.copy_provenance?.draft_id],["文案处理说明",row.copy_reason],["文案下次重试",row.copy_next_at_utc?time(row.copy_next_at_utc):""],["推广四位码",row.code],["平台回执",row.publish_id],["平台作品 ID",(row.public_video_ids||[]).join("、")]];
         const displayStatus=rowBucket(row)==="review"?"needs_review":row.status;
         return `<details class="branch" ${bucket&&i===0?"open":""}><summary>${h(account?name(account):row.account_id)} · ${h(status(displayStatus))}<span>${row.id?"任务 #"+h(row.id):"等待任务入队"}</span></summary><div class="task-detail"><dl>${fields.filter(([,val])=>val!=null&&val!=="").map(([k,val])=>`<dt class="muted">${h(k)}</dt><dd>${h(val)}</dd>`).join("")}</dl>${row.caption?`<h4>最终文案</h4><p class="caption">${h(row.caption)}</p>`:""}${url?`<a class="row-link" href="${h(url)}" target="_blank" rel="noopener noreferrer">打开 TikTok 作品</a>`:row.publish_id&&rowBucket(row)==="confirmed"?'<p class="muted">公开作品链接待取得</p>':""}</div></details>`;
       }).join("")||'<p class="empty">此分类暂无任务。</p>';
