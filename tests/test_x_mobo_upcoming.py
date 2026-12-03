@@ -14,6 +14,7 @@ from features.x_auto_posts.repositories import MetricWindowRepository
 from features.x_auto_posts.selector import MoboUpcomingWait, NoEligibleMaterial
 from features.x_auto_posts.service import XAutoPostService, _PreviewStore
 from features.x_tag_publish.selection import ProfileSelector
+from features.moboreels_launch_time import text_at
 from scripts.test_x_auto_post_selector import (
     NOW, FakeMetricStore, FakePublishedHistory, FakeSource, FakeValidator,
     drama, material, request, rules,
@@ -35,14 +36,14 @@ class Source(FakeSource):
     def _stream_select(self, sql, params):
         if 'example_id' in sql:
             return [{'content_id': '77', 'lang': 'en', 'n': 1, 'example_id': '220'}]
-        if 'cdreader_koc_drama' not in sql:
+        if 'AND d.story_id IN' not in sql and 'AND d.is_show=1' not in sql:
             self.discoveries += 1
         if self.unavailable:
             raise OSError('fixture source unavailable')
-        return [dict(content_id='77', lang_min='en', lang_max='en',
-                     deploy_min=None, deploy_max=None, live_min=None, live_max=None,
-                     plan_min=self.at, plan_max=self.at, is_show=int(self.listed),
-                     lang_id=3 if self.listed else -1, story_name='Upcoming')]
+        if 'AND d.is_show=1' in sql and not self.listed:
+            return []
+        return [dict(story_id='77', source_publish_time=text_at(self.at), is_show=int(self.listed),
+                     lang_id=3, story_name='Upcoming')]
 
     def list_material_rows(self, *, content_id, language, products=None):
         if content_id == '77' and self.materialises:

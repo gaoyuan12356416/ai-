@@ -3,9 +3,10 @@ from dataclasses import dataclass
 import re
 from typing import Optional
 
-from features.drama_launch_window import bounds, normalize
+from features.drama_launch_window import normalize
 from features.hit_drama_target import target_language
-from features.moboreels_hit import institution_id, LANGUAGES, MOBO_APP_ID, MOBO_PRODUCTS
+from features.moboreels_hit import institution_id, LANGUAGES, MOBO_PRODUCTS
+from features import moboreels_launch_time as launch
 
 
 POLICY = 'mobo_upcoming_v1'
@@ -41,42 +42,14 @@ def _chunks(items):
         yield items[offset:offset + _BATCH]
 
 
-def _packages(schema, identities=()):
-    # Multiple packages can point at one language edition. Read the entire
-    # active identity before testing its time, including rows outside the range.
-    table = _table(schema, 'ads_drama_info')
-    scope = ''
-    if identities:
-        scope = ' AND content_id IN (' + ','.join(['%s'] * len(identities)) + ')'
-    sql = f"""
-        SELECT content_id, MIN(NULLIF(LOWER(TRIM(language)),'')) lang_min,
-               MAX(NULLIF(LOWER(TRIM(language)),'')) lang_max,
-               MIN(NULLIF(deploy_time,0)) deploy_min, MAX(NULLIF(deploy_time,0)) deploy_max,
-               MIN(NULLIF(published_at,0)) live_min, MAX(NULLIF(published_at,0)) live_max,
-               MIN(NULLIF(scheduled_publish_time,0)) plan_min,
-               MAX(NULLIF(scheduled_publish_time,0)) plan_max
-          FROM {table}
-         WHERE app_id=%s AND release_status=1 {scope}
-         GROUP BY content_id"""
-    return sql, (MOBO_APP_ID, *identities)
+def _catalog():
+    return """SELECT d.story_id,d.lang_id,d.is_show,d.story_name,d.source_publish_time
+                FROM ads_ai.cdreader_koc_drama d
+               WHERE d.institution_user_id=%s AND d.project_type=2"""
 
 
-def _time(row, *, keep_schedule=False):
-    # A real first publication supersedes a stale plan when discovering
-    # titles. For a previously scheduled title, a later current plan still
-    # protects against an early send. An explicit delivery time takes priority.
-    for kind in ('deploy', 'live', 'plan'):
-        last = int(row[kind + '_max'] or 0)
-        if not last:
-            continue
-        if last < 0 or int(row[kind + '_min'] or 0) != last:
-            return 0
-        if keep_schedule and kind == 'live' and row['plan_max']:
-            if row['plan_min'] != row['plan_max']:
-                return 0
-            last = max(last, int(row['plan_max']))
-        return last
-    return 0
+def _language(row):
+    return language_key('pl' if row.get('lang_id') == 23 else LANGUAGES.get(row.get('lang_id')))
 
 
 def _note_materials(select, schema, stories, config):
@@ -119,20 +92,20 @@ def discover(select, schema, window, now_epoch, *, material_config=None):
     now = int(now_epoch)
     if not applies(window):
         raise ValueError('Moboreels 预扫仅适用于含未来天数的模板')
-    lower, upper = bounds(window, now)
-    grouped, params = _packages(schema)
-    sql = f"""SELECT p.* FROM ({grouped}) p
-               WHERE COALESCE(p.deploy_max,p.live_max,p.plan_max) BETWEEN %s AND %s"""
+    time_sql, time_params = launch.window_sql(window, now)
+    sql = _catalog() + time_sql
     stories = {}
-    for row in select(sql, (*params, lower, upper)):
-        story_id = str(row['content_id'] or '').strip()
-        language = language_key(row['lang_min'])
-        at = _time(row)
-        if not story_id or not language or language_key(row['lang_max']) != language or not lower <= at <= upper:
+    for row in select(sql, (institution_id(), *time_params)):
+        story_id = str(row['story_id'] or '').strip()
+        at = launch.parse(row.get('source_publish_time'))
+        if not story_id or not launch.matches(row.get('source_publish_time'), window, now):
             continue
-        stories[story_id] = {'language': language, 'at': at,
-                             'scheduled': not bool(row['live_max'])}
-    plan = {'policy': POLICY, 'scanned_at': now, 'stories': stories}
+        # A not-yet-listed provider row may not have its language metadata yet.
+        # Keep the identity and resolve only from that provider row on recheck.
+        stories[story_id] = {'language': _language(row), 'at': at,
+                             'scheduled': row['is_show'] != 1}
+    plan = {'policy': POLICY, 'scanned_at': now, 'stories': stories,
+            'time_source': launch.TIME_SOURCE, 'time_zone': 'Asia/Shanghai'}
     if material_config is not None and stories:
         try:
             _note_materials(select, schema, stories, material_config)
@@ -161,7 +134,7 @@ def assess(select, schema, plan, language, now_epoch):
         raise ValueError('Moboreels 预扫计划版本无效')
     lang = language_key(language)
     frozen = plan['stories']
-    ids = [sid for sid, data in frozen.items() if lang and data['language'] == lang]
+    ids = [sid for sid, data in frozen.items() if lang and data.get('language', '') in ('', lang)]
     now = int(now_epoch)
     ready, pending = {}, {}
     next_hour = (now // 3600 + 1) * 3600
@@ -169,30 +142,25 @@ def assess(select, schema, plan, language, now_epoch):
     if ids:
         institution = institution_id()
     for chunk in _chunks(ids):
-        grouped, params = _packages(schema, chunk)
-        sql = f"""SELECT p.*,d.is_show,d.lang_id,d.story_name
-                    FROM ({grouped}) p LEFT JOIN ads_ai.cdreader_koc_drama d
-                      ON d.institution_user_id=%s AND d.project_type=2 AND d.story_id=p.content_id"""
-        for row in select(sql, (*params, institution)):
-            sid = str(row['content_id'])
+        sql = _catalog() + ' AND d.story_id IN (' + ','.join(['%s'] * len(chunk)) + ')'
+        for row in select(sql, (institution, *chunk)):
+            sid = str(row['story_id'])
             original = frozen.get(sid)
-            if not original or language_key(row['lang_min']) != lang or language_key(row['lang_max']) != lang:
+            provider_language = _language(row)
+            if not original or (provider_language and provider_language != lang):
                 continue
-            at = _time(row, keep_schedule=bool(original.get('scheduled')))
+            # This also revalidates legacy waiting plans without trusting their
+            # old package-derived time. Already-reserved tasks bypass reselect.
+            at = launch.parse(row.get('source_publish_time'))
             if not at:
-                continue  # withdrawn/ambiguous schedule is never a release
+                continue
             if at > now:
                 pending[sid] = min(at, next_hour)
                 continue
             if row['is_show'] != 1:
-                # Upstream first-publish timestamps can arrive before the hourly
-                # supplier catalog. A scheduled, as-yet-unlisted item still waits.
-                if original.get('scheduled') or not row['live_max'] or row['lang_id'] in (None, -1):
+                if original.get('scheduled') or not provider_language:
                     pending[sid] = near_retry
                 continue
-            # Provider language 23 maps to Polish in the Mobo product catalog.
-            # Require the package and provider language to agree.
-            provider_language = language_key('pl' if row['lang_id'] == 23 else LANGUAGES.get(row['lang_id']))
             if provider_language == lang:
                 ready[sid] = {'name': str(row['story_name'] or ''), 'at': at}
     wakeups = list(pending.values())

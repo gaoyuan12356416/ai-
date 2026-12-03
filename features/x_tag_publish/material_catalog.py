@@ -34,7 +34,7 @@ def upcoming_plan(source, config, now):
 
 
 class CatalogSource:
-    def __init__(self, original, products):
+    def __init__(self, original, products, *, window=0, now_epoch=None):
         self.original = original
         self.products = tuple(products)
         self.mobo_products = tuple(p for p in products if p.casefold() in MOBO_PRODUCTS)
@@ -44,6 +44,8 @@ class CatalogSource:
         self.watching = False
         self.source_material_count = None
         self.mobo_ready_times = {}
+        self.window = window
+        self.now_epoch = now_epoch
 
     def assess_upcoming(self, plan, request):
         from features import moboreels_upcoming
@@ -78,9 +80,8 @@ class CatalogSource:
                 rows.append(DramaSourceRow(sid, sid, sid, kwargs['language'], '', detail['at'],
                                            0, 1, detail['name'], 'Moboreels', catalog='moboreels'))
             return rows
-        # The Mobo catalog supplies no timezone-qualified launch date or the
-        # DramaWave resource classifications. Those explicit filters cannot match.
-        if kwargs.get('resource_types') or kwargs.get('deploy_since_epoch'):
+        # Legacy DramaWave resource classifications do not describe Mobo titles.
+        if kwargs.get('resource_types'):
             return rows
         from features.x_posts.moboreels import LANGUAGES
         from features.moboreels_library.settings import read_env_file
@@ -95,21 +96,31 @@ class CatalogSource:
         if not institution:
             raise MoboreelsLinkError('Moboreels 自动选剧机构范围尚未配置')
         placeholders = ','.join(['%s'] * len(self.mobo_products))
-        sql = f'''SELECT d.story_id,d.story_name FROM ads_ai.cdreader_koc_drama d
+        from features import moboreels_launch_time as launch
+        # Explicit hit requests clear the window after adapting this source.
+        window = self.window if kwargs.get('deploy_since_epoch') is not None else 0
+        time_sql, time_params = launch.window_sql(window, self.now_epoch) if window else ('', ())
+        sql = f'''SELECT d.story_id,d.story_name,d.source_publish_time FROM ads_ai.cdreader_koc_drama d
           WHERE d.institution_user_id=%s AND d.project_type=2 AND d.is_show=1 AND d.lang_id=%s
+            {time_sql}
             AND EXISTS (SELECT 1 FROM `{self.schema}`.ads_custom_source s
               WHERE s.data_source_id=d.story_id AND s.data_source=%s
                 AND s.product IN ({placeholders}) AND s.type=2 AND s.is_delete=0
                 AND LOWER(TRIM(s.language))=LOWER(%s))
           ORDER BY d.story_id LIMIT 10001'''
         candidates = list(self.original._stream_select(sql,
-            (institution, lang_ids[0], self.material_data_source, *self.mobo_products, language)))
+            (institution, lang_ids[0], *time_params, self.material_data_source, *self.mobo_products, language)))
         if len(candidates) > 10000:
             raise MoboreelsLinkError('Moboreels 候选范围过大，请缩小素材池')
         for row in candidates:
             sid = str(row['story_id'])
+            if not launch.matches(row.get('source_publish_time'), window, self.now_epoch):
+                continue
+            at = launch.parse(row.get('source_publish_time')) if window else 0
+            if window:
+                self.mobo_ready_times[sid] = at
             self.mobo_ids.add(sid)
-            rows.append(DramaSourceRow(sid, sid, sid, language, '', 0, 0, 1,
+            rows.append(DramaSourceRow(sid, sid, sid, language, '', at, 0, 1,
                                        str(row['story_name']), 'Moboreels', catalog='moboreels'))
         return rows
 
@@ -132,6 +143,7 @@ def for_request(selector, request):
     # A shallow clone preserves the claimed store and the same per-thread audit
     # context, without mutating a selector shared by concurrent requests.
     result = copy.copy(selector)
-    result.source = CatalogSource(selector.source, products)
+    result.source = CatalogSource(selector.source, products, window=request.rules.drama.launch_window_days,
+                                  now_epoch=int((request.now or datetime.now(timezone.utc)).timestamp()))
     result.metrics = CatalogMetrics(selector.metrics, result.source)
     return result

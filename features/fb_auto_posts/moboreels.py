@@ -93,7 +93,9 @@ def candidate_snapshot(repo, config):
     hit = config.get('hit_drama_publish') or {}
     source_index = 'PRIMARY'
     target_sql, target_params = '', ()
-    launch_join, launch_params, published_at = '', (), '0'
+    from features import moboreels_launch_time as launch
+    window = config.get('drama_launch_window_days', 0)
+    filter_time = bool(window and (not hit or hit.get('candidate_pool')) and review is None)
     if hit or review is not None:
         from features.hit_drama_target import content_ids
         target_ids = tuple(content_ids(hit, language)) if hit else tuple(review.ready)
@@ -109,26 +111,12 @@ def candidate_snapshot(repo, config):
         slots = ','.join('%s' for _ in target_ids)
         target_sql = f' AND s.data_source_id IN ({slots}) AND d.story_id IN ({slots})'
         target_params = target_ids + target_ids
-    if config.get('drama_launch_window_days') and (not hit or hit.get('candidate_pool')) and review is None:
-        from features.drama_launch_window import bounds, is_range
-        from features.moboreels_hit import MOBO_APP_ID
-
-        window = config['drama_launch_window_days']
-        lower, upper = bounds(window, int(repo.now_fn().timestamp()))
-        lower_op = '>=' if is_range(window) else '>'
+    now_epoch = int(repo.now_fn().timestamp())
+    if filter_time:
         source_index = 'idx_source_type_source_id'
-        # Mobo package rows can repeat a story. Use its unambiguous first
-        # publication epoch without duplicating materials or guessing a timezone.
-        launch_join = f"""
-            JOIN (SELECT content_id, MIN(published_at) AS published_at
-                    FROM `{repo.mysql.schema}`.ads_drama_info
-                   WHERE app_id=%s AND published_at>0
-                   GROUP BY content_id
-                  HAVING MIN(published_at)=MAX(published_at)
-                     AND MIN(published_at){lower_op}%s AND MIN(published_at)<=%s
-                 ) launch ON launch.content_id=s.data_source_id"""
-        launch_params = (MOBO_APP_ID, lower, upper)
-        published_at = 'launch.published_at'
+        time_sql, time_params = launch.window_sql(window, now_epoch)
+        target_sql += time_sql
+        target_params += time_params
     language_ids={"zh-tw":2,"en":3,"es":4,"pt":5,"fr":6,"ru":7,"it":8,"ja":9,"ar":10,"id":11,"th":12,"vi":13,"ko":14,"tl":15,"de":16,"hi":17,"bn":18,"ms":21,"tr":22}
     source_language_sql="LOWER(TRIM(s.language))=%s"
     language_params=[language]
@@ -167,21 +155,24 @@ def candidate_snapshot(repo, config):
           SELECT CAST(s.id AS CHAR) material_id,TRIM(s.data_source_id) content_id,
                  s.url media_url,COALESCE(s.name,'') material_name,COALESCE(s.tag_name,'') material_tag,
                  LOWER(TRIM(s.language)) language,s.video_duration,d.story_name drama_name,d.introduce drama_description,
-                 {published_at} AS published_at
+                 d.source_publish_time
             FROM `{repo.mysql.schema}`.ads_custom_source s FORCE INDEX({source_index})
             JOIN `ads_ai`.cdreader_koc_drama d ON d.story_id=s.data_source_id AND d.institution_user_id=%s AND d.project_type=2 AND d.is_show=1
-            {launch_join}
            WHERE s.data_source=%s{product_sql}{target_sql} AND s.type=2 AND s.is_delete=0
              AND {source_language_sql} AND s.video_duration>=%s AND s.video_duration<=%s
              AND s.id>%s
            ORDER BY s.id LIMIT %s
-        """,(institution,*launch_params,int(config["material_data_source"]),*product_params,*target_params,*language_params,rule["duration_min_seconds"],rule["duration_max_seconds"],cursor,page_size))
+        """,(institution,int(config["material_data_source"]),*product_params,*target_params,*language_params,rule["duration_min_seconds"],rule["duration_max_seconds"],cursor,page_size))
         page_count+=1
         for row in rows:
             mid=str(row.get("material_id") or "")
             if not mid.isdigit() or int(mid)<=cursor:
                 raise RepositoryError("moboreels_catalog_ambiguous", "Moboreels素材目录存在重复或无效身份", 409)
             cursor=int(mid)
+            if filter_time and not launch.matches(row.get('source_publish_time'), window, now_epoch):
+                continue
+            if review is not None and launch.parse(row.get('source_publish_time')) != review.ready.get(str(row['content_id']), {}).get('at'):
+                continue
             url=_https(row.get("media_url"))
             duration=Decimal(str(row.get("video_duration") or 0))
             if not url or not duration.is_finite() or not Decimal(str(rule["duration_min_seconds"]))<=duration<=Decimal(str(rule["duration_max_seconds"])):
@@ -197,7 +188,7 @@ def candidate_snapshot(repo, config):
                 drama_spend=None,drama_roas=None,resource_type_v2="moboreels",
                 drama_description=str(row.get("drama_description") or ""),material_tag=str(row.get("material_tag") or ""),
                 deploy_time=(int(review.ready[str(row["content_id"])]["at"]) if review is not None
-                             else int(row.get("published_at") or 0)))
+                             else launch.parse(row.get('source_publish_time')) if filter_time else 0))
             candidates.append(MaterialCandidate(**{key:value for key,value in values.items() if key in MaterialCandidate.__dataclass_fields__}))
         if len(rows)<page_size:
             break

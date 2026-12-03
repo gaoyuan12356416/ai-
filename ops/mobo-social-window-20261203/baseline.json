@@ -1,0 +1,17 @@
+{
+  "fb": {
+    "features/moboreels_launch_time.py": "",
+    "features/moboreels_upcoming.py": "2096694b36f22e0e3219daea022be7400fb3bcb714cf66aa412379e02923ae35",
+    "features/fb_auto_posts/moboreels.py": "38c812cfb05fd8ee3dc27c5c7e4d8338bf4b58c4003c6bcb6567d015f745a979"
+  },
+  "x": {
+    "features/moboreels_launch_time.py": "",
+    "features/moboreels_upcoming.py": "2096694b36f22e0e3219daea022be7400fb3bcb714cf66aa412379e02923ae35",
+    "features/x_tag_publish/material_catalog.py": "2c703d8b7b8ec28368299878791e878e710bf671b9d1ff2ce333de15775d77d5"
+  },
+  "legacy_x": {
+    "features/moboreels_launch_time.py": "",
+    "features/drama_launch_window.py": "",
+    "features/x_posts/moboreels_auto.py": "8e2e5408c2cf196a292b64f00e2081c5df1c7a5ba52e618e12a4c02cf51bb06d"
+  }
+}

@@ -226,7 +226,7 @@ class ReadyMaterialQueryTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         for mid in range(1, 6):
-            fixture.story(mid, [fixture.now])
+                fixture.story(mid, fixture.now - 60)
         fixture.db.execute('ALTER TABLE ads_ai.cdreader_koc_drama ADD COLUMN lang_id INTEGER DEFAULT 15')
         fixture.db.execute("UPDATE ads_custom_source SET language='fil'")
         fixture.db.execute("UPDATE ads_custom_source SET product='DramawaveSource' WHERE id=2")
