@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -29,6 +30,12 @@ def patched(path, relative):
     if relative == TEMPLATE:
         assert release.sha(path) == TEMPLATE_BASE, "template_changed:" + str(path)
         return (SOURCE / relative).read_bytes()
+    if relative.endswith(".html"):
+        # Runtime HTML copies retain their own later navigation/feature scripts.
+        content, count = re.subn(r'(/fb-video-publish\.js)(?:\?[^"\']*)?',
+                                r'\1?v=20261203-moboreels-v1', path.read_text())
+        assert count == 1, "component_loader_missing:" + str(path)
+        return content.encode()
     before = subprocess.check_output(["git", "-C", str(SOURCE), "show", BASE + ":" + relative]).decode()
     after = (SOURCE / relative).read_text()
     current = path.read_text()
