@@ -86,6 +86,7 @@
   }
   function scopeLabel(scope) { $('#scope-label').textContent = scope === 'tenant' ? '数据范围：本租户全部人员（管理员）' : '数据范围：仅本人归属数据'; }
   function clearReport() {
+    window.TTLandingReport?.clear();
     report = null;
     $('#report-content').classList.add('hidden');
     for (const id of ['kpi-grid','trend-chart','conversion-chart','ranking-chart','report-head','report-body','report-period','report-updated','page-summary','page-number','quality-message','platform-quality','ranking-caption','table-description','trend-caption']) $('#' + id).replaceChildren();
@@ -272,6 +273,7 @@
       report = validateReport(result); busy = false;
       allowed = true; $('#filter-fields').disabled = false;
       renderReport(); message('');
+      window.TTLandingReport?.load(applied, denied);
       history.replaceState(null,'',location.pathname + '?' + applied.toString() + location.hash);
       return report.meta.warehouse_version || false;
     } catch (error) {

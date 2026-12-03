@@ -1,0 +1,15 @@
+[Unit]
+Description=Project recent TT landing requests and browser actions into the report
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/tt-landing-analytics/current
+ExecStart=/usr/bin/python3 -B -m features.tt_landing.collect collect
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/tt-landing-analytics
+PrivateTmp=true

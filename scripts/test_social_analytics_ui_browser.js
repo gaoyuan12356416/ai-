@@ -133,6 +133,13 @@ async function main() {
     if (url.pathname === "/api/ui/topbar") return send(response, 200, "application/json", JSON.stringify({authenticated: true, user: {user_id: "u1", name: "隔离测试用户", tenant_key: "test-only", role: "admin", is_admin: true, permissions: {social_analytics: true}}}));
     if (url.pathname === "/navigation.json") return send(response, 200, "application/json", JSON.stringify(navigation));
     if (url.pathname === "/api/social-analytics/options") return send(response, 200, "application/json", JSON.stringify({scope: "tenant", options: fixtureOptions,platform_metadata:platformMetadata,metric_applicability:metricApplicability}));
+    if (url.pathname === "/api/social-analytics/tt-landing") {
+      const group=url.searchParams.get("by"), day=url.searchParams.get("start");
+      const metrics={pv:15,uv:8,search:4,featured:2,rate:75,outbound:null};
+      return send(response,200,"application/json",JSON.stringify({dimensions:{day:"日期",entry:"入口"},columns:{pv:"访问 PV",uv:"日 UV",search:"搜索",featured:"推荐",rate:"命中率",outbound:"出站动作"},
+        rows:[{key:group==="day"?day:"/tt",label:group==="day"?day:"/tt",metrics,history:"full",telemetry:"none"}],
+        total:{metrics,history:"full",telemetry:"none"},site_visible:true,first:day+"T00:00:00Z",through:day+"T23:59:59Z",tracking_since:null}));
+    }
     if (url.pathname === "/api/social-analytics/report") {
       const payload = mode === "denied" ? {message: "暂无社媒数据报表权限，请联系管理员。"} : report(url.searchParams, mode);
       const code = mode === "denied" ? 403 : 200;
@@ -173,6 +180,30 @@ async function main() {
     };
     await page.goto(origin + "/social-analytics.html?group_by=owner,platform");
     await loaded();
+    await page.locator("#tt-result:not([hidden])").waitFor();
+    assert.match(await page.locator("#tt-kpis").textContent(),/访问 PV15/);
+    await page.locator("#tt-group").selectOption("entry");
+    await page.locator("#tt-body button",{hasText:"/tt"}).waitFor();
+    await page.locator("#tt-body button").first().click();
+    await page.locator("#tt-cuts button").waitFor();
+    assert.ok(requests.some(value=>value.includes("cut=entry%3A%2Ftt")));
+    await page.locator("#tt-cuts button").click();
+    await page.locator("#tt-result:not([hidden])").waitFor();
+    if (process.argv.includes("--tt-landing")) {
+      const dl=page.waitForEvent("download");await page.locator("#tt-export").click();
+      const download=await dl;
+      assert.match(fs.readFileSync(await download.path(),"utf8"),/日志覆盖.*互动覆盖/);
+      await page.setViewportSize({width:390,height:844});
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      await page.goto(origin+"/social-analytics.html?platform=facebook");await loaded();
+      assert.equal(await page.locator("#tt-landing").isVisible(),false);
+      mode="denied";await page.goto(origin+"/social-analytics.html?platform=tiktok");
+      await page.waitForFunction(()=>document.querySelector("#scope-label").textContent.includes("不可用"));
+      assert.equal(await page.locator("#tt-kpis").textContent(),"");
+      assert.deepEqual(errors,[]);
+      console.log("TT landing report: filtering, drilldown, coverage, CSV, mobile, platform scope and denied state passed");
+      return;
+    }
     assert.equal(await page.locator("h1").textContent(), "社媒效果分析");
     assert.deepEqual(await page.locator('input[name="group"]:checked').evaluateAll(items => items.map(item => item.value).sort()), ["owner", "platform"]);
     assert.equal(await page.locator('input[name="platform"]:checked').count(), 0);

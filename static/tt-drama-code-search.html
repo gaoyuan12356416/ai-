@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr" data-initial-locale="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -10,7 +10,7 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; img-src 'self' https://ads-cdn.yingliang.tech https://cdn.usrgrow.com https://static.mydramawave.com https://static-v1.mydramawave.com https://static-v2.mydramawave.com data:; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
   >
-  <title>Enter the code and keep watching | DramaWave</title>
+  <title data-i18n-key="documentTitle">Enter the code and keep watching | DramaWave</title>
   <script src="/tt-drama-code-search.js" defer></script>
   <style>
     :root {
@@ -149,7 +149,7 @@
       letter-spacing: -2.25px;
     }
 
-    h1 span {
+    #page-title-accent {
       color: transparent;
       background: linear-gradient(90deg, #ff6a9b, #b795ff);
       background-clip: text;
@@ -266,6 +266,104 @@
     }
 
     .helper.error { color: #ff8eaf; }
+
+    .code-guide {
+      margin-top: 12px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background:
+        radial-gradient(circle at 92% 8%, rgba(255, 45, 112, .12), transparent 35%),
+        linear-gradient(155deg, rgba(31, 22, 47, .96), rgba(17, 12, 29, .94));
+      box-shadow: 0 14px 34px rgba(0, 0, 0, .25);
+    }
+
+    .code-guide[open] {
+      border-color: rgba(255, 255, 255, .16);
+    }
+
+    .result.visible + .code-guide { display: none; }
+
+    .code-guide-summary {
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr) 28px;
+      gap: 12px;
+      align-items: center;
+      padding: 10px;
+      list-style: none;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .code-guide-summary::-webkit-details-marker { display: none; }
+
+    .code-guide-summary:focus-visible {
+      outline: 2px solid rgba(255, 90, 140, .9);
+      outline-offset: -3px;
+      border-radius: 18px;
+    }
+
+    .code-guide-thumb {
+      width: 56px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, .14);
+      border-radius: 11px;
+      aspect-ratio: 3 / 4;
+      background: #050505;
+      box-shadow: 0 8px 18px rgba(0, 0, 0, .3);
+    }
+
+    .code-guide-thumb img,
+    .code-guide-image {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .code-guide-thumb img {
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .code-guide-copy { min-width: 0; }
+
+    .code-guide-title {
+      display: block;
+      color: #fff;
+      font-size: 14px;
+      line-height: 1.25;
+    }
+
+    .code-guide-note {
+      display: block;
+      margin-top: 4px;
+      color: #9b91a7;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .code-guide-chevron {
+      width: 20px;
+      height: 20px;
+      justify-self: center;
+      color: #a89eaf;
+      transition: transform .2s ease, color .2s ease;
+    }
+
+    .code-guide[open] .code-guide-chevron {
+      color: #ff7da5;
+      transform: rotate(180deg);
+    }
+
+    .code-guide-expanded {
+      padding: 0 10px 10px;
+    }
+
+    .code-guide-image {
+      border: 1px solid rgba(255, 255, 255, .11);
+      border-radius: 14px;
+      background: #000;
+    }
 
     .result {
       display: none;
@@ -535,6 +633,51 @@
       font-weight: 900;
     }
 
+    .story-skeleton {
+      pointer-events: none;
+    }
+
+    .story-skeleton .story-cover-placeholder {
+      color: transparent;
+      background:
+        linear-gradient(
+          100deg,
+          rgba(255, 255, 255, .025) 18%,
+          rgba(255, 255, 255, .105) 36%,
+          rgba(255, 255, 255, .025) 54%
+        ),
+        linear-gradient(145deg, #322047, #171020);
+      background-size: 220% 100%, 100% 100%;
+      animation: story-skeleton-shimmer 1.35s ease-in-out infinite;
+    }
+
+    .story-skeleton-line {
+      position: absolute;
+      z-index: 3;
+      right: 10px;
+      bottom: 13px;
+      left: 10px;
+      height: 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .13);
+    }
+
+    .story-skeleton-line::after {
+      position: absolute;
+      top: -15px;
+      left: 0;
+      width: 68%;
+      height: 8px;
+      border-radius: inherit;
+      content: "";
+      background: rgba(255, 255, 255, .09);
+    }
+
+    @keyframes story-skeleton-shimmer {
+      from { background-position: 160% 0, 0 0; }
+      to { background-position: -80% 0, 0 0; }
+    }
+
     .story img {
       position: relative;
       z-index: 1;
@@ -626,19 +769,19 @@
           </div>
           <div class="brand-name">DramaWave</div>
         </div>
-        <div class="brand-pill" id="brand-pill">Code search</div>
+        <div class="brand-pill" id="brand-pill" data-i18n-key="brandPill">Code search</div>
       </header>
 
       <section aria-labelledby="page-title">
-        <div class="eyebrow" id="page-eyebrow">Continue the story</div>
-        <h1 id="page-title">Enter the code and <span id="page-title-accent">keep watching</span></h1>
+        <div class="eyebrow" id="page-eyebrow" data-i18n-key="eyebrow">Continue the story</div>
+        <h1 id="page-title"><span id="page-title-lead" data-i18n-key="titleLead">Enter the code and </span><span id="page-title-accent" data-i18n-key="titleAccent">keep watching</span></h1>
       </section>
 
-      <section class="search-card" id="search-card" aria-label="Search by short code or DramaWave Content ID">
+      <section class="search-card" id="search-card" aria-label="Search by short code or DramaWave Content ID" data-i18n-attr-aria-label="searchAria">
         <form id="search-form" novalidate>
           <label class="search-label" for="drama-query">
-            <span id="search-label-primary">Short code or Content ID</span>
-            <span id="search-label-exact">Exact match</span>
+            <span id="search-label-primary" data-i18n-key="searchLabel">Short code or Content ID</span>
+            <span id="search-label-exact" data-i18n-key="exactMatch">Exact match</span>
           </label>
           <div class="search-row">
             <div class="input-wrap">
@@ -656,10 +799,11 @@
                 spellcheck="false"
                 dir="auto"
                 placeholder="e.g. A7K2 or Content ID"
+                data-i18n-attr-placeholder="placeholder"
                 aria-describedby="search-helper"
               >
             </div>
-            <button class="search-button" id="search-button" type="submit" aria-label="Find story">
+            <button class="search-button" id="search-button" type="submit" aria-label="Find story" data-i18n-attr-aria-label="findAria">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
                 <path d="M5 12h14M13 6l6 6-6 6"></path>
               </svg>
@@ -667,7 +811,7 @@
           </div>
         </form>
 
-        <div class="helper" id="search-helper" role="status" aria-live="polite">Codes use four letters or numbers. Content IDs use the complete 10–32 character value.</div>
+        <div class="helper" id="search-helper" role="status" aria-live="polite" data-i18n-key="helperInitial">Codes use four letters or numbers. Content IDs use the complete 10–32 character value.</div>
 
         <article class="result" id="result" aria-live="polite">
           <div class="result-layout">
@@ -676,48 +820,90 @@
               <img class="result-cover" id="result-cover" alt="" hidden>
             </div>
             <div class="result-copy">
-              <div class="match-badge" id="match-badge">Match confirmed</div>
+              <div class="match-badge" id="match-badge" data-i18n-key="matchConfirmed">Match confirmed</div>
               <strong class="result-title" id="result-title" dir="auto"></strong>
               <div class="result-meta" id="result-meta" dir="ltr"></div>
               <p class="result-description" id="result-description" dir="auto"></p>
             </div>
           </div>
           <a class="continue" id="continue-link" rel="noreferrer">
-            <span id="continue-text">Open matching story</span>
+            <span id="continue-text" data-i18n-key="continueText">Open matching story</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
               <path d="M5 12h14M13 6l6 6-6 6"></path>
             </svg>
           </a>
         </article>
+
+        <details class="code-guide" id="code-guide">
+          <summary class="code-guide-summary">
+            <span class="code-guide-thumb" aria-hidden="true">
+              <img
+                src="/tt-drama-code-assets/tt-code-location-guide.0b42fbc64ab4.webp"
+                width="720"
+                height="960"
+                alt=""
+                loading="lazy"
+                decoding="async"
+                fetchpriority="low"
+              >
+            </span>
+            <span class="code-guide-copy">
+              <strong class="code-guide-title" id="code-guide-title" data-i18n-key="guideTitle">Where to find the code</strong>
+              <span class="code-guide-note" id="code-guide-note" data-i18n-key="guideNote">Look in the video caption for a 4-character code.</span>
+            </span>
+            <svg class="code-guide-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"></path>
+            </svg>
+          </summary>
+          <div class="code-guide-expanded">
+            <img
+              class="code-guide-image"
+              src="/tt-drama-code-assets/tt-code-location-guide.0b42fbc64ab4.webp"
+              width="720"
+              height="960"
+              alt="Example showing where the four-character code appears in a video caption"
+              data-i18n-attr-alt="guideImageAlt"
+              loading="lazy"
+              decoding="async"
+              fetchpriority="low"
+            >
+          </div>
+        </details>
       </section>
 
       <section aria-labelledby="recent-title">
         <div class="section-head">
           <div class="section-copy">
-            <h2 id="recent-title">Recently featured</h2>
-            <p id="recent-note">Swipe, drag, or use the arrows</p>
+            <h2 id="recent-title" data-i18n-key="recentTitle">Recently featured</h2>
+            <p id="recent-note" data-i18n-key="recentNote">Swipe, drag, or use the arrows</p>
           </div>
-          <div class="carousel-controls" id="carousel-controls" aria-label="Featured story controls">
-            <button class="carousel-control" id="stories-previous" type="button" aria-label="Previous featured stories">
+          <div class="carousel-controls" id="carousel-controls" aria-label="Featured story controls" data-i18n-attr-aria-label="controlsAria">
+            <button class="carousel-control" id="stories-previous" type="button" aria-label="Previous featured stories" data-i18n-attr-aria-label="previousAria">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="m15 18-6-6 6-6"></path>
               </svg>
             </button>
-            <button class="carousel-control" id="stories-next" type="button" aria-label="Next featured stories">
+            <button class="carousel-control" id="stories-next" type="button" aria-label="Next featured stories" data-i18n-attr-aria-label="nextAria">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="m9 18 6-6-6-6"></path>
               </svg>
             </button>
           </div>
         </div>
-        <div class="stories" id="stories" role="list" tabindex="0" dir="ltr" aria-label="Featured stories"></div>
+        <div class="stories" id="stories" role="list" tabindex="0" dir="ltr" aria-label="Featured stories" aria-busy="true" data-i18n-attr-aria-label="storiesAria">
+          <article class="story story-skeleton" role="listitem" aria-hidden="true"><div class="story-cover-placeholder"></div><div class="story-skeleton-line"></div></article>
+          <article class="story story-skeleton" role="listitem" aria-hidden="true"><div class="story-cover-placeholder"></div><div class="story-skeleton-line"></div></article>
+          <article class="story story-skeleton" role="listitem" aria-hidden="true"><div class="story-cover-placeholder"></div><div class="story-skeleton-line"></div></article>
+          <article class="story story-skeleton" role="listitem" aria-hidden="true"><div class="story-cover-placeholder"></div><div class="story-skeleton-line"></div></article>
+          <article class="story story-skeleton" role="listitem" aria-hidden="true"><div class="story-cover-placeholder"></div><div class="story-skeleton-line"></div></article>
+        </div>
       </section>
 
       <footer class="footer">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path>
         </svg>
-        <span id="footer-copy">Story and destination are verified before DramaWave opens</span>
+        <span id="footer-copy" data-i18n-key="footer">Story and destination are verified before DramaWave opens</span>
       </footer>
     </div>
   </main>

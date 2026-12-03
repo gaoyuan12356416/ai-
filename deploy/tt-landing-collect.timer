@@ -1,0 +1,11 @@
+[Unit]
+Description=Update the TT landing funnel every five minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=tt-landing-collect.service
+
+[Install]
+WantedBy=timers.target

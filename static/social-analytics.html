@@ -6,6 +6,7 @@
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
   <link rel="stylesheet" href="/ui-topbar.css?v=20260903-1">
   <link rel="stylesheet" href="/social-analytics.css?v=20261201-gantt-income1">
+  <link rel="stylesheet" href="/tt-landing-report.css?v=1">
 </head>
 <body>
 <div class="app">
@@ -46,6 +47,34 @@
       <div id="quality-message" class="analytics-message warning" role="status" hidden></div>
       <div id="platform-quality" class="platform-quality" aria-label="各渠道数据完整性"></div>
       <div id="kpi-grid" class="kpi-grid" aria-label="核心指标"></div>
+      <section id="tt-landing" class="analytics-panel" aria-labelledby="tt-landing-title" hidden>
+        <div class="chart-heading"><div><h2 id="tt-landing-title">TikTok 中间页漏斗</h2><p id="tt-period"></p></div>
+          <a href="/tt" target="_blank" rel="noopener">打开中间页 ↗</a></div>
+        <div class="tt-inner">
+          <div id="tt-state" role="status" aria-live="polite"></div>
+          <div id="tt-result" hidden>
+            <div id="tt-kpis"></div>
+            <form id="tt-controls">
+              <label>细分维度 <select id="tt-group"><option value="day">日期（UTC）</option></select></label>
+              <label>指标 <select id="tt-view"><option value="lookup">访问与查找</option><option value="actions">页面互动与出站</option></select></label>
+              <label>查找 <input id="tt-term" type="search" maxlength="100" placeholder="追剧码、剧名、素材或任务 ID"></label>
+              <button class="btn btn-secondary" type="submit">查询</button>
+              <button class="btn btn-secondary" id="tt-export" type="button">导出中间页 CSV</button>
+            </form>
+            <div id="tt-cuts" aria-label="当前细分条件"></div>
+            <div class="tt-scroll" tabindex="0" role="region" aria-label="中间页细分指标，可横向滚动">
+              <table><thead id="tt-head"></thead><tbody id="tt-body"></tbody></table>
+            </div>
+            <div id="tt-pager"><span id="tt-page"></span><button type="button" id="tt-prev">上一页</button><button type="button" id="tt-next">下一页</button></div>
+            <details id="tt-notes"><summary>统计口径与覆盖时间</summary><p id="tt-coverage"></p>
+              <p>PV 统计两个入口成功返回的 GET 请求。日 UV 按 UTC 当天的 IP 与浏览器标识匿名去重，跨日相加。流量类型可筛出已识别的机器人或工具。</p>
+              <p>手动搜索和推荐查找分别统计解析接口请求。搜索命中率以手动搜索成功数除以手动搜索数。页面互动由浏览器回传。结果访客点击率按日去重，统计看过结果的访客中点击继续观看的比例。出站动作包括搜索结果的继续观看和推荐剧跳转。播放、付费及收入请看本报表的下游指标。</p>
+              <p>追剧码与已确认发布回执、剧目和归因路由唯一匹配时，才归属到具体帖子。推荐剧和仅带 Content ID 的查找可按剧目查看。破折号表示尚未采集、无适用分母或无法按该维度归属。</p>
+              <p>入口账号标记取自主页链接的 af_adset_id，页面互动沿用当次入口标记。TT 账号取自发布回执。历史查找请求没有随请求记录入口标记。</p>
+            </details>
+          </div>
+        </div>
+      </section>
       <section id="template-gantt" class="analytics-panel template-gantt" aria-labelledby="template-gantt-heading" hidden>
         <div class="chart-heading"><div><h2 id="template-gantt-heading">发布模板甘特图</h2><p id="template-gantt-caption"></p></div><label class="gantt-zero-toggle"><input type="checkbox" id="gantt-hide-zero"> 仅看有发布的模板</label></div>
         <div class="gantt-legend"><span><i class="enabled"></i>开启</span><span><i class="disabled"></i>关闭 / 已删除</span><span><i class="unknown"></i>历史状态未知</span><span>每日：发布数 / 收入 / 每帖收入（USD）</span></div>
@@ -95,6 +124,6 @@
 </div>
 <script src="/quick-nav.js?v=43969bd46e10"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/report-refresh.js?v=20261125-1"></script><script src="/social-analytics.js?v=20261201-gantt-income1"></script>
+<script src="/report-refresh.js?v=20261125-1"></script><script src="/tt-landing-report.js?v=1"></script><script src="/social-analytics.js?v=20261203-tt-landing1"></script>
 </body>
 </html>

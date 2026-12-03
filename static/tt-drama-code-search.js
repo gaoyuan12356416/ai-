@@ -3,12 +3,13 @@
 
   const CODE_RESOLVER_PATH = "/api/public/tt-code/resolve";
   const FEATURED_PATH = "/api/public/tt-drama/featured-by-language";
+  const FEATURED_LANGUAGE_SCHEMA_VERSION = 3;
   const TARGET_ORIGIN = "https://www.dramawavew2a.com";
   const TARGET_PATH = "/ads/101/2250/view";
   const SEARCH_SOURCE = "Search";
   const FEATURED_SOURCE = "Featured";
   const REQUEST_TIMEOUT_MS = 8000;
-  const FEATURED_TIMEOUT_MS = 2000;
+  const FEATURED_TIMEOUT_MS = 4000;
   const FEATURED_MAX_STALE_MS = 72 * 60 * 60 * 1000;
   const FEATURED_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
   const DRAG_THRESHOLD_PX = 7;
@@ -17,6 +18,8 @@
   const SAFE_TOKEN_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
   const LANGUAGE_TAG_PATTERN = /^[a-z0-9]{1,8}(?:-[a-z0-9]{1,8}){0,3}$/;
   const FEATURED_BUCKET_LANGUAGE_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/;
+  const FEATURED_THUMBNAIL_PATTERN =
+    /^\/tt-featured-covers\/[a-f0-9]{64}\.webp$/;
   const MAX_FEATURED_LANGUAGE_BUCKETS = 32;
   const TARGET_PARAM_KEYS = Object.freeze([
     "af_dp",
@@ -81,7 +84,125 @@
     featuredStory: "Featured story"
   });
 
-  const COPY = Object.freeze({
+  const GUIDE_COPY = Object.freeze({
+    en: Object.freeze({
+      guideTitle: "Where to find the code",
+      guideNote: "Look in the video caption for a 4-character code.",
+      guideImageAlt: "Example showing where the four-character code appears in a video caption"
+    }),
+    es: Object.freeze({
+      guideTitle: "Dónde encontrar el código",
+      guideNote: "Busca en el texto del video un código de 4 caracteres.",
+      guideImageAlt: "Ejemplo que muestra dónde aparece el código de cuatro caracteres en el texto del video"
+    }),
+    pt: Object.freeze({
+      guideTitle: "Onde encontrar o código",
+      guideNote: "Procure na legenda do vídeo um código de 4 caracteres.",
+      guideImageAlt: "Exemplo mostrando onde o código de quatro caracteres aparece na legenda do vídeo"
+    }),
+    th: Object.freeze({
+      guideTitle: "ค้นหาโค้ดได้ที่ไหน",
+      guideNote: "ดูโค้ด 4 ตัวอักษรในคำบรรยายวิดีโอ",
+      guideImageAlt: "ตัวอย่างตำแหน่งที่โค้ด 4 ตัวอักษรปรากฏในคำบรรยายวิดีโอ"
+    }),
+    id: Object.freeze({
+      guideTitle: "Di mana menemukan kode",
+      guideNote: "Cari kode 4 karakter di keterangan video.",
+      guideImageAlt: "Contoh lokasi kode empat karakter di keterangan video"
+    }),
+    ja: Object.freeze({
+      guideTitle: "コードの確認場所",
+      guideNote: "動画のキャプションにある4文字のコードを確認してください。",
+      guideImageAlt: "動画のキャプションに4文字のコードが表示される場所の例"
+    }),
+    tr: Object.freeze({
+      guideTitle: "Kodu nerede bulabilirsiniz?",
+      guideNote: "Video açıklamasında 4 karakterli kodu bulun.",
+      guideImageAlt: "Dört karakterli kodun video açıklamasında göründüğü yeri gösteren örnek"
+    }),
+    fr: Object.freeze({
+      guideTitle: "Où trouver le code",
+      guideNote: "Cherchez un code à 4 caractères dans la légende de la vidéo.",
+      guideImageAlt: "Exemple montrant où apparaît le code à quatre caractères dans la légende de la vidéo"
+    }),
+    ar: Object.freeze({
+      guideTitle: "أين تجد الرمز",
+      guideNote: "ابحث في وصف الفيديو عن رمز مكوّن من 4 أحرف.",
+      guideImageAlt: "مثال يوضح مكان ظهور الرمز المكوّن من أربعة أحرف في وصف الفيديو"
+    }),
+    de: Object.freeze({
+      guideTitle: "Wo du den Code findest",
+      guideNote: "Suche in der Videobeschreibung nach einem 4-stelligen Code.",
+      guideImageAlt: "Beispiel, wo der vierstellige Code in der Videobeschreibung erscheint"
+    }),
+    pl: Object.freeze({
+      guideTitle: "Gdzie znaleźć kod",
+      guideNote: "Znajdź 4-znakowy kod w opisie filmu.",
+      guideImageAlt: "Przykład pokazujący, gdzie w opisie filmu znajduje się czteroznakowy kod"
+    }),
+    ko: Object.freeze({
+      guideTitle: "코드를 찾는 위치",
+      guideNote: "영상 캡션에서 4자리 코드를 확인하세요.",
+      guideImageAlt: "영상 캡션에 4자리 코드가 표시되는 위치의 예"
+    }),
+    ru: Object.freeze({
+      guideTitle: "Где найти код",
+      guideNote: "Найдите 4-значный код в описании видео.",
+      guideImageAlt: "Пример того, где в описании видео находится четырёхзначный код"
+    }),
+    it: Object.freeze({
+      guideTitle: "Dove trovare il codice",
+      guideNote: "Cerca un codice di 4 caratteri nella didascalia del video.",
+      guideImageAlt: "Esempio che mostra dove appare il codice di quattro caratteri nella didascalia del video"
+    }),
+    vi: Object.freeze({
+      guideTitle: "Tìm mã ở đâu",
+      guideNote: "Tìm mã gồm 4 ký tự trong chú thích video.",
+      guideImageAlt: "Ví dụ cho biết mã bốn ký tự xuất hiện ở đâu trong chú thích video"
+    }),
+    ro: Object.freeze({
+      guideTitle: "Unde găsești codul",
+      guideNote: "Caută un cod de 4 caractere în descrierea videoclipului.",
+      guideImageAlt: "Exemplu care arată unde apare codul de patru caractere în descrierea videoclipului"
+    }),
+    cs: Object.freeze({
+      guideTitle: "Kde najít kód",
+      guideNote: "V popisku videa najděte čtyřznakový kód.",
+      guideImageAlt: "Příklad ukazující, kde se v popisku videa nachází čtyřznakový kód"
+    }),
+    tl: Object.freeze({
+      guideTitle: "Saan makikita ang code",
+      guideNote: "Hanapin ang 4-character code sa caption ng video.",
+      guideImageAlt: "Halimbawa kung saan makikita ang apat na character na code sa caption ng video"
+    }),
+    hi: Object.freeze({
+      guideTitle: "कोड कहाँ मिलेगा",
+      guideNote: "वीडियो के कैप्शन में 4 अक्षरों वाला कोड देखें।",
+      guideImageAlt: "वीडियो के कैप्शन में चार अक्षरों वाला कोड कहाँ दिखाई देता है, इसका उदाहरण"
+    }),
+    el: Object.freeze({
+      guideTitle: "Πού θα βρείτε τον κωδικό",
+      guideNote: "Βρείτε τον κωδικό 4 χαρακτήρων στη λεζάντα του βίντεο.",
+      guideImageAlt: "Παράδειγμα που δείχνει πού εμφανίζεται ο κωδικός τεσσάρων χαρακτήρων στη λεζάντα του βίντεο"
+    }),
+    ms: Object.freeze({
+      guideTitle: "Tempat mencari kod",
+      guideNote: "Cari kod 4 aksara dalam kapsyen video.",
+      guideImageAlt: "Contoh yang menunjukkan tempat kod empat aksara muncul dalam kapsyen video"
+    }),
+    "zh-hans": Object.freeze({
+      guideTitle: "在哪里找代码",
+      guideNote: "在视频文案中找到 4 位代码。",
+      guideImageAlt: "示例：4 位代码在视频文案中的位置"
+    }),
+    "zh-tw": Object.freeze({
+      guideTitle: "在哪裡找代碼",
+      guideNote: "在影片文案中找到 4 位代碼。",
+      guideImageAlt: "範例：4 位代碼在影片文案中的位置"
+    })
+  });
+
+  const BASE_COPY = Object.freeze({
     en: EN_COPY,
     es: Object.freeze({
       documentTitle: "Ingresa el código y sigue viendo | DramaWave",
@@ -1031,6 +1152,19 @@
     })
   });
 
+  const COPY = Object.freeze(Object.keys(BASE_COPY).reduce(
+    function (result, locale) {
+      const copy = BASE_COPY[locale];
+      const guideCopy = GUIDE_COPY[locale];
+      if (!guideCopy) {
+        throw new Error("Missing guide copy for locale " + locale);
+      }
+      result[locale] = Object.freeze(Object.assign({}, copy, guideCopy));
+      return result;
+    },
+    {}
+  ));
+
   function normalizeLanguageTag(value) {
     const normalized = String(value == null ? "" : value)
       .trim()
@@ -1089,6 +1223,16 @@
     return "en";
   }
 
+  function featuredLanguageForLocale(locale) {
+    const selected = normalizeLanguageTag(locale);
+    if (!Object.prototype.hasOwnProperty.call(COPY, selected)) {
+      return "en";
+    }
+    // The spend source publishes one verified Chinese ranking bucket. Keep
+    // Simplified Chinese UI copy while selecting that shared ranking.
+    return selected === "zh-hans" ? "zh-tw" : selected;
+  }
+
   function rankingLanguageCandidates(browserLanguages) {
     const values = Array.isArray(browserLanguages) ? browserLanguages : [];
     const result = [];
@@ -1125,11 +1269,11 @@
   }
 
   function copyText(locale, key, values) {
-    const selected = COPY[locale] || EN_COPY;
+    const selected = COPY[locale] || COPY.en;
     let text = String(
       Object.prototype.hasOwnProperty.call(selected, key)
         ? selected[key]
-        : EN_COPY[key] || ""
+        : COPY.en[key] || ""
     );
     for (const [name, value] of Object.entries(values || {})) {
       text = text.split("{" + name + "}").join(String(value));
@@ -1203,7 +1347,18 @@
     return url.href;
   }
 
-  function buildFeaturedUrl(origin) {
+  function buildFeaturedUrl(language, origin) {
+    const selected = normalizeLanguageTag(language);
+    if (!selected || !FEATURED_BUCKET_LANGUAGE_PATTERN.test(selected)) {
+      throw new TypeError("Invalid featured language");
+    }
+    return new URL(
+      FEATURED_PATH + "/" + selected + ".json",
+      normalizeOrigin(origin)
+    ).href;
+  }
+
+  function buildFeaturedBundleUrl(origin) {
     return new URL(FEATURED_PATH, normalizeOrigin(origin)).href;
   }
 
@@ -1352,6 +1507,10 @@
     }
   }
 
+  function isSafeFeaturedThumbnail(value) {
+    return FEATURED_THUMBNAIL_PATTERN.test(String(value || ""));
+  }
+
   function shanghaiYesterday(nowMs) {
     const currentMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
     const shifted = new Date(currentMs + (8 * 60 * 60 * 1000));
@@ -1468,6 +1627,99 @@
     ) {
       throw new TypeError("Featured stories payload is stale");
     }
+  }
+
+  function normalizeFeaturedLanguagePayload(
+    payload,
+    expectedLanguage,
+    nowMs
+  ) {
+    const language = normalizeLanguageTag(expectedLanguage);
+    const topLevelKeys = [
+      "schema_version",
+      "source_date",
+      "generated_at",
+      "language",
+      "items"
+    ];
+    if (
+      !language ||
+      !FEATURED_BUCKET_LANGUAGE_PATTERN.test(language) ||
+      !hasExactKeys(payload, topLevelKeys) ||
+      payload.schema_version !== FEATURED_LANGUAGE_SCHEMA_VERSION ||
+      payload.language !== language ||
+      !Array.isArray(payload.items) ||
+      payload.items.length !== 5 ||
+      containsPrivateSpendKey(payload)
+    ) {
+      throw new TypeError("Invalid featured language payload");
+    }
+    validateFeaturedFreshness(payload, nowMs);
+
+    const requiredItemKeys = [
+      "content_id",
+      "title",
+      "cover_url",
+      "language",
+      "episode_count"
+    ];
+    const allowedItemKeys = new Set([
+      ...requiredItemKeys,
+      "thumbnail_url"
+    ]);
+    const items = [];
+    const seen = new Set();
+    for (const source of payload.items) {
+      const keys = source && typeof source === "object" && !Array.isArray(source)
+        ? Object.keys(source)
+        : [];
+      if (
+        !source ||
+        requiredItemKeys.some(function (key) {
+          return !Object.prototype.hasOwnProperty.call(source, key);
+        }) ||
+        keys.some(function (key) { return !allowedItemKeys.has(key); })
+      ) {
+        throw new TypeError("Featured language story fields are incomplete");
+      }
+      const contentId = String(source.content_id || "");
+      const title = String(source.title || "").trim().slice(0, 240);
+      const coverUrl = String(source.cover_url || "").trim();
+      const thumbnailUrl = Object.prototype.hasOwnProperty.call(
+        source,
+        "thumbnail_url"
+      ) ? String(source.thumbnail_url || "").trim() : "";
+      if (
+        !CONTENT_ID_PATTERN.test(contentId) ||
+        seen.has(contentId) ||
+        !title ||
+        !isSafeFeaturedCover(coverUrl) ||
+        (thumbnailUrl && !isSafeFeaturedThumbnail(thumbnailUrl)) ||
+        source.language !== language ||
+        typeof source.episode_count !== "number" ||
+        !Number.isInteger(source.episode_count) ||
+        source.episode_count < 0
+      ) {
+        throw new TypeError("Featured language story is invalid");
+      }
+      seen.add(contentId);
+      items.push(Object.freeze({
+        content_id: contentId,
+        title,
+        cover_url: coverUrl,
+        thumbnail_url: thumbnailUrl,
+        language,
+        episode_count: source.episode_count
+      }));
+    }
+    return Object.freeze({
+      source_date: String(payload.source_date),
+      generated_at: String(payload.generated_at),
+      requested_language: language,
+      language,
+      fallback: false,
+      items: Object.freeze(items)
+    });
   }
 
   function normalizeFeaturedBundle(payload, browserLanguages, nowMs) {
@@ -1878,7 +2130,7 @@
 
   function renderFeaturedStories(container, dramas, locale) {
     container.replaceChildren();
-    for (const drama of dramas) {
+    for (const [index, drama] of dramas.entries()) {
       const isLinked = Boolean(drama.content_id);
       const card = document.createElement(isLinked ? "a" : "article");
       card.className = isLinked ? "story story-link" : "story";
@@ -1901,15 +2153,32 @@
       placeholder.setAttribute("aria-hidden", "true");
 
       const image = document.createElement("img");
-      image.loading = "lazy";
+      image.loading = index < 3 ? "eager" : "lazy";
       image.decoding = "async";
       image.draggable = false;
+      image.width = 236;
+      image.height = 338;
+      if (index === 0) {
+        image.fetchPriority = "high";
+      }
       image.alt = copyText(locale, "coverAlt", { title: drama.title });
-      if (isSafeFeaturedCover(drama.cover_url)) {
-        image.src = drama.cover_url;
+      const thumbnailUrl = isSafeFeaturedThumbnail(drama.thumbnail_url)
+        ? drama.thumbnail_url
+        : "";
+      const coverUrl = isSafeFeaturedCover(drama.cover_url)
+        ? drama.cover_url
+        : "";
+      if (thumbnailUrl || coverUrl) {
+        let usedOriginalFallback = !thumbnailUrl;
+        image.src = thumbnailUrl || coverUrl;
         image.addEventListener("error", function () {
+          if (!usedOriginalFallback && coverUrl) {
+            usedOriginalFallback = true;
+            image.src = coverUrl;
+            return;
+          }
           image.hidden = true;
-        }, { once: true });
+        });
       } else {
         image.hidden = true;
       }
@@ -1926,6 +2195,7 @@
       card.append(placeholder, image, info);
       container.appendChild(card);
     }
+    container.setAttribute("aria-busy", "false");
   }
 
   async function loadFeaturedStories(
@@ -1933,8 +2203,7 @@
     title,
     note,
     carousel,
-    locale,
-    browserLanguages
+    locale
   ) {
     const controller = typeof root.AbortController === "function"
       ? new root.AbortController()
@@ -1947,7 +2216,10 @@
     }, FEATURED_TIMEOUT_MS);
     try {
       const result = await fetchPayload(
-        buildFeaturedUrl(root.location.origin),
+        buildFeaturedUrl(
+          featuredLanguageForLocale(locale),
+          root.location.origin
+        ),
         controller.signal,
         "default"
       );
@@ -1958,9 +2230,9 @@
           copyText(locale, "searchUnavailable")
         );
       }
-      const featured = normalizeFeaturedBundle(
+      const featured = normalizeFeaturedLanguagePayload(
         result.payload,
-        browserLanguages
+        featuredLanguageForLocale(locale)
       );
       renderFeaturedStories(container, featured.items, locale);
       title.textContent = featured.source_date === shanghaiYesterday()
@@ -1976,6 +2248,7 @@
       return true;
     } catch (error) {
       container.dataset.cacheState = "fallback";
+      renderFeaturedStories(container, buildFallbackFeatured(locale), locale);
       note.textContent = timedOut
         ? copyText(locale, "featuredTimeout")
         : copyText(locale, "recentNote");
@@ -2010,16 +2283,10 @@
     setText("#brand-pill", "brandPill");
     setText("#page-eyebrow", "eyebrow");
     const pageTitle = document.querySelector("#page-title");
+    const pageTitleLead = document.querySelector("#page-title-lead");
     const pageTitleAccent = document.querySelector("#page-title-accent");
-    if (pageTitle && pageTitleAccent) {
-      let lead = Array.from(pageTitle.childNodes).find(function (node) {
-        return node.nodeType === 3;
-      });
-      if (!lead) {
-        lead = document.createTextNode("");
-        pageTitle.insertBefore(lead, pageTitleAccent);
-      }
-      lead.nodeValue = copyText(locale, "titleLead");
+    if (pageTitle && pageTitleLead && pageTitleAccent) {
+      pageTitleLead.textContent = copyText(locale, "titleLead");
       pageTitleAccent.textContent = copyText(locale, "titleAccent");
     }
     setAttribute("#search-card", "aria-label", "searchAria");
@@ -2028,6 +2295,9 @@
     setAttribute("#drama-query", "placeholder", "placeholder");
     setAttribute("#search-button", "aria-label", "findAria");
     setText("#search-helper", "helperInitial");
+    setText("#code-guide-title", "guideTitle");
+    setText("#code-guide-note", "guideNote");
+    setAttribute(".code-guide-image", "alt", "guideImageAlt");
     setText("#match-badge", "matchConfirmed");
     setText("#continue-text", "continueText");
     setText("#recent-title", "recentTitle");
@@ -2039,15 +2309,46 @@
     setText("#footer-copy", "footer");
   }
 
+  function recordLanding(event, locale, fields = {}) {
+    try {
+      const entry = root.location.pathname;
+      if (entry !== "/tt" && entry !== "/tt-code") return;
+      const params = new URLSearchParams({ event, ui: locale, entry, ...fields });
+      const entryAccount = new URLSearchParams(root.location.search).get("af_adset_id") || "";
+      if (/^@?[A-Za-z0-9_.-]{1,48}$/.test(entryAccount)) params.set("account",entryAccount);
+      const url = "/api/public/tt-landing/event?" + params;
+      if (root.navigator.sendBeacon && root.navigator.sendBeacon(url)) return;
+      root.fetch(url, { method: "POST", keepalive: true, credentials: "omit" }).catch(() => {});
+    } catch (_) {
+      // Measurement must never interrupt a search or delay navigation.
+    }
+  }
+
   function initPage() {
     const browserLanguages = getBrowserLanguages(root.navigator);
-    const locale = resolveUiLocale(browserLanguages);
-    applyPageCopy(locale);
+    const serverLocale = normalizeLanguageTag(
+      document.documentElement.dataset.initialLocale
+    );
+    const hasServerLocale = Object.prototype.hasOwnProperty.call(
+      COPY,
+      serverLocale
+    );
+    // Accept-Language selected the localized HTML before first paint. Treat
+    // that allowlisted marker as authoritative so deferred JS can never cause
+    // a second visible language switch. Navigator is only a compatibility
+    // fallback for legacy/direct HTML without a valid marker.
+    const locale = hasServerLocale
+      ? serverLocale
+      : resolveUiLocale(browserLanguages);
+    if (!hasServerLocale) {
+      applyPageCopy(locale);
+    }
     const searchForm = document.querySelector("#search-form");
     const queryInput = document.querySelector("#drama-query");
     const searchButton = document.querySelector("#search-button");
     const helper = document.querySelector("#search-helper");
     const result = document.querySelector("#result");
+    const codeGuide = document.querySelector("#code-guide");
     const resultTitle = document.querySelector("#result-title");
     const resultMeta = document.querySelector("#result-meta");
     const resultDescription = document.querySelector("#result-description");
@@ -2085,6 +2386,12 @@
     }
 
     const carousel = attachCarousel(stories, previousButton, nextButton);
+    const track = (event, fields) => recordLanding(event, locale, fields);
+    track("page_ready");
+    if (codeGuide) codeGuide.addEventListener("toggle", () => {
+      if (codeGuide.open) track("guide");
+    });
+    let shown = null;
     let activeController = null;
     let activeRequest = 0;
     let featuredController = null;
@@ -2095,6 +2402,7 @@
     }
 
     function hideResult() {
+      shown = null;
       result.classList.remove("visible");
       result.removeAttribute("aria-busy");
       continueLink.removeAttribute("href");
@@ -2128,6 +2436,7 @@
     function showDrama(resolved, normalizedQuery) {
       const route = resolved.route;
       const drama = resolved.drama;
+      shown = { source: "Search", q: normalizedQuery.query, cid: route.content_id, mode: route.route_mode };
       const facts = [];
       if (drama.language) {
         facts.push(drama.language.toUpperCase());
@@ -2152,7 +2461,11 @@
       continueText.textContent = copyText(locale, "continueText");
       result.dataset.routeMode = route.route_mode;
       result.dataset.queryType = route.query_type;
+      if (codeGuide) {
+        codeGuide.open = false;
+      }
       result.classList.add("visible");
+      track("result", shown);
       helper.classList.remove("error");
       helper.textContent = copyText(locale, "matchMessage");
       showCover(drama.cover_url, drama.title || route.content_id);
@@ -2164,11 +2477,13 @@
         normalized = normalizeQuery(queryInput.value);
       } catch (_error) {
         hideResult();
+        track("invalid", { source: "Search" });
         helper.textContent = copyText(locale, "inputInvalid");
         helper.classList.add("error");
         return;
       }
       queryInput.value = normalized.query;
+      track("attempt", { source: "Search", q: normalized.query });
       hideResult();
       helper.classList.remove("error");
 
@@ -2203,6 +2518,10 @@
       } catch (error) {
         if (requestNumber !== activeRequest) {
           return;
+        }
+        if (timedOut || !error || error.name !== "AbortError") {
+          track("ui_error", { source: "Search", q: normalized.query,
+            reason: timedOut ? "timeout" : String(error && error.status || "network") });
         }
         hideResult();
         helper.classList.add("error");
@@ -2250,6 +2569,7 @@
     });
     continueLink.addEventListener("click", function () {
       if (continueLink.hasAttribute("href")) {
+        if (shown) track("continue", shown);
         continueText.textContent = copyText(locale, "opening");
       }
     });
@@ -2265,6 +2585,12 @@
       if (card.dataset.opening === "true") {
         return;
       }
+      const selected = {
+        source: "Featured", q: card.dataset.contentId, cid: card.dataset.contentId,
+        rank: String(Array.from(stories.querySelectorAll("a.story-link")).indexOf(card) + 1),
+        list: stories.dataset.cacheState || "", lang: stories.dataset.language || ""
+      };
+      track("attempt", selected);
       if (featuredController) {
         featuredController.abort();
       }
@@ -2286,6 +2612,7 @@
           FEATURED_SOURCE,
           controller.signal
         );
+        track("featured_open", { ...selected, mode: resolved.route.route_mode });
         root.location.assign(resolved.route.target_url);
       } catch (error) {
         if (
@@ -2300,6 +2627,7 @@
           : timedOut
             ? copyText(locale, "storyCheckTimeout")
             : copyText(locale, "retry");
+        track("ui_error", { ...selected, reason: timedOut ? "timeout" : String(error && error.status || "network") });
       } finally {
         root.clearTimeout(timeoutId);
         card.removeAttribute("aria-busy");
@@ -2310,21 +2638,23 @@
       }
     });
 
-    renderFeaturedStories(stories, buildFallbackFeatured(locale), locale);
     carousel.refresh();
     loadFeaturedStories(
       stories,
       featuredTitle,
       featuredNote,
       carousel,
-      locale,
-      browserLanguages
-    );
+      locale
+    ).then(() => track("featured_list", {
+      source: "Featured", list: stories.dataset.cacheState || "",
+      lang: stories.dataset.language || "", fallback: stories.dataset.languageFallback || ""
+    }));
   }
 
   const api = Object.freeze({
     CODE_RESOLVER_PATH,
     FEATURED_PATH,
+    FEATURED_LANGUAGE_SCHEMA_VERSION,
     TARGET_ORIGIN,
     TARGET_PATH,
     SEARCH_SOURCE,
@@ -2341,6 +2671,7 @@
     localeCandidates,
     getBrowserLanguages,
     resolveUiLocale,
+    featuredLanguageForLocale,
     rankingLanguageCandidates,
     copyText,
     buildFallbackFeatured,
@@ -2349,12 +2680,15 @@
     normalizeSource,
     buildCodeResolverUrl,
     buildFeaturedUrl,
+    buildFeaturedBundleUrl,
     validateTargetUrl,
     normalizeCodeResolvePayload,
     normalizeDramaPayload,
     isSafeFeaturedCover,
+    isSafeFeaturedThumbnail,
     shanghaiYesterday,
     normalizeFeaturedPayload,
+    normalizeFeaturedLanguagePayload,
     normalizeFeaturedBundle,
     createDragTracker,
     getCarouselStep

@@ -1,0 +1,19 @@
+[Unit]
+Description=TT landing page attribution report
+After=network.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+User=nginx
+Group=nginx
+WorkingDirectory=/mnt/data-disk/tt-landing-analytics/current
+ExecStart=/usr/bin/python3 -B -m features.tt_landing.server
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
