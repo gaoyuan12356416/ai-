@@ -33,7 +33,7 @@ def patched(path, relative):
     if relative.endswith(".html"):
         # Runtime HTML copies retain their own later navigation/feature scripts.
         content, count = re.subn(r'(/fb-video-publish\.js)(?:\?[^"\']*)?',
-                                r'\1?v=20261203-moboreels-v1', path.read_text())
+                                r'\1?v=20261203-moboreels-v2', path.read_text())
         assert count == 1, "component_loader_missing:" + str(path)
         return content.encode()
     before = subprocess.check_output(["git", "-C", str(SOURCE), "show", BASE + ":" + relative]).decode()

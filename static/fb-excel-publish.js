@@ -16,7 +16,7 @@
       }
     } catch (_) { storageError = "无法读取待核对操作，请保留当前页面，恢复浏览器会话存储后再试。"; }
     const modal = dialog("excelPublish", "Excel 批量发布",
-      `<div class="notice">每行发布一个素材或一集视频到一个 Page，仅支持 Dramawave。resource_id 支持数字素材 ID 或 32 位剧集 ID，可在同一文件中混用。无需提前配置 Page。文案和标题留空时分别使用 Page 默认值；Page 也未设置则留空。发布时间均为北京时间。</div>
+      `<div class="notice">每行发布一个素材或一集视频到一个 Page，支持 Dramawave 和 Moboreels。resource_id 支持数字素材 ID；Dramawave 也支持 32 位剧集 ID，可在同一文件中混用。无需提前配置 Page。文案和标题留空时分别使用 Page 默认值；Page 也未设置则留空。发布时间均为北京时间。</div>
        <div id="excelError" class="error" role="alert" hidden></div>
        <div id="excelPendingPanel" class="notice warning" hidden><strong>发布结果待核对</strong><p id="excelPendingText">保留原操作查询，避免重复发布。</p><div class="actions"><button id="excelQueryOperation" class="button">查询原操作</button><button id="excelRetryOperation" class="button">按原操作重试</button></div></div>
        <fieldset id="excelUploadFields"><div class="row spread excel-upload"><label class="field"><span>上传 Excel</span><input id="excelFile" type="file" accept=".xlsx" aria-label="上传 Excel 批量发布文件"></label><a class="button" href="/fb-excel-template.xlsx?v=20261203-moboreels-v1" download="批量发布模板.xlsx">下载模板</a><button id="excelPreview" class="button primary">上传并校验</button></div><p class="helper">继续使用原 8 列模板，product 支持 Dramawave、Moboreels，可混合导入。Moboreels 在 resource_id 填写素材 ID，推广链接使用 {{m_url}}；Dramawave 也支持剧集 ID（一集视频）。所有 ID 请使用文本格式。加工方式留空为原片，默认 Token 留空为是。</p></fieldset>
