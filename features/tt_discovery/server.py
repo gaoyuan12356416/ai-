@@ -64,7 +64,7 @@ def search(path, q, lang, mode, only_tag, page):
         limit=6 if mode=='suggest' else PAGE_SIZE
         for row in db.execute(sql,(lang,term,term,term,term)):
             kind=row['kind']
-            if mode=='results' or kind=='title':
+            if kind=='title' or (kind=='tag' and mode=='results'):
                 key=('resource',row['series'])
             else:
                 key=(kind,row['norm'] if kind=='tag' else row['value'])

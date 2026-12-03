@@ -35,7 +35,7 @@ class ResourceDiscoveryTest(unittest.TestCase):
                 variants.append(dict(cid=zh,lang='zh-tw',title='清潔工的翻身之戰'+str(i),cover='',
                                      tags=['劇情','逆襲','隱藏身分','穿書']))
             resources.append(dict(series=str(100+i),revenue=100-i,published='2026-11-30',
-                                  codes={'B%03d'%i:cid},variants=variants))
+                                  codes={'B%03d'%i:cid, 'K%03d'%i:cid},variants=variants))
         with tempfile.TemporaryDirectory() as temp, patch.object(build,'BASE',Path(temp)):
             stats=build.build(resources,['2026-11-30','2026-12-01','2026-12-02'],activate=False)
             snapshot=Path(temp)/'snapshots'/stats['version']
@@ -58,4 +58,8 @@ class ResourceDiscoveryTest(unittest.TestCase):
             self.assertEqual(len({r['card']['series'] for r in matches['items']+more['items']}),14)
             code=search(idx,'b000','zh-hans','suggest',False,1)['items'][0]
             self.assertEqual((code['card']['cid'],code['matched_id'],code['value']),('ZHdrama0000','ENdrama0000','B000'))
+            codes=search(idx,'000','zh-hans','results',False,1)['items']
+            self.assertTrue({'B000','K000'} <= {r['value'] for r in codes if r['kind']=='code'})
+            ids=search(idx,'drama0000','zh-hans','results',False,1)['items']
+            self.assertEqual({r['matched_id'] for r in ids if r['kind']=='id'}, {'ENdrama0000','ZHdrama0000'})
             self.assertNotIn('revenue',json.dumps(a))
