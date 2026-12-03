@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh DramaWave recommendations and search hourly
+[Timer]
+OnCalendar=*-*-* *:45:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target

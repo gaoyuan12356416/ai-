@@ -1,0 +1,16 @@
+[Unit]
+Description=Build versioned DramaWave search and localized recommendations
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk
+ConditionPathIsMountPoint=/mnt/data-disk
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/tt-resource-discovery/code
+EnvironmentFile=/etc/tt-drama-featured.env
+Environment=PYTHONPATH=/mnt/data-disk/tt-resource-discovery/vendor
+ExecStart=/usr/bin/flock -n /mnt/data-disk/tt-resource-discovery/build.lock /usr/bin/python3 -B -m features.tt_discovery.build
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=15min
+NoNewPrivileges=true

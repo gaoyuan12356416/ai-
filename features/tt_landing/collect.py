@@ -179,7 +179,7 @@ def project(line, key, routes):
                    ui=param('ui') if param('ui') in LOCALES else '',
                    content=param('cid') if CONTENT.fullmatch(param('cid')) else '',
                    mode=param('mode') if param('mode') in ('code_exact','published_clone','generic_fallback') else '',
-                   rank=param('rank') if param('rank') in ('1','2','3','4','5') else '',
+                   rank=param('rank') if re.fullmatch(r'[1-9][0-9]{0,5}', param('rank')) else '',
                    list_kind=param('list') if param('list') in ('dynamic','fallback') else '',
                    list_lang=param('lang') if re.fullmatch(r'[a-z]{2,3}(?:-[a-z0-9]{2,8})?', param('lang')) else '',
                    lang_fallback=param('fallback') if param('fallback') in ('true','false') else '')

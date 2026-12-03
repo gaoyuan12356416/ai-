@@ -806,7 +806,7 @@ ok(!codeNginx.includes("location = /tt-drama-search.js {"));
 ok(primaryNginx.includes("location = /tt {"));
 ok(
   primaryNginx.includes(
-    "alias /usr/share/nginx/html/tt-drama-code-locales/$tt_drama_code_locale.html;"
+    "try_files /$tt_discovery_lang.html /other.html =503;"
   )
 );
 ok(!primaryNginx.includes("alias /usr/share/nginx/html/tt-drama-search.html;"));

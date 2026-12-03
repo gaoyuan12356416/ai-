@@ -1,0 +1,45 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from features.tt_discovery import build
+from features.tt_discovery.server import folded, search
+
+
+class ResourceDiscoveryTest(unittest.TestCase):
+    def test_localized_resource_paging_and_fuzzy_identities(self):
+        resources=[]
+        for i in range(15):
+            cid='ENdrama%04d'%i
+            zh='ZHdrama%04d'%i
+            variants=[dict(cid=cid,lang='en',title='Boat Janitor '+str(i),cover='',tags=['Drama','Hidden Identity'])]
+            if i!=2:
+                variants.append(dict(cid=zh,lang='zh-tw',title='清潔工的翻身之戰'+str(i),cover='',
+                                     tags=['劇情','逆襲','隱藏身分','穿書']))
+            resources.append(dict(series=str(100+i),revenue=100-i,published='2026-11-30',
+                                  codes={'B%03d'%i:cid},variants=variants))
+        with tempfile.TemporaryDirectory() as temp, patch.object(build,'BASE',Path(temp)):
+            stats=build.build(resources,['2026-11-30','2026-12-01','2026-12-02'],activate=False)
+            snapshot=Path(temp)/'snapshots'/stats['version']
+            a,b=[json.loads((snapshot/'feed'/'zh-hans'/(str(n)+'.json')).read_text(encoding='utf8')) for n in (1,2)]
+            self.assertEqual([x['rank'] for x in a['items']+b['items']],list(range(1,16)))
+            self.assertTrue(a['more'])
+            self.assertFalse(b['more'])
+            self.assertEqual(a['items'][0]['cid'],'ZHdrama0000')
+            self.assertEqual(a['items'][0]['tags'],['劇情','逆襲','隱藏身分'])
+            self.assertEqual((a['items'][2]['cid'],a['items'][2]['fallback']),('ENdrama0002',True))
+            self.assertEqual(folded('清潔工'),folded('清洁工'))
+            idx=snapshot/'index.sqlite3'
+            for q,k in [('janit','title'),('清洁','title'),('穿书','tag'),('b00','code'),('Ndrama','id')]:
+                result=search(idx,q,'zh-hans','suggest',False,1)
+                self.assertTrue(result['items'],q)
+                self.assertEqual(result['items'][0]['kind'],k)
+                self.assertLessEqual(len(result['items']),6)
+            matches=search(idx,'穿书','zh-hans','results',True,1)
+            more=search(idx,'穿书','zh-hans','results',True,2)
+            self.assertEqual(len({r['card']['series'] for r in matches['items']+more['items']}),14)
+            code=search(idx,'b000','zh-hans','suggest',False,1)['items'][0]
+            self.assertEqual((code['card']['cid'],code['matched_id'],code['value']),('ZHdrama0000','ENdrama0000','B000'))
+            self.assertNotIn('revenue',json.dumps(a))

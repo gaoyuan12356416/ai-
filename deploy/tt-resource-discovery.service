@@ -1,0 +1,16 @@
+[Unit]
+Description=DramaWave public resource search index reader
+After=local-fs.target
+RequiresMountsFor=/mnt/data-disk
+[Service]
+User=nobody
+Group=nobody
+WorkingDirectory=/mnt/data-disk/tt-resource-discovery/code
+Environment=PYTHONPATH=/mnt/data-disk/tt-resource-discovery/vendor
+ExecStart=/usr/bin/python3 -B -m features.tt_discovery.server
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
