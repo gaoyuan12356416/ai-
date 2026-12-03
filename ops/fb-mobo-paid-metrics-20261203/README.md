@@ -49,7 +49,7 @@ never restore the pre-deployment business ledger over newer publication facts.
 
 An unrestricted catalog scan formerly forced the global source primary index.
 A bounded production probe estimated 3,554,602 source rows and timed out at
-8.431 seconds. The existing source/type/story index instead joined from the
-institution-scoped social catalog, returned the same first-page projection
-(821 Arabic materials), and completed in 4.546 seconds. The date/product metric
+8.431 seconds. Using the existing source/type/story index, the same read-only
+query instead joined from the institution-scoped social catalog and returned
+821 Arabic materials in 4.546 seconds. The date/product metric
 query is independent; neither spend filters nor SQL time limits are relaxed.
