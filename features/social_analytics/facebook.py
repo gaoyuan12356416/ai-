@@ -223,20 +223,32 @@ def _read_new(conn):
     result = []
     for task in tasks:
         # Strip media URLs and unrelated source fields before hashing/storage.
+        moboreels = None
         try:
-            saved = obj(task["snapshot_json"])
-            saved = {key: take(obj(saved.get(key)), fields) for key, fields in (
+            raw = obj(task["snapshot_json"])
+            saved = {key: take(obj(raw.get(key)), fields) for key, fields in (
                 ("actor", "tenant_key user_id user_name business_owner_id sub_user_id"),
                 ("attribution", "task_id page_id page_name material_id material_name content_id "
                                 "language drama_name tag sub_user_id"),
                 ("page", "page_id page_name"),
                 ("material", "material_id material_name content_id language drama_name"))}
+            material = obj(raw.get("material"))
+            if raw.get("moboreels") or material.get("source_product") == "moboreels":
+                product = obj(raw.get("moboreels"))
+                moboreels = dict(
+                    creator=take(obj(product.get("creator")), "user_id tenant_key"),
+                    material=dict(take(material, "material_id content_id"),
+                                  resource_type_v2=material.get("source_product")),
+                    link=take(obj(product.get("link")),
+                              "short_link_id short_url koc_code story_id target_url status"))
         except AttributionError:
             saved = {"invalid_snapshot_hash": digest(task["snapshot_json"])}
         evidence = dict(task=take(task, "task_id batch_id tenant_key owner_user_id page_id material_id "
                                   "content_id ledger_id long_url short_url created_at_utc"),
                         snapshot=saved, link=links.get(str(task["ledger_id"])),
                         batch=batches.get(str(task["batch_id"])))
+        if moboreels is not None:
+            evidence["moboreels"] = moboreels
         facts = take(task, "status graph_post_id unknown_outcome updated_at_utc")
         record = dict(record_id=str(task["task_id"]), evidence=evidence, facts=facts)
         if task["task_id"] in pool_owners:
@@ -400,7 +412,7 @@ def identity_old(record, users):
     return _base("2049", record, fields, owner, "auto_template")
 
 
-def identity_moboreels(record, users, creator):
+def identity_moboreels(record, users, creator, *, site="2049", link_type="auto_template"):
     """Freeze real Mobo ownership without inventing DramaWave campaign IDs.
 
     The current effect/billing sources cover DramaWave. A verified other-product
@@ -428,12 +440,12 @@ def identity_moboreels(record, users, creator):
     except ValueError:
         raise AttributionError("moboreels_link_identity_invalid") from None
     owner = user_identity(users, creator, actor.get("tenant_key") or None)
-    return dict(platform="facebook", site_id="2049", product="moboreels",
+    return dict(platform="facebook", site_id=site, product="moboreels",
                 excluded=True, exclusion_reason="outside_dramawave_report_scope",
                 key=["moboreels:" + short_id, koc_code],
                 link_id="facebook:moboreels:" + record["record_id"],
                 channel="facebook:" + required(task["page_id"]), drama=task["content_id"],
-                date=day(task["created_at_utc"]), link_type="auto_template", **owner)
+                date=day(task["created_at_utc"]), link_type=link_type, **owner)
 
 
 def identity_new(record, users):
@@ -463,6 +475,11 @@ def identity_new(record, users):
     sub_user = same(actor["sub_user_id"], context["sub_user_id"])
     if not re.fullmatch(r"[1-9][0-9]*", sub_user):
         raise AttributionError("publisher_mapping_invalid")
+    if "moboreels" in evidence:
+        same(obj(evidence["moboreels"]["creator"])["tenant_key"], tenant)
+        identity = identity_moboreels(record, users, owner_id, site="2310", link_type="manual")
+        identity.update(owner_label=same(actor["user_name"], batch["owner_name"]), sub_user_id=sub_user)
+        return identity
     fields = parse_link(task["long_url"], "2310", task_id)
     for parameter, source in (("af_adset_id", "page_id"), ("af_adset", "page_name"),
                               ("af_ad_id", "material_id"), ("af_dp", "content_id"),

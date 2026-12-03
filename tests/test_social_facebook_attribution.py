@@ -238,6 +238,89 @@ class FacebookAttributionTests(unittest.TestCase):
         self.change("UPDATE fb_video_task SET snapshot_json=?,long_url=?", (json.dumps(saved), url))
         self.change("UPDATE fb_video_link SET long_url=?", (url,))
 
+    def make_manual_moboreels(self):
+        saved = copy.deepcopy(self.snapshot)
+        saved["material"]["source_product"] = "moboreels"
+        saved["moboreels"] = dict(
+            creator=dict(user_id="creator", tenant_key="tenant-A"),
+            link=dict(short_link_id="m" * 64, short_url="https://example.test/m/manual",
+                      koc_code="MAN123", story_id="dramA", status="succeeded",
+                      target_url="https://eng.moboreels.com/story/MAN123"))
+        link = saved["moboreels"]["link"]
+        self.change("UPDATE fb_video_task SET snapshot_json=?,long_url=?,short_url=?",
+                    (json.dumps(saved), link["target_url"], link["short_url"]))
+        self.change("UPDATE fb_video_link SET long_url=?,short_url=?",
+                    (link["target_url"], link["short_url"]))
+        return saved
+
+    def test_manual_moboreels_recovers_and_is_absent_from_dramawave_catalog(self):
+        self.make_manual_moboreels()
+        reader = fb._read_new
+
+        def legacy_reader(conn):
+            records = reader(conn)
+            for record in records:
+                record["evidence"].pop("moboreels", None)
+            return records
+
+        with patch.object(fb, "_read_new", side_effect=legacy_reader):
+            self.run_collect()
+        before, other = self.saved("2310"), self.saved("2049")
+        self.assertEqual(before["error_code"], "link_identity_invalid")
+        self.assertEqual(self.run_collect(LATER)["status"], "complete")
+        after = self.saved("2310")
+        identity = json.loads(after["identity_json"])
+        self.assertEqual((identity["site_id"], identity["product"], identity["owner"]),
+                         ("2310", "moboreels", "creator"))
+        self.assertEqual(identity["exclusion_reason"], "outside_dramawave_report_scope")
+        self.assertEqual(after["status"], "frozen")
+        self.assertEqual(after["publications_json"], before["publications_json"])
+        self.assertEqual(self.saved("2049"), other)
+        catalog, errors, meta = self.read(LATER)
+        self.assertFalse(errors)
+        self.assertEqual([row["site_id"] for row in catalog], ["2049"])
+        self.assertEqual(meta["facebook:2310"]["outside_scope_count"], 1)
+
+    def test_queued_manual_moboreels_is_excluded_without_inventing_publication(self):
+        self.make_manual_moboreels()
+        self.change("UPDATE fb_video_task SET status='queued',graph_post_id=''")
+        self.assertEqual(self.run_collect()["status"], "complete")
+        self.assertEqual(self.saved("2310")["publications_json"], "[]")
+        self.assertEqual([row["site_id"] for row in self.read()[0]], ["2049"])
+
+    def test_manual_product_evidence_does_not_change_existing_dramawave_freeze(self):
+        self.run_collect()
+        before = self.saved("2310")
+        saved = copy.deepcopy(self.snapshot)
+        saved["material"]["source_product"] = "dramawave"
+        saved["moboreels"] = {}
+        self.change("UPDATE fb_video_task SET snapshot_json=?", (json.dumps(saved),))
+        self.assertEqual(self.run_collect(LATER)["status"], "complete")
+        self.assertEqual(self.saved("2310"), before)
+
+    def test_manual_moboreels_requires_product_owner_and_successful_frozen_link(self):
+        saved = self.make_manual_moboreels()
+        changes = [
+            (("material", "source_product"), "dramawave"),
+            (("moboreels", "creator", "user_id"), "editor"),
+            (("moboreels", "creator", "tenant_key"), "other-tenant"),
+            (("moboreels", "link", "story_id"), "other-drama"),
+            (("moboreels", "link", "status"), "pending"),
+            (("moboreels", "link", "koc_code"), "OTHER"),
+            (("moboreels", "link", "short_url"), "https://example.test/wrong"),
+            (("moboreels",), {}),
+        ]
+        for keys, value in changes:
+            with self.subTest(keys=keys):
+                changed = copy.deepcopy(saved)
+                target = changed
+                for key in keys[:-1]:
+                    target = target[key]
+                target[keys[-1]] = value
+                self.change("UPDATE fb_video_task SET snapshot_json=?", (json.dumps(changed),))
+                self.assertEqual(self.run_collect()["status"], "partial")
+                self.assertEqual(self.saved("2310")["status"], "unresolved")
+
     def test_manual_display_label_matches_publisher_normalization(self):
         for raw in ("", None, "A*B", "A" * 600):
             with self.subTest(raw=raw):
