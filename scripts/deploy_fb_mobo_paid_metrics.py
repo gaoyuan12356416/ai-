@@ -8,8 +8,7 @@ sys.path.insert(0,str(SOURCE))
 from scripts import deploy_mobo_social_window as base
 
 base.BASELINE=SOURCE/'ops/fb-mobo-paid-metrics-20261203/baseline.json'
-base.CASES['fb']=['tests.test_fb_mobo_paid_metrics','tests.test_fb_mobo_launch_window',
-                  'tests.test_fb_mobo_upcoming','tests.test_fb_profile_selection','tests.test_fb_profile_integration']
+base.CASES['fb']=['tests.test_fb_mobo_paid_metrics','tests.test_fb_mobo_launch_window','tests.test_fb_mobo_upcoming']
 base.patch_html=lambda raw:raw
 
 if __name__=='__main__':

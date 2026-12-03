@@ -1,9 +1,5 @@
 {
   "fb": {
-    "features/fb_auto_posts/core.py": "bccb1c0576bb09c022927648fe982c724e829d5baf92abdc19081880274fd5c2",
-    "features/fb_auto_posts/moboreels.py": "994c39e808c368c5062dba675bc1e2b05bf9b64f86856344316438ce46d4c8de",
-    "features/fb_auto_posts/effects.py": "e8fe7c42cc10d9671c3c02ca4c845a040fdd85025d3730c3030bb0f85c4ffd6f",
-    "features/fb_auto_posts/profile_material.py": "82f749a543716625fb67d9f9b7a6afbc428a97033d8dd2d93438dd1a48985a00",
-    "features/fb_auto_posts/mobo_paid_metrics.py": ""
+    "features/fb_auto_posts/moboreels.py": "2b9a5a439c2cead23c0819d009aaac6444c111bffc2ab3ad7410183a80246b58"
   }
 }

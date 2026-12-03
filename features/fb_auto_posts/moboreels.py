@@ -85,7 +85,9 @@ def candidate_snapshot(repo, config):
     product_sql=(" AND s.product IN ("+",".join("%s" for _ in products)+")") if filter_products else ""
     product_params=products if filter_products else ()
     hit = config.get('hit_drama_publish') or {}
-    source_index = 'PRIMARY'
+    # Start from the scoped social catalog even when no shelf window is set.
+    # PRIMARY forces a global source-ID scan (millions of unrelated rows).
+    source_index = 'idx_source_type_source_id'
     target_sql, target_params = '', ()
     from features import moboreels_launch_time as launch
     window = config.get('drama_launch_window_days', 0)

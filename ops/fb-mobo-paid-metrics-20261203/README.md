@@ -30,7 +30,9 @@ time. It does not perform later video preparation or platform publishing. Run
 and task counts, template version, configuration and status are read back.
 
 Deployment uses `scripts/deploy_fb_mobo_paid_metrics.py stage|apply --folder
-/mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb`. It verifies exact source
+/mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v2`. The first support
+release (`0f417c3b`) is retained in `release/fb`; the current installer overlays
+the subsequent catalog-index fix on that exact runtime. It verifies exact source
 and live baseline hashes, stages only affected modules over the actual composite
 runtime, tests it, takes an online ledger backup, and uses the existing graceful
 FB owner switch plus scoped scheduler restoration. Static HTML is unchanged.
@@ -38,8 +40,16 @@ FB owner switch plus scoped scheduler restoration. Static HTML is unchanged.
 Rollback on CPU 43.166.187.96, after checking for intervening releases:
 
 ```sh
+python3 /mnt/data-disk/fb-mobo-paid-metrics-20261203/source/scripts/deploy_fb_mobo_paid_metrics.py rollback --folder /mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v2
 python3 /mnt/data-disk/fb-mobo-paid-metrics-20261203/source/scripts/deploy_fb_mobo_paid_metrics.py rollback --folder /mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb
 ```
 
 Keep current ledgers, receipts, tokens and reservations. Restore code only;
 never restore the pre-deployment business ledger over newer publication facts.
+
+An unrestricted catalog scan formerly forced the global source primary index.
+A bounded production probe estimated 3,554,602 source rows and timed out at
+8.431 seconds. The existing source/type/story index instead joined from the
+institution-scoped social catalog, returned the same first-page projection
+(821 Arabic materials), and completed in 4.546 seconds. The date/product metric
+query is independent; neither spend filters nor SQL time limits are relaxed.
