@@ -108,7 +108,7 @@ def scoped(event, catalog, actor, params):
 
 def spans(rows, *, grace=0):
     merged = []
-    for a,b in sorted(rows):
+    for a,b in sorted((first,last) for first,last in rows):
         if not a or not b or a > b:
             continue
         if merged and a <= shifted(merged[-1][1], grace):

@@ -86,6 +86,10 @@ class BridgeTest(unittest.TestCase):
             ingest(db,self.log,self.key,self.routes)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM event').fetchone()[0],10)
         self.assertEqual(self.view()['total']['metrics']['pv'],3)
+        self.log.write_bytes(line(10,'/tt'))
+        with closing(database(self.path)) as db:
+            ingest(db,self.log,self.key,self.routes)
+        self.assertEqual(self.view()['total']['metrics']['pv'],4)
 
 
 if __name__=='__main__':
