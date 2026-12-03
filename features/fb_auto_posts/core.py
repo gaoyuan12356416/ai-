@@ -20,6 +20,8 @@ from .strategy import daily_capacity, in_slot, planned_time, cooldown_content_id
 from features import social_random_schedule as target_daily
 from . import target_schedule, upcoming
 from . import page_caption
+from . import mobo_allocation
+from .mobo_paid_metrics import priority as mobo_paid_priority
 from . import explicit_publish
 from .video_template import ready_original, ready_media_sql
 from .effects import ensure_schema as ensure_effect_schema, load_scores, choose_material
@@ -678,13 +680,14 @@ class FBAutoPostStore:
 
         checked_page_counts(page_rows)
         source_pages = upcoming_claim.scoped(page_rows) if upcoming_claim else page_rows
+        paid_priority = mobo_paid_priority(config)
         with self.connect() as conn:
-            max_reserved=max((len(self._cooldown_material_ids(conn,p.page_id,int(config['cooldown_days']))) for p in source_pages),default=0)
+            max_reserved = 0 if paid_priority else max(
+                (len(self._cooldown_material_ids(conn, p.page_id, int(config['cooldown_days']))) for p in source_pages),
+                default=0)
             caption_snapshot=page_caption.load(conn,template['created_by'],[p.page_id for p in source_pages])
         candidate_limit=min(5000,max(1000 if config.get("drama_cooldown_hours") else 500,max_reserved+100))
-        from .mobo_paid_metrics import priority as mobo_paid_priority
-        paid_priority = mobo_paid_priority(config)
-        profile_supported = not paid_priority and (not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479'
+        profile_supported = paid_priority or ((not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479')
         profile_snapshot = load_profiles([p.page_id for p in page_rows]) if profile_supported else ({'pages': {}}, {})
         profile_identity = [template_id, int(template['current_version']), slot_key]
         profile_enabled = profile_supported and any(not Decision(p.page_id, profile_identity, profile_snapshot).reason for p in page_rows)
@@ -705,7 +708,7 @@ class FBAutoPostStore:
             catalog_seconds = max(1, min(6900, int(remaining) - 300))
         candidate_snapshots = page_caption.candidate_snapshots({**source_config,'_candidate_limit':candidate_limit,
             '_catalog_seconds':catalog_seconds, '_catalog_trigger':catalog_trigger,
-            '_profile_selection':profile_enabled,
+            '_profile_selection':paid_priority or profile_enabled,
             '_page_caption_description':page_caption.needs_description(caption_snapshot)},source_pages,materials,caption_snapshot)
         metric_generation_ids=sorted({value for snapshot in candidate_snapshots.values() for value in snapshot.metric_generation_ids})
         # Refresh membership, language and authorization after the catalog read.
@@ -791,11 +794,7 @@ class FBAutoPostStore:
                 if mobo_plan is not None:
                     conn.execute('INSERT INTO fb_auto_mobo_plan(run_id,plan_json) VALUES(?,?)',
                                  (run_id,json.dumps(mobo_plan,ensure_ascii=False)))
-            for page in page_rows:
-                # The final cooldown read and material choice share this
-                # BEGIN IMMEDIATE transaction with task insertion. Concurrent
-                # planners therefore serialize, and a later slot sees the
-                # earlier planned/preparing/ready reservation before choosing.
+            def page_context(page):
                 language=page_language(page.language)
                 task_publish_at = target_times[page.page_id] if target_slot else planned_time(config, page.page_id, slot_key, publish_at, manual=trigger_type=="manual")
                 original_due = upcoming_claim.pages[page.page_id]['original_due'] if upcoming_claim else task_publish_at
@@ -809,8 +808,27 @@ class FBAutoPostStore:
                 if not pre_reason and mobo_plan is not None and trigger_type == 'auto' and upcoming.day_full(
                         conn,template_id,page.page_id,config,max(task_publish_at,now)):
                     pre_reason = 'fb_auto_page_frequency_limit'
+                return language, task_publish_at, original_due, pre_reason
+
+            # Final Page guards, run-wide assignments and task inserts share
+            # one transaction, including continuations of an upcoming run.
+            if paid_priority:
+                contexts = {p.page_id: page_context(p) for p in page_rows}
+                publish_times = {p.page_id: contexts[p.page_id][1] for p in page_rows
+                                 if p.eligible_token_count > 0 and not contexts[p.page_id][3]}
+                paid_picks = mobo_allocation.allocate(
+                    self, conn, config, publish_times, candidate_snapshots, caption_snapshot,
+                    profile_snapshot, profile_identity, now,
+                    used=mobo_allocation.assigned_in_run(conn, run_id) if upcoming_claim else ())
+            for page in page_rows:
+                language, task_publish_at, original_due, pre_reason = (
+                    contexts[page.page_id] if paid_priority else page_context(page))
                 material, selection = None, {}
-                if page.eligible_token_count > 0 and not pre_reason:
+                if paid_priority:
+                    pick = paid_picks.get(page.page_id)
+                    if pick is not None:
+                        material, selection, pre_reason = pick.material, pick.selection, pick.reason
+                elif page.eligible_token_count > 0 and not pre_reason:
                     excluded=self._cooldown_material_ids(conn,page.page_id,int(config['cooldown_days']))
                     if candidate_limit<5000 and len(excluded)>candidate_limit-50:
                         raise StoreError('fb_auto_candidate_reservations_changed','Page素材占用在计划期间变化，请重试',409)
@@ -819,7 +837,7 @@ class FBAutoPostStore:
                     page_snapshot = candidate_snapshots[page.page_id]
                     decision = Decision(page.page_id, profile_identity, profile_snapshot)
                     candidate_pool = page_snapshot.candidates
-                    if not paid_priority and (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
+                    if (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
                         candidate_pool = diverse_candidates(candidate_pool, candidate_limit,
                             20 if int(config.get('drama_cooldown_hours', 0)) else 0)
                     scoped_candidates = [item for item in candidate_pool if (allowed is None or item.content_id in allowed)
@@ -834,8 +852,6 @@ class FBAutoPostStore:
                         material, selection = choose_profile_material(candidates, excluded,
                             decision=decision, snapshot=page_snapshot, candidate_limit=candidate_limit,
                             materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
-                    if paid_priority and selection.get('tag_profile'):
-                        selection['tag_profile']['metric_dates'] = list(page_snapshot.metric_dates)
                     if material is None and scoped_candidates:
                         if not candidates:
                             pre_reason = "fb_auto_no_video_after_drama_cooldown"
@@ -859,8 +875,10 @@ class FBAutoPostStore:
                     conn.execute("INSERT INTO fb_auto_run_page(run_id,page_id,group_id,group_ids_json,owner_user_id,timezone,language,eligible_token_count,snapshot_status,skip_reason) VALUES(?,?,?,?,?,?,?,?,?,?)", (run_id, page.page_id, page.group_id, json.dumps(list(page.group_ids)), page.owner_user_id, page.timezone, language, page.eligible_token_count, snapshot_status, reason))
                 review = page_reviews.get(language)
                 future_alternatives = (review is not None and review.pending and reason in
-                                       {'fb_auto_no_video_after_drama_cooldown','fb_auto_no_video_after_material_cooldown'})
-                if material is None and review is not None and review.retry_at is not None and (not reason or future_alternatives):
+                                       {'fb_auto_no_video_after_drama_cooldown','fb_auto_no_video_after_material_cooldown',
+                                        mobo_allocation.EXHAUSTED})
+                if (material is None and review is not None and review.retry_at is not None and
+                        (not reason or reason == 'fb_auto_no_eligible_video' or future_alternatives)):
                     upcoming.wait(conn,run_id,page.page_id,original_due,review)
                     waiting += 1
                     continue
@@ -1349,6 +1367,9 @@ class FBAutoPostStore:
         native_pages = {t["page_id"] for t in result["tasks"]}
         result["skipped_pages"].extend({"page_id": p["page_id"], "reason": p["skip_reason"]}
             for p in result["page_snapshots"] if p["snapshot_status"] == "skipped" and p["page_id"] not in native_pages)
+        for skipped in result["skipped_pages"]:
+            if skipped["reason"] == mobo_allocation.EXHAUSTED:
+                skipped["message"] = mobo_allocation.EXHAUSTED_TEXT
         return {"ok": True, "run": result}
 
     @staticmethod

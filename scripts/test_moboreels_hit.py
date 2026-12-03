@@ -2,6 +2,7 @@
 import json
 import os
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -53,7 +54,8 @@ class FacebookTests(unittest.TestCase):
             language='en',material_rule=dict(duration_min_seconds=1,duration_max_seconds=100),
             drama_launch_window_days=7,hit_drama_publish=dict(catalog='moboreels',content_ids=['123','456','789'],by_language={'en':['123','789'],'id':['456']}))
         calls=[];repo=SimpleNamespace(mysql=SimpleNamespace(schema='ads',select=lambda sql,args:(calls.append((sql,args)) or [])),
-            monotonic_fn=lambda:0,catalog_deadline_seconds=10,catalog_max_pages=5,candidate_limit=1)
+            monotonic_fn=lambda:0,now_fn=lambda:datetime.now(timezone.utc),
+            catalog_deadline_seconds=10,catalog_max_pages=5,candidate_limit=1)
         with patch('features.fb_video_publish.moboreels.institution_id',return_value='scope'):
             self.assertEqual(candidate_snapshot(repo,config).candidates,())
             self.assertEqual(candidate_snapshot(repo,dict(config,language='ja')).candidates,())
@@ -63,9 +65,10 @@ class FacebookTests(unittest.TestCase):
         self.assertIn('s FORCE INDEX(idx_source_type_source_id)',sql)
         self.assertIn('s.data_source_id IN (%s,%s) AND d.story_id IN (%s,%s)',sql)
         self.assertEqual(args,('scope',2,'Moboreels','123','789','123','789','en',1,100,0,1000))
-        self.assertIn('s FORCE INDEX(PRIMARY)',calls[1][0])
+        self.assertIn('s FORCE INDEX(idx_source_type_source_id)',calls[1][0])
         self.assertNotIn('s.data_source_id IN',calls[1][0])
-        for change in (dict(drama_rule={'spend_min':1}),dict(feedback_selection={'enabled':True}),dict(drama_rule={'resource_type_v2':['x']})):
+        validate_rules(dict(config,drama_rule={'spend_min':1}))
+        for change in (dict(feedback_selection={'enabled':True}),dict(drama_rule={'resource_type_v2':['x']})):
             with self.assertRaises(RepositoryError):validate_rules(dict(config,**change))
 
     def test_mobo_fb_real_planner_preserves_profile_cooldown_and_receipt(self):

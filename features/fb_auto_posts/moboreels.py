@@ -68,6 +68,10 @@ def candidate_snapshot(repo, config):
     from decimal import Decimal
     from .repositories import CandidateSnapshot, MaterialCandidate, RepositoryError, _https
     validate_rules(config)
+    from .mobo_paid_metrics import priority
+    from features.moboreels_hit import LANGUAGES, classify_story
+    from features.moboreels_upcoming import language_key
+    paid_batch = priority(config)
     institution = moboreels.institution_id()
     rule=config["material_rule"]
     from features.material_products import selected
@@ -116,9 +120,7 @@ def candidate_snapshot(repo, config):
     language_ids={"zh-tw":2,"en":3,"es":4,"pt":5,"fr":6,"ru":7,"it":8,"ja":9,"ar":10,"id":11,"th":12,"vi":13,"ko":14,"tl":15,"de":16,"hi":17,"bn":18,"ms":21,"tr":22}
     source_language_sql="LOWER(TRIM(s.language))=%s"
     language_params=[language]
-    if review is not None:
-        from features.moboreels_upcoming import language_key
-        from features.moboreels_hit import LANGUAGES
+    if review is not None or paid_batch:
         key = language_key(language)
         aliases = sorted({code for code in (language,key,'jp','ja','pt','pt-br','tl','fil','zh-tw','zh-hant')
                           if language_key(code) == key})
@@ -144,6 +146,8 @@ def candidate_snapshot(repo, config):
     social = facebook_rules(config,language,'moboreels',now=repo.now_fn())
     candidates=[]
     drama_population=set()
+    provider_labels = {}
+    profile_columns = ',d.channel_text,d.c_name' if paid_batch and config.get('_profile_selection') else ''
     while True:
         if repo.monotonic_fn()>=deadline or page_count>=repo.catalog_max_pages:
             raise RepositoryError("moboreels_catalog_incomplete", "Moboreels素材目录扫描未完成，未创建发布任务", 409)
@@ -151,7 +155,7 @@ def candidate_snapshot(repo, config):
           SELECT CAST(s.id AS CHAR) material_id,TRIM(s.data_source_id) content_id,
                  s.url media_url,COALESCE(s.name,'') material_name,COALESCE(s.tag_name,'') material_tag,
                  LOWER(TRIM(s.language)) language,s.video_duration,d.story_name drama_name,d.introduce drama_description,
-                 d.source_publish_time
+                 d.source_publish_time{profile_columns}
             FROM `{repo.mysql.schema}`.ads_custom_source s FORCE INDEX({source_index})
             JOIN `ads_ai`.cdreader_koc_drama d ON d.story_id=s.data_source_id AND d.institution_user_id=%s AND d.project_type=2 AND d.is_show=1
            WHERE s.data_source=%s{product_sql}{target_sql} AND s.type=2 AND s.is_delete=0
@@ -174,6 +178,8 @@ def candidate_snapshot(repo, config):
             if not url or not duration.is_finite() or not Decimal(str(rule["duration_min_seconds"]))<=duration<=Decimal(str(rule["duration_max_seconds"])):
                 continue
             cid = str(row['content_id'])
+            if profile_columns and cid not in provider_labels:
+                provider_labels[cid] = {'story_id': cid, 'c_name': row.get('c_name'), 'channel_text': row.get('channel_text')}
             if social.matches('drama',cid):
                 drama_population.add(cid)
             if not social.matches('drama',cid) or not social.matches('material',cid,mid):
@@ -198,4 +204,11 @@ def candidate_snapshot(repo, config):
             if social.sorts(level):
                 candidates.sort(key=lambda item:social.rank(level,item.content_id,item.material_id))
     candidates = social.filter_candidates(candidates, drama_population)
+    if paid_batch:
+        # All of these rows have already been fetched and ranked. A global
+        # top-N here can hide the only eligible drama for a Page portrait.
+        lang = language_key(language)
+        labels = {(cid, lang): classify_story(provider_labels[cid], lang)
+                  for cid in {item.content_id for item in candidates} if cid in provider_labels}
+        return CandidateSnapshot(tuple(candidates), (), dates, labels)
     return CandidateSnapshot(tuple(candidates[:limit]),(),dates)

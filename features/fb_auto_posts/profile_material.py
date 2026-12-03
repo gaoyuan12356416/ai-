@@ -23,9 +23,6 @@ def retain_profile_candidates(candidates, classifications, limit, per_drama):
 
 
 def choose_profile_material(candidates, excluded, *, decision, snapshot, candidate_limit, **kwargs):
-    from .mobo_paid_metrics import priority, choose
-    if priority(kwargs['config']):
-        return choose(candidates, excluded, kwargs['config'])
     classifications = snapshot.profile_classifications
     fallback = snapshot.profile_error
     config = kwargs['config']

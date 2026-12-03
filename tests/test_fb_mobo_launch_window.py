@@ -18,7 +18,8 @@ class MoboLaunchWindowTests(unittest.TestCase):
             ATTACH ':memory:' AS ads_ai;
             CREATE TABLE ads_ai.cdreader_koc_drama (
                 story_id TEXT, institution_user_id TEXT, project_type INTEGER,
-                is_show INTEGER, story_name TEXT, introduce TEXT,source_publish_time TEXT);
+                is_show INTEGER, story_name TEXT, introduce TEXT,source_publish_time TEXT,
+                lang_id INTEGER DEFAULT 3, channel_text TEXT DEFAULT '', c_name TEXT DEFAULT '');
             CREATE TABLE ads_drama_info (content_id TEXT, app_id INTEGER, published_at INTEGER);
             CREATE TABLE ads_custom_source (
                 id INTEGER PRIMARY KEY, data_source_id TEXT, data_source INTEGER,
@@ -44,7 +45,9 @@ class MoboLaunchWindowTests(unittest.TestCase):
 
     def story(self, mid, at, *, app=2373, shown=1, raw=None, product_times=None):
         cid = str(100 + mid)
-        self.db.execute("INSERT INTO ads_ai.cdreader_koc_drama VALUES (?, 'scope', 2, ?, 'story', 'desc',?)",
+        self.db.execute("""INSERT INTO ads_ai.cdreader_koc_drama
+                        (story_id,institution_user_id,project_type,is_show,story_name,introduce,source_publish_time)
+                        VALUES (?, 'scope', 2, ?, 'story', 'desc',?)""",
                         (cid, shown,launch.text_at(at) if raw is None and at else raw or ''))
         self.db.execute("""INSERT INTO ads_custom_source VALUES (
             ?, ?, 6, 'Moboreels', 2, 0, 'https://media.test/a.mp4', 'video', '', 'en', 350)""",

@@ -143,6 +143,19 @@ class UpcomingPageTests(unittest.TestCase):
         self.assertNotIn('waiting_pages',detail)
         self.assertEqual(detail['skipped_pages'],[{'page_id':'12','reason':'fb_auto_page_scope_changed'}])
 
+    def test_paid_continuation_keeps_other_pages_original_material(self):
+        self.pages.rows[1] = replace(self.pages.rows[1], language='en')
+        def assess(_select, _schema, plan, language, now):
+            return Availability({'100':{'name':'one','at':now}}, {'101':now+3600}, now+3600)
+        with patch.object(upcoming.catalog,'assess',side_effect=assess):
+            first = self.manual()
+            self.assertEqual(first['summary']['waiting_mobo'], 1)
+            self.now += timedelta(hours=1)
+            self.materials.rows[502] = ('100','en')
+            self.runtime.plan_next('planner')
+        tasks = self.detail(first['run_id'])['tasks']
+        self.assertEqual(sorted(row['material_id'] for row in tasks),['501','502'])
+
     def test_disable_cancels_manual_wait_and_does_not_touch_unknown(self):
         rid=self.manual()['run_id']
         with self.store.connect() as c:
@@ -227,7 +240,7 @@ class ReadyMaterialQueryTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         for mid in range(1, 6):
                 fixture.story(mid, fixture.now - 60)
-        fixture.db.execute('ALTER TABLE ads_ai.cdreader_koc_drama ADD COLUMN lang_id INTEGER DEFAULT 15')
+        fixture.db.execute('UPDATE ads_ai.cdreader_koc_drama SET lang_id=15')
         fixture.db.execute("UPDATE ads_custom_source SET language='fil'")
         fixture.db.execute("UPDATE ads_custom_source SET product='DramawaveSource' WHERE id=2")
         fixture.db.execute("UPDATE ads_custom_source SET language='de' WHERE id=3")

@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from tests.test_fb_mobo_launch_window import MoboLaunchWindowTests
 from features.fb_auto_posts import mobo_paid_metrics as paid
-from features.fb_auto_posts.profile_material import choose_profile_material
 from features.fb_auto_posts.repositories import RepositoryError
 
 
@@ -65,18 +64,19 @@ class PaidMetricsTests(unittest.TestCase):
         self.f.db.execute("UPDATE ads_ai.cdreader_koc_drama SET institution_user_id='scope',is_show=0")
         self.assertEqual(paid.load(self.f.repo.mysql,self.cfg,['101'],self.f.repo.now_fn(),'scope')[1],{})
 
-    def test_paid_selection_keeps_order_with_blocked_material_and_ignores_portrait(self):
+    def test_paid_batch_reads_provider_portraits_and_exact_language_before_page_allocation(self):
         self.f.story(1,self.f.now);self.f.story(2,self.f.now)
         self.effect(101,1,9000);self.effect(102,2,7000)
-        snapshot=self.snapshot()
-        # These objects fail if profile metadata or random selection is touched.
-        kwargs=dict(decision=object(),snapshot=snapshot,candidate_limit=1,materials=object(),
-                    config=self.cfg,page_id='page',slot_key='preview',scores={})
-        item,audit=choose_profile_material(snapshot.candidates,(),**kwargs)
-        self.assertEqual(item.material_id,'1');self.assertFalse(audit['tag_profile']['profile_applied'])
-        item,_=choose_profile_material(snapshot.candidates,{'1'},**kwargs)
-        self.assertEqual(item.material_id,'2')
+        self.f.db.execute("UPDATE ads_ai.cdreader_koc_drama SET channel_text='女频',c_name='萌宝'")
+        cfg = dict(self.cfg, _profile_selection=True, _candidate_limit=1)
+        snap = self.snapshot(cfg)
+        self.assertEqual([x.material_id for x in snap.candidates], ['1','2'])
+        self.assertEqual(snap.profile_classifications[('102','en')]['audience'], 'female')
+        self.assertIn('family',snap.profile_classifications[('102','en')]['themes'])
+        self.f.db.execute("UPDATE ads_ai.cdreader_koc_drama SET lang_id=16 WHERE story_id='101'")
+        self.assertEqual([x.material_id for x in self.snapshot(cfg).candidates], ['2'])
         self.assertFalse(paid.priority(dict(self.cfg,hit_drama_publish={'content_ids':['101']})))
+        self.assertFalse(paid.priority(dict(self.cfg,hit_material_publish={'material_id':'3'})))
         self.assertFalse(paid.requested(dict(self.cfg,hit_drama_publish={'content_ids':['101']})))
         self.assertFalse(paid.priority(dict(self.cfg,material_products=['Dramawave'])))
 

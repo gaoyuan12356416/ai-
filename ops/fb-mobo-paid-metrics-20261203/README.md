@@ -15,24 +15,25 @@ error. Existing social shelf-time windows, current visibility, media metadata,
 Page authorization, language, captions, cooldown, unknown outcomes and material
 reservations retain their checks.
 
-For ordinary pure-Mobo templates with a paid primary drama order, profile
-ranking and the former top-50 random choice cannot override that order. The
-first available material in the highest available drama is selected; equal
-drama metrics use a stable story ID tie-break, then material metric and ID.
-Explicit hit-drama workflows and other products retain their prior selection
-behavior. Selection receipts carry `fb-mobo-paid-effects-v1`, measured spend
-and complete metric dates. No saved template settings are changed.
+For ordinary pure-Mobo templates with a paid primary drama order, each run
+assigns an original material ID to at most one Page. Page, video and provider
+edition language must agree. The planner uses the social catalog's audience
+and theme labels with the serving Page revenue portraits. It matches positive
+audience/theme pairs first and ranks eligible dramas and materials by their
+configured metrics within each portrait preference. Remaining Pages use the
+existing portrait fallback and the remaining eligible videos. An exhausted
+pool has a distinct skip reason. Each run continuation reads its existing
+assignments under the same SQLite transaction as the new tasks. Receipts
+carry the portrait evidence, paid totals, dates and allocation policy
+`fb-mobo-profile-paid-unique-v2`.
 
-`scripts/preview_fb_mobo_paid.py` runs the live candidate repository and native
-per-Page guards/cooldowns without constructing a writable store or creating
-any run, task, link or reservation. It models a manual selection at the preview
-time. It does not perform later video preparation or platform publishing. Run
-and task counts, template version, configuration and status are read back.
+`scripts/preview_fb_mobo_paid.py` runs the live repository, Page guards and
+the same run allocator against a read-only ledger. It checks uniqueness and
+reads back run, task and publication counts and template configuration.
 
 Deployment uses `scripts/deploy_fb_mobo_paid_metrics.py stage|apply --folder
-/mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v2`. The first support
-release (`0f417c3b`) is retained in `release/fb`; the current installer overlays
-the subsequent catalog-index fix on that exact runtime. It verifies exact source
+/mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v3`. The earlier indexed
+catalog release is retained in `release/fb-v2`. The installer verifies exact source
 and live baseline hashes, stages only affected modules over the actual composite
 runtime, tests it, takes an online ledger backup, and uses the existing graceful
 FB owner switch plus scoped scheduler restoration. Static HTML is unchanged.
@@ -40,8 +41,7 @@ FB owner switch plus scoped scheduler restoration. Static HTML is unchanged.
 Rollback on CPU 43.166.187.96, after checking for intervening releases:
 
 ```sh
-python3 /mnt/data-disk/fb-mobo-paid-metrics-20261203/source/scripts/deploy_fb_mobo_paid_metrics.py rollback --folder /mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v2
-python3 /mnt/data-disk/fb-mobo-paid-metrics-20261203/source/scripts/deploy_fb_mobo_paid_metrics.py rollback --folder /mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb
+python3 /mnt/data-disk/fb-mobo-paid-metrics-20261203/source/scripts/deploy_fb_mobo_paid_metrics.py rollback --folder /mnt/data-disk/fb-mobo-paid-metrics-20261203/release/fb-v3
 ```
 
 Keep current ledgers, receipts, tokens and reservations. Restore code only;

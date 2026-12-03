@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from functools import cmp_to_key
 import re
 
-POLICY = 'fb-mobo-paid-effects-v1'
+POLICY = 'fb-mobo-profile-paid-unique-v2'
 PRODUCTS = {'moboreels', 'moboshort'}
 
 
@@ -13,7 +13,7 @@ def priority(config):
     from features.fb_video_publish.moboreels import contains
     products = {str(p).casefold() for p in config.get('material_products', ())}
     return (contains(config.get('message_template')) and bool(products) and products <= PRODUCTS
-            and not config.get('hit_drama_publish')
+            and not config.get('hit_drama_publish') and not config.get('hit_material_publish')
             and config.get('drama_rule', {}).get('sort_by', 'spend') in {'spend', 'roas'})
 
 
@@ -125,12 +125,4 @@ def rank(candidates, config, social):
 def choose(candidates, excluded, config):
     blocked = {str(mid) for mid in excluded}
     item = next((row for row in candidates if row.material_id not in blocked), None)
-    audit = dict(policy_version=POLICY, selection_mode='paid_metric_priority', profile_applied=False,
-                 metric_source='ads_custom_source_insight', products=list(config.get('material_products', ())),
-                 metric_window_days=config.get('metric_window_days', 7))
-    if item is not None:
-        audit.update(selected_content_id=item.content_id, selected_material_id=item.material_id,
-                     drama_spend=str(item.drama_spend) if item.drama_spend is not None else None,
-                     material_spend=str(item.material_spend) if item.material_spend is not None else None)
-    return item, dict(arm='control' if item else 'none', reason='paid_metric_order' if item else 'no_eligible_material',
-                      tag_profile=audit)
+    return item, dict(arm='control' if item else 'none', reason='paid_metric_order' if item else 'no_eligible_material')

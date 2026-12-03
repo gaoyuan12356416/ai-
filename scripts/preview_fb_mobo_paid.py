@@ -8,7 +8,6 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from types import SimpleNamespace
 
 
 def preview(template_id, runtime=None):
@@ -18,15 +17,15 @@ def preview(template_id, runtime=None):
     selected_runtime = Path(runtime).resolve() if runtime else active
     env = dict(x.split('=',1) for x in Path('/proc',pid,'environ').read_bytes().decode().split('\0') if '=' in x)
     sys.path.insert(0,str(selected_runtime))
-    for key in ('MOBOREELS_MACRO_ENV_FILE','MOBOREELS_INSTITUTION_USER_ID'):
+    for key in ('MOBOREELS_MACRO_ENV_FILE','MOBOREELS_INSTITUTION_USER_ID','FB_AUTO_PROFILE_ROOT'):
         if key in env:os.environ[key]=env[key]
     from features.fb_auto_posts.core import FBAutoPostStore, utc_iso
     from features.fb_auto_posts.repositories import MaterialRepository, PagePoolRepository, ReadOnlyMySQL
-    from features.fb_auto_posts import page_caption
+    from features.fb_auto_posts import mobo_allocation, page_caption, upcoming
     from features.fb_auto_posts.languages import page_language
     from features.fb_auto_posts.mobo_paid_metrics import priority, dates_for
-    from features.fb_auto_posts.profile_material import choose_profile_material
-    from features.fb_auto_posts.strategy import cooldown_content_ids, in_slot
+    from features.fb_auto_posts.profile_selection import load_profiles
+    from features.fb_auto_posts.strategy import in_slot
     from features.fb_video_publish.guards import automatic_block, manual_block
     import pymysql
     db = sqlite3.connect('file:/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3?mode=ro',uri=True,timeout=15)
@@ -58,47 +57,64 @@ def preview(template_id, runtime=None):
     # Bind only the pure, read-only cooldown method. Do not initialize a live store.
     store=object.__new__(FBAutoPostStore)
     store.now_fn=lambda:now
-    excluded={p.page_id:store._cooldown_material_ids(db,p.page_id,int(config['cooldown_days'])) for p in pages}
-    limit=min(5000,max(1000 if config.get('drama_cooldown_hours') else 500,max(map(len,excluded.values()),default=0)+100))
     captions=page_caption.load(db,template['created_by'],[p.page_id for p in pages])
     materials=MaterialRepository(mysql,now_fn=lambda:now)
-    source_config=dict(config,_candidate_limit=limit,_profile_selection=False,
+    plan = upcoming.discover(materials, config, now) if upcoming.enabled(config) else None
+    reviews = upcoming.reviews(materials, plan, [page_language(p.language) for p in pages], now)
+    source_config=dict(config, _profile_selection=True,
                        _page_caption_description=page_caption.needs_description(captions))
+    if plan is not None:
+        source_config['_mobo_reviews'] = reviews
     snapshots=page_caption.candidate_snapshots(source_config,pages,materials,captions)
+    source_languages = {p.page_id: page_language(p.language) for p in pages}
+    pages=page_repo.list_pages(config['group_ids'],is_admin=bool(template['scope_is_admin']),owner_user_id=str(template['owner_user_id']))
+    assert not page_repo.legacy_conflicts(config['group_ids']), 'legacy_page_pool_conflict'
+    assert all(not page_language(p.language) or source_languages.get(p.page_id) == page_language(p.language)
+               for p in pages), 'page_scope_or_language_changed_during_preview'
+    profiles = load_profiles([p.page_id for p in pages])
     rows=[]
     slot='readonly-preview:'+utc_iso(now)
+    identity = [template_id, template['current_version'], slot]
+    db.execute('BEGIN')
     for page in pages:
         lang=page_language(page.language)
         row=dict(page_id=page.page_id,page_name=page.page_name,language=lang,group_ids=list(page.group_ids),eligible_token_count=page.eligible_token_count)
         reason=automatic_block(db,page.page_id) or manual_block(db,page.page_id) or ('' if lang else 'fb_auto_page_language_missing')
         if not reason and not in_slot(config,page.page_id,slot,manual=True):reason='fb_auto_page_frequency_limit'
         if not reason and page.eligible_token_count<=0:reason='fb_page_missing_eligible_token'
-        material=None
-        if not reason:
-            snapshot=snapshots[page.page_id]
-            scoped=[m for m in snapshot.candidates if page_caption.material_eligible(config,page.page_id,m,captions)]
-            blocked=cooldown_content_ids(db,page.page_id,utc_iso(now),int(config.get('drama_cooldown_hours',0)),utc_iso(now))
-            candidates=[m for m in scoped if m.content_id not in blocked]
-            material,audit=choose_profile_material(candidates,excluded[page.page_id],decision=SimpleNamespace(reason=''),snapshot=snapshot,candidate_limit=limit,materials=materials,config=config,page_id=page.page_id,slot_key=slot,scores={})
-            row['candidate_counts']=dict(before_page_cooldown=len(scoped),after_drama_cooldown=len(candidates),excluded_materials=len(excluded[page.page_id]))
-            if material is None:
-                reason=('fb_auto_no_video_after_drama_cooldown' if scoped and not candidates else
-                        'fb_auto_no_video_after_material_cooldown' if candidates and all(m.material_id in excluded[page.page_id] for m in candidates) else 'fb_auto_no_eligible_video')
-            else:
-                row.update(story_id=material.content_id,drama_name=material.drama_name,
-                           drama_spend=str(material.drama_spend) if material.drama_spend is not None else None,
-                           material_id=material.material_id,material_name=material.material_name,
-                           material_spend=str(material.material_spend) if material.material_spend is not None else None,
-                           material_duration_seconds=str(material.duration_seconds),metric_dates=list(snapshot.metric_dates),selection_audit=audit)
-        row.update(ok=material is not None,skip_reason=reason)
+        row.update(ok=False, skip_reason=reason)
         rows.append(row)
+    times = {r['page_id']: utc_iso(now) for r in rows if not r['skip_reason']}
+    picks = mobo_allocation.allocate(store, db, config, times, snapshots, captions, profiles, identity, utc_iso(now))
+    for row in rows:
+        pick = picks.get(row['page_id'])
+        if pick is None:
+            continue
+        material = pick.material
+        row.update(ok=material is not None, skip_reason=pick.reason, candidate_counts=pick.counts)
+        review = reviews.get(row['language'])
+        if material is None and review is not None and review.retry_at is not None and (
+                pick.reason == 'fb_auto_no_eligible_video' or review.pending and pick.reason in {
+                    'fb_auto_no_video_after_drama_cooldown', 'fb_auto_no_video_after_material_cooldown', mobo_allocation.EXHAUSTED}):
+            row['skip_reason'] = upcoming.WAIT_REASON
+        if material is not None:
+            allocation = pick.selection['mobo_allocation']
+            row.update(story_id=material.content_id, drama_name=material.drama_name,
+                       drama_spend=allocation['drama_spend'], material_id=material.material_id,
+                       material_name=material.material_name, material_spend=allocation['material_spend'],
+                       material_duration_seconds=str(material.duration_seconds),
+                       metric_dates=allocation['metric_dates'], selection_audit=pick.selection)
+    db.rollback()
+    selected_ids = [row['material_id'] for row in rows if row['ok']]
+    assert len(selected_ids) == len(set(selected_ids)), 'cross_page_material_duplicate'
     after,_,_=state()
     assert before==after, 'template_or_ledger_changed_during_preview'
     end=datetime.now(timezone.utc)
     result=dict(template_id=template_id,runtime=str(selected_runtime),active_runtime=str(active),
                 started_utc=utc_iso(now),finished_utc=utc_iso(end),elapsed_seconds=round((end-now).total_seconds(),2),
                 before=before,after=after,config_and_ledger_unchanged=True,reserved=False,
-                stage='native_candidate_and_page_guards_without_run_or_reservation',metric_dates=list(dates_for(config,now)),
+                stage='native_run_allocation_readonly',metric_dates=list(dates_for(config,now)),
+                distinct_materials=len(set(selected_ids)), profile_version=profiles[1].get('version', ''),
                 page_count=len(rows),selected=sum(r['ok'] for r in rows),skip_reasons=dict(Counter(r['skip_reason'] for r in rows if not r['ok'])),
                 candidates_by_language={lang:len(snapshots[p.page_id].candidates) for p in pages if (lang:=page_language(p.language)) and p.page_id in snapshots},pages=rows)
     db.close()

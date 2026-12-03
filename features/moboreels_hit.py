@@ -35,8 +35,26 @@ def resolve(query, schema, request):
     return dict(target, catalog='moboreels', eligibility='provider_listed')
 
 
-def classifications(query, ids):
+def classify_story(row, language):
     from features.x_tag_revenue.taxonomy import classify
+    labels = [label.strip() for label in str(row.get('c_name') or '').split(',') if label.strip()]
+    aliases = {'家庭亲情': 'family_affection', '萌宝': 'family'}
+    metadata = classify([aliases.get(label, label) for label in labels])
+    channel = str(row.get('channel_text') or '').strip()
+    audience = {'女频': ('female', '女性'), '男频': ('male', '男性')}.get(channel)
+    # The provider owns the audience label. An unmarked channel stays unknown.
+    metadata.update(raw_labels=labels, audience=audience[0] if audience else '__unknown__',
+                    audience_name=audience[1] if audience else '未标注',
+                    audience_basis='provider_channel' if audience else 'missing',
+                    audience_rules=['moboreels_channel_text'], audience_evidence=[channel] if channel else [],
+                    audience_source='cdreader_koc_drama.channel_text', audience_fetched_at='',
+                    audience_status='matched' if audience else 'missing', content_id=str(row['story_id']),
+                    language=language, catalog='moboreels', label_status='matched', type_source='not_used',
+                    labels_source='cdreader_koc_drama.c_name')
+    return metadata
+
+
+def classifications(query, ids):
     result = {}
     ids = list(dict.fromkeys(str(value) for value in ids))
     for offset in range(0, len(ids), 100):
@@ -52,21 +70,5 @@ def classifications(query, ids):
                 lang = target_language(LANGUAGES.get(row['lang_id'], ''))
             except ValueError:
                 continue
-            raw = [label.strip() for label in str(row.get('c_name') or '').split(',') if label.strip()]
-            aliases = {'家庭亲情': 'family_affection', '萌宝': 'family'}
-            metadata = classify([aliases.get(label, label) for label in raw])
-            metadata['raw_labels'] = raw
-            # Mobo explicitly supplies its audience channel. Never infer it from
-            # genre tags or borrow an equal numeric ID from DramaWave's cache.
-            channel = str(row.get('channel_text') or '').strip()
-            audience = {'女频': ('female', '女性'), '男频': ('male', '男性')}.get(channel)
-            metadata.update(audience=audience[0] if audience else '__unknown__',
-                            audience_name=audience[1] if audience else '未标注',
-                            audience_basis='provider_channel' if audience else 'missing',
-                            audience_rules=['moboreels_channel_text'], audience_evidence=[channel] if channel else [],
-                            audience_source='cdreader_koc_drama.channel_text', audience_fetched_at='',
-                            audience_status='matched' if audience else 'missing')
-            metadata.update(content_id=cid, language=lang, catalog='moboreels',
-                            label_status='matched', type_source='not_used', labels_source='cdreader_koc_drama.c_name')
-            result[(cid, lang)] = metadata
+            result[(cid, lang)] = classify_story(row, lang)
     return result
