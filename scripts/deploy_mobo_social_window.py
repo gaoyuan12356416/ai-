@@ -141,11 +141,16 @@ def stage(folder,lane):
     info['files'][name]={'before':release.sha(previous/name),'after':release.sha(target)}
     tests(candidate,folder,lane)
     with closing(sqlite3.connect(Path(db).as_uri()+'?mode=ro',uri=True,timeout=10)) as src:
+        # Pin one WAL snapshot. Without a read transaction, each intervening
+        # publisher commit can restart the incremental backup at page one.
+        src.execute('BEGIN')
+        src.execute('SELECT rootpage FROM sqlite_master LIMIT 1').fetchone()
         target=folder/'ledger-before.sqlite3'
         target.touch(mode=0o600)
         with closing(sqlite3.connect(target)) as dst:
             src.backup(dst,pages=512,sleep=.05)
             assert dst.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+        src.rollback()
     for root in [Path('/usr/share/nginx/html'),Path('/root/drama_material_service/static')]:
         path=(root/html).resolve()
         if str(path) in info['static']:continue
