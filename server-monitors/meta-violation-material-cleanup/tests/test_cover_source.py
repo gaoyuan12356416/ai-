@@ -1,5 +1,5 @@
 import unittest
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
@@ -86,6 +86,27 @@ class ScanTests(unittest.TestCase):
             return ([r for rows in self.rows.values() for r in rows if r['original_source_id'] in mids], {})
         with patch('meta_violation_cleanup.cover_source.material_rows', side_effect=lookup):
             return scan(self.source,self.store,bid)
+
+    def test_reverse_lookup_has_no_outer_lease_and_failure_enqueues_nothing(self):
+        depth = [0]
+        @contextmanager
+        def snapshot():
+            depth[0] += 1
+            try:
+                yield
+            finally:
+                depth[0] -= 1
+        self.source.snapshot = snapshot
+        def lookup(*args):
+            self.assertEqual(depth[0], 0)
+            raise RuntimeError('incomplete_partition')
+        with patch('meta_violation_cleanup.cover_source.material_rows', side_effect=lookup):
+            with self.assertRaisesRegex(RuntimeError, 'incomplete_partition'):
+                scan(self.source, self.store, 'failed')
+        self.assertEqual(depth[0], 0)
+        self.assertEqual(self.store.stats()['tasks'], {})
+        self.assertEqual(self.store.batch_details('failed')['status'], 'scanning')
+        self.assertEqual(self.scan('complete')['new_ads'], 4)
 
     def test_three_distinct_threshold_and_initial_backlog(self):
         self.violations = self.violations[:2] * 3

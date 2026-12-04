@@ -287,7 +287,10 @@ class CoverStore:
             row = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
             if not row:
                 raise CoverStoreError('task_not_found')
-            reconciling = row['status'] == 'unknown' and status == 'succeeded' and result.get('confirmed_binding') is True
+            deleted_binding = (status == 'obsolete' and result.get('confirmed_ad_deleted') is True
+                               and bool(result.get('new_creative_id')))
+            reconciling = (row['status'] == 'unknown' and result.get('confirmed_binding') is True
+                           and (status == 'succeeded' or deleted_binding))
             if row['status'] in _TERMINAL and not reconciling:
                 if row['status'] == status and row['result'] == _json(result):
                     return

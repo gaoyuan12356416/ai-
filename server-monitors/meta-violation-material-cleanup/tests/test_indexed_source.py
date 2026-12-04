@@ -38,6 +38,40 @@ class FixtureSource:
 
 
 class IndexedSourceTests(unittest.TestCase):
+    def test_partitions_release_leases_but_hydration_keeps_its_snapshot(self):
+        source = FixtureSource(); self.addCleanup(source.db.close)
+        source.db.execute("INSERT INTO ads_source VALUES(101,3,'7')")
+        source.db.execute("INSERT INTO ads_facebook_auto_created_data VALUES(1,'10','1479','101',NULL,'20','100','1','1','','')")
+        active, counts, hydration = [], [], []
+        @contextmanager
+        def session():
+            outer = not active
+            if outer:
+                counts.append(0); active.append(len(counts) - 1)
+            try:
+                yield source
+            finally:
+                if outer:
+                    active.pop()
+        query = source.query
+        source_partition = [None]
+        def bounded(sql):
+            self.assertTrue(active)
+            counts[active[-1]] += 1
+            self.assertLessEqual(counts[active[-1]], 4)
+            if 'source_id IN ' in sql and 'ads_facebook_auto_created_data_source_id)' in sql:
+                source_partition[0] = active[-1]
+            if 'ads_facebook_auto_created_data FORCE INDEX(PRIMARY)' in sql:
+                hydration.append(active[-1])
+                self.assertEqual(active[-1], source_partition[0])
+            return query(sql)
+        source._session, source.query = session, bounded
+        records, _ = material_rows(source, {'7'}, {'1479': '1479'})
+        self.assertEqual({r['id'] for r in records}, {'1'})
+        self.assertGreater(sum(counts), 50)
+        self.assertTrue(hydration)
+        self.assertFalse(active)
+
     def test_sparse_original_filter_is_applied_after_bounded_pages(self):
         source = FixtureSource()
         self.addCleanup(source.db.close)

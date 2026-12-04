@@ -135,7 +135,9 @@ class CoverWorker:
                 if not task:
                     continue
                 result = task['result']
-                confirmed = task['status'] == 'succeeded' and result.get('confirmed_binding') is True
+                confirmed = result.get('confirmed_binding') is True and (
+                    task['status'] == 'succeeded' or
+                    task['status'] == 'obsolete' and result.get('confirmed_ad_deleted') is True)
                 unsent = not task.get('request_sent') and task['status'] in (
                     'pending', 'failed', 'obsolete', 'blocked', 'waiting_review')
                 rejected = task['status'] == 'failed' and (result.get('bind_result') or {}).get('status') == 'failed'
@@ -378,6 +380,11 @@ class CoverWorker:
                     old_story_id=old.get('effective_object_story_id'),
                     new_story_id=bound_creative.get('effective_object_story_id'))
             except PayloadError as exc:
+                if exc.code == 'ad_deleted_after_bind':
+                    uncertain_bind = False
+                    return self._finish(task, 'obsolete', dict(intent, bind_result=result,
+                        reason=exc.code, confirmed_binding=True, confirmed_ad_deleted=True,
+                        request_sent=True, ad_snapshot=actual))
                 uncertain_bind = True
                 tracking_pending = exc.code == 'ad_tracking_materialization_pending'
                 if not tracking_pending:
@@ -895,13 +902,21 @@ class CoverWorker:
                 creative = graph.get_creative(str(new_id), user, task['account_id'])
                 resource = self.store.get_resource(result['resource_key'])
                 verify_creative(creative, resource['payload'])
-                verify_ad_binding(actual, expected, str(new_id),
-                    old_story_id=(result.get('old_creative_snapshot') or {}).get('effective_object_story_id'),
-                    new_story_id=creative.get('effective_object_story_id'))
+                deleted = False
+                try:
+                    verify_ad_binding(actual, expected, str(new_id),
+                        old_story_id=(result.get('old_creative_snapshot') or {}).get('effective_object_story_id'),
+                        new_story_id=creative.get('effective_object_story_id'))
+                except PayloadError as exc:
+                    if exc.code != 'ad_deleted_after_bind':
+                        raise
+                    deleted = True
                 proof = dict(result, confirmed_binding=True, ad_snapshot=actual, reconciled=True)
-                self.store.finish_task(task['id'], 'succeeded', proof)
+                if deleted:
+                    proof.update(reason='ad_deleted_after_bind', confirmed_ad_deleted=True)
+                self.store.finish_task(task['id'], 'obsolete' if deleted else 'succeeded', proof)
                 self.shared.release_cover_resources('cover-task:' + str(task['id']), verified=True)
-                counts['tasks_confirmed'] += 1
+                counts['tasks_deleted' if deleted else 'tasks_confirmed'] += 1
             except (GraphError, PayloadError, RequestNotSent):
                 counts['unresolved_tasks'] += 1
         for row in self.store.unknown_deletions(limit=limit):

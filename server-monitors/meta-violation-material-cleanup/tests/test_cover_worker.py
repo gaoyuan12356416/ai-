@@ -443,6 +443,61 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len([c for c in graph.calls if c[0]=='bind']),1)
         self.assertFalse(any(c[0]=='delete' for c in graph.calls))
 
+    def test_deleted_ad_is_skipped_without_stopping_unrelated_replacement(self):
+        ads = [ad(), ad('11', '21', account='200')]; self.enqueue(ads)
+        class DeletingGraph(Graph):
+            def bind_creative(self, aid, cid, user, account, before):
+                result = super().bind_creative(aid, cid, user, account, before)
+                if aid == '10':
+                    self.ads[aid].update(status='DELETED', configured_status='DELETED', effective_status='DELETED')
+                return result
+        graph = DeletingGraph(ads, [creative(), creative('21', account='200')])
+        report = self.worker(graph).run_once(process_deletes=False)
+        self.assertFalse(report['halted'])
+        self.assertEqual(report['tasks'], {'obsolete': 1, 'succeeded': 1})
+        self.assertTrue(self.store.get_task(1)['result']['confirmed_ad_deleted'])
+        self.assertIsNone(self.store.get_delete('100', '20'))
+        self.assertEqual(self.shared.cover_reservations(), [])
+        self.assertEqual(sum(c[0] == 'bind' and c[1] == '10' for c in graph.calls), 1)
+
+    def test_deleted_unknown_binding_reconciles_without_writes_or_cleanup(self):
+        original = ad(); self.enqueue([original]); graph = Graph([original], [creative()])
+        graph.post_bind_get_error = True
+        worker = self.worker(graph); worker.run_once(process_deletes=False)
+        self.assertEqual(self.store.get_task(1)['status'], 'unknown')
+        writes = [c for c in graph.calls if c[0] in ('create', 'bind', 'delete')]
+        graph.post_bind_get_error = False
+        graph.ads['10'].update(status='DELETED', configured_status='DELETED', effective_status='DELETED')
+        # Crash after the durable outcome but before releasing its reservations.
+        from unittest.mock import patch
+        with patch.object(self.shared, 'release_cover_resources', side_effect=RuntimeError('crash')):
+            with self.assertRaisesRegex(RuntimeError, 'crash'):
+                worker.reconcile_unknown()
+        self.assertEqual(self.store.get_task(1)['status'], 'obsolete')
+        self.assertIsNone(self.store.get_delete('100', '20'))
+        self.assertTrue(self.shared.cover_reservations())
+        restarted = self.worker(graph)
+        self.assertEqual(restarted.recover_reservations()['task_reservations_released'], 1)
+        self.assertEqual(self.shared.cover_reservations(), [])
+        restarted.reconcile_unknown(); restarted.run_once()
+        self.assertEqual(writes, [c for c in graph.calls if c[0] in ('create', 'bind', 'delete')])
+
+    def test_deletion_does_not_hide_payload_drift(self):
+        original = ad(); self.enqueue([original])
+        class DriftGraph(Graph):
+            def bind_creative(self, aid, cid, user, account, before):
+                result = super().bind_creative(aid, cid, user, account, before)
+                self.ads[aid].update(status='DELETED', configured_status='DELETED', effective_status='DELETED')
+                self.ads[aid]['tracking_specs'] = []
+                self.creatives[cid]['effective_object_story_id'] = '7_10'
+                return result
+        graph = DriftGraph([original], [creative()])
+        report = self.worker(graph).run_once(process_deletes=False)
+        self.assertTrue(report['halted'])
+        self.assertEqual(self.store.get_task(1)['status'], 'unknown')
+        self.assertTrue(self.shared.cover_reservations())
+        self.assertIsNone(self.store.get_delete('100', '20'))
+
     def test_ad_parameter_drift_after_bind_halts_without_cleanup(self):
         original=ad(); self.enqueue([original]); graph=Graph([original],[creative()]); graph.bind_changes_name=True
         result=self.worker(graph).run_once()

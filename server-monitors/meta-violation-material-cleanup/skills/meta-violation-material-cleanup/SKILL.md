@@ -5,6 +5,16 @@ description: Maintain the hourly Meta violation-material cover replacement and o
 
 # Meta violation-material cover replacement
 
+For the December 4 deletion race and 25-minute discovery failure, read
+[deleted binding and scan leases](../../../../doc/20261204.meta-cover-deleted-bind-scan-lease.md).
+After full Creative/binding/business-field verification, an Ad whose three
+status fields are explicitly DELETED finishes obsolete without cleanup or
+write replay. GET-only reconciliation can settle the original unknown receipt
+and release only its verified reservations. Other payload drift remains
+protected. Reverse discovery uses complete per-partition FIFO snapshots;
+never wrap all historical ranges in a single lease. Failed partitions abort
+discovery, and current identity is revalidated before enqueue and execution.
+
 For the December 2 Creative-name pause and slow workload reporter, read
 [name recovery and reporter health](../../../../doc/20261202.meta-cover-name-repair.md).
 Meta may regenerate trailing date/hash suffixes on an otherwise identical
@@ -98,8 +108,9 @@ the existing cooldown. App/unknown-scope pressure and explicit rate limits stay
 global; the 32-slot and 24-starts/second ceilings remain. Cooling accounts are
 skipped before SQL preparation. A request encountering account cooldown yields
 the cover task instead of holding the entire cycle: unsent writes defer, sent
-writes retain receipts for GET-only reconciliation without replay. Scan evidence and reverse lookup each reuse a
-bounded read-only snapshot; a transient connection error may restart the entire
+writes retain receipts for GET-only reconciliation without replay. Scan evidence uses a
+bounded read-only snapshot; reverse lookup uses one per complete partition.
+A transient connection error may restart the entire
 failed scan once in a new batch, never splice partial pages or retry media writes.
 
 For a backlog concentrated in few accounts, consume the existing source buffer

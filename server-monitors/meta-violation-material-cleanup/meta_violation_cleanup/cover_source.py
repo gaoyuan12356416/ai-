@@ -181,10 +181,12 @@ def scan(source, store, batch_id, audit=None, stop=lambda: False):
     new_materials = len(set(triggered) - previous_materials)
     progress = lambda **kw: audit.update(batch_id, **kw) if audit else None
     # Reverse lookup is read-only discovery, never write-time authorization.
-    # Reuse one bounded snapshot across all indexed ranges instead of opening
-    # dozens of gated connections. Any incomplete range discards this lookup.
-    with source.snapshot():
-        found, lookup = material_rows(source, set(triggered), scope, progress, stop)
+    # material_rows owns a snapshot per complete indexed partition, including
+    # its pages and nested primary-key hydration. One outer transaction across
+    # all historical ranges exceeded the shared FIFO's 1500-second lease.
+    # Any failed partition still aborts discovery before enqueueing; current
+    # lineage/credentials below and execution preflight revalidate candidates.
+    found, lookup = material_rows(source, set(triggered), scope, progress, stop)
     existing = store.known_keys()
     deleted = source.confirmed_deleted_ads()
     unseen_ids = sorted({str(r['ad_id']) for r in found if

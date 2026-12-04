@@ -32,6 +32,20 @@ class CoverStoreTests(unittest.TestCase):
         self.store.finish_task(task['id'],'succeeded',{'new_creative_id':'301','confirmed_binding':True})
         return task
 
+    def test_unknown_deleted_binding_requires_proof_and_never_enqueues_cleanup(self):
+        task = self.task(); self.store.claim_task(task['id'])
+        self.store.mark_task_write(task['id'], intent={'new_creative_id': '301'})
+        self.store.finish_task(task['id'], 'unknown', {'new_creative_id': '301'})
+        proof = {'new_creative_id': '301', 'confirmed_binding': True, 'confirmed_ad_deleted': True}
+        for key in proof:
+            partial = dict(proof); partial.pop(key)
+            with self.subTest(key=key), self.assertRaisesRegex(CoverStoreError, 'terminal_task_immutable'):
+                self.store.finish_task(task['id'], 'obsolete', partial)
+        self.store.finish_task(task['id'], 'obsolete', proof)
+        self.assertIsNone(self.store.get_delete('100', '300'))
+        self.assertEqual(self.store.get_task(task['id'])['status'], 'obsolete')
+        self.assertEqual(self.store.ready_tasks(), [])
+
     def test_trigger_distinct_boundary_and_permanent_evidence(self):
         evidence = {'window_start':'2026-10-25','materials':{
             '400':{'root_ids':['1479'],'count':3,'violating_ad_ids':['1','2','3']},

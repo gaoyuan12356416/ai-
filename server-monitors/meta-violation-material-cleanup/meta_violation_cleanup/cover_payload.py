@@ -358,10 +358,17 @@ def verify_ad_binding(actual, expected_ad, new_creative_id, *, old_story_id=None
         raise PayloadError('ad_readback_malformed')
     if str((actual.get('creative') or {}).get('id')) != str(new_creative_id):
         raise PayloadError('ad_binding_not_confirmed')
+    # A concurrent deletion can land between the bind and its GET. Verify the
+    # binding and every other parameter before classifying this local outcome;
+    # it is neither a successful replacement nor cleanup authorization.
+    deleted = all(actual.get(key) == 'DELETED' for key in
+                  ('status', 'configured_status', 'effective_status'))
     tracking_pending = False
     for key in ('id', 'account_id', 'name', 'status', 'configured_status',
                 'adset_id', 'campaign_id', 'tracking_specs', 'conversion_specs', 'bid_amount'):
         if key in expected_ad and actual.get(key) != expected_ad[key]:
+            if deleted and key in ('status', 'configured_status'):
+                continue
             if key == 'tracking_specs' and _tracking_after_story_change(
                     actual.get(key), expected_ad[key], old_story_id, new_story_id):
                 continue
@@ -375,3 +382,5 @@ def verify_ad_binding(actual, expected_ad, new_creative_id, *, old_story_id=None
             raise PayloadError('ad_parameter_changed:' + key)
     if tracking_pending:
         raise PayloadError('ad_tracking_materialization_pending')
+    if deleted:
+        raise PayloadError('ad_deleted_after_bind')

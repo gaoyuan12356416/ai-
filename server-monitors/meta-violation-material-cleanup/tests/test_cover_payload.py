@@ -323,6 +323,27 @@ class PayloadTests(unittest.TestCase):
             actual = copy.deepcopy(expected); mutation(actual)
             with self.assertRaises(PayloadError): verify_creative(actual, expected)
 
+    def test_deleted_binding_is_classified_only_after_full_parameter_verification(self):
+        original = {'id': '10', 'account_id': '100', 'name': 'ad',
+                    'status': 'ACTIVE', 'configured_status': 'ACTIVE',
+                    'campaign_id': '30', 'adset_id': '40', 'bid_amount': 500,
+                    'tracking_specs': [{'action.type': ['offsite_conversion'], 'fb_pixel': ['5']}],
+                    'conversion_specs': [], 'creative': {'id': '20'}}
+        deleted = dict(copy.deepcopy(original), status='DELETED', configured_status='DELETED',
+                       effective_status='DELETED', creative={'id': '21'})
+        with self.assertRaisesRegex(PayloadError, '^ad_deleted_after_bind$'):
+            verify_ad_binding(deleted, original, '21')
+        for key, value in [('name', 'other'), ('campaign_id', '31'), ('bid_amount', 501),
+                           ('tracking_specs', []), ('conversion_specs', [{'conversion_id': ['9']}])]:
+            with self.subTest(key=key), self.assertRaisesRegex(PayloadError, '^ad_parameter_changed:'):
+                verify_ad_binding(dict(deleted, **{key: value}), original, '21')
+        for key in ('status', 'configured_status', 'effective_status'):
+            changed = dict(deleted); changed.pop(key)
+            with self.subTest(missing=key), self.assertRaisesRegex(PayloadError, '^ad_parameter_changed:'):
+                verify_ad_binding(changed, original, '21')
+        with self.assertRaisesRegex(PayloadError, '^ad_binding_not_confirmed$'):
+            verify_ad_binding(dict(deleted, creative={'id': '99'}), original, '21')
+
     def test_ad_binding_allows_effective_review_but_no_other_changes(self):
         before = {'id': '10', 'account_id': '100', 'name': 'Ad', 'status': 'ACTIVE',
                   'configured_status': 'ACTIVE', 'effective_status': 'ACTIVE',
