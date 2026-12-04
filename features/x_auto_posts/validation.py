@@ -365,6 +365,7 @@ def normalize_template_payload(raw: Any) -> Dict[str, Any]:
         "drama_launch_window_days",
         "cooldown_days",
         "material_window_days",
+        "batch_material_account_limit",
         "platform",
     }
     _keys(value, required=required, optional=optional, label="模板")
@@ -407,6 +408,9 @@ def normalize_template_payload(raw: Any) -> Dict[str, Any]:
         ),
         "material_window_days": _integer(
             value.get("material_window_days", 30), "素材窗口期", 1, 3650
+        ),
+        "batch_material_account_limit": _integer(
+            value.get("batch_material_account_limit", 1), "同批同素材账号上限", 1, 2**53 - 1
         ),
         "platform": platform,
         "drama_rule": _drama_rule(value.get("drama_rule")),

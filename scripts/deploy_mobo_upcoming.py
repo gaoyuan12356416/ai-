@@ -251,7 +251,7 @@ def scheduler(lane, action, folder, label):
                     '--wait-seconds', '25', '--output', result)
 
 
-def switch_x(folder, info, rollback):
+def switch_x(folder, info, rollback, *, rollback_check=None):
     unit, port, _ = LANES['x']
     label = 'rollback' if rollback else 'apply'
     scheduler('x', 'snapshot', folder, label)
@@ -282,8 +282,11 @@ def switch_x(folder, info, rollback):
             time.sleep(.25)
         release.verify_current(info, rollback)
         verify_images(info)
-        if rollback and pending_for_rollback('x', db):
-            raise RuntimeError('unfinished_mobo_selections_require_current_reader')
+        if rollback:
+            if rollback_check is not None:
+                rollback_check(db)
+            elif pending_for_rollback('x', db):
+                raise RuntimeError('unfinished_mobo_selections_require_current_reader')
         tmp = root.with_name('current.mobo-' + str(os.getpid()))
         tmp.symlink_to(destination, target_is_directory=True)
         tmp.replace(root)

@@ -154,6 +154,10 @@ class ProfileSelector(TwoStageSelector):
             get_run = getattr(self._run_store, 'get_run', None)
             run = get_run(request.run_id) if callable(get_run) else None
             frozen = run.blacklist_snapshot if run is not None else {}
+            limit = frozen.get('batch_material_account_limit')
+            if limit is not None:
+                full = self._run_store.batch_full_material_ids(run.id, request.account_id, limit)
+                request = replace(request, batch_full_material_ids=full)
             if frozen.get('candidate_pool'):
                 request = replace(request, candidate_pool=frozen['candidate_pool'])
             hit = frozen.get('hit_material_publish') or frozen.get('hit_drama_publish') or {}

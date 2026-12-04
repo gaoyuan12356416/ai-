@@ -358,6 +358,7 @@
     setValue("dramaLaunchWindowDays", configValue("drama_launch_window_days", 0), "0");
     setValue("cooldownDays", configValue("cooldown_days", 0), "0");
     setValue("materialWindowDays", configValue("material_window_days", 30), "30");
+    setValue("batchMaterialAccountLimit", configValue("batch_material_account_limit", 1), "1");
 
     const drama = ui.objectValue(configValue("drama_rule", {}));
     const material = ui.objectValue(configValue("material_rule", {}));
@@ -483,6 +484,10 @@
     const launchWindow = window.normalizeDramaLaunchWindow(ui.byId("dramaLaunchWindowDays").value);
     const cooldown = integerValue("cooldownDays", 0);
     const materialWindowDays = integerValue("materialWindowDays", 30);
+    const batchMaterialAccountLimit = integerValue("batchMaterialAccountLimit");
+    if (!Number.isSafeInteger(batchMaterialAccountLimit) || batchMaterialAccountLimit < 1) {
+      throw new Error("同批同素材账号上限必须为正整数。");
+    }
     if (!Number.isInteger(materialWindowDays) || materialWindowDays < 1 || materialWindowDays > 3650) throw new Error("素材窗口期必须为 1–3650 天的整数。");
     if (!Number.isInteger(cooldown) || cooldown < 0) throw new Error("同剧冷却窗口必须为大于等于 0 的整数。");
 
@@ -521,6 +526,7 @@
       drama_launch_window_days: launchWindow,
       cooldown_days: cooldown,
       material_window_days: materialWindowDays,
+      batch_material_account_limit: batchMaterialAccountLimit,
       platform: integerValue("platform", 0),
       drama_rule: {
         resource_type_v2: parseResourceTypes(),

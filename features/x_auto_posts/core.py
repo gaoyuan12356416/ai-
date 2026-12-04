@@ -810,6 +810,12 @@ def ensure_storage(db_path: Any) -> None:
                     WHERE execution_log_id IS NOT NULL;
                 CREATE UNIQUE INDEX IF NOT EXISTS ux_x_auto_task_publish_id
                     ON x_auto_task(publish_id) WHERE publish_id<>'';
+                CREATE TABLE IF NOT EXISTS x_auto_batch_material_account (
+                    run_id INTEGER NOT NULL REFERENCES x_auto_run(id),
+                    material_id TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    PRIMARY KEY(run_id,material_id,account_id)
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS idx_x_auto_material_drama_cooldown
                     ON x_auto_material_ledger(
                         template_id,content_id,reserved_at_utc DESC
@@ -1582,13 +1588,12 @@ class XAutoPostStore:
         if mobo_upcoming is not None:
             marker = {key: mobo_upcoming[key] for key in ("policy", "scanned_at")}
             blacklist_snapshot = dict(blacklist_snapshot or {}, mobo_upcoming=marker)
-        blacklist_json, _ = _canonical_json(blacklist_snapshot or {}, "blacklist snapshot")
         actor = AuditActor.from_values(actor.user_id, actor.name, actor.tenant_key)
         now = self._now_iso()
         with self._transaction() as conn:
             version_row = conn.execute(
                 """
-                SELECT config_sha256,confirmed
+                SELECT config_sha256,confirmed,config_json
                 FROM x_auto_template_version
                 WHERE template_id=? AND version=?
                 """,
@@ -1634,6 +1639,17 @@ class XAutoPostStore:
                 if generation is None or str(generation["status"]) != "ready":
                     raise XAutoPostStoreError("x_auto_metric_generation_not_ready", "metric generation is not ready", 409)
             existing = conn.execute("SELECT * FROM x_auto_run WHERE run_key=?", (clean_key,)).fetchone()
+            frozen = dict(blacklist_snapshot or {})
+            # Only new runs adopt the cap. Replaying a pre-upgrade run must
+            # compare against its original frozen facts, including an absent cap.
+            if existing is None or "batch_material_account_limit" in _json_object(existing["blacklist_snapshot_json"]):
+                frozen["batch_material_account_limit"] = _positive_int(
+                    _json_object(version_row["config_json"]).get("batch_material_account_limit", 1),
+                    "batch material account limit",
+                )
+            else:
+                frozen.pop("batch_material_account_limit", None)
+            blacklist_json, _ = _canonical_json(frozen, "blacklist snapshot")
             immutable = (
                 normalized_template_id,
                 normalized_version,
@@ -2770,7 +2786,10 @@ class XAutoPostStore:
         supplied_token = None if claim_token is None else _bounded_text(claim_token, "claim token", 512)
         now = self._now_iso() if reserved_at_utc is None else _utc_iso(reserved_at_utc, "reserved time")
         with self._transaction() as conn:
-            task = conn.execute("SELECT * FROM x_auto_task WHERE id=?", (normalized_task_id,)).fetchone()
+            task = conn.execute(
+                """SELECT t.*,r.blacklist_snapshot_json AS run_snapshot FROM x_auto_task t
+                   JOIN x_auto_run r ON r.id=t.run_id WHERE t.id=?""", (normalized_task_id,)
+            ).fetchone()
             if task is None:
                 raise XAutoPostStoreError("x_auto_task_not_found", "task was not found", 404)
             supplied_facts = (
@@ -2812,6 +2831,17 @@ class XAutoPostStore:
                 return _reservation_from_row(ledger)
             if str(task["status"]) not in {"pending", "selecting"}:
                 raise XAutoPostStoreError("x_auto_task_not_selectable", "task cannot reserve a material in its current status", 409)
+            batch_limit = _json_object(task["run_snapshot"]).get("batch_material_account_limit")
+            if batch_limit is not None:
+                assignment = (int(task["run_id"]), clean_material_id, str(task["account_id"]))
+                used_by_others = conn.execute(
+                    """SELECT COUNT(*) FROM x_auto_batch_material_account
+                       WHERE run_id=? AND material_id=? AND account_id<>?""", assignment
+                ).fetchone()[0]
+                if used_by_others >= batch_limit:
+                    raise XAutoPostStoreError(
+                        "x_auto_batch_material_limit", "该素材已达到本批分配账号上限", 409
+                    )
             if task["trigger_priority"] == 1 and "mobo_upcoming" in (selection_snapshot or {}):
                 timing = selection_snapshot.get("hit_publish_timing") or {}
                 self._check_mobo_daily_limit(conn, task, max(now, timing.get("publish_at_utc") or now))
@@ -2852,6 +2882,13 @@ class XAutoPostStore:
                     raise XAutoPostStoreError('x_auto_material_already_reserved', '素材已被同账号使用或其他在途任务占用', 409) from None
             elif existing_ledger is not None:
                 raise XAutoPostStoreError("x_auto_material_already_reserved", "material has already appeared in the automatic publishing ledger", 409)
+            if batch_limit is not None:
+                # Keep the original account assignment even when an unqueued
+                # reservation is later released. A retry consumes no extra slot.
+                conn.execute(
+                    """INSERT OR IGNORE INTO x_auto_batch_material_account
+                       (run_id,material_id,account_id) VALUES(?,?,?)""", assignment
+                )
             conn.execute(
                 """
                 INSERT INTO x_auto_material_ledger(
@@ -3160,6 +3197,14 @@ class XAutoPostStore:
             ).fetchone()
         assert result is not None
         return _task_from_row(result)
+
+    def batch_full_material_ids(self, run_id: int, account_id: str, limit: int) -> frozenset[str]:
+        with self._reader() as conn:
+            return frozenset(row[0] for row in conn.execute(
+                """SELECT material_id FROM x_auto_batch_material_account
+                   WHERE run_id=? AND account_id<>? GROUP BY material_id HAVING COUNT(*)>=?""",
+                (run_id, account_id, limit),
+            ))
 
     def material_is_reserved(self, material_id: Any) -> bool:
         clean_material_id = _bounded_text(material_id, "material id", MAX_IDENTITY_CHARS)

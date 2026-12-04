@@ -111,6 +111,7 @@ class NoEligibleMaterial(SelectionError):
             "material_hard_gate": "素材地址、时长或基础条件不符",
             "material_d0_roas": "素材ROAS不达标", "material_spend": "素材消耗不达标",
             "material_history_seen": "素材已有发布记录", "material_auto_seen": "素材已被预占",
+            "material_batch_limit": "素材已达到本批分配账号上限",
             "material_history_seen_final": "素材处于发布去重期",
             "material_active": "候选素材正由其他任务使用",
             "material_receipt": "候选素材等待原发布回执核对",
@@ -449,6 +450,7 @@ class SelectionRequest:
     preview_upcoming: Optional[Mapping[str, Any]] = None
     candidate_pool: Optional[Mapping[str, Any]] = None
     wait_for_availability: bool = False
+    batch_full_material_ids: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         for value, label in (
@@ -1114,6 +1116,9 @@ class TwoStageSelector:
                 materials = self._eligible_materials(request, drama, material_rows, initial_blacklist,
                                                      metric_snapshot, rejection_counts)
             for material in materials:
+                if material.source.material_id in request.batch_full_material_ids:
+                    self._reject(rejection_counts, "material_batch_limit")
+                    continue
                 if not _https_url(material.source.media_url):
                     self._reject(rejection_counts, "material_hard_gate")
                     continue
@@ -1200,6 +1205,9 @@ class TwoStageSelector:
                     )
                 except Exception as exc:
                     conflict_code = str(getattr(exc, "code", ""))
+                    if conflict_code == "x_auto_batch_material_limit":
+                        self._reject(rejection_counts, "material_batch_limit")
+                        continue
                     if conflict_code == "x_auto_drama_in_cooldown":
                         self._reject(rejection_counts, "drama_cooldown_race")
                         break

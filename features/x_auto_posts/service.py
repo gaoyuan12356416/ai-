@@ -13,6 +13,7 @@ import secrets
 import signal
 import sqlite3
 import threading
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -226,6 +227,7 @@ class XAutoPostService:
 
     def _template_item(self, snapshot: Any, latest=None, summaries=None) -> Dict[str, Any]:
         item = self._template_snapshot_item(snapshot)
+        item["config"].setdefault("batch_material_account_limit", 1)
         last_run = self.store.get_latest_run_for_template(snapshot.id) if latest is None else latest.get(snapshot.id)
         next_run_at = ""
         if snapshot.enabled:
@@ -488,6 +490,9 @@ class XAutoPostService:
         payload = dict(raw)
         actor = _actor(payload)
         version = expected_version(payload.pop("expected_version", None))
+        if "batch_material_account_limit" not in payload:
+            saved = self.store.get_template(template_id).config
+            payload["batch_material_account_limit"] = saved.get("batch_material_account_limit", 1)
         normalized = normalize_template_payload(payload)
         name = normalized.pop("name")
         self._validate_accounts(normalized)
@@ -591,6 +596,9 @@ class XAutoPostService:
         discover = getattr(self.selector, "upcoming_plan", None)
         preview_plan = discover(template.config, self._now()) if discover else None
         results = []
+        limit = template.config.get("batch_material_account_limit", 1)
+        usage = Counter()
+        full = set()
         for index, account_id in enumerate(account_ids, start=1):
             try:
                 account = self._account_snapshot(account_id)
@@ -613,9 +621,16 @@ class XAutoPostService:
                         language=language,
                         rules=selector_rules(template.config, account=account),
                         preview_upcoming=preview_plan,
+                        batch_full_material_ids=frozenset(full),
                         now=self._now(),
                     )
                 )
+                public_selection = _public_selection(selection.as_dict())
+                material_id = (public_selection.get("material") or {}).get("material_id")
+                if material_id:
+                    usage[material_id] += 1
+                    if usage[material_id] == limit:
+                        full.add(material_id)
             except Exception as exc:
                 results.append(
                     {
@@ -632,10 +647,11 @@ class XAutoPostService:
                         "account_id": account_id,
                         "ok": True,
                         "language": language,
-                        "selection": _public_selection(selection.as_dict()),
+                        "selection": public_selection,
                     }
                 )
-        return {"ok": True, "profile_model": model, "preview": results, "items": results, "reserved": False}
+        return {"ok": True, "profile_model": model, "batch_material_account_limit": limit,
+                "preview": results, "items": results, "reserved": False}
 
     def _run_tasks(self, run: Any, config: Mapping[str, Any]) -> List[Any]:
         existing = {task.account_id: task for task in self.store.list_tasks(run_id=run.id)}

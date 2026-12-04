@@ -1,0 +1,10 @@
+{
+  "features/x_auto_posts/core.py": "012073185a4cb3711a1dec0e510a2ab80f0ab10406d446262c0b27043a178314",
+  "features/x_auto_posts/service.py": "61ee05594ebf29146b56b6f90d67597ea21d0fa97b195717256b561043c48a07",
+  "features/x_auto_posts/selector.py": "71a5604ba50f71eb5d1dce982fee3e524cb17b11478babd5b18c1159ef0f0d90",
+  "features/x_auto_posts/validation.py": "7746665685c3ebd782ee5007cb13adc220c92a2b43a8e3ff1ee40407f918eb7f",
+  "features/x_tag_revenue/tag_dictionary.json": "6115cd7bcf5f5feca196ddd218adcc491f94ecbd64a7e8803d98c676535e55f5",
+  "features/x_tag_publish/selection.py": "39135b5b4af35f0922bd482921558067fea923c4c47e378c7cb68ea4dc85bd51",
+  "static/x-tag-auto-publish-template.html": "5f234bf67c1d228c1e415596f03299a1713c4fca1beb7620e9570db124421a71",
+  "static/x-tag-auto-publish-template.js": "703069dd33a208903a2f5f653ce5c2ce7b20193843b8cf3de4b56ac1d3669be8"
+}
