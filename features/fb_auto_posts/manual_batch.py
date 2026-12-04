@@ -11,6 +11,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit, urlunsplit
 
 from .languages import page_language
+from .material_quota import EXHAUSTED, MaterialQuota
 from .repositories import MaterialCandidate
 from .video_template import SUPPORTED as VIDEO_TEMPLATES, ready_original
 
@@ -76,6 +77,7 @@ def build_manifest(conn, template, pages, materials, input_ids, operation_id,
             raise BatchError("Material identity, series or duration is invalid")
         by_language[page_language(m["language"])].append(mid)
     queues, skipped = {}, []
+    quota = MaterialQuota({'max_pages_per_material': config.get('max_pages_per_material', 0)})
     for language in LANGUAGE_ORDER:
         choices = by_language.get(language, [])
         if not choices:
@@ -87,15 +89,16 @@ def build_manifest(conn, template, pages, materials, input_ids, operation_id,
             if not reason:
                 for offset in range(len(choices)):
                     index = (pointer + offset) % len(choices)
-                    if choices[index] not in reserved[p.page_id]:
+                    if choices[index] not in reserved[p.page_id] and choices[index] not in quota.full:
                         selected = choices[index]
                         pointer = (index + 1) % len(choices)
                         break
                 if selected is None:
-                    reason = "same_material_cooldown"
+                    reason = EXHAUSTED if any(mid not in reserved[p.page_id] for mid in choices) else "same_material_cooldown"
             if reason:
                 skipped.append({"page_id": p.page_id, "language": language, "reason": reason})
                 continue
+            quota.record(selected)
             m = materials[selected]
             source_url = prepare_source_url(m["media_url"]) if config["video_template"] == "original" else m["media_url"]
             queue.append({"page_id": p.page_id, "group_id": p.group_id, "language": language,

@@ -108,14 +108,17 @@ def preview_selection(source, ledger, metrics, pages, config, frozen, identity, 
     with ledger.connect() as conn:
         maximum = max((len(ledger._cooldown_material_ids(conn, p.page_id, int(config["cooldown_days"])))
                        for p in pages), default=0)
-    limit = min(5000, max(1000 if config.get("drama_cooldown_hours") else 500, maximum + 100))
+    from features.fb_auto_posts.material_quota import EXHAUSTED, MaterialQuota, candidate_depth
+    config = dict(config, hit_drama_publish=frozen)
+    limit, per_drama = candidate_depth(config, len(pages), maximum)
+    quota = MaterialQuota(config)
     counted = CountedReader(source)
     repository = MaterialRepository(counted, metrics, now_fn=lambda: now, rng=random.Random(0))
     snapshots, scans = {}, []
     for lang in sorted({page_language(p.language) for p in pages} - {""}):
         scan_began = time.monotonic()
         item = repository.candidate_snapshot(dict(config, language=lang,
-            hit_drama_publish=frozen, _candidate_limit=limit, _profile_selection=False))
+            _candidate_limit=limit, _candidate_per_drama=per_drama, _profile_selection=False))
         snapshots[lang] = item
         scans.append(dict(language=lang, eligible_material_count=len(item.candidates),
                           eligible_drama_count=len({m.content_id for m in item.candidates}),
@@ -145,15 +148,17 @@ def preview_selection(source, ledger, metrics, pages, config, frozen, identity, 
                     scoped = [m for m in snapshots[lang].candidates
                               if m.content_id in allowed and page_language(m.language) == lang]
                     candidates = [m for m in scoped if m.content_id not in blocked]
-                    material, _ = choose_material(candidates, excluded, materials=repository,
+                    material, _ = choose_material(candidates, excluded | quota.full, materials=repository,
                         config=config, page_id=page.page_id, slot_key=slot, scores=scores)
                     if material is None:
                         reason = ("fb_auto_no_video_after_drama_cooldown" if scoped and not candidates else
                                   "fb_auto_no_video_after_material_cooldown" if candidates and all(m.material_id in excluded for m in candidates) else
+                                  EXHAUSTED if candidates and quota.full else
                                   "fb_auto_no_eligible_video")
             if reason:
                 reasons[reason] += 1
                 continue
+            quota.record(material.material_id)
             queue_languages[lang] += 1
             if len(examples) < 10:
                 audit = brief_audit(profileaudit(page.page_id, material.content_id, frozen))

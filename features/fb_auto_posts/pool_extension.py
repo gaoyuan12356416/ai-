@@ -3,6 +3,7 @@ import hashlib
 import json
 from datetime import datetime,timedelta,timezone
 from .core import StoreError,utc_iso
+from .material_quota import EXHAUSTED, MaterialQuota, candidate_headroom
 from .video_template import ready_original
 from .languages import candidate_snapshots_for_pages,page_language
 
@@ -37,7 +38,7 @@ def extend_future_runs(store,run_ids,pages,materials,*,operation_id,expected_sco
         raise StoreError('fb_auto_extension_page_invalid','扩容Page缺少语言或授权',409)
     with store.connect() as conn:
         max_reserved=max((len(store._cooldown_material_ids(conn,p.page_id,int(config['cooldown_days']))) for p in page_rows),default=0)
-    candidate_limit=min(5000,max(500,max_reserved+len(run_ids)+100))
+    candidate_limit=min(5000,max(500,max_reserved+len(run_ids)+100+candidate_headroom(config,len(page_rows))))
     snapshots=candidate_snapshots_for_pages({**config,'_candidate_limit':candidate_limit},page_rows,materials)
     if any(not snapshots[page_language(p.language)].candidates for p in page_rows):
         raise StoreError('fb_auto_extension_material_shortage','扩容Page语言缺少可用素材',409)
@@ -62,6 +63,8 @@ def extend_future_runs(store,run_ids,pages,materials,*,operation_id,expected_sco
             if not existing.issubset({p.page_id for p in page_rows}):
                 raise StoreError('fb_auto_extension_membership_changed','原Page已不在当前池中',409)
             missing=[p for p in page_rows if p.page_id not in existing]
+            quota = MaterialQuota(config, conn, rid)
+            added, cap_skips = [], []
             publish_at=max(run['planned_publish_at_utc'],publish_floor) if publish_floor else run['planned_publish_at_utc']
             for page in missing:
                 from features.fb_video_publish.guards import automatic_block, manual_block
@@ -74,7 +77,11 @@ def extend_future_runs(store,run_ids,pages,materials,*,operation_id,expected_sco
                 excluded=store._cooldown_material_ids(conn,page.page_id,int(config['cooldown_days']))
                 if candidate_limit<5000 and len(excluded)>candidate_limit-50:
                     raise StoreError('fb_auto_candidate_reservations_changed','Page素材占用在计划期间变化',409)
-                material=materials.choose_from(snapshots[language].candidates,excluded)
+                candidates = snapshots[language].candidates
+                material=materials.choose_from(candidates, excluded | quota.full)
+                if material is None and quota.full and any(m.material_id not in excluded for m in candidates):
+                    cap_skips.append({'page_id':page.page_id, 'reason':EXHAUSTED})
+                    continue
                 if material is None:raise StoreError('fb_auto_extension_material_shortage','Page冷却后无可用素材',409)
                 reason = automatic_block(conn, page.page_id, material.material_id) or manual_block(conn, page.page_id, material.material_id)
                 if reason:
@@ -83,13 +90,15 @@ def extend_future_runs(store,run_ids,pages,materials,*,operation_id,expected_sco
                 job='fb-page-'+hashlib.sha256(f"{run['template_id']}:{run['template_version']}:{run['slot_key']}:{page.page_id}".encode()).hexdigest()[:48]
                 cur=conn.execute('INSERT INTO fb_auto_task(run_id,template_id,template_version,page_id,group_id,status,material_id,content_id,media_url,message_text,created_at_utc,planned_publish_at_utc,video_template,gpu_job_id,source_media_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(rid,run['template_id'],run['template_version'],page.page_id,page.group_id,'planned',material.material_id,material.content_id,'',store._message(config,material),now,publish_at,config['video_template'],job,material.media_url))
                 tid=int(cur.lastrowid)
+                quota.record(material.material_id)
+                added.append(page.page_id)
                 ready_original(conn, tid, config["video_template"], now)
                 if '{{url}}' in str(config['message_template']):
                     short,long=store._link_values(page,material,tid,int(store.now_fn().timestamp()))
                     conn.execute('UPDATE fb_auto_task SET message_text=?,short_url=?,long_url=? WHERE id=?',(store._message(config,material,short),short,long,tid))
-            conn.execute('UPDATE fb_auto_run SET total_pages=total_pages+?,publishable_pages=publishable_pages+?,queued_tasks=queued_tasks+? WHERE id=?',(len(missing),len(missing),len(missing),rid))
+            conn.execute('UPDATE fb_auto_run SET total_pages=total_pages+?,publishable_pages=publishable_pages+?,queued_tasks=queued_tasks+? WHERE id=?',(len(added),len(added),len(added),rid))
             store._refresh_run(conn,rid,now)
-            conn.execute('INSERT INTO fb_auto_pool_extension VALUES(?,?,?,?,?,?)',(operation_id,rid,expected_scope,json.dumps([p.page_id for p in missing]),json.dumps({k:list(v.metric_generation_ids) for k,v in snapshots.items()}),now))
-            report.append({'run_id':rid,'added':len(missing),'total_pages':len(existing)+len(missing),'planned_publish_at_utc':publish_at})
+            conn.execute('INSERT INTO fb_auto_pool_extension VALUES(?,?,?,?,?,?)',(operation_id,rid,expected_scope,json.dumps(added),json.dumps({k:list(v.metric_generation_ids) for k,v in snapshots.items()}),now))
+            report.append({'run_id':rid,'added':len(added),'total_pages':len(existing)+len(added),'planned_publish_at_utc':publish_at,'skipped_pages':cap_skips})
         conn.commit()
     return report

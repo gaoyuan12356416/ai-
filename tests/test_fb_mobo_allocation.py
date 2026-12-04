@@ -23,6 +23,7 @@ class PaidBatchTests(unittest.TestCase):
         raw = dict(payload(), message_template='{{m_url}}', video_template='original',
                    material_products=['Moboreels','Moboshort'], drama_launch_window_days=0,
                    cooldown_days=30, drama_cooldown_hours=48)
+        self.raw = raw
         self.template = self.store.create_template(raw, self.actor, dict(app_id='1479',product='Dramawave'))['id']
         self.pages = [PageTarget('6', ('6',), pid, '1', 'UTC', 'en', 1) for pid in ('11','12','13','14')]
         self.pool = SimpleNamespace(list_pages=lambda *a, **kw:self.pages, legacy_conflicts=lambda groups:[])
@@ -80,5 +81,26 @@ class PaidBatchTests(unittest.TestCase):
 
     def test_reassigning_flexible_owner_can_fill_an_extra_page(self):
         owners = {}
-        mobo_allocation._extend_matching({'A':['1','2'],'B':['2','3'],'C':['1']}, ['A','B','C'], owners)
-        self.assertEqual(owners, {'1':'C','2':'A','3':'B'})
+        mobo_allocation._extend_matching({'A':['1','2'],'B':['2','3'],'C':['1']}, ['A','B','C'], owners,
+                                         {'1':1,'2':1,'3':1})
+        self.assertEqual(owners, {'1':['C'],'2':['A'],'3':['B']})
+
+    def test_configured_capacity_and_explicit_unlimited(self):
+        self.candidates = self.candidates[:1]
+        for limit, expected in [(2,2), (0,4)]:
+            with self.subTest(limit=limit):
+                self.template = self.store.create_template(dict(self.raw,max_pages_per_material=limit),
+                    self.actor, dict(app_id='1479',product='Dramawave'))['id']
+                self.pages = [replace(p,page_id=str(100*(limit+1)+i)) for i,p in enumerate(self.pages)]
+                _, rows = self.plan('limit-'+str(limit))
+                picked = [r for r in rows.values() if r['material_id']]
+                self.assertEqual(len(picked), expected)
+                self.assertTrue(all(r['material_id']=='1' for r in picked))
+                self.assertEqual(json.loads(picked[0]['selection_json'])['mobo_allocation']['max_pages_per_material'],limit)
+
+    def test_capacity_matching_can_move_one_of_multiple_owners(self):
+        choices = {'A':['1','2'],'B':['1'],'C':['1']}
+        owners = {}
+        mobo_allocation._extend_matching(choices, choices, owners, {'1':2,'2':1})
+        self.assertEqual(set(owners['1']), {'B','C'})
+        self.assertEqual(owners['2'], ['A'])

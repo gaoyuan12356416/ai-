@@ -15,6 +15,7 @@ sys.path.insert(0, str(SOURCE))
 from features.fb_auto_posts.core import FBAutoPostStore, _ClosingConnection, utc_iso
 from features.fb_auto_posts.effects import load_scores
 from features.fb_auto_posts.languages import page_language
+from features.fb_auto_posts.material_quota import MaterialQuota, candidate_depth
 from features.fb_auto_posts.profile_material import choose_profile_material, metadata_for
 from features.fb_auto_posts.profile_selection import Decision, load_profiles
 from features.fb_auto_posts.repositories import MaterialRepository, PagePoolRepository, ReadOnlyMySQL
@@ -106,11 +107,12 @@ def preview(args):
     with ledger.connect() as conn:
         maximum = max((len(ledger._cooldown_material_ids(conn, p.page_id, int(config['cooldown_days'])))
                        for p in page_rows), default=0)
-    limit = min(5000, max(1000 if config.get('drama_cooldown_hours') else 500, maximum + 100))
+    limit, per_drama = candidate_depth(config, len(page_rows), maximum)
+    quota = MaterialQuota(config)
     repository = MaterialRepository(source, metrics, now_fn=lambda: now, rng=random.Random(0))
     scan_began = time.monotonic()
     candidate_snapshot = repository.candidate_snapshot(dict(config, language=language,
-        _candidate_limit=limit, _profile_selection=True))
+        _candidate_limit=limit, _candidate_per_drama=per_drama, _profile_selection=True))
     scan_seconds = round(time.monotonic() - scan_began, 3)
     examples = []
     slot = identity[-1]
@@ -124,11 +126,13 @@ def preview(args):
                                            int(config.get('drama_cooldown_hours', 0)), utc_iso(now))
             candidates = candidate_snapshot.candidates
             if decision.reason or candidate_snapshot.profile_error:
-                candidates = diverse_candidates(candidates, limit, 20 if int(config.get('drama_cooldown_hours', 0)) else 0)
-            candidates = [item for item in candidates if item.content_id not in blocked]
+                candidates = diverse_candidates(candidates, limit, per_drama)
+            candidates = [item for item in candidates if item.content_id not in blocked and item.material_id not in quota.full]
             material, evidence = choose_profile_material(candidates, excluded, decision=decision,
                 snapshot=candidate_snapshot, candidate_limit=limit, materials=repository,
                 config=config, page_id=page.page_id, slot_key=slot, scores=scores)
+            if material is not None:
+                quota.record(material.material_id)
             audit = evidence['tag_profile']
             examples.append(dict(page_id=page.page_id,
                 preferred_path=audit['preferred_path'], selected_path=audit['selected_path'],

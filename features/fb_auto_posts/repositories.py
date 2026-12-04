@@ -589,7 +589,7 @@ class MaterialRepository:
         uses_description = "{{desc}}" in str(config.get("message_template") or "")
         fetch_description = uses_description or config.get('_page_caption_description')
         from .strategy import diverse_candidates
-        per_drama_limit = 20 if int(config.get("drama_cooldown_hours", 0)) else 0
+        per_drama_limit = config.get('_candidate_per_drama', 20) if int(config.get("drama_cooldown_hours", 0)) else 0
         candidates: List[MaterialCandidate] = []
         seen_material_ids: set[str] = set()
         drama_population = set()
@@ -831,7 +831,10 @@ class MaterialRepository:
                 end_epoch = selection_end_epoch
                 params: tuple[Any, ...] = (int(config["material_data_source"]), *batch, *products, language, app_id, deploy_after, end_epoch, *allowed_types, app_id, material_rule["duration_min_seconds"], material_rule["duration_max_seconds"])
                 add_rows(self.mysql.select(priority_sql, params), expected_content_ids=set(batch))
-            if complete_content_scan or len(candidates) >= candidate_limit or (per_drama_limit and len({m.content_id for m in candidates}) >= 20):
+            # A capped batch may need lower-ranked originals after other Pages fill these.
+            enough_diverse = (per_drama_limit and not config.get('max_pages_per_material')
+                              and len({m.content_id for m in candidates}) >= 20)
+            if complete_content_scan or len(candidates) >= candidate_limit or enough_diverse:
                 return snapshot()
             candidates.clear()
             seen_material_ids.clear()

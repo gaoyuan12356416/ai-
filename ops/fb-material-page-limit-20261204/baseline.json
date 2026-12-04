@@ -1,0 +1,13 @@
+{
+  "fb": {
+    "features/fb_auto_posts/catalog_plan.py": "8346dc468e1d9814a8d36fde74476c43cfb072fb9651edfe61442d6a61ddd7fc",
+    "features/fb_auto_posts/core.py": "e414d1c2a4707ade002ea0cad0f680196c8e8b45043fcaae7283c9d040d168af",
+    "features/fb_auto_posts/manual_batch.py": "55755543310d496df7d45db08213b29b4c47fa8823387c17528b3c26d1e87ff1",
+    "features/fb_auto_posts/material_quota.py": "",
+    "features/fb_auto_posts/mobo_allocation.py": "ab6338793fd0564772c0622ce918577559530a4d77718f2ea7cacba2b5893322",
+    "features/fb_auto_posts/pool_extension.py": "50c0ae0ab4d6cea02f5ff544218d5062e46e05543a460c6b0faef4cf4a8df5a1",
+    "features/fb_auto_posts/repositories.py": "e8a7db9d59b17fe83f78712701941566fee3a9866b7acc8fad5ab61e33f552fa",
+    "features/fb_auto_posts/skipped_recovery.py": "2f57291b9286ae0fd32adb18acb5187733e0f264dd3c1fd7cdb3ea8c4b3e1300",
+    "features/fb_auto_posts/validation.py": "0cd880d1d8ee5458c70c093108cea13a08ffbb98295a6a87901c052e095a16d8"
+  }
+}

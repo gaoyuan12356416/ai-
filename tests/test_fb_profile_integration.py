@@ -164,6 +164,35 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([row['material_id'] for row in self.tasks()], ['1', '1'])
         self.assertEqual(json.loads(self.tasks()[0]['selection_json'])['tag_profile']['fallback_reason'], 'no_revenue_history')
 
+    def test_run_limits_originals_independently_of_drama_and_video_mode(self):
+        from features.fb_auto_posts.material_quota import EXHAUSTED
+        self.template = self.store.create_template(dict(self.raw, max_pages_per_material=2), self.actor,
+                                                    dict(app_id='1479', product='Dramawave'))
+        self.rows = (material(1, 'same-story'), material(2, 'same-story'))
+        self.page_rows = [replace(self.page_rows[0],page_id=str(i)) for i in range(11, 16)]
+        with patch('features.fb_auto_posts.core.load_profiles', return_value=profiles({})):
+            run = self.run_slot('limited')
+            self.assertTrue(self.run_slot('limited')['idempotent'])
+            self.assertEqual([r['material_id'] for r in self.tasks()], ['1','1','2','2',''])
+            self.assertEqual(self.tasks()[-1]['skip_reason'], EXHAUSTED)
+            detail = self.store.get_run(run['run_id'],self.actor)['run']
+            self.assertIn('上限',detail['skipped_pages'][0]['message'])
+            self.page_rows = [replace(self.page_rows[0],page_id='21')]
+            self.run_slot('new-batch')
+            self.assertEqual(self.tasks()[-1]['material_id'], '1')
+
+    def test_editor_readback_copy_legacy_update_and_explicit_clear(self):
+        raw = dict(self.raw, max_pages_per_material=3)
+        src = {'app_id':'1479','product':'Dramawave'}
+        tid = self.store.create_template(raw,self.actor,src)['id']
+        clone = self.store.copy_template(tid,self.actor,1)
+        self.assertEqual(clone['config']['max_pages_per_material'],3)
+        updated = self.store.update_template(tid,self.raw,self.actor,1,src)
+        self.assertEqual(updated['config']['max_pages_per_material'],3)
+        cleared = self.store.update_template(tid,dict(self.raw,max_pages_per_material=None),self.actor,2,src)
+        self.assertNotIn('max_pages_per_material',cleared['config'])
+        self.assertEqual(self.store.get_template(clone['id'],self.actor)['config']['max_pages_per_material'],3)
+
     def enable_drama_cooldown(self):
         raw = dict(self.raw, drama_cooldown_hours=24)
         self.template = self.store.create_template(raw, self.actor,

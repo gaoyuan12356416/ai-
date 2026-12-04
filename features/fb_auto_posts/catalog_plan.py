@@ -328,7 +328,7 @@ def snapshots(repo, config, scopes):
                     by_group[lang, cid].extend(mids)
         del raw
         limit = min(repo.candidate_limit, config.get('_candidate_limit', repo.candidate_limit))
-        per_drama = min(limit, 20) if config.get('drama_cooldown_hours') else limit
+        per_drama = min(limit, config.get('_candidate_per_drama', 20)) if config.get('drama_cooldown_hours') else limit
         from features.social_material_effects.selection import facebook_rules
         social_by_lang = {lang:facebook_rules(config,lang,now=now) for lang in cat.languages}
         drama_population = None

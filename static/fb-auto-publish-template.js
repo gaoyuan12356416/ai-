@@ -54,6 +54,8 @@
       metric_window_days: Number(ui.byId("metricDays").value),
       drama_launch_window_days: window.normalizeDramaLaunchWindow(ui.byId("launchDays").value),
       cooldown_days: Number(ui.byId("cooldown").value),
+      max_pages_per_material: ui.byId("materialPageLimit").value === ""
+        ? null : ui.byId("materialPageLimit").valueAsNumber,
       drama_cooldown_hours: Number(ui.byId("dramaCooldown").value),
       stagger_minutes: schedule.mode === "fixed" ? Number(ui.byId("staggerMinutes").value) : 0,
       drama_rule: {
@@ -147,6 +149,7 @@
     ui.byId("metricDays").value = Number(config.metric_window_days || 7);
     ui.byId("launchDays").value = config.drama_launch_window_days ?? 0;
     ui.byId("cooldown").value = Number(config.cooldown_days || 0);
+    ui.byId("materialPageLimit").value = config.max_pages_per_material ?? "";
     ui.byId("dramaCooldown").value = Number(config.drama_cooldown_hours || 0);
     ui.byId("staggerMinutes").value = Number(config.stagger_minutes || 0);
     setRange("d", config.drama_rule);

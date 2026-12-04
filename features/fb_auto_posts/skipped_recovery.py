@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from .core import BEIJING, StoreError, utc_iso
 from .effects import choose_material, load_scores
 from .languages import page_language
+from .material_quota import EXHAUSTED, MaterialQuota
 from .video_template import ready_original
 from .strategy import cooldown_content_ids, daily_limit
 from features.fb_video_publish.guards import automatic_block, manual_block, has_table
@@ -85,6 +86,7 @@ def recover_skipped(store, run_ids, pages, materials, snapshots, *, operation_id
                         != now_dt.astimezone(BEIJING).date()):
                     raise ValueError("recovery_requires_same_day_auto_run")
                 config = json.loads(expected_config)
+                quota = MaterialQuota(config, conn, rid)
                 scores = load_scores(conn, config, now_dt)
                 report = {"run_id": rid, "restored": [], "retained": [], "already_restored": []}
                 tasks = conn.execute("SELECT * FROM fb_auto_task WHERE run_id=? ORDER BY id", (rid,)).fetchall()
@@ -128,10 +130,11 @@ def recover_skipped(store, run_ids, pages, materials, snapshots, *, operation_id
                         contents = cooldown_content_ids(conn, page.page_id, publish_at,
                                                         int(config.get("drama_cooldown_hours", 0)), now)
                         candidates = [m for m in snapshot.candidates if m.content_id not in contents] if snapshot else []
-                        material, chosen = choose_material(candidates, excluded, materials=materials,
+                        material, chosen = choose_material(candidates, excluded | quota.full, materials=materials,
                             config=config, page_id=page.page_id, slot_key=run["slot_key"], scores=scores)
                         if material is None:
-                            reason = "no_current_eligible_unpublished_material"
+                            reason = (EXHAUSTED if quota.full and any(m.material_id not in excluded for m in candidates)
+                                      else "no_current_eligible_unpublished_material")
                         else:
                             reason = automatic_block(conn, page.page_id, material.material_id) or manual_block(conn, page.page_id, material.material_id)
                     if reason:
@@ -151,6 +154,7 @@ def recover_skipped(store, run_ids, pages, materials, snapshots, *, operation_id
                         WHERE id=? AND status='skipped' AND skip_reason=?""",
                         (material.material_id, material.content_id, material.media_url, store._message(config, material, short),
                          short, long, publish_at, json.dumps(chosen, sort_keys=True), until, task["id"], REASON))
+                    quota.record(material.material_id)
                     ready_original(conn, task["id"], task["video_template"], now)
                     conn.execute("UPDATE fb_auto_run_page SET snapshot_status='eligible',skip_reason='',eligible_token_count=? "
                                  "WHERE run_id=? AND page_id=?", (page.eligible_token_count, rid, page.page_id))

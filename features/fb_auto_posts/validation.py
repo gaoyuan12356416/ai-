@@ -167,7 +167,7 @@ def normalize_template_payload(raw: Any) -> Dict[str, Any]:
             "请选择随机排重模板或不制作（使用原视频）",
             409,
         )
-    _keys(value, required, optional, "模板")
+    _keys(value, required, optional | {"max_pages_per_material"}, "模板")
     name = str(value.get("name") or "").strip()
     message = str(value.get("message_template") or "").replace("\r\n", "\n").strip()
     groups = value.get("group_ids")
@@ -215,6 +215,9 @@ def normalize_template_payload(raw: Any) -> Dict[str, Any]:
         if not isinstance(product, str) or not 1 <= len(product.strip()) <= 128 or any(ord(c) < 32 for c in product):
             raise ValidationError("invalid_request", "素材产品名称无效")
         result["material_product"] = product.strip()
+    if value.get("max_pages_per_material") is not None:
+        result["max_pages_per_material"] = _strict_int(
+            value["max_pages_per_material"], "每批每个原始素材的账号上限", 0, 2**53 - 1)
     if "drama_cooldown_hours" in value:
         result["drama_cooldown_hours"] = _strict_int(value["drama_cooldown_hours"], "同剧冷却小时", 0, 168)
     if "stagger_minutes" in value:

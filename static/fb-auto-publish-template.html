@@ -103,6 +103,11 @@
               <input id="cooldown" type="number" min="0" max="3650" value="30" />
             </div>
             <div class="field">
+              <label for="materialPageLimit">同批每个原始素材 ID 最多分给几个账号</label>
+              <input id="materialPageLimit" type="number" min="0" max="9007199254740991" step="1" placeholder="沿用模板默认规则" aria-describedby="materialPageLimitHelp" />
+              <span id="materialPageLimitHelp" class="helper">按不同 FB Page 计数，每批重新计算。填 0 表示不限。留空时，按消耗或 ROAS 优先分配的纯 Mobo 模板默认 1 个，其他自动模板不限。</span>
+            </div>
+            <div class="field">
               <label for="dramaCooldown">同 Page 同剧冷却（小时）</label>
               <input id="dramaCooldown" type="number" min="0" max="168" value="0" />
               <span class="helper">0 表示关闭。候选不足时跳过，不跨语言补量。</span>
@@ -212,6 +217,6 @@
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
   <script src="/material-product-picker.js?v=20261118products1"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/fb-auto-publish-template.js?v=20261126-channels1"></script>
+  <script src="/fb-auto-publish-template.js?v=20261204-material-cap"></script>
 </body>
 </html>

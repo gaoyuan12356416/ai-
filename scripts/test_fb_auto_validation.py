@@ -9,6 +9,16 @@ def payload():
 
 
 class ValidationTests(unittest.TestCase):
+    def test_optional_material_page_limit(self):
+        key = 'max_pages_per_material'
+        self.assertNotIn(key, normalize_template_payload(payload()))
+        self.assertNotIn(key, normalize_template_payload(dict(payload(), **{key: None})))
+        for value in (0, 1, 3, '20'):
+            self.assertEqual(normalize_template_payload(dict(payload(), **{key:value}))[key], int(value))
+        for invalid in (-1, False, 1.5, 'x', 2**53):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                normalize_template_payload(dict(payload(), **{key:invalid}))
+
     def test_video_only_and_fb_default_source_are_frozen(self):
         result = normalize_template_payload(payload())
         self.assertEqual(result["material_type"], "video")

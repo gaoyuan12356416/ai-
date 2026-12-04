@@ -1,17 +1,14 @@
-"""Allocate each original Mobo material to at most one Page in an ordinary FB run."""
+"""Match Mobo originals to Pages by portrait, paid rank and remaining capacity."""
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 from features.moboreels_upcoming import language_key
 from . import page_caption
 from .hit_profile import match_reason
+from .material_quota import EXHAUSTED, EXHAUSTED_TEXT, MaterialQuota
 from .mobo_paid_metrics import POLICY
 from .profile_selection import Decision
 from .strategy import cooldown_content_ids
-
-
-EXHAUSTED = 'fb_auto_batch_materials_exhausted'
-EXHAUSTED_TEXT = '本批符合该 Page 条件的素材已分配给其他 Page'
 
 
 @dataclass
@@ -22,16 +19,17 @@ class PagePick:
     counts: dict = field(default_factory=dict)
 
 
-def _extend_matching(choices, starts, owners):
+def _extend_matching(choices, starts, owners, capacity):
     """Add Pages in preference order, moving an owner only to fill an extra Page.
 
     The shortest alternating path tries free materials before disturbing any
     current owner. Previously matched Pages retain one of their allowed edges.
     """
-    occupied_pages = set(owners.values())
+    occupied_pages = {pid for assigned in owners.values() for pid in assigned}
     material_ids = {mid for options in choices.values() for mid in options}
+    total_slots = sum(capacity[mid] for mid in material_ids)
     for start in starts:
-        if len(owners) == len(material_ids):
+        if len(occupied_pages) >= total_slots:
             break
         if start in occupied_pages:
             continue
@@ -44,28 +42,25 @@ def _extend_matching(choices, starts, owners):
                 if mid in seen:
                     continue
                 seen.add(mid)
-                owner = owners.get(mid)
-                if owner is None:
+                assigned = owners.setdefault(mid, [])
+                if len(assigned) < capacity[mid]:
                     while True:
-                        owners[mid] = page
+                        owners[mid].append(page)
                         if parent[page] is None:
                             break
-                        page, mid = parent[page]
+                        previous, mid = parent[page]
+                        owners[mid].remove(page)
+                        page = previous
                     occupied_pages.add(start)
                     queue.clear()
                     break
-                if owner not in parent:
-                    parent[owner] = (page, mid)
-                    queue.append(owner)
+                for owner in assigned:
+                    if owner not in parent:
+                        parent[owner] = (page, mid)
+                        queue.append(owner)
 
 
-def assigned_in_run(conn, run_id):
-    """A continued run also owns material already frozen on its earlier tasks."""
-    return {row[0] for row in conn.execute(
-        "SELECT DISTINCT material_id FROM fb_auto_task WHERE run_id=? AND material_id<>''", (run_id,))}
-
-
-def allocate(store, conn, config, publish_times, snapshots, captions, profiles, identity, now, used=()):
+def allocate(store, conn, config, publish_times, snapshots, captions, profiles, identity, now, quota=None):
     """Use current Page guards at the caller's snapshot. No writes or network I/O.
 
     publish_times contains only authorized, in-slot Pages. Each language pass
@@ -74,7 +69,8 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
     """
     picks, decisions, options, positive, sort_keys = {}, {}, {}, {}, {}
     by_language = defaultdict(list)
-    used = set(used)
+    quota = quota or MaterialQuota(config)
+    used = quota.counts.copy()
     page_limit = len(publish_times)
     for pid, publish_at in publish_times.items():
         snap = snapshots[pid]
@@ -86,7 +82,7 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
         allowed = [m for m in released if m.material_id not in excluded]
         pick.counts = dict(catalog=len(snap.candidates), before_drama_cooldown=len(scoped),
                            after_drama_cooldown=len(released), after_material_cooldown=len(allowed))
-        available = [m for m in allowed if m.material_id not in used]
+        available = [m for m in allowed if m.material_id not in quota.full]
         if not available:
             pick.reason = ('fb_auto_no_eligible_video' if not scoped else
                            'fb_auto_no_video_after_drama_cooldown' if not released else
@@ -113,21 +109,23 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
         sort_keys[pid] = ranks[available[0].content_id]
 
     for lang, pages in by_language.items():
-        # Language guards normally make these sets disjoint. The shared used
-        # set also handles two source-language aliases resolving to the same ID.
-        full = {p: [mid for mid in positive[p] if mid not in used] for p in pages}
+        # Prior language groups and earlier continuations share the same slots.
+        capacity = {mid: max(0, quota.limit - used[mid]) if quota.limit else len(pages)
+                    for p in pages for mid in options[p]}
+        full = {p: [mid for mid in positive[p] if capacity[mid]] for p in pages}
         order = sorted(pages, key=lambda p: (sort_keys[p], len(full[p]), p))
         owners = {}
-        _extend_matching(full, (p for p in order if full[p]), owners)
-        matched_pages = set(owners.values())
-        remaining = {p: full[p] if p in matched_pages else [mid for mid in options[p] if mid not in used]
+        _extend_matching(full, (p for p in order if full[p]), owners, capacity)
+        matched_pages = {pid for assigned in owners.values() for pid in assigned}
+        remaining = {p: full[p] if p in matched_pages else [mid for mid in options[p] if capacity[mid]]
                      for p in pages}
         order = sorted(pages, key=lambda p: (sort_keys[p], len(remaining[p]), p))
-        _extend_matching(remaining, order, owners)
-        used.update(owners)
+        _extend_matching(remaining, order, owners, capacity)
         for pid in pages:
             picks[pid].reason = EXHAUSTED
-        for mid, pid in owners.items():
+        assignments = {pid: mid for mid, assigned in owners.items() for pid in assigned}
+        used.update(assignments.values())
+        for pid, mid in assignments.items():
             decision, snap = decisions[pid], snapshots[pid]
             item = next(m for m in snap.candidates if m.material_id == mid)
             meta = snap.profile_classifications.get((item.content_id, lang), {})
@@ -138,7 +136,8 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
             picks[pid].material, picks[pid].reason = item, ''
             picks[pid].selection = dict(
                 arm='control', reason='paid_metric_order', tag_profile=portrait,
-                mobo_allocation=dict(policy=POLICY, material_id=mid, content_id=item.content_id,
+                mobo_allocation=dict(policy=POLICY if quota.limit == 1 else 'fb-mobo-profile-paid-page-limit-v1',
+                                     max_pages_per_material=quota.limit, material_id=mid, content_id=item.content_id,
                                      metric_dates=list(snap.metric_dates), products=list(config['material_products']),
                                      metric_source='ads_custom_source_insight',
                                      drama_spend=str(item.drama_spend) if item.drama_spend is not None else None,

@@ -156,6 +156,24 @@ class UpcomingPageTests(unittest.TestCase):
         tasks = self.detail(first['run_id'])['tasks']
         self.assertEqual(sorted(row['material_id'] for row in tasks),['501','502'])
 
+    def test_continuation_keeps_two_page_cap_across_retries(self):
+        raw = dict(payload(), message_template='{{m_url}}', material_products=['Moboreels'],
+                   drama_launch_window_days='-1~0', cooldown_days=0, drama_cooldown_hours=0,
+                   max_pages_per_material=2)
+        self.template = self.store.create_template(raw,self.actor,{'app_id':'1479','product':'Dramawave'})['id']
+        self.store.set_template_status(self.template, True, self.actor, 1)
+        self.pages.rows = [replace(self.pages.rows[0], page_id=str(i)) for i in range(11,15)]
+        def review(_select, _schema, plan, language, now):
+            return Availability({'100':{'name':'one','at':now}}, {'101':now+3600}, now+3600)
+        with patch.object(upcoming.catalog,'assess',side_effect=review):
+            first = self.manual('manual:capacity')
+            self.assertEqual(first['summary']['waiting_mobo'], 2)
+            self.now += timedelta(hours=1)
+            self.materials.rows[502] = ('100','en')
+            self.runtime.plan_next('planner')
+        tasks = self.detail(first['run_id'])['tasks']
+        self.assertEqual(sorted(r['material_id'] for r in tasks), ['501','501','502','502'])
+
     def test_disable_cancels_manual_wait_and_does_not_touch_unknown(self):
         rid=self.manual()['run_id']
         with self.store.connect() as c:
