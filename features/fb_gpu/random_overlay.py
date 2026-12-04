@@ -51,11 +51,22 @@ def load_asset_set(root:Path,expected_manifest_sha256:str):
         verified[category]=tuple(normalized)
     return {"categories":verified,"manifest_sha256":actual,"root":resolved_root,"version":1}
 
+GREEN_TINT_SHA256 = "e38886fff642605d47ce7e1a457316c6929cb0edba0d8a2fd8a4bd8a5abcf3ba"
+
 def _seed(identity,label): return int.from_bytes(hashlib.sha256(json.dumps({"identity":identity,"label":label},sort_keys=True,separators=(",",":")).encode()).digest()[:8],"big")
 def derive_recipe(*,job_id,content_id,profile,source_url_sha256,asset_set):
     identity={"asset_set_sha256":asset_set["manifest_sha256"],"content_id":str(content_id),"job_id":str(job_id),"profile":str(profile),"source_url_sha256":str(source_url_sha256)}; selected={}
     for category in CATEGORIES:
-        rows=asset_set["categories"][category]; row=rows[_seed(identity,"asset:"+category)%len(rows)]; selected[category]={key:row[key] for key in ("media_type","name","sha256","size")}
+        rows = asset_set["categories"][category]
+        row = rows[_seed(identity, "asset:" + category) % len(rows)]
+        # Only replace the pure green wash on newly derived Facebook recipes.
+        # Keep frozen recipes valid and other jobs' original selections stable.
+        if category == "tint" and row["sha256"] == GREEN_TINT_SHA256:
+            alternatives = [item for item in rows if item["sha256"] != GREEN_TINT_SHA256]
+            if not alternatives:
+                raise RandomOverlayError("overlay catalog has no eligible tint")
+            row = alternatives[_seed(identity, "replacement:tint") % len(alternatives)]
+        selected[category] = {key: row[key] for key in ("media_type", "name", "sha256", "size")}
     bounded=lambda label,low,high:low+_seed(identity,label)%(high-low+1)
     recipe={"asset_set_sha256":identity["asset_set_sha256"],"assets":selected,"rotation_millidegrees":bounded("rotation",-2000,2000),"scale_bp":bounded("scale",9800,10200),"tint_opacity_bp":bounded("tint-opacity",100,1000),"version":1,
             "source_overlay":{"version":1,"opacity_bp":bounded("source-overlay-opacity",200,500),"scale_bp":bounded("source-overlay-scale",11000,15000)}}; validate_recipe(recipe,asset_set); return recipe
