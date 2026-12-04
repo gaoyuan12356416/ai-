@@ -5,6 +5,9 @@ import base64
 import binascii
 import copy
 import io
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 import re
 import zipfile
 from datetime import datetime, timedelta
@@ -228,6 +231,57 @@ def aggregate_mode(pairs):
 class ExcelService:
     def __init__(self, service):
         self.service, self.store, self.sources = service, service.store, service.sources
+        self._preview_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="excel-preview")
+        self._preview_lock = threading.Lock()
+        self._preview_jobs = {}
+        self._delivered = set()
+
+    def _expire_preview(self, key, future):
+        with self._preview_lock:
+            if key in self._preview_jobs and self._preview_jobs[key][1] is future:
+                del self._preview_jobs[key]
+                self._delivered.discard(key)
+
+    def asynchronous_preview(self, actor, payload):
+        self._enabled()
+        operation = payload.get("operation_id")
+        if not isinstance(operation, str) or not OPERATION.fullmatch(operation):
+            fail("invalid_request", "校验编号无效")
+        key = (canonical(actor), operation)
+        polling = set(payload) == {"operation_id"}
+        if not polling:
+            self.service._keys(payload, {"operation_id", "filename", "content_base64"})
+            if not isinstance(payload["content_base64"], str) or not isinstance(payload["filename"], str):
+                fail("invalid_request", "校验文件无效")
+            fingerprint = (payload["filename"], hashlib.sha256(payload["content_base64"].encode()).digest())
+        with self._preview_lock:
+            existing = self._preview_jobs.get(key)
+            if existing:
+                saved, future = existing
+                if not polling and fingerprint != saved:
+                    fail("operation_conflict", "同一校验编号不能用于不同文件", 409)
+            elif polling:
+                fail("preview_not_found", "校验结果已过期或服务已重启，请重新上传校验", 404)
+            else:
+                if len(self._preview_jobs) >= 12:
+                    completed = next((k for k in self._preview_jobs if k in self._delivered), None)
+                    if completed is None:
+                        fail("preview_busy", "正在校验的文件较多，请稍后重试", 429)
+                    del self._preview_jobs[completed]
+                    self._delivered.discard(completed)
+                future = self._preview_workers.submit(self.preview, actor, payload)
+                self._preview_jobs[key] = (fingerprint, future)
+                def expire_when_done(done):
+                    timer = threading.Timer(900, self._expire_preview, args=(key, done))
+                    timer.daemon = True
+                    timer.start()
+                future.add_done_callback(expire_when_done)
+        if wait([future], timeout=5 if polling else 0).done:
+            with self._preview_lock:
+                if key in self._preview_jobs:
+                    self._delivered.add(key)
+            return future.result()
+        return {"ok": True, "preview_pending": True, "operation_id": operation}
 
     def _enabled(self):
         if not self.service.excel_enabled:
@@ -368,6 +422,8 @@ class ExcelService:
 
     def handle(self, method, suffix, actor, payload):
         if method == "POST" and suffix == "/preview":
+            if isinstance(payload, dict) and payload.get("background") is True:
+                return self.asynchronous_preview(actor, {k: v for k, v in payload.items() if k != "background"})
             return self.preview(actor, payload)
         if method == "POST" and suffix == "/batches":
             return self.submit(actor, payload)

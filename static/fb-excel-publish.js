@@ -131,7 +131,14 @@
         reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
         reader.readAsDataURL(file);
       });
-      const data = await post("/excel/preview", {operation_id: crypto.randomUUID(), filename: file.name, content_base64: content});
+      const operation_id = crypto.randomUUID();
+      let data = await post("/excel/preview", {background: true, operation_id, filename: file.name, content_base64: content});
+      while (data.preview_pending && modal.isConnected) {
+        if (data.operation_id !== operation_id) throw new Error("校验编号不一致，请重新校验。");
+        $("excelPreview").textContent = "后台正在校验…";
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        data = await post("/excel/preview", {background: true, operation_id});
+      }
       if (!modal.isConnected) return;
       if (!Array.isArray(data.items) || (data.items.length && (!data.request?.operation_id || !data.preview_token || !data.expires_at_utc))) throw new Error("校验结果不完整，请重新校验。");
       preview = data; renderPreview();
