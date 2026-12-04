@@ -90,7 +90,6 @@ def claim(store, lease_seconds):
               FROM fb_auto_mobo_wait w JOIN fb_auto_run r ON r.id=w.run_id
               JOIN fb_auto_template t ON t.id=r.template_id
              WHERE w.next_check<=? AND t.status='enabled'
-               AND (t.current_version=r.template_version OR r.schedule_policy='target_midnight_v1')
              ORDER BY w.next_check,w.run_id,w.page_id LIMIT 1
         """, (now,)).fetchone()
         if row is None:

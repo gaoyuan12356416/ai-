@@ -137,6 +137,20 @@ class TargetMidnightTests(unittest.TestCase):
             plan=target_schedule.ensure_plan(conn,99,1,config,"2026-11-11",["10001","10002"],now=self.now)
         self.assertEqual([len(t["slots"]) for t in plan["targets"]],[1,0])
 
+    def test_enabled_edit_keeps_today_and_uses_new_version_next_day(self):
+        self.plan()
+        before=self.tasks()
+        raw=payload();raw['schedule']={'mode':'random','daily_count':3,'start':'08:00','end':'23:59'}
+        saved=self.store.update_template(self.template['id'],raw,self.actor,1)
+        self.assertEqual(saved['status'],'enabled')
+        self.assertEqual(self.plan(),[])
+        self.assertEqual(self.tasks(),before)
+        self.now+=timedelta(days=1)
+        self.assertEqual(len(self.plan()),3)
+        with self.store.connect() as conn:
+            versions=[r[0] for r in conn.execute('SELECT template_version FROM fb_auto_run ORDER BY id')]
+        self.assertEqual(versions,[1,1,2,2,2])
+
     def test_fixed_calendar_prebuild_is_unchanged(self):
         self.now=datetime(2026,11,10,4,tzinfo=timezone.utc)
         fixed=self.store.create_template(payload(),self.actor,{"app_id":"1479","product":"Dramawave"})

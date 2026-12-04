@@ -31,11 +31,11 @@ class EditTests(unittest.TestCase):
         self.tid = self.template['id']
         self.store.set_template_status(self.tid, True, self.actor, 1)
 
-    def test_enabled_save_disables_only_target_and_preserves_original_version(self):
+    def test_enabled_save_preserves_switch_and_original_version(self):
         other = self.store.create_template(dict(payload(), name='Other'), self.actor)
         self.store.set_template_status(other['id'], True, self.actor, 1)
         result = self.store.update_template(self.tid, dict(payload(), name='Edited'), self.actor, 1)
-        self.assertEqual((result['name'], result['version'], result['status']), ('Edited', 2, 'disabled'))
+        self.assertEqual((result['name'], result['version'], result['status']), ('Edited', 2, 'enabled'))
         self.assertEqual(self.store.get_template(other['id'], self.actor)['status'], 'enabled')
         with self.store.connect() as conn:
             original = json.loads(conn.execute('SELECT config_json FROM fb_auto_template_version WHERE template_id=? AND version=1', (self.tid,)).fetchone()[0])
@@ -62,7 +62,7 @@ class EditTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM fb_auto_template_version WHERE template_id=?', (self.tid,)).fetchone()[0], 1)
         self.assertEqual(self.store.get_template(self.tid, self.actor)['status'], 'enabled')
 
-    def test_http_save_returns_disabled_and_rechecks_group_scope(self):
+    def test_http_save_preserves_status_and_rechecks_group_scope(self):
         pages = Mock()
         pages.visible_group_ids.return_value = set(payload()['group_ids'])
         runtime = Runtime(self.store, pages, Mock(), Mock(), Mock(), 'fixture')
@@ -75,7 +75,7 @@ class EditTests(unittest.TestCase):
         handler.send_json = Mock()
         handler.dispatch()
         code, result = handler.send_json.call_args.args
-        self.assertEqual((code, result['template']['status']), (200, 'disabled'))
+        self.assertEqual((code, result['template']['status']), (200, 'enabled'))
         pages.visible_group_ids.assert_called_once()
         pages.list_groups.assert_not_called()
 
@@ -90,7 +90,7 @@ class EditTests(unittest.TestCase):
         with self.store.connect() as conn:
             self.assertEqual(daily.get_day_plan(conn, target_schedule.source_key(self.tid), '2026-11-23'), plan)
 
-    def test_save_pauses_frozen_tasks_without_erasing_schedule_or_receipts(self):
+    def test_save_keeps_frozen_tasks_runnable_and_preserves_schedule(self):
         fixture = test_fb_target_midnight.TargetMidnightTests()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
@@ -98,11 +98,9 @@ class EditTests(unittest.TestCase):
         before = fixture.tasks()
         tid = fixture.template['id']
         result = fixture.store.update_template(tid, payload(), fixture.actor, 1)
-        self.assertEqual(result['status'], 'disabled')
+        self.assertEqual(result['status'], 'enabled')
         self.assertEqual(fixture.tasks(), before)
-        self.assertIsNone(fixture.store.claim_prepare_next('test', task_id=before[0]['id']))
         self.assertIsNone(fixture.store.claim_due_slot('test'))
-        fixture.store.set_template_status(tid, True, fixture.actor, 2)
         task = fixture.store.claim_prepare_next('test', task_id=before[0]['id'])
         self.assertEqual(task['id'], before[0]['id'])
 

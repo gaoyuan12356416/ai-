@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-async function check({fail = false, confirmed = true, id = 7, cap = ''} = {}) {
+async function check({fail = false, confirmed = true, status = 'enabled', id = 7, cap = ''} = {}) {
   const elements = new Map(), requests = [];
   const defaults = {name: 'Edited', scheduleMode: 'random', randomCount: '1',
     randomStart: '00:15', randomEnd: '23:55', dataSource: '6', metricDays: '7',
@@ -19,7 +19,7 @@ async function check({fail = false, confirmed = true, id = 7, cap = ''} = {}) {
     async api(url, options) {
       requests.push({url, options});
       if (fail) throw new Error('version conflict');
-      return {template: {id: id || 8, version: 4, status: confirmed ? 'disabled' : 'enabled'}};
+      return {template: {id: id || 8, version: 4, status: confirmed ? status : 'unknown'}};
     }};
   const window = {FBAutoPublishUI: ui, location,
     normalizeDramaLaunchWindow: Number, MaterialProductPicker: {read: () => ['DramaWave']},
@@ -42,14 +42,15 @@ async function check({fail = false, confirmed = true, id = 7, cap = ''} = {}) {
   assert.equal(byId('saveTemplate').disabled, false);
   if (fail) assert.equal(byId('formMessage').textContent, 'version conflict');
   if (!confirmed) assert.match(byId('formMessage').textContent, /未确认/);
-  if (!fail && confirmed) assert.match(byId('formMessage').textContent, /自动发布已关闭/);
+  if (!fail && confirmed) assert.ok(byId('formMessage').textContent.includes('自动发布保持' + (status === 'enabled' ? '开启' : '关闭')));
 }
 
 (async () => {
   await check();
+  await check({status: 'disabled'});
   await check({fail: true});
   await check({confirmed: false});
-  await check({id: 0, cap:'2'});
+  await check({id: 0, status:'disabled', cap:'2'});
   await check({cap:'0'});
-  console.log('FB editor: enabled save, disabled receipt, redirect, failure retention and creation passed');
+  console.log('FB editor: enabled/disabled receipts, redirect, failure retention and creation passed');
 })().catch(error => {console.error(error); process.exitCode = 1;});

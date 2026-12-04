@@ -156,6 +156,27 @@ class UpcomingPageTests(unittest.TestCase):
         tasks = self.detail(first['run_id'])['tasks']
         self.assertEqual(sorted(row['material_id'] for row in tasks),['501','502'])
 
+    def test_template_edit_keeps_waiting_run_and_its_original_configuration(self):
+        rid = self.manual()['run_id']
+        before = self.detail(rid)
+        # New settings no longer use the Mobo waiting workflow. The accepted
+        # run must nevertheless finish from its own original discovery/config.
+        saved = self.store.update_template(self.template,payload(),self.actor,1)
+        self.assertEqual(saved['status'],'enabled')
+        self.assertEqual(self.detail(rid),before)
+        self.now += timedelta(hours=1)
+        self.states['es']='ready'
+        self.materials.rows[502]=('200','es')
+        result = self.runtime.plan_next('planner')
+        self.assertEqual(result['run_id'],rid)
+        detail = self.detail(rid)
+        self.assertEqual(sorted(t['material_id'] for t in detail['tasks']),['501','502'])
+        self.assertNotIn('waiting_pages',detail)
+        with self.store.connect() as conn:
+            row = conn.execute('SELECT template_version,config_json FROM fb_auto_run WHERE id=?',(rid,)).fetchone()
+        self.assertEqual(row['template_version'],1)
+        self.assertEqual(json.loads(row['config_json'])['message_template'],'{{m_url}}')
+
     def test_continuation_keeps_two_page_cap_across_retries(self):
         raw = dict(payload(), message_template='{{m_url}}', material_products=['Moboreels'],
                    drama_launch_window_days='-1~0', cooldown_days=0, drama_cooldown_hours=0,

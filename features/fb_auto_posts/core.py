@@ -333,36 +333,22 @@ class FBAutoPostStore:
             row = self._template_row(conn, template_id, actor)
             if int(row["current_version"]) != expected:
                 raise StoreError("fb_auto_template_version_conflict", "模板已被其他人更新，请刷新后重试", 409)
-            if conn.execute("SELECT 1 FROM fb_auto_task WHERE template_id=? AND status='running' LIMIT 1", (template_id,)).fetchone():
-                raise StoreError("fb_auto_template_running_change_denied", "模板存在正在向Meta提交的任务，请等待发布结果落账后再停用或修改", 409)
             if "max_pages_per_material" not in raw:
                 existing_config = _loads(row["config_json"], {})
                 if "max_pages_per_material" in existing_config:
                     config["max_pages_per_material"] = existing_config["max_pages_per_material"]
-            upcoming.cancel(self,conn,template_id,now,'fb_auto_template_version_changed',superseded=True)
             new_version = expected + 1
             encoded = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             conn.execute("INSERT INTO fb_auto_template_version VALUES(?,?,?,?,?,?)", (template_id, new_version, encoded, config_hash(config), actor.user_id, now))
-            # Commit the new immutable version and stop automatic admission together.
-            # Failed validation/version checks leave both configuration and status intact.
-            conn.execute("UPDATE fb_auto_template SET name=?,status='disabled',current_version=?,updated_at_utc=? WHERE id=?", (config["name"], new_version, now, template_id))
-            stale_runs = [
-                int(item[0])
-                for item in conn.execute(
-                    "SELECT DISTINCT run_id FROM fb_auto_task WHERE template_id=? AND template_version<>? AND schedule_policy<>'target_midnight_v1' AND status IN ('planned','ready')",
-                    (template_id, new_version),
-                )
-            ]
+            # Editing only publishes a new configuration version. Accepted runs,
+            # task leases/receipts and the operator's automatic switch stay intact.
+            conn.execute("UPDATE fb_auto_template SET name=?,current_version=?,updated_at_utc=? WHERE id=?", (config["name"], new_version, now, template_id))
+            # Unclaimed legacy automatic intentions may be rebuilt from the new
+            # settings; accepted manual work and frozen target-day plans may not.
             conn.execute(
-                "UPDATE fb_auto_task SET status='skipped',skip_reason='fb_auto_template_version_changed',error_code='fb_auto_template_version_changed',error_message='模板已更新，旧版本任务不再制作或发布',lease_owner='',lease_expires_at_utc='',next_prepare_at_utc='',completed_at_utc=? WHERE template_id=? AND template_version<>? AND schedule_policy<>'target_midnight_v1' AND status IN ('planned','ready')",
+                "UPDATE fb_auto_due_slot SET status='missed',error_code='fb_auto_due_slot_template_changed',lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE template_id=? AND template_version<>? AND schedule_policy<>'target_midnight_v1' AND trigger_type='auto' AND status='pending'",
                 (now, template_id, new_version),
             )
-            conn.execute(
-                "UPDATE fb_auto_due_slot SET status='missed',error_code='fb_auto_due_slot_template_changed',lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE template_id=? AND template_version<>? AND schedule_policy<>'target_midnight_v1' AND status='pending'",
-                (now, template_id, new_version),
-            )
-            for run_id in stale_runs:
-                self._refresh_run(conn, run_id, now)
             conn.commit()
             return self._template_dto(self._template_row(conn, template_id, actor))
 
@@ -607,11 +593,14 @@ class FBAutoPostStore:
         with self.connect() as conn:
             template = dict(self._template_row(conn, template_id, actor))
             target_slot = target_schedule.parse_slot(slot_key) if trigger_type == "auto" else None
-            if target_slot and expected_template_version is not None:
+            frozen_execution = expected_template_version is not None and (not hit_drama or target_slot or upcoming_claim is not None)
+            if frozen_execution:
                 frozen = conn.execute("SELECT config_json FROM fb_auto_template_version WHERE template_id=? AND version=?", (template_id, expected_template_version)).fetchone()
                 if frozen is None:
                     raise StoreError("fb_auto_due_slot_template_changed", "冻结模板版本不存在", 409)
                 template.update(current_version=int(expected_template_version), config_json=frozen[0])
+                if upcoming_claim is not None:
+                    template['config_json'] = upcoming_claim.run['config_json']
             if expected_template_version is not None and int(template["current_version"]) != int(expected_template_version):
                 raise StoreError("fb_auto_due_slot_template_changed", "模板版本已变化，原计划时隙不再执行", 409)
             if expected_template_version is not None and template["status"] != "enabled" and not hit_drama:
@@ -745,7 +734,7 @@ class FBAutoPostStore:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute("SELECT id FROM fb_auto_run WHERE template_id=? AND slot_key=?", (template_id, slot_key)).fetchone()
             current = conn.execute("SELECT status,current_version FROM fb_auto_template WHERE id=?", (template_id,)).fetchone()
-            if current is None or current["status"] == "deleted" or (not target_slot and expected_template_version is not None and int(current["current_version"]) != int(expected_template_version)):
+            if current is None or current["status"] == "deleted" or (not frozen_execution and expected_template_version is not None and int(current["current_version"]) != int(expected_template_version)):
                 raise StoreError("fb_auto_due_slot_template_changed", "模板已停用或版本已变化，原计划时隙不再执行", 409)
             if current["status"] != "enabled" and (trigger_type == "auto" or (expected_template_version is not None and not hit_drama)):
                 code = "fb_auto_due_slot_template_disabled" if trigger_type == "auto" else "fb_auto_due_slot_template_changed"
@@ -963,8 +952,8 @@ class FBAutoPostStore:
 
     def _expire_late_auto_work(self, conn: sqlite3.Connection, now: str, cutoff: str) -> None:
         conn.execute(
-            "UPDATE fb_auto_due_slot SET status='missed',error_code='fb_auto_due_slot_template_changed',lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE schedule_policy<>'target_midnight_v1' AND status IN ('pending','preparing') AND (status<>'preparing' OR (lease_expires_at_utc<>'' AND lease_expires_at_utc<?)) AND NOT EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_due_slot.template_id AND (t.current_version=fb_auto_due_slot.template_version OR fb_auto_due_slot.schedule_policy='target_midnight_v1'))",
-            (now, now),
+            "UPDATE fb_auto_due_slot SET status='missed',error_code='fb_auto_due_slot_template_changed',lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE schedule_policy<>'target_midnight_v1' AND trigger_type='auto' AND status='pending' AND NOT EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_due_slot.template_id AND (t.current_version=fb_auto_due_slot.template_version OR fb_auto_due_slot.schedule_policy='target_midnight_v1'))",
+            (now,),
         )
         conn.execute(
             "UPDATE fb_auto_due_slot SET status='missed',error_code='fb_auto_due_slot_too_late',lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE schedule_policy<>'target_midnight_v1' AND trigger_type='auto' AND status IN ('pending','preparing') AND (status<>'preparing' OR (lease_expires_at_utc<>'' AND lease_expires_at_utc<?)) AND planned_publish_at_utc<?",
@@ -973,14 +962,10 @@ class FBAutoPostStore:
         stale_runs = [
             int(item[0])
             for item in conn.execute(
-                "SELECT DISTINCT x.run_id FROM fb_auto_task x JOIN fb_auto_run r ON r.id=x.run_id JOIN fb_auto_template t ON t.id=x.template_id WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND (x.status IN ('planned','ready') OR (x.status='preparing' AND x.lease_expires_at_utc<>'' AND x.lease_expires_at_utc<?)) AND x.schedule_policy<>'target_midnight_v1' AND (x.template_version<>t.current_version OR (r.trigger_type='auto' AND x.schedule_policy<>'target_midnight_v1' AND x.planned_publish_at_utc<? AND x.recovery_until_utc<=?))",
+                "SELECT DISTINCT x.run_id FROM fb_auto_task x JOIN fb_auto_run r ON r.id=x.run_id JOIN fb_auto_template t ON t.id=x.template_id WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND (x.status IN ('planned','ready') OR (x.status='preparing' AND x.lease_expires_at_utc<>'' AND x.lease_expires_at_utc<?)) AND x.schedule_policy<>'target_midnight_v1' AND r.trigger_type='auto' AND x.planned_publish_at_utc<? AND x.recovery_until_utc<=?",
                 (now, cutoff, now),
             )
         ]
-        conn.execute(
-            "UPDATE fb_auto_task SET status='skipped',skip_reason='fb_auto_template_version_changed',error_code='fb_auto_template_version_changed',error_message='模板已更新，旧版本任务不再制作或发布',lease_owner='',lease_expires_at_utc='',next_prepare_at_utc='',completed_at_utc=? WHERE id IN (SELECT x.id FROM fb_auto_task x JOIN fb_auto_template t ON t.id=x.template_id WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND (x.status IN ('planned','ready') OR (x.status='preparing' AND x.lease_expires_at_utc<>'' AND x.lease_expires_at_utc<?)) AND x.schedule_policy<>'target_midnight_v1' AND x.template_version<>t.current_version)",
-            (now, now),
-        )
         conn.execute(
             "UPDATE fb_auto_task SET status='skipped',skip_reason='fb_auto_task_too_late',error_code='fb_auto_task_too_late',error_message='自动发布已超过最大迟到宽限，不再制作或发布',lease_owner='',lease_expires_at_utc='',next_prepare_at_utc='',completed_at_utc=? WHERE id IN (SELECT x.id FROM fb_auto_task x JOIN fb_auto_run r ON r.id=x.run_id WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND r.trigger_type='auto' AND (x.status IN ('planned','ready') OR (x.status='preparing' AND x.lease_expires_at_utc<>'' AND x.lease_expires_at_utc<?)) AND x.schedule_policy<>'target_midnight_v1' AND x.planned_publish_at_utc<? AND x.recovery_until_utc<=?)",
             (now, now, cutoff, now),
@@ -997,7 +982,7 @@ class FBAutoPostStore:
             if task_id is None:
                 self._expire_late_auto_work(conn, now, cutoff)
             row = conn.execute(
-                f"SELECT x.* FROM fb_auto_task x JOIN fb_auto_template t ON t.id=x.template_id AND {explicit_publish.task_status_sql(task='x')} AND (t.current_version=x.template_version OR x.schedule_policy='target_midnight_v1') JOIN fb_auto_run r ON r.id=x.run_id WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND (((x.status='planned' AND (x.next_prepare_at_utc='' OR x.next_prepare_at_utc<=?)) OR (x.status='preparing' AND x.lease_expires_at_utc<?))) AND (x.schedule_policy='target_midnight_v1' OR r.trigger_type='manual' OR x.planned_publish_at_utc>=? OR x.recovery_until_utc>?) AND (? IS NULL OR x.id=?) ORDER BY x.planned_publish_at_utc,x.id LIMIT 1",
+                f"SELECT x.* FROM fb_auto_task x JOIN fb_auto_template t ON t.id=x.template_id AND {explicit_publish.task_status_sql(task='x')} JOIN fb_auto_run r ON r.id=x.run_id WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND (((x.status='planned' AND (x.next_prepare_at_utc='' OR x.next_prepare_at_utc<=?)) OR (x.status='preparing' AND x.lease_expires_at_utc<?))) AND (x.schedule_policy='target_midnight_v1' OR r.trigger_type='manual' OR x.planned_publish_at_utc>=? OR x.recovery_until_utc>?) AND (? IS NULL OR x.id=?) ORDER BY x.planned_publish_at_utc,x.id LIMIT 1",
                 (now, now, cutoff, now, task_id, task_id),
             ).fetchone()
             if row is None:
@@ -1022,12 +1007,12 @@ class FBAutoPostStore:
             if row["status"] != "preparing":
                 raise StoreError("fb_auto_prepare_not_claimed", "视频制作任务未被领取", 409)
             template = conn.execute("SELECT status,current_version FROM fb_auto_template WHERE id=?", (int(row["template_id"]),)).fetchone()
-            version_changed = template is None or (row["schedule_policy"] != target_daily.POLICY and int(template["current_version"]) != int(row["template_version"]))
+            template_missing = template is None or template["status"] == "deleted"
             manual_disabled = row["trigger_type"] == "manual" and not explicit_publish.allows_task(conn, template, row)
             too_late = row["schedule_policy"] != target_daily.POLICY and row["trigger_type"] == "auto" and str(row["planned_publish_at_utc"]) < cutoff and str(row["recovery_until_utc"]) <= now
-            if manual_disabled or version_changed or too_late:
-                reason = "fb_auto_manual_template_disabled" if manual_disabled else ("fb_auto_template_version_changed" if version_changed else "fb_auto_task_too_late")
-                message = "视频制作期间模板已停用，手动任务不再发布" if manual_disabled else ("视频制作期间模板已更新，旧版本成片不再发布" if version_changed else "视频制作完成时已超过最大迟到宽限，不再发布")
+            if manual_disabled or template_missing or too_late:
+                reason = "fb_auto_manual_template_disabled" if manual_disabled else ("fb_auto_template_deleted" if template_missing else "fb_auto_task_too_late")
+                message = "视频制作期间模板已停用，手动任务不再发布" if manual_disabled else ("模板已删除，任务不再发布" if template_missing else "视频制作完成时已超过最大迟到宽限，不再发布")
                 conn.execute(
                     "UPDATE fb_auto_task SET status='skipped',skip_reason=?,error_code=?,error_message=?,prepared_at_utc=?,lease_owner='',lease_expires_at_utc='',next_prepare_at_utc='',completed_at_utc=? WHERE id=?",
                     (reason, reason, message, now, now, task_id),
@@ -1068,10 +1053,10 @@ class FBAutoPostStore:
             if row is None or row["status"] != "preparing": raise StoreError("fb_auto_prepare_not_claimed", "视频制作任务未被领取", 409)
             template = conn.execute("SELECT status,current_version FROM fb_auto_template WHERE id=?", (int(row["template_id"]),)).fetchone()
             manual_disabled = row["trigger_type"] == "manual" and not explicit_publish.allows_task(conn, template, row)
-            if manual_disabled or template is None or (row["schedule_policy"] != target_daily.POLICY and int(template["current_version"]) != int(row["template_version"])):
+            if manual_disabled or template is None or template["status"] == "deleted":
                 now = utc_iso(self.now_fn())
-                reason = "fb_auto_manual_template_disabled" if manual_disabled else "fb_auto_template_version_changed"
-                message = "视频制作重试前模板已停用，手动任务不再制作或发布" if manual_disabled else "视频制作重试前模板已更新，旧版本任务不再制作或发布"
+                reason = "fb_auto_manual_template_disabled" if manual_disabled else "fb_auto_template_deleted"
+                message = "视频制作重试前模板已停用，手动任务不再制作或发布" if manual_disabled else "模板已删除，任务不再制作或发布"
                 conn.execute(
                     "UPDATE fb_auto_task SET status='skipped',skip_reason=?,error_code=?,error_message=?,lease_owner='',lease_expires_at_utc='',next_prepare_at_utc='',completed_at_utc=? WHERE id=?",
                     (reason, reason, message, now, task_id),
@@ -1154,7 +1139,7 @@ class FBAutoPostStore:
                 if recent:
                     conn.execute("UPDATE fb_auto_task SET status='skipped',skip_reason='fb_auto_drama_cooldown_at_publish',error_code='fb_auto_drama_cooldown_at_publish',completed_at_utc=? WHERE id=? AND status='ready'", (now,candidate['id']))
                     self._refresh_run(conn, int(candidate['run_id']), now)
-            rows = conn.execute(f"SELECT x.* FROM fb_auto_task x JOIN fb_auto_template t ON t.id=x.template_id AND {explicit_publish.task_status_sql(task='x')} AND (t.current_version=x.template_version OR x.schedule_policy='target_midnight_v1') WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND x.status='ready' AND (x.schedule_policy='target_midnight_v1' OR x.recovery_until_utc='' OR x.recovery_until_utc>?) AND x.unknown_outcome=0 AND {ready_media_sql('x.')} AND x.planned_publish_at_utc<=? AND NOT EXISTS (SELECT 1 FROM fb_auto_task other WHERE other.page_id=x.page_id AND other.id<>x.id AND other.status='running') AND (? IS NULL OR x.id=?) ORDER BY x.planned_publish_at_utc,x.id LIMIT 1000", (now, now, task_id, task_id)).fetchall()
+            rows = conn.execute(f"SELECT x.* FROM fb_auto_task x JOIN fb_auto_template t ON t.id=x.template_id AND {explicit_publish.task_status_sql(task='x')} WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='fb:auto:'||x.id) AND x.status='ready' AND (x.schedule_policy='target_midnight_v1' OR x.recovery_until_utc='' OR x.recovery_until_utc>?) AND x.unknown_outcome=0 AND {ready_media_sql('x.')} AND x.planned_publish_at_utc<=? AND NOT EXISTS (SELECT 1 FROM fb_auto_task other WHERE other.page_id=x.page_id AND other.id<>x.id AND other.status='running') AND (? IS NULL OR x.id=?) ORDER BY x.planned_publish_at_utc,x.id LIMIT 1000", (now, now, task_id, task_id)).fetchall()
             row = None
             for candidate in rows:
                 if (manual_block(conn, candidate["page_id"], candidate["material_id"], execution=True)
@@ -1170,7 +1155,7 @@ class FBAutoPostStore:
                 break
             if row is None:
                 conn.commit(); return None
-            updated = conn.execute(f"UPDATE fb_auto_task SET status='running',lease_owner=?,lease_expires_at_utc=?,attempt_count=attempt_count+1,started_at_utc=CASE WHEN started_at_utc='' THEN ? ELSE started_at_utc END WHERE id=? AND status='ready' AND unknown_outcome=0 AND {ready_media_sql()} AND planned_publish_at_utc<=? AND EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_task.template_id AND {explicit_publish.task_status_sql(task='fb_auto_task')} AND (t.current_version=fb_auto_task.template_version OR fb_auto_task.schedule_policy='target_midnight_v1')) AND NOT EXISTS (SELECT 1 FROM fb_auto_task x WHERE x.page_id=fb_auto_task.page_id AND x.id<>fb_auto_task.id AND x.status='running')", (worker_id, lease, now, int(row["id"]), now)).rowcount
+            updated = conn.execute(f"UPDATE fb_auto_task SET status='running',lease_owner=?,lease_expires_at_utc=?,attempt_count=attempt_count+1,started_at_utc=CASE WHEN started_at_utc='' THEN ? ELSE started_at_utc END WHERE id=? AND status='ready' AND unknown_outcome=0 AND {ready_media_sql()} AND planned_publish_at_utc<=? AND EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_task.template_id AND {explicit_publish.task_status_sql(task='fb_auto_task')}) AND NOT EXISTS (SELECT 1 FROM fb_auto_task x WHERE x.page_id=fb_auto_task.page_id AND x.id<>fb_auto_task.id AND x.status='running')", (worker_id, lease, now, int(row["id"]), now)).rowcount
             if updated != 1:
                 conn.rollback(); return None
             conn.execute("UPDATE fb_auto_run SET status='running' WHERE id=?", (int(row["run_id"]),))
@@ -1684,7 +1669,7 @@ class FBAutoPostStore:
             row = conn.execute("""
                 SELECT d.*,t.owner_user_id,t.scope_is_admin FROM fb_auto_due_slot d
                 JOIN fb_auto_template t ON t.id=d.template_id AND t.status='enabled'
-                    AND (t.current_version=d.template_version OR d.schedule_policy='target_midnight_v1')
+                    AND (t.current_version=d.template_version OR d.schedule_policy='target_midnight_v1' OR d.trigger_type='manual' OR d.status='preparing')
                 WHERE ((d.status='pending' AND (d.available_at_utc='' OR d.available_at_utc<=?))
                     OR (d.status='preparing' AND d.lease_expires_at_utc<?))
                   AND (d.schedule_policy='target_midnight_v1' OR d.trigger_type='manual' OR d.planned_publish_at_utc>=?)
@@ -1701,7 +1686,7 @@ class FBAutoPostStore:
             """, (now, now, cutoff)).fetchone()
             if row is None:
                 conn.commit(); return None
-            updated = conn.execute("UPDATE fb_auto_due_slot SET status='preparing',lease_owner=?,lease_expires_at_utc=?,updated_at_utc=? WHERE id=? AND EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_due_slot.template_id AND t.status='enabled' AND (t.current_version=fb_auto_due_slot.template_version OR fb_auto_due_slot.schedule_policy='target_midnight_v1'))", (worker_id, lease, now, int(row["id"]))).rowcount
+            updated = conn.execute("UPDATE fb_auto_due_slot SET status='preparing',lease_owner=?,lease_expires_at_utc=?,updated_at_utc=? WHERE id=? AND EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_due_slot.template_id AND t.status='enabled' AND (t.current_version=fb_auto_due_slot.template_version OR fb_auto_due_slot.schedule_policy='target_midnight_v1' OR fb_auto_due_slot.trigger_type='manual' OR fb_auto_due_slot.status='preparing'))", (worker_id, lease, now, int(row["id"]))).rowcount
             if updated != 1:
                 conn.rollback(); return None
             claimed = conn.execute("SELECT d.*,t.owner_user_id,t.scope_is_admin FROM fb_auto_due_slot d JOIN fb_auto_template t ON t.id=d.template_id WHERE d.id=?", (int(row["id"]),)).fetchone()
@@ -1718,7 +1703,7 @@ class FBAutoPostStore:
                 conn.commit()
                 return False
             template = conn.execute("SELECT current_version FROM fb_auto_template WHERE id=?", (int(due["template_id"]),)).fetchone()
-            version_changed = template is None or (due["schedule_policy"] != target_daily.POLICY and int(template["current_version"]) != int(due["template_version"]))
+            version_changed = template is None
             status = "missed" if version_changed else ("prepared" if run_id else "failed")
             final_error = "fb_auto_due_slot_template_changed" if version_changed else str(error_code)[:96]
             updated = conn.execute("UPDATE fb_auto_due_slot SET status=?,run_id=?,error_code=?,lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE id=? AND status='preparing' AND lease_owner=? AND lease_expires_at_utc=?", (status, run_id if not version_changed else None, final_error, now, due_id, str(due["lease_owner"] or ""), str(due["lease_expires_at_utc"] or ""))).rowcount

@@ -193,7 +193,7 @@
               <span class="helper">每个 Page 在时段起点后分散发布；0 表示不额外错峰。</span>
             </div>
             <div class="field wide form-actions">
-              <p class="helper">保存后关闭本模板的自动发布并返回列表。需要继续自动发布时，请在列表中重新启用。</p>
+              <p class="helper">保存后保留当前自动发布状态并返回列表。已生成的任务继续使用原配置，修改后的设置用于后续新任务；今日已生成的随机排期保持不变。</p>
               <div id="capacityEstimate" class="helper">选择 Page 池后可查看每日预计发布量。</div>
               <p class="helper">Page 池统计最多延迟 30 秒，保存与发布时会实时复核。</p>
               <div class="actions">
@@ -217,6 +217,6 @@
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
   <script src="/material-product-picker.js?v=20261118products1"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/fb-auto-publish-template.js?v=20261204-material-cap"></script>
+  <script src="/fb-auto-publish-template.js?v=20261204-independent-save"></script>
 </body>
 </html>

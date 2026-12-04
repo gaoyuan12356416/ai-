@@ -263,10 +263,10 @@
         body: JSON.stringify(body),
       });
       const saved = ui.readItem(result);
-      if (!ui.positiveId(saved.id || saved.template_id) || saved.status !== "disabled") {
-        throw new Error("未确认模板已保存并关闭自动发布，请刷新核对模板状态。");
+      if (!ui.positiveId(saved.id || saved.template_id) || !["enabled", "disabled"].includes(saved.status)) {
+        throw new Error("未确认模板保存结果，请刷新核对模板配置。");
       }
-      ui.byId("formMessage").textContent = "保存成功，自动发布已关闭，正在返回模板列表…";
+      ui.byId("formMessage").textContent = "保存成功，自动发布保持" + (saved.status === "enabled" ? "开启" : "关闭") + "，正在返回模板列表…";
       ui.byId("formMessage").className = "status-line success";
       window.location.href = "/fb-auto-publish-templates.html";
     } catch (error) {
