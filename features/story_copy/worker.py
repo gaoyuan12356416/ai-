@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 
-from . import alerts, generator, sources, store
+from . import alerts, generator, provider_gate, sources, store
 from .model import click_prefix, group_key, signature
 
 LOG = logging.getLogger(__name__)
@@ -104,6 +104,11 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                     c.execute("DELETE FROM provider_backoff WHERE id=1 AND probe_batch=?", (batch,))
                     c.commit()
                 break
+            except provider_gate.Deferred as exc:
+                calls -= 1  # Local pacing is not an upstream request or a failed draft.
+                deferred.update(by_key.keys() - submitted)
+                LOG.info("caption batch %s waiting for provider %s until=%.0f", batch, exc.reason, exc.until)
+                break
             except Exception as exc:
                 is_provider = isinstance(exc, generator.ProviderError)
                 detail = exc.details if is_provider else {"exception": type(exc).__name__}
@@ -118,7 +123,10 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 if model:
                     fallback.update(outcome="failed", observed_model=usage.get("model"))
                 if is_provider and exc.rate_limited:
-                    until = store.record_rate_limit(c, batch, exc.retry_after)
+                    until = getattr(exc, "provider_gate_until", None)
+                    if until is None:
+                        until = provider_gate.record_limit(store.ROOT / "work", exc.retry_after)
+                    until = store.record_rate_limit(c, batch, exc.retry_after, until=until)
                     LOG.warning("caption provider cooldown until=%.0f batch=%s", until, batch)
                     deferred.update(by_key.keys() - submitted)
                 missed = str(exc) if str(exc) in alerts.SERVICE_REASONS else "codex_generation_failed"

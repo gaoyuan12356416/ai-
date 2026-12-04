@@ -515,6 +515,9 @@ class CaptionTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT state FROM jobs WHERE key=?", (old["key"],)).fetchone()[0],"ready")
 
     def test_provider_cooldown_preserves_partial_drafts_and_retry(self):
+        jitter = patch("features.story_copy.provider_gate.random.uniform", return_value=0)
+        jitter.start()
+        self.addCleanup(jitter.stop)
         first, retry, fresh = (self.task(k) for k in (1, 2, 3))
         stamp = time.time()
         retry["publish_at"] = stamp - 10
@@ -562,6 +565,20 @@ class CaptionTests(unittest.TestCase):
             self.assertFalse(c.execute("SELECT 1 FROM provider_backoff").fetchone())
             self.assertEqual(c.execute("SELECT state FROM retries").fetchone()[0], "succeeded")
             self.assertTrue(store.claim(c)[1])
+
+    def test_local_provider_wait_keeps_jobs_pending_without_failure_or_call(self):
+        from features.story_copy.provider_gate import Deferred
+        with store.connection() as c:
+            store.enqueue(c, self.task(1))
+            c.commit()
+            batch, rows = store.claim(c)
+            def busy(*args):
+                raise Deferred(time.time()+1, "busy")
+            worker.generate_batch(c, batch, rows, busy)
+            self.assertEqual(c.execute("SELECT state FROM jobs").fetchone()[0], "pending")
+            self.assertEqual(c.execute("SELECT calls FROM batches WHERE id=?", (batch,)).fetchone()[0], 0)
+            self.assertEqual(c.execute("SELECT count(*) FROM retries").fetchone()[0], 0)
+            self.assertEqual(c.execute("SELECT count(*) FROM alerts").fetchone()[0], 0)
 
     def test_unit_symbols_survive_generation_and_native_selection(self):
         task = self.task(1, "fv")

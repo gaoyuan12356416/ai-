@@ -7,6 +7,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import provider_gate
+
 from .model import (
     ENDPOINTS,
     click_options,
@@ -301,6 +303,8 @@ def normal_claim_rows(c, now, prefer_imminent, reserved):
 
 
 def claim(c, *, lane="shared", publish_order=None):
+    if provider_gate.snapshot(ROOT / "work")["blocked_until"] > time.time():
+        return None, []
     c.execute("BEGIN IMMEDIATE")
     now = time.time()
     gate = c.execute("SELECT until_at,probe_batch FROM provider_backoff WHERE id=1").fetchone()
@@ -385,12 +389,16 @@ def claim(c, *, lane="shared", publish_order=None):
     return batch, [json.loads(r["payload"]) for r in rows]
 
 
-def record_rate_limit(c, batch, retry_after):
+def record_rate_limit(c, batch, retry_after, *, until=None):
     """Advance the shared cooldown once per probe, even for simultaneous 429s."""
     now = time.time()
     c.execute("BEGIN IMMEDIATE")
     row = c.execute("SELECT * FROM provider_backoff WHERE id=1").fetchone()
-    if row and row["until_at"] > now and row["probe_batch"] != batch:
+    if until is not None:
+        # Compatibility fence for old readers/rollback; the common gate owns pacing.
+        delay = provider_gate.snapshot(ROOT / "work")["delay"]
+        c.execute("INSERT OR REPLACE INTO provider_backoff VALUES(1,?,?,NULL)", (until, delay))
+    elif row and row["until_at"] > now and row["probe_batch"] != batch:
         until = max(row["until_at"], now + retry_after)
         c.execute("UPDATE provider_backoff SET until_at=? WHERE id=1", (until,))
     else:

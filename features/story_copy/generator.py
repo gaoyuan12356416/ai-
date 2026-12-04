@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from . import store
+from . import provider_gate, store
 from .publish_length import publish_limit
 from .model import body_length_target, click_prefix, generation_group_key
 
@@ -189,6 +189,33 @@ def run(rows, emit, usage, *, model=None):
 
 
 def run_request(instructions, request, emit, usage, *, model=None):
+    try:
+        permit = provider_gate.acquire(store.ROOT / "work")
+    except provider_gate.Deferred as wait:
+        # A capacity fallback follows its primary immediately. Honor the short
+        # start interval without losing that selected fallback on every retry.
+        if not model or wait.reason != "spacing":
+            raise
+        time.sleep(max(0, min(provider_gate.START_INTERVAL, wait.until - time.time())))
+        permit = provider_gate.acquire(store.ROOT / "work")
+    try:
+        _run_request(instructions, request, emit, usage, model=model, permit=permit)
+    except ProviderError as error:
+        if error.rate_limited:
+            error.provider_gate_until = permit.rate_limit(error.retry_after)
+        else:
+            permit.failure()
+        raise
+    except BaseException:
+        permit.failure()
+        raise
+    else:
+        permit.success()
+    finally:
+        permit.close()
+
+
+def _run_request(instructions, request, emit, usage, *, model=None, permit):
     work = store.ROOT / "work"
     work.mkdir(exist_ok=True)
     cmd = [
@@ -217,6 +244,7 @@ def run_request(instructions, request, emit, usage, *, model=None):
         encoding="utf-8",
         errors="replace",
         bufsize=1,
+        **permit.subprocess_options,
     )
     events = queue.Queue()
 
