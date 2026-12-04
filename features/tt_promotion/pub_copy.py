@@ -163,13 +163,14 @@ def fail_expansion(db, slot):
 
 
 class RateLimited(RuntimeError):
-    def __init__(self, *, until=0, retry_after=0):
+    def __init__(self, *, until=0, retry_after=0, attempted=False, quiet=False):
         super().__init__("provider_rate_limited")
         self.until, self.retry_after = until, retry_after
+        self.attempted, self.quiet = attempted, quiet
 
 
 def generate(facts):
-    from features.story_copy import generator, model, store
+    from features.story_copy import generator, model, provider_gate, store
 
     synopsis = (facts["facts"].get("material") or "").strip()
     if not synopsis or synopsis == facts["title"].strip():
@@ -204,9 +205,11 @@ def generate(facts):
                 raise
             drafts.clear()
             generator.run_request(TT_CAPTION_INSTRUCTIONS, dump(request), accept, usage, model=fallback_model)
+    except provider_gate.Deferred as error:
+        raise RateLimited(until=error.until, quiet=error.reason != "cooldown") from error
     except generator.ProviderError as error:
         if error.rate_limited:
-            raise RateLimited(retry_after=error.retry_after) from error
+            raise RateLimited(until=error.provider_gate_until, attempted=True) from error
         raise
     if len(drafts) != 1:
         raise ValueError("no_valid_draft")
@@ -241,17 +244,19 @@ def finish_failure(db, table, slot, reason, failures):
     copy_notices.queue(db, slot, reason)
 
 
-def defer(db, table, slot, until, reason, *, undo_claim=False):
+def defer(db, table, slot, until, reason, *, undo_claim=False, notify=True):
     retry = datetime.fromtimestamp(math.ceil(until), timezone.utc)
     db.execute(f"""UPDATE {table} SET state='waiting',reason=?,next_at=?,lease='',attempts=attempts-?
                    WHERE slot_key=?""", (reason, iso(retry), int(undo_claim), slot))
-    if table == "ttp_copy":
+    if table == "ttp_copy" and notify:
         copy_notices.queue(db, slot, reason, retry_at=retry)
 
 
 def rate_limited(db, table, slot, error):
     if error.until:
-        defer(db, table, slot, error.until, "共享文案服务处于上游 429 冷却期", undo_claim=True)
+        reason = ("等待共享文案生成空位" if error.quiet else
+                  "TT 文案模型返回 HTTP 429" if error.attempted else "共享文案服务处于上游 429 冷却期")
+        defer(db, table, slot, error.until, reason, undo_claim=not error.attempted, notify=not error.quiet)
         return
     current = time.time()
     row = db.execute("SELECT until_at,delay FROM ttp_copy_provider WHERE id=1").fetchone()

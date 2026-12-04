@@ -83,6 +83,21 @@ class CaptionRecoveryTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT source FROM ttp_copy"), [("ai",), ("ai",)])
         self.assertEqual(self.rows("SELECT count(*) FROM ttp_copy_provider"), [(0,)])
 
+    def test_common_permit_wait_is_quiet_and_spends_no_attempt(self):
+        self.add_copy()
+        provider = Mock(side_effect=pub_copy.RateLimited(until=time.time()+2, quiet=True))
+        pub_copy.process_one(self.path, provider)
+        self.assertEqual(self.rows("SELECT state,attempts,failures FROM ttp_copy"), [("waiting", 0, 0)])
+        self.assertEqual(self.rows("SELECT count(*) FROM ttp_copy_notice"), [(0,)])
+
+    def test_common_real_429_counts_attempt_and_keeps_original_slot(self):
+        slot = self.add_copy()
+        provider = Mock(side_effect=pub_copy.RateLimited(until=time.time()+75, attempted=True))
+        pub_copy.process_one(self.path, provider)
+        self.assertEqual(self.rows("SELECT slot_key,state,attempts,failures FROM ttp_copy"), [(slot, "waiting", 1, 0)])
+        self.assertEqual(self.rows("SELECT count(*) FROM ttp_copy_provider"), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM ttp_copy_notice"), [(1,)])
+
     def test_permanent_failures_and_invalid_macro_share_one_unattempted_notice(self):
         one = self.add_copy()
         fail = Mock(side_effect=ValueError("insufficient_evidence"))
