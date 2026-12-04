@@ -29,6 +29,22 @@ def editor(name, before):
 
 def stage(folder):
     deploy.patch_html = lambda raw: editor(HTML, raw)
+    original_tests = deploy.tests
+
+    def test_candidate(candidate, output, lane):
+        # This operator CLI supplies the checkpoint fixture and is absent from
+        # the production sidecar. Only the test subprocess needs to import it.
+        name = 'scripts/recover_fb_skipped_runs.py'
+        fixture = deploy.private_path(candidate, name)
+        if fixture.exists():
+            return original_tests(candidate, output, lane)
+        deploy.atomic(fixture, (SOURCE/name).read_bytes())
+        try:
+            return original_tests(candidate, output, lane)
+        finally:
+            fixture.unlink()
+
+    deploy.tests = test_candidate
     info = deploy.stage(folder, 'fb')
     candidate = Path(info['candidate'])
     relative = 'static/' + JS
