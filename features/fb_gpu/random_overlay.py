@@ -61,7 +61,7 @@ def derive_recipe(*,job_id,content_id,profile,source_url_sha256,asset_set):
         row = rows[_seed(identity, "asset:" + category) % len(rows)]
         # Only replace the pure green wash on newly derived Facebook recipes.
         # Keep frozen recipes valid and other jobs' original selections stable.
-        if category == "tint" and row["sha256"] == GREEN_TINT_SHA256:
+        if str(job_id).startswith("fb-page-") and category == "tint" and row["sha256"] == GREEN_TINT_SHA256:
             alternatives = [item for item in rows if item["sha256"] != GREEN_TINT_SHA256]
             if not alternatives:
                 raise RandomOverlayError("overlay catalog has no eligible tint")
