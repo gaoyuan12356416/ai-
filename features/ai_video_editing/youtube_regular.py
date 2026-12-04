@@ -132,6 +132,8 @@ def refine(rt, actor, tid, body):
                    (packed([next_unit]), version, now, row["project"], who))
         db.execute("INSERT INTO tasks(id,owner,project,version,unit_id,unit_data,status,created) VALUES(?,?,?,?,?,?,?,?)",
                    (task_id, who, row["project"], version, next_unit["id"], packed(next_unit), "queued", now))
+        from .material_intake import enroll
+        enroll(db, task_id, actor)
         return {"item": rt.task_info(db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())}
 
     return rt.receipt(actor, "regular-refine:" + tid, body, write)

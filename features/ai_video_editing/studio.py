@@ -296,7 +296,10 @@ def submit(rt, actor, sid, body, kind="create"):
         frozen["selection_revision"]=current["selection_revision"]
     if body.get("edit_plan_id"):
         frozen["edit_plan_id"] = body["edit_plan_id"]
-    digest = hashlib.sha256(packed([sid, frozen]).encode()).hexdigest()
+    # Email is server-owned delivery context, not part of a creative operation's
+    # identity. Preserve receipt hashes for operations submitted before intake.
+    identity = dict(frozen, actor={k:v for k,v in actor.items() if k != "email"})
+    digest = hashlib.sha256(packed([sid, identity]).encode()).hexdigest()
     key = owner(actor)
     with rt.db(True) as db:
         prior = db.execute(

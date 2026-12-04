@@ -95,6 +95,8 @@ class Runtime:
             CREATE INDEX IF NOT EXISTS assets_owner ON assets(owner,created);
             CREATE INDEX IF NOT EXISTS projects_owner ON projects(owner,updated);
             """)
+        from .material_intake import setup
+        setup(self)
 
     @contextmanager
     def db(self, write=False):
@@ -252,6 +254,8 @@ class Runtime:
                     tid=ident('at')
                     db.execute('INSERT INTO tasks(id,owner,project,version,unit_id,unit_data,status,created) VALUES(?,?,?,?,?,?,?,?)',
                                (tid,key,*ref,packed(units[uid]),'queued',time.time()))
+                    from .material_intake import enroll
+                    enroll(db, tid, actor)
                     row=db.execute('SELECT * FROM tasks WHERE id=?',(tid,)).fetchone()
                 rows.append(self.task_info(row))
             return {'items':rows,'issues':[]}
@@ -281,9 +285,15 @@ class Runtime:
     def list_records(self,kind,actor,rid=None):
         table,fn,order={'tasks':('tasks',self.task_info,'created'),'projects':('projects',self.project_info,'updated')}[kind]
         with self.db() as db:
-            if rid: return {'item':fn(db.execute(f'SELECT * FROM {table} WHERE owner=? AND id=?',(owner(actor),rid)).fetchone())}
-            rows=db.execute(f'SELECT * FROM {table} WHERE owner=? ORDER BY {order} DESC LIMIT 150',(owner(actor),))
-            return {'items':[fn(row) for row in rows]}
+            if rid:
+                items = [fn(db.execute(f'SELECT * FROM {table} WHERE owner=? AND id=?',(owner(actor),rid)).fetchone())]
+            else:
+                rows=db.execute(f'SELECT * FROM {table} WHERE owner=? ORDER BY {order} DESC LIMIT 150',(owner(actor),))
+                items = [fn(row) for row in rows]
+        if kind == 'tasks' and getattr(self, 'youtube_material', None):
+            from .material_intake import decorate
+            decorate(self.youtube_material, actor, items)
+        return {'item':items[0]} if rid else {'items':items}
 
     def claim(self):
         now=time.time()

@@ -576,6 +576,7 @@
     $("resultView").classList.toggle("active", view === "result");
     $("resultCount").textContent = finished().length;
     $("exportButton").hidden = view !== "result" || !media;
+    $("materialButton").hidden = view !== "result" || !media || !!media.youtube_regular;
     $("copyButton").hidden = view !== "result" || !media || !!media.youtube_regular;
     const ordinary = view === "result" && media?.youtube_regular;
     $("regularActions").hidden = !ordinary;
@@ -1985,7 +1986,7 @@
       $("worksStatus").textContent = "作品状态暂不可读取，正在自动重连。可点击刷新重试。";
     } finally {
       delete grid.dataset.loading;
-      if (modalKind === "works" && epoch === worksEpoch && (worksFailures || allWorks.some((t) => ["queued", "running"].includes(t.status))))
+      if (modalKind === "works" && epoch === worksEpoch && (worksFailures || allWorks.some((t) => ["queued", "running"].includes(t.status) || ["pending", "retry_wait", "queued", "copying", "checking", "unknown", "submitted"].includes(t.material_upload?.state))))
         worksTimer = setTimeout(() => readWorks(epoch), document.hidden ? 10000 : worksFailures ? [4000, 8000, 15000][Math.min(2, worksFailures - 1)] : 2000);
     }
   }
@@ -2001,7 +2002,8 @@
         date = d;
         const ready = t.status === "completed" && t.output;
         const state = ready ? "制作完成" : t.status === "queued" ? "排队等待制作" : t.status === "running" ? "正在制作成片" : labels[t.status] || t.status;
-        return heading + `<article class="work-card"><div class="work-cover ${ready ? "ready" : ""}">${ready ? "✓ 成片已就绪" : esc(state)}</div>${ready ? `<input type="checkbox" class="work-check" value="${t.id}" ${selected.has(t.id) ? "checked" : ""} aria-label="选择 ${esc(t.name)}">` : ""}<div class="card-body"><strong>${esc(t.name)}</strong><small>${esc(state)}${ready ? " · " + time(t.output.metadata.duration_ms) : ""}</small>${t.error_message ? `<p class="work-error">${esc(t.error_message)}</p>` : ""}<div class="work-actions">${ready ? `<button class="primary" data-work="${t.id}">预览成片</button><a class="work-download" href="${esc(t.output.download_url)}" download>下载 MP4</a>` : t.status === "failed" ? `<button data-task-retry="${t.id}">重试失败项</button>` : ""}</div></div></article>`;
+        const material = ready ? `<small>${esc(window.YoutubeMaterial.summary(t.material_upload))}</small><button data-material-task="${t.id}">${["manual", "needs_binding"].includes(t.material_upload?.state) ? "选择剧目入库" : "查看入库"}</button>` : "";
+        return heading + `<article class="work-card"><div class="work-cover ${ready ? "ready" : ""}">${ready ? "✓ 成片已就绪" : esc(state)}</div>${ready ? `<input type="checkbox" class="work-check" value="${t.id}" ${selected.has(t.id) ? "checked" : ""} aria-label="选择 ${esc(t.name)}">` : ""}<div class="card-body"><strong>${esc(t.name)}</strong><small>${esc(state)}${ready ? " · " + time(t.output.metadata.duration_ms) : ""}</small>${t.error_message ? `<p class="work-error">${esc(t.error_message)}</p>` : ""}<div class="work-actions">${ready ? `<button class="primary" data-work="${t.id}">预览成片</button><a class="work-download" href="${esc(t.output.download_url)}" download>下载 MP4</a>` : t.status === "failed" ? `<button data-task-retry="${t.id}">重试失败项</button>` : ""}</div>${material}</div></article>`;
       }).join("") || '<div class="modal-empty">暂无匹配作品。成片制作完成后会自动显示在这里。</div>';
   }
   async function chooseResult(task) {
@@ -2119,9 +2121,9 @@
         refresh: session ? refresh : openWorks,
       });
     }
-    if (name === "regular-intake") {
+    if (name === "regular-intake" || name === "material-intake") {
       const task = currentMedia();
-      if (view === "result" && task?.youtube_regular)
+      if (view === "result" && task?.output)
         return window.YoutubeMaterial.open(task.id);
       return;
     }
@@ -2344,6 +2346,8 @@
           else await exportBatch(ready.map((t) => t.id));
         } else await chooseResult(ready[0]);
       }, b.dataset.runDownload ? "download-run" : "view-run");
+    if (b.dataset.materialTask)
+      return action(() => window.YoutubeMaterial.open(b.dataset.materialTask));
     if (b.dataset.work)
       return action(async () => {
         const t = allWorks.find((x) => x.id === b.dataset.work);
@@ -2407,6 +2411,9 @@
     }
   });
   $("closeModal").onclick = closeModal;
+  document.addEventListener("editor-material-updated", () => {
+    if (modalKind === "works") readWorks(worksEpoch);
+  });
   $("modal").addEventListener("cancel", (e) => {
     if (uploading) e.preventDefault();
   });

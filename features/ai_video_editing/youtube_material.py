@@ -1,4 +1,4 @@
-"""Explicit final-material selection and its durable, owner-scoped delivery ledger."""
+"""Shared automatic/manual custom-material delivery with one receipt per render."""
 import json
 import logging
 import re
@@ -46,8 +46,6 @@ def frozen_task(rt, actor, tid):
     check(row is not None, "task_missing", "未找到当前账号的剪辑作品", 404)
     check(row["status"] == "completed", "material_not_ready", "请等待成片制作完成后再定稿", 409)
     unit = json.loads(row["unit_data"])
-    regular = unit.get("youtube_regular")
-    check(isinstance(regular, dict), "regular_video_required", "请选择 YouTube 普通视频模式制作的作品", 409)
     meta = json.loads(row["meta"])
     sha = str(meta.get("sha256") or "")
     check(re.fullmatch(r"[0-9a-f]{64}", sha), "material_unverified", "成片尚无有效的校验记录", 409)
@@ -55,15 +53,21 @@ def frozen_task(rt, actor, tid):
                 duration_ms=meta["duration_ms"], state="draft", error="", material_id=""), unit
 
 
-def association(rt, actor, unit):
-    regular = unit["youtube_regular"]
-    ids = list(dict.fromkeys(regular["body_source_ids"]))
-    check(ids and len(ids) <= 300, "material_source_missing", "未找到正片素材", 409)
+def catalog_origins(rt, actor, unit):
+    regular = unit.get("youtube_regular", {})
+    ids = list(dict.fromkeys(regular.get("body_source_ids") or [c["source_id"] for c in unit["clips"]]))
+    check(ids and len(ids) <= 300, "material_source_missing", "未找到成片源素材", 409)
     with rt.db() as db:
         rows = db.execute("SELECT DISTINCT product,source_key FROM catalog_imports WHERE owner=? "
                           "AND asset_id IN (" + ",".join("?" for _ in ids) + ") AND status='ready'",
                           (owner(actor), *ids)).fetchall()
-    check(len(rows) <= 1, "material_multiple_dramas", "正片关联了多部剧或不同语种，请先调整正片", 409)
+    return [dict(row) for row in rows]
+
+
+def association(rt, actor, unit):
+    regular = unit.get("youtube_regular", {})
+    rows = catalog_origins(rt, actor, unit)
+    check(len(rows) <= 1, "material_multiple_dramas", "成片包含多部剧或语种，请从来源剧目中选择入库归属", 409)
     fixed = regular.get("drama") or {}
     if rows:
         row = rows[0]
@@ -79,7 +83,7 @@ def association(rt, actor, unit):
 
 def observations(rt, actor, unit):
     """Only use observations fully visible in the FINAL cuts, never a full-show synopsis."""
-    aid = unit["youtube_regular"].get("analysis_id")
+    aid = unit.get("youtube_regular", {}).get("analysis_id")
     if not aid:
         return []
     from . import smart_api
@@ -126,7 +130,14 @@ class Workflow:
         if previous:
             return dto(previous)
         item, unit = frozen_task(self.rt, actor, tid)
-        item["drama"] = association(self.rt, actor, unit)
+        try:
+            item["drama"] = association(self.rt, actor, unit)
+        except Fault as exc:
+            if exc.code != "material_multiple_dramas":
+                raise
+            item.update(drama=None, error=exc.message)
+        if not item["drama"] and not item["error"]:
+            item["error"] = "请补选成片所属产品和剧目后入库"
         return dto(item)
 
     def finalize(self, actor, tid, body):
@@ -140,7 +151,15 @@ class Workflow:
                   "material_drama_changed", "该版本已按另一组归属提交", 409)
             return dto(previous)
         item, unit = frozen_task(self.rt, actor, tid)
-        known = association(self.rt, actor, unit)
+        try:
+            known = association(self.rt, actor, unit)
+        except Fault as exc:
+            if exc.code != "material_multiple_dramas":
+                raise
+            check(any((r["product"], r["source_key"]) == (body.get("product"), body.get("key"))
+                      for r in catalog_origins(self.rt, actor, unit)),
+                  "material_drama_conflict", "请选择成片实际来源中的剧目和语种", 409)
+            known = None
         product = body.get("product") or (known or {}).get("product")
         key = body.get("key") or (known or {}).get("source_key")
         country = body.get("country", "")
@@ -286,9 +305,16 @@ class Workflow:
         return True
 
     def run(self):
+        from .material_intake import tick as automatic_tick
         while True:
+            prepared = False
             try:
-                if self.tick():
+                prepared = automatic_tick(self)
+            except Exception:
+                LOG.exception("Automatic material preparation iteration failed")
+            try:
+                delivered = self.tick()
+                if prepared or delivered:
                     continue
             except Exception:
                 LOG.exception("Final-material worker iteration failed")
@@ -304,6 +330,8 @@ def start(rt, catalog, platform):
 
 def dispatch(rt, actor, verb, path, body, params):
     workflow = rt.youtube_material
+    if path.startswith("/material-source/"):
+        path = "/youtube-material/" + path[len("/material-source/"):]
     m = re.fullmatch(r"/youtube-material/tasks/("+TASK+r")(/finalize|/retry)?", path)
     if m:
         if verb == "GET" and not m[2]:

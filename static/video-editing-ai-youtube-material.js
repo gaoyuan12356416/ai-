@@ -3,6 +3,8 @@
   const api = "/api/ai-video-editing";
   const targetProducts = { dramawave: "Drama-社媒专用素材", moboreels: "社媒moboreel" };
   const states = {
+    manual: "待入库", pending: "等待自动入库", retry_wait: "入库准备重试中",
+    needs_binding: "待补选产品和剧目", submitted: "等待入库",
     draft: "待定稿", queued: "等待入库", copying: "正在传输成片",
     checking: "正在核对素材库回执", unknown: "入库结果待核对", failed: "入库失败", ready: "已入库",
   };
@@ -36,8 +38,8 @@
     if (active) active.close();
     const dialog = element("dialog");
     active = dialog;
-    dialog.setAttribute("aria-label", "定稿入库");
-    const title = element("h2", "定稿入库");
+    dialog.setAttribute("aria-label", "自定义素材库");
+    const title = element("h2", "自定义素材库");
     const subtitle = element("p");
     const heading = element("div", undefined, "modal-heading");
     const headingText = element("div");
@@ -63,9 +65,10 @@
       ++searchId;
       if (active === dialog) active = null;
       dialog.remove();
+      document.dispatchEvent(new CustomEvent("editor-material-updated"));
     }, {once:true});
 
-    const path = "/youtube-material/tasks/" + taskId;
+    const path = "/material-source/tasks/" + taskId;
     function showError(error) {
       if (!closed()) message.textContent = error.message || "请求未完成";
     }
@@ -119,7 +122,7 @@
       country.maxLength = 2;
       country.placeholder = "默认按剧目语言";
       const market = field("素材市场（两位国家代码，可选）", country);
-      const submit = button("定稿入库", async () => {
+      const submit = button("确认归属并入库", async () => {
         if (!chosen) throw new Error("请先选择这版成片所属的原剧");
         try {
           const result = await request(path + "/finalize", {product: chosen.product,
@@ -174,5 +177,10 @@
     }
     await refresh();
   }
-  window.YoutubeMaterial = {open};
+  function summary(item) {
+    if (!item) return states.manual;
+    return [states[item.state] || "入库状态待刷新", targetProducts[item.product],
+      item.material_id ? "素材 ID " + item.material_id : "", item.error].filter(Boolean).join(" · ");
+  }
+  window.YoutubeMaterial = {open, summary};
 })();

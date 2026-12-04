@@ -214,7 +214,7 @@ class Handler(platform.DramaMaterialHandler):
         if verb in ('POST','PATCH'):
             if not self._require_same_origin_json():return
             body=self.payload()
-        if path.startswith('/youtube-material/'):
+        if path.startswith(('/youtube-material/', '/material-source/')):
             from . import youtube_material
             status, data = youtube_material.dispatch(rt, actor, verb, path, body, params)
             return self.reply(status, data)
@@ -334,9 +334,7 @@ class Handler(platform.DramaMaterialHandler):
             if path.startswith('/internal/'):return self.internal(path)
             if not self._require_cookie_module('video_editing'):return
             session=self._session() or {}
-            actor={k:session.get(k) for k in ('tenant_key','user_id','name')}
-            if path.startswith('/youtube-material/'):
-                actor['email'] = session.get('email')
+            actor={k:session.get(k) for k in ('tenant_key','user_id','name','email')}
             return self.user_route(path,parse_qs(parsed.query),actor)
         except (Fault,SmartError) as exc:self.reply(exc.status,{'code':exc.code,'error':exc.message})
         except (ConnectionError,BrokenPipeError):return
