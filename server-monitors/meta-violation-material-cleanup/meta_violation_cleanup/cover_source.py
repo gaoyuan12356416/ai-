@@ -15,6 +15,9 @@ from .current_contexts import current_contexts
 from .runtime import CST, now
 
 POLICY_VERSION = '20261028-cover-v1'
+# Amortize FIFO setup; each lineage SELECT remains capped at 1900 IDs and
+# 2000 rows. Current lineage, source mappings and routes share this snapshot.
+SCAN_VALIDATION_ADS = 19000
 
 
 def cover_url(value):
@@ -195,7 +198,9 @@ def scan(source, store, batch_id, audit=None, stop=lambda: False):
                           str(r['ad_id']), str(r.get('creative_id'))) not in existing})
     counts = Counter()
     counts['historical_deleted_ads_skipped'] = len({str(r['ad_id']) for r in found if str(r['ad_id']) in deleted})
-    for part in _chunks(unseen_ids, 1900):
+    progress(stage='current_lineage', validation_total_ads=len(unseen_ids), validation_checked_ads=0)
+    checked_ads = 0
+    for part in _chunks(unseen_ids, SCAN_VALIDATION_ADS):
         if stop():
             raise InterruptedError('scan_stopped')
         with source.snapshot():
@@ -225,6 +230,9 @@ def scan(source, store, batch_id, audit=None, stop=lambda: False):
                                  triggered_material_ids=matching_materials, policy_version=POLICY_VERSION)
                 if store.enqueue(batch_id, candidate):
                     counts['new_ads'] += 1
+        checked_ads += len(part)
+        progress(stage='current_lineage', validation_checked_ads=checked_ads,
+                 validation_total_ads=len(unseen_ids))
     # Waiting tasks keep their original trigger; this new hour supplies a fresh execution batch.
     for row in store.due_waiting(limit=1000000):
         if store.requeue_waiting(row['id'], batch_id):

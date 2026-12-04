@@ -12,8 +12,14 @@ status fields are explicitly DELETED finishes obsolete without cleanup or
 write replay. GET-only reconciliation can settle the original unknown receipt
 and release only its verified reservations. Other payload drift remains
 protected. Reverse discovery uses complete per-partition FIFO snapshots;
-never wrap all historical ranges in a single lease. Failed partitions abort
-discovery, and current identity is revalidated before enqueue and execution.
+never wrap all historical ranges in a single lease. After reverse lookup,
+validate at most 19,000 Ad IDs per read-only snapshot;
+Runner still splits lineage reads at 1,900 IDs and each SQL page remains at
+2,000 rows. Source mappings and credential routes share that snapshot and
+are not cached between groups. Keep the 55-minute scan limit and all SQL
+gate limits unchanged. A failed group leaves the entire batch unsealed,
+so earlier discoveries cannot execute. Progress records checked/total IDs.
+Failed partitions abort discovery, and current identity is revalidated before enqueue and execution.
 
 For the December 2 Creative-name pause and slow workload reporter, read
 [name recovery and reporter health](../../../../doc/20261202.meta-cover-name-repair.md).

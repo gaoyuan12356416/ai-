@@ -108,6 +108,59 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(self.store.batch_details('failed')['status'], 'scanning')
         self.assertEqual(self.scan('complete')['new_ads'], 4)
 
+    def test_validation_amortizes_sessions_without_larger_lineage_queries(self):
+        self.rows = {str(a): [dict(self.rows['100'][0], id=str(a), ad_id=str(a),
+                                  creative_id=str(a + 100000))]
+                     for a in range(100, 19101)}
+        active = [None]
+        snapshots, lineage_calls, route_calls = [], [], []
+        @contextmanager
+        def snapshot():
+            if active[0] is not None:
+                yield
+                return
+            active[0] = len(snapshots)
+            snapshots.append(active[0])
+            try:
+                yield
+            finally:
+                active[0] = None
+        def lineages(ids):
+            lineage_calls.append((active[0], len(ids)))
+            self.assertIsNotNone(active[0])
+            self.assertLessEqual(len(ids), 1900)
+            return {aid: self.rows[aid] for aid in ids}
+        def routes(rows):
+            route_calls.append((active[0], len(rows)))
+            self.assertIsNotNone(active[0])
+            return {r['id']: {'user_id': '803'} for r in rows}
+        self.source.snapshot = snapshot
+        self.source.lineages = lineages
+        self.source.selected_credentials = routes
+        with patch.object(self.store, 'enqueue', return_value=True) as enqueue:
+            summary = self.scan('bounded-validation')
+        self.assertEqual(summary['new_ads'], 19001)
+        self.assertEqual(enqueue.call_count, 19001)
+        self.assertEqual([n for _, n in route_calls], [19000, 1])
+        self.assertEqual(len(snapshots), 3)  # Initial evidence plus two validations.
+        self.assertEqual({sid for sid, _ in lineage_calls[1:]}, {sid for sid, _ in route_calls})
+
+    def test_failed_validation_group_never_seals_earlier_discoveries(self):
+        original = self.source.selected_credentials
+        calls = []
+        def routes(rows):
+            calls.append(len(rows))
+            if len(calls) == 2:
+                raise RuntimeError('incomplete_current_credentials')
+            return original(rows)
+        self.source.selected_credentials = routes
+        with patch('meta_violation_cleanup.cover_source.SCAN_VALIDATION_ADS', 2):
+            with self.assertRaisesRegex(RuntimeError, 'incomplete_current_credentials'):
+                self.scan('failed-validation')
+        self.assertEqual(self.store.batch_details('failed-validation')['status'], 'scanning')
+        self.assertEqual(self.store.stats()['tasks'], {'pending': 2})
+        self.assertEqual(self.store.ready_tasks(), [])
+
     def test_three_distinct_threshold_and_initial_backlog(self):
         self.violations = self.violations[:2] * 3
         self.assertEqual(self.scan('below')['new_materials'],0)
