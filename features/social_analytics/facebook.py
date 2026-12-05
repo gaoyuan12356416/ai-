@@ -423,7 +423,8 @@ def identity_moboreels(record, users, creator, *, site="2049", link_type="auto_t
     task, saved = evidence["task"], evidence["moboreels"]
     actor, material, link = (obj(saved[key]) for key in ("creator", "material", "link"))
     same(actor["user_id"], creator)
-    same(material["resource_type_v2"], "moboreels")
+    if required(material["resource_type_v2"]).casefold() not in {"moboreels", "moboshort"}:
+        raise AttributionError("source_identity_mismatch")
     same(material["material_id"], task["material_id"])
     same(material["content_id"], task["content_id"], link["story_id"])
     same(link["status"], "succeeded")
