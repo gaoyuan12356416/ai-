@@ -563,6 +563,7 @@
     ttAutoPublishRuns: "/tt-publish-logs.html",
     fbAutoPublishTemplates: "/fb-auto-publish-templates.html?v=20260820-list-only-v2",
     fbAutoPublishRuns: "/fb-auto-publish-runs.html",
+    ttAccounts: "/tt-accounts.html",
     xAccounts: "/x-accounts.html",
     xAccountList: "/x-account-list.html",
     xAutoPublishTemplates: "/x-auto-publish-templates.html",
@@ -630,6 +631,19 @@
       normalized.push(tiktokPlatform);
     }
     if (!Array.isArray(tiktokPlatform.items)) tiktokPlatform.items = [];
+    // Each TikTok feature has its own permission; preserve old item gates.
+    if (tiktokPlatform.module === "tt_posts") {
+      tiktokPlatform.items.forEach(item => { if (!item.module) item.module = "tt_posts"; });
+      delete tiktokPlatform.module;
+    }
+    if (!tiktokPlatform.items.some(item => item && item.key === "ttAccounts")) {
+      tiktokPlatform.items.push({
+        key: "ttAccounts", label: "TikTok 账号授权", kind: "page",
+        description: "登录并管理归属当前后台用户的 TikTok 账号",
+        href: "/tt-accounts.html", module: "tt_accounts", order: 1,
+        enabled: true, adminOnly: false,
+      });
+    }
     const ttAccountSettingsExists = tiktokPlatform.items.some(
       item => item && item.key === "ttAccountSettings"
     );

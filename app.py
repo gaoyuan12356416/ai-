@@ -3676,6 +3676,7 @@ MODULE_PERMISSIONS = {
     "fb_ad_asset_delete": "Meta 剧集广告删除",
     "voiceover_drama_tasks": "配音剧语种任务",
     "x_accounts": "X账号授权管理",
+    "tt_accounts": "TikTok账号授权管理",
     "tt_posts": "TikTok 社媒发布",
     "tt_promotion_channels": "TT 频道管理（新版）",
     "tt_promotion_auto": "TT 自动发布（新版）",
@@ -3739,6 +3740,7 @@ DEFAULT_USER_PERMISSIONS = {
     "fb_ad_asset_delete": False,
     "voiceover_drama_tasks": False,
     "x_accounts": False,
+    "tt_accounts": False,
     "tt_posts": False,
     "tt_promotion_channels": False,
     "tt_promotion_auto": False,
@@ -95304,6 +95306,10 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
                 json_response(self, status, payload, no_store=True)
             return
 
+        if parsed.path == "/api/tt-accounts" or parsed.path.startswith("/api/tt-accounts/"):
+            from features.tt_accounts.routes import dispatch
+            return dispatch(self, parsed, globals())
+
         if parsed.path == "/api/x-accounts/config":
             if not self._require_cookie_module("x_accounts"):
                 return
@@ -100435,6 +100441,10 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
                     no_store=True,
                 )
             return
+
+        if parsed.path == "/api/tt-accounts" or parsed.path.startswith("/api/tt-accounts/"):
+            from features.tt_accounts.routes import dispatch
+            return dispatch(self, parsed, globals())
 
         if parsed.path == "/api/x-accounts/authorize":
             if not self._require_cookie_module("x_accounts"):

@@ -193,6 +193,17 @@
     "order": 35,
     "items": [
       {
+        "key": "ttAccounts",
+        "label": "TikTok 账号授权",
+        "description": "登录并管理归属当前后台用户的 TikTok 账号",
+        "kind": "page",
+        "href": "/tt-accounts.html",
+        "enabled": true,
+        "order": 1,
+        "module": "tt_accounts",
+        "adminOnly": false
+      },
+      {
         "key": "ttPromotionChannels",
         "label": "频道管理（新版）",
         "description": "查看 DramaWave TT 频道收入画像和排期，独立管理频道设置",
