@@ -73,10 +73,13 @@ class AppSwitchTest(unittest.TestCase):
         import hashlib
         with mock.patch.object(monitor, 'live_environment', return_value=(env, 10)), \
              mock.patch.object(monitor, 'account_rows') as rows, \
-             mock.patch.object(credits, 'fetch_balance', return_value={'total_balance': '109.97'}) as fetch:
+             mock.patch.object(monitor, 'owner_credits', return_value={
+                 'status': 'live', 'app_fingerprint': hashlib.sha256(b'app').hexdigest(),
+                 'total_balance': '109.97', 'prepaid_balance': '109.97', 'free_balance': '0',
+                 'token_source': 'production_app_billing'}) as fetch:
             value, evidence = monitor.production_balance({'expected_client_id_sha256': hashlib.sha256(b'app').hexdigest()})
             rows.assert_not_called()
-            fetch.assert_called_once_with('billing-token')
+            fetch.assert_called_once_with(env)
             self.assertEqual(value['total_balance'], '109.97')
             self.assertEqual(evidence['token_source'], 'production_app_billing')
 

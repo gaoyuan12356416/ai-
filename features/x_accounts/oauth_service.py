@@ -5148,8 +5148,8 @@ def delete_account(account_id, actor):
 
 def query_api_credits(actor):
     normalize_account_scope(actor, "platform" if actor.get("x_platform_access") is True else "all")
-    from features.x_accounts.credits import fetch_current_credits
-    return fetch_current_credits(os.environ.get("X_BILLING_BEARER_TOKEN", ""), OAUTH_APP_NAME)
+    from features.x_accounts.credits import fetch_owner_credits
+    return fetch_owner_credits(sys.modules[__name__])
 
 
 def logout_account(account_id, actor):

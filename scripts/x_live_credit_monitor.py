@@ -88,40 +88,43 @@ def refresh_if_needed(env, row):
         raise MonitorError('production_token_identity_unavailable')
 
 
+def owner_credits(env):
+    """Share the account page's current-App token lifecycle, without token copies."""
+    payload = {'actor': {'role': 'admin', 'user_id': 'x-api-credit-monitor',
+                        'tenant_key': 'system', 'name': 'X balance monitor'}}
+    request = urllib.request.Request('http://127.0.0.1:8810/internal/accounts/credits',
+        data=json.dumps(payload).encode(), headers={
+            'Authorization': 'Bearer ' + env['X_INTERNAL_TOKEN'], 'Content-Type': 'application/json'})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), common.NoRedirect())
+    try:
+        with opener.open(request, timeout=90) as response:
+            raw = response.read(65537)
+    except urllib.error.HTTPError as exc:
+        raise MonitorError('production_balance_http_' + str(exc.code)) from None
+    if len(raw) > 65536:
+        raise MonitorError('production_balance_response_too_large')
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise MonitorError('production_balance_invalid_response')
+    return value
+
+
 def production_balance(config):
     env, pid = live_environment()
     fingerprint = hashlib.sha256(env['X_CLIENT_ID'].encode()).hexdigest()
     if fingerprint != config['expected_client_id_sha256']:
         raise MonitorError('production_app_changed_rebind_required')
-    if env.get('X_BILLING_BEARER_TOKEN'):
-        # App-only billing token permits monitoring while users reauthorize.
-        balance = common.fetch_balance(env['X_BILLING_BEARER_TOKEN'])
-        after, after_pid = live_environment()
-        if pid != after_pid or env['X_CLIENT_ID'] != after.get('X_CLIENT_ID'):
-            raise MonitorError('production_app_changed_during_check')
-        return balance, {'service': UNIT, 'pid': pid, 'account_id': None,
-                         'app_fingerprint': fingerprint, 'token_source': 'production_app_billing',
-                         'token_refreshed_if_required': False}
-    row, refresh_required = select_account(account_rows(env), datetime.now(timezone.utc).timestamp())
-    if refresh_required:
-        refresh_if_needed(env, row)
-    uid = str(row['x_user_id'])
-    if not re.fullmatch(r'[0-9]{1,32}', uid):
-        raise MonitorError('invalid_production_account_identity')
-    directory = Path(env['X_TOKENS_DIR']).resolve()
-    if directory != Path('/var/lib/x-post-automation/tokens').resolve():
-        raise MonitorError('production_token_path_changed')
-    path = directory / (uid + '.json')
-    if path.is_symlink():
-        raise MonitorError('unexpected_token_symlink')
-    token = json.loads(path.read_text())['access_token']
-    # Fail closed if a concurrent deployment changed the loaded application.
+    result = owner_credits(env)
     after, after_pid = live_environment()
     if pid != after_pid or env['X_CLIENT_ID'] != after.get('X_CLIENT_ID'):
         raise MonitorError('production_app_changed_during_check')
-    balance = common.fetch_balance(token)
-    return balance, {'service': UNIT, 'pid': pid, 'account_id': row['id'],
-                     'app_fingerprint': fingerprint, 'token_refreshed_if_required': refresh_required}
+    if result.get('app_fingerprint') != fingerprint:
+        raise MonitorError('production_balance_app_mismatch')
+    if result.get('status') != 'live':
+        raise MonitorError('production_balance_unavailable')
+    balance = common.parse_balance({'data': result})
+    return balance, {'service': UNIT, 'pid': pid, 'account_id': None,
+                     'app_fingerprint': fingerprint, 'token_source': result.get('token_source', 'oauth_owner')}
 
 
 def send_alert(config, text, message_uuid):
