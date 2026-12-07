@@ -56,7 +56,7 @@ def generate_batch(c, batch, tasks, runner=generator.run):
     calls = 0
     provider_errors = []
     deferred = set()
-    for chunk in generator.splits(ready) if ready else ():
+    for chunk in generator.splits(store.with_x_copy_context(c, ready)) if ready else ():
         by_key = {t["key"]: t for t in chunk}
         submitted = set()
 
@@ -95,6 +95,9 @@ def generate_batch(c, batch, tasks, runner=generator.run):
             usage = {}
             calls += 1
             try:
+                # Refresh after earlier streamed rows/chunks and before retries
+                # or capacity fallback. Only the affected X tasks get examples.
+                request = store.with_x_copy_context(c, request)
                 if model:
                     runner(request, emit, usage, model=model)
                     fallback.update(outcome="completed", observed_model=usage.get("model"))

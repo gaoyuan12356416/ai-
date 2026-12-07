@@ -101,8 +101,8 @@ def initialize():
     with connection() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
-        # Keep fingerprints for audit, but allow identical copy on different tasks.
-        # Retain the index name so older code can start without recreating uniqueness.
+        # Keep historical duplicates and the FB contract intact. New X drafts
+        # are checked under accept()'s write transaction, across all X endpoints.
         c.execute("BEGIN IMMEDIATE")
         if any(r["name"] == "jobs_exact" and r["unique"] for r in c.execute("PRAGMA index_list(jobs)")):
             c.execute("DROP INDEX jobs_exact")
@@ -445,6 +445,34 @@ def fail(c, batch, key, reason):
     return state
 
 
+def with_x_copy_context(c, tasks):
+    """Bounded negative examples, never facts or saved task-payload changes."""
+    groups = {}
+    result = []
+    for task in tasks:
+        if not task["endpoint"].startswith("x_"):
+            result.append(task)
+            continue
+        group = generation_group_key(task)
+        if group not in groups:
+            examples = {}
+            for row in c.execute(
+                """SELECT draft,hash FROM jobs WHERE product=? AND content=? AND lang=?
+                AND endpoint IN ('x_material','x_drama','x_tag_auto')
+                AND draft IS NOT NULL AND hash IS NOT NULL
+                ORDER BY created DESC,key DESC LIMIT 200""", group,
+            ):
+                if row["hash"] in examples:
+                    continue
+                draft = json.loads(row["draft"])
+                examples[row["hash"]] = dict(opening=draft["opening"], turn=draft["turn"])
+                if len(examples) == 30:
+                    break
+            groups[group] = list(examples.values())
+        result.append(dict(task, x_copy_to_avoid=groups[group]))
+    return result
+
+
 def accept(c, batch, task, item):
     options = click_options(task, item.get("hooks"))
     clean = validate(task, item, options)
@@ -452,6 +480,21 @@ def accept(c, batch, task, item):
     digest = signature(plot)
     c.execute("BEGIN IMMEDIATE")
     try:
+        # A late stream/retry must not replace a settled task or reject its own
+        # frozen copy. Serialize check+save so concurrent batches cannot both win.
+        if not c.execute(
+            "SELECT 1 FROM jobs WHERE key=? AND batch=? AND state='generating' AND final IS NULL",
+            (task["key"], batch),
+        ).fetchone():
+            c.commit()
+            return False
+        if task["endpoint"].startswith("x_") and c.execute(
+            """SELECT 1 FROM jobs WHERE product=? AND content=? AND lang=? AND hash=?
+            AND endpoint IN ('x_material','x_drama','x_tag_auto') AND key<>?
+            AND draft IS NOT NULL LIMIT 1""",
+            (*generation_group_key(task), digest, task["key"]),
+        ).fetchone():
+            raise ValueError("duplicate_x_copy")
         clean.update(options[0])
         changed = c.execute(
             "UPDATE jobs SET state='ready',draft=?,plot=?,hash=?,reason='' WHERE key=? AND batch=? AND state='generating'",

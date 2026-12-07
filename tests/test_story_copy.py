@@ -909,7 +909,7 @@ class CaptionTests(unittest.TestCase):
             with patch.dict("os.environ", {"STORY_COPY_CONCURRENCY": value}):
                 self.assertEqual(worker.concurrency(), expected)
 
-    def test_prompt_uses_current_facts_without_history_or_variation(self):
+    def test_prompt_keeps_current_facts_and_x_distinctness_separate(self):
         tasks = [self.task(1), self.task(2, "fa")]
         for t in tasks:
             t["facts"] = {"series": "Ada hides the seal. Ben finds the ribbon."}
@@ -917,6 +917,8 @@ class CaptionTests(unittest.TestCase):
         self.assertEqual(request["click_prefix"], "watch full now")
         self.assertEqual(len(request["fact_text"]), 1)
         self.assertNotIn("recent", request)
+        self.assertNotIn("wording may repeat", generator.INSTRUCTIONS)
+        self.assertIn("every requested id needs distinct story prose", generator.INSTRUCTIONS)
         for item in request["tasks"]:
             self.assertNotIn("focus", item)
             self.assertNotIn("suggested_angle", item)
@@ -1221,7 +1223,7 @@ class CaptionTests(unittest.TestCase):
             self.assertIn("影响 2 条", sent[0])
 
     @patch.object(model, "body_length_target", return_value={"target": 115, "min": 105, "max": 125})
-    def test_generation_ignores_unavailable_history_and_uses_repeated_copy(self, _target):
+    def test_x_repeats_retry_without_native_reads_or_obsolete_history_table(self, _target):
         with store.connection() as c:
             tasks = [self.task(i, f) for i, f in enumerate(("fa", "xm", "xd", "ta"), 1)]
             for task in tasks:
@@ -1243,11 +1245,12 @@ class CaptionTests(unittest.TestCase):
             with patch.object(store, "connection", side_effect=sqlite3.OperationalError("database is locked")):
                 worker.generate_batch(c, batch, rows, provider)
             c.set_trace_callback(None)
-            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='ready'").fetchone()[0], 4)
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='ready'").fetchone()[0], 2)
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='retry_wait' AND reason='duplicate_x_copy'").fetchone()[0], 2)
             self.assertEqual(c.execute("SELECT count(DISTINCT hash) FROM jobs").fetchone()[0], 1)
             self.assertEqual(c.execute("SELECT count(*) FROM alerts").fetchone()[0], 0)
-            self.assertFalse(any("SELECT draft" in q or "json_extract(draft" in q for q in queries))
-        for task in tasks:
+            self.assertFalse(any("FROM history" in q for q in queries))
+        for task in tasks[:2]:
             self.assertEqual(bridge.select(task, "legacy", "https://example.org/post")[0], "ai")
 
     def test_short_batch_window_and_request_budget(self):
@@ -1313,7 +1316,7 @@ class CaptionTests(unittest.TestCase):
             self.assertTrue(store.eligible(c, "ta", 1000))
 
     @patch.object(model, "body_length_target", return_value={"target": 115, "min": 105, "max": 125})
-    def test_identical_copy_across_channels_and_story_only_episode(self, _target):
+    def test_x_guard_across_channels_preserves_fb_and_story_only_episode(self, _target):
         with store.connection() as c:
             ts = [self.task(i + 1, f) for i, f in enumerate(["fa", "xm", "xd", "ta"])]
             for t in ts:
@@ -1322,12 +1325,11 @@ class CaptionTests(unittest.TestCase):
             batch, rows = store.claim(c)
             sample = self.item(ts[0])
             self.assertTrue(store.accept(c, batch, ts[0], sample))
-            for t in ts[1:]:
-                self.assertTrue(
-                    store.accept(
-                        c, batch, t, dict(sample, id=t["key"], tags=["Other", "Tags"])
-                    )
-                )
+            self.assertTrue(store.accept(c, batch, ts[1], dict(sample, id=ts[1]["key"])))
+            for t in ts[2:]:
+                with self.assertRaisesRegex(ValueError, "duplicate_x_copy"):
+                    store.accept(c, batch, t, dict(sample, id=t["key"], tags=["Other", "Tags"]))
+                self.assertTrue(store.accept(c, batch, t, self.item(t)))
             t = ts[2]
             with self.assertRaisesRegex(ValueError, "episode_evidence_missing"):
                 model.validate(t, dict(self.item(t), scope="episode"))
@@ -1343,7 +1345,7 @@ class CaptionTests(unittest.TestCase):
             self.assertEqual(len(lines), 7)
 
     @patch.object(model, "body_length_target", return_value={"target": 115, "min": 105, "max": 125})
-    def test_existing_unique_index_migrates_and_history_allows_reuse(self, _target):
+    def test_historical_x_drafts_are_preserved_but_block_new_exact_reuse(self, _target):
         with store.connection() as c:
             c.execute("DROP INDEX jobs_exact")
             c.execute("CREATE UNIQUE INDEX jobs_exact ON jobs(product,content,lang,hash) WHERE hash IS NOT NULL")
@@ -1368,12 +1370,95 @@ class CaptionTests(unittest.TestCase):
                 if i == 3:
                     repeated["turn"] += "s"
                 worker.generate_batch(c, batch, [task], lambda rows, emit, usage: emit(repeated))
-                self.assertEqual(bridge.select(task, "legacy", "https://example.org/post")[0], "ai")
-            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='ready'").fetchone()[0], 3)
+                self.assertEqual(bridge.select(task, "legacy", "https://example.org/post")[0], "legacy" if i == 2 else "ai")
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='ready'").fetchone()[0], 2)
             self.assertEqual(c.execute("SELECT count(*) FROM alerts").fetchone()[0], 0)
-            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE hash=?", (old["hash"],)).fetchone()[0], 2)
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE hash=?", (old["hash"],)).fetchone()[0], 1)
             store.enqueue(c, first)
             self.assertEqual(c.execute("SELECT count(*) FROM jobs").fetchone()[0], 3)
+
+    def test_duplicate_retry_gets_negative_example_and_only_regenerates_conflict(self):
+        tasks = [self.task(i, "ta") for i in (1, 2, 3)]
+        sample = dict(self.item(tasks[0]), opening="Ada hides the seal.", turn="Ben finds its ribbon.")
+        with store.connection() as c:
+            for task in tasks:
+                store.enqueue(c, task)
+            c.commit()
+            batch, rows = store.claim(c)
+            def first(request, emit, usage):
+                for t in request:
+                    emit(dict(sample, id=t["key"]) if t["key"] != tasks[2]["key"] else self.item(t))
+            worker.generate_batch(c, batch, rows, first)
+            frozen = c.execute("SELECT draft FROM jobs WHERE key=?", (tasks[0]["key"],)).fetchone()[0]
+            self.assertEqual(c.execute("SELECT state FROM jobs WHERE key=?", (tasks[1]["key"],)).fetchone()[0], "retry_wait")
+            c.execute("UPDATE retries SET retry_after=0")
+            c.commit()
+            retry, rows = store.claim(c)
+            self.assertEqual([t["key"] for t in rows], [tasks[1]["key"]])
+            def second(request, emit, usage):
+                message = json.loads(generator.prompt(request))
+                self.assertIn(dict(opening=sample["opening"], turn=sample["turn"]), message["x_copy_to_avoid"])
+                self.assertNotIn(sample["opening"], json.dumps(message["fact_text"]))
+                emit(dict(self.item(request[0]), opening="Ben follows a ribbon.", turn="It points to the seal Ada hid."))
+            worker.generate_batch(c, retry, rows, second)
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='ready'").fetchone()[0], 3)
+            self.assertEqual(c.execute("SELECT state FROM retries").fetchone()[0], "succeeded")
+            self.assertEqual(c.execute("SELECT draft FROM jobs WHERE key=?", (tasks[0]["key"],)).fetchone()[0], frozen)
+            self.assertNotIn('x_copy_to_avoid', c.execute("SELECT payload FROM jobs WHERE key=?", (tasks[1]["key"],)).fetchone()[0])
+
+    def test_x_duplicate_guard_ignores_cosmetics_and_serializes_concurrent_batches(self):
+        tasks = [self.task(i, f) for i, f in enumerate(("xm", "ta"), 1)]
+        sample = dict(self.item(tasks[0]), opening="Ada hides the seal.", turn="Ben finds its ribbon.")
+        batches = []
+        with store.connection() as c:
+            for t in tasks:
+                store.enqueue(c, t); c.commit()
+                b, _ = store.claim(c); batches.append(b)
+        barrier = threading.Barrier(2)
+        def save(i):
+            t = tasks[i]
+            item = dict(sample, id=t["key"])
+            if i:
+                item.update(opening="ADA  HIDES THE SEAL!", turn="BEN FINDS ITS RIBBON?", hooks=["to follow the ribbon"], tags=["New", "Tags"], motif="romance")
+            with store.connection() as c:
+                barrier.wait()
+                try:
+                    return store.accept(c, batches[i], t, item)
+                except ValueError as error:
+                    return str(error)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(save, (0, 1)))
+        self.assertCountEqual(outcomes, [True, "duplicate_x_copy"])
+        with store.connection() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE state='ready'").fetchone()[0], 1)
+
+    def test_duplicate_scope_is_x_product_drama_language_and_fb_can_repeat(self):
+        tasks = [self.task(i, "fa" if i in (5, 6) else "xm") for i in range(1, 7)]
+        tasks[1]["product"] = "MoboReels"
+        tasks[2]["content"] = "another-story"
+        tasks[3]["language"] = "fr"
+        sample = dict(self.item(tasks[0]), opening="Ada hides the seal.", turn="Ben finds its ribbon.")
+        with store.connection() as c:
+            for task in tasks:
+                store.enqueue(c, task); c.commit()
+                batch, _ = store.claim(c)
+                self.assertTrue(store.accept(c, batch, task, dict(sample, id=task["key"], language=task["language"])))
+            fb = store.with_x_copy_context(c, tasks[-2:])
+            self.assertEqual(fb, tasks[-2:])
+            self.assertNotIn("x_copy_to_avoid", generator.prompt(fb))
+
+    def test_late_duplicate_output_cannot_replace_native_final(self):
+        first, settled = self.task(1), self.task(2)
+        with store.connection() as c:
+            for t in (first, settled): store.enqueue(c, t)
+            c.commit()
+            batch, _ = store.claim(c)
+            item = self.item(first)
+            store.accept(c, batch, first, item)
+            c.execute("UPDATE jobs SET state='legacy',final='frozen' WHERE key=?", (settled["key"],)); c.commit()
+            self.assertFalse(store.accept(c, batch, settled, dict(item, id=settled["key"])))
+            row = c.execute("SELECT draft,final FROM jobs WHERE key=?", (settled["key"],)).fetchone()
+            self.assertEqual(tuple(row), (None, "frozen"))
 
     def test_manual_frozen_and_correct_product_link(self):
         snap = {
