@@ -1,0 +1,13 @@
+{
+  "api_config": "/etc/dramawave-w2a-stats.json",
+  "state_dir": "/mnt/data-disk/dramawave-w2a-stats/alerts",
+  "refresh_service": "dramawave-w2a-stats-refresh.service",
+  "refresh_timer": "dramawave-w2a-stats-refresh.timer",
+  "api_service": "dramawave-w2a-stats.service",
+  "stale_after_seconds": 5400,
+  "remind_after_seconds": 14400,
+  "feishu_config": "/root/.codex/plugins/feishu/config.json",
+  "feishu_helper": "/path/to/installed/feishu-bot/scripts/feishu_bot.py",
+  "receive_id": "<existing-requester-open-id>",
+  "chat_id": "<verified-existing-private-chat-id>"
+}

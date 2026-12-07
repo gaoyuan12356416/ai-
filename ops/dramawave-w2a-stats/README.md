@@ -82,6 +82,59 @@ accepts the additive schema, so it and Nginx require no restart. Roll back only
 the release pointer after the same scoped wait; retain the newest verified
 snapshot and its additive state, credentials and member facts.
 
+## Refresh failure and freshness alerts (2026-12-07)
+
+`alerts.py` reads the local SQLite snapshot and systemd state only. It does not
+query MySQL, refresh data, restart services or change the public response.
+`dramawave-w2a-stats-alert.timer` checks every five minutes; the refresh service's
+`50-failure-alert.conf` also invokes the checker immediately on a failed run.
+
+- A failed refresh, unreadable/unavailable snapshot, stopped HTTP service or
+  snapshot at least 90 minutes old sends a private Feishu alert to the existing
+  requester. A stopped hourly timer is covered by the snapshot age check.
+- A normal in-progress refresh is not an error solely because its `stale` flag
+  is set. A recovery is emitted only after the refresh has finished successfully.
+- Historical reconciliation failure is a warning that explicitly states recent
+  data remains updated. Escalation to a recent-data failure sends an error alert.
+- Repeated checks are silent; an unresolved incident reminds every four hours,
+  and full recovery sends once. Durable event IDs, delivery intent and receipts
+  are stored under `/mnt/data-disk/dramawave-w2a-stats/alerts` with private modes.
+- Credentials stay in the existing server-only Feishu config. The installed
+  feishu-bot helper is imported without copying its embedded secret into Git.
+  An uncertain delivery is reconciled against chat messages before any retry.
+  The same frozen body/UUID may retry only within 55 minutes of first submission,
+  within Feishu's documented [one-hour UUID deduplication window](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create?lang=en-US).
+  Older uncertain receipts are retained for readback and never blindly resent;
+  they do not block new incidents, reminders or recovery notifications.
+
+Run `python3 -m unittest -v test_alerts` for failure, silence detection, warning,
+deduplication, restart persistence, recovery and uncertain-delivery coverage.
+
+Deploy alerts independently from the statistics release: commit/push to GitHub,
+fetch the exact SHA, and archive this directory into
+`/opt/dramawave-w2a-stats-alerts/releases/<SHA>`. Back up the existing alert
+config, two alert units, refresh failure drop-in and alert release pointer before
+installing. Populate `alerts.config.example.json` as
+`/etc/dramawave-w2a-stats-alerts.json` (0600) with the verified private recipient
+and installed helper path. Create the alert state directory (0700), switch only
+`/opt/dramawave-w2a-stats-alerts/current`, install the two alert units and the
+drop-in under `dramawave-w2a-stats-refresh.service.d`, then daemon-reload and
+enable/start the alert timer. Do not run the general API installer for an
+alert-only change. No API, refresh or Nginx restart is required; the hourly
+refresh schedule remains in place.
+
+Acceptance requires a healthy silent production check and an isolated failing
+systemd test unit exercising `OnFailure`, a duplicate-suppression check and a
+recovery notification. Label test messages clearly and read back both Feishu
+message IDs. Keep test state separate from the production snapshot and ledger.
+
+Rollback disables/stops only the new alert timer/checker and restores the saved
+alert files, pointer and refresh failure drop-in, followed by daemon-reload.
+Restore any previous alert timer state if this was an upgrade. Preserve the
+current statistics release, snapshot, hourly timer, credentials and all alert
+delivery ledgers. Record the exact backup directory and rollback command with
+the deployment receipt.
+
 ## Deploy
 
 1. Commit and push only these scoped files to GitHub. Fetch the exact SHA on CPU and archive `ops/dramawave-w2a-stats` into `/opt/dramawave-w2a-stats/releases/<SHA>`; retain `<SHA>` as release identity.
