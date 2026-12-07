@@ -1193,6 +1193,11 @@ def list_accounts(actor, scope="mine"):
                     "ORDER BY updated_at DESC,id DESC",
                     (actor["tenant_key"], actor["user_id"]),
                 ).fetchall()
+            try:
+                personal_pool_ids = {int(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT account_id FROM x_video_publish_pool WHERE status='enabled'")}
+            except sqlite3.Error:
+                personal_pool_ids = None
         finally:
             conn.close()
     items = [row_to_item(row) for row in rows]
@@ -1225,6 +1230,8 @@ def list_accounts(actor, scope="mine"):
             sources.append("drama")
         item["daily_auto_publish_configured"] = bool(sources)
         item["auto_publish_sources"] = sources
+        item["personal_pool_enabled"] = (account_id in personal_pool_ids
+                                         if personal_pool_ids is not None else None)
     return {"items": items, "total": len(items), "updated_at": iso_utc()}
 
 
