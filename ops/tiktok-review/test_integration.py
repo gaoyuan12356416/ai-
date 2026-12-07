@@ -52,6 +52,10 @@ class IntegrationTests(unittest.TestCase):
         self.app = m.ReviewApp(self.env, self.client)
         Path(self.tmp.name, "url-property.json").write_text(json.dumps({"url": origin + m.BASE + "/", "property_status": 1, "app_id": "test-id"}))
         self.token, _ = self.app.test_login("private-invitation")
+        # Publisher internals remain tested through an operator fixture only. Public
+        # invitations and the account page now issue account_authorizer sessions.
+        with self.app.db() as db:
+            db.execute("UPDATE session_roles SET role='integration_tester' WHERE session_id=?", (m.digest(self.token),))
         self.session = self.app.session(self.token)
         self.sid = self.session["id"]
         self.aid = self.connect(self.sid)
@@ -162,9 +166,10 @@ class IntegrationTests(unittest.TestCase):
         self.app.cleanup()
         with self.app.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM live_posts").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 1)
         token, _ = self.app.test_login("private-invitation")
         self.sid = self.app.session(token)["id"]
+        with self.app.db() as db: db.execute("UPDATE session_roles SET role='integration_tester' WHERE session_id=?", (self.sid,))
         self.aid = self.connect(self.sid)
         self.assertEqual(self.app.live_receipts(self.sid)[0]["id"], first["id"])
         self.assertEqual(self.app.publish_live(self.sid, self.body())["id"], first["id"])
@@ -175,6 +180,7 @@ class IntegrationTests(unittest.TestCase):
         with self.app.db() as db: db.execute("UPDATE live_posts SET status='SUBMITTING',share_id='' WHERE id=?", (first["id"],))
         app = m.ReviewApp(self.env, self.client)
         self.assertEqual(app.live_receipts(self.sid)[0]["status"], "OUTCOME_UNKNOWN")
+        with app.db() as db: db.execute("UPDATE session_roles SET role='integration_tester' WHERE session_id=?", (self.sid,))
         self.assertEqual(app.publish_live(self.sid, self.body())["id"], first["id"])
         self.assertEqual(self.publish_count(), 1)
 
@@ -193,6 +199,127 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(m.ReviewError) as exc: self.app.publish_live(self.sid, self.body())
         self.assertEqual(exc.exception.code, "sample_url_unverified")
         self.assertEqual(self.publish_count(), 0)
+
+
+class AuthorizationPageTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = IntegrationTests()
+        self.fixture.setUp()
+        self.app = self.fixture.app
+        self.client = self.fixture.client
+        self.token, result = self.app.authorization_session()
+        self.session = self.app.session(self.token)
+        self.sid = self.session["id"]
+
+    def tearDown(self):
+        self.fixture.tearDown()
+
+    def test_public_authorizer_and_legacy_invitation_cannot_publish(self):
+        self.assertEqual(self.session["role"], "account_authorizer")
+        aid = self.fixture.connect(self.sid)
+        self.assertFalse(self.app.snapshot(self.session)["config"]["live_publishing"])
+        with self.assertRaises(m.ReviewError) as exc:
+            self.app.publish_live(self.sid, self.fixture.body(account_id=aid))
+        self.assertEqual(exc.exception.status, 403)
+        token, result = self.app.test_login("private-invitation")
+        self.assertEqual(result["role"], "account_authorizer")
+        self.assertEqual(self.fixture.publish_count(), 0)
+
+    def test_logout_preserves_encrypted_grant_and_reauthorization_reuses_id(self):
+        aid = self.fixture.connect(self.sid)
+        snapshot = self.app.snapshot(self.session)
+        first = snapshot["accounts"][0]["first_authorized"]
+        self.assertTrue(first)
+        self.assertNotIn("secret-test-token", json.dumps(snapshot))
+        self.app.logout(self.sid)
+        with self.app.db() as db:
+            row = db.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+            self.assertIsNotNone(row)
+            self.assertNotIn("secret-test-token", row["token"])
+        token, _ = self.app.authorization_session()
+        fresh = self.app.session(token)
+        self.assertEqual(self.app.snapshot(fresh)["accounts"], [])
+        with self.assertRaises(m.ReviewError): self.app.account(fresh["id"], aid)
+        recovered = self.fixture.connect(fresh["id"])
+        self.assertEqual(recovered, aid)
+        recovered_account = self.app.snapshot(fresh)["accounts"][0]
+        self.assertEqual(recovered_account["first_authorized"], first)
+        self.assertGreaterEqual(recovered_account["last_authorized"], first)
+        with self.app.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts WHERE open_id='review-open-id'").fetchone()[0], 1)
+
+    def test_expiry_retains_grant_and_revoke_failure_does_not_erase_it(self):
+        aid = self.fixture.connect(self.sid)
+        with self.app.db() as db: db.execute("UPDATE sessions SET expires=0 WHERE id=?", (self.sid,))
+        self.app.cleanup()
+        with self.app.db() as db:
+            self.assertIsNotNone(db.execute("SELECT id FROM accounts WHERE id=?", (aid,)).fetchone())
+        token, _ = self.app.authorization_session()
+        sid = self.app.session(token)["id"]
+        self.assertEqual(self.fixture.connect(sid), aid)
+        from unittest.mock import patch
+        with patch.object(self.client, "call", side_effect=m.ReviewError("tiktok_connection_error", "Network error", 502)):
+            with self.assertRaises(m.ReviewError): self.app.disconnect(sid, aid)
+        self.assertEqual(self.app.account(sid, aid)["id"], aid)
+        self.app.disconnect(sid, aid)
+        with self.app.db() as db:
+            self.assertIsNone(db.execute("SELECT id FROM accounts WHERE id=?", (aid,)).fetchone())
+            self.assertIsNone(db.execute("SELECT account_id FROM retained_accounts WHERE account_id=?", (aid,)).fetchone())
+
+    def test_restart_downgrades_old_test_sessions_without_losing_grants(self):
+        app = m.ReviewApp(self.fixture.env, self.client)
+        old = app.session(self.fixture.token)
+        self.assertEqual(old["role"], "account_authorizer")
+        self.assertEqual(len(app.snapshot(old)["accounts"]), 1)
+        with self.assertRaises(m.ReviewError): app.publish_live(old["id"], self.fixture.body())
+
+    def test_failed_verification_is_visible_and_preserves_grant(self):
+        aid = self.fixture.connect(self.sid)
+        from unittest.mock import patch
+        with patch.object(self.client, "call", side_effect=m.ReviewError("tiktok_connection_error", "Network error", 502)):
+            with self.assertRaises(m.ReviewError): self.app.verify_account(self.sid, aid)
+        row = self.app.snapshot(self.session)["accounts"][0]
+        self.assertEqual(row["settings"]["last_check_error"], "tiktok_connection_error")
+        self.assertTrue(self.app.account(self.sid, aid)["token"])
+        self.app.verify_account(self.sid, aid)
+        self.assertNotIn("last_check_error", self.app.snapshot(self.session)["accounts"][0]["settings"])
+
+    def test_http_public_auth_session_is_csrf_scoped_and_returns_to_accounts(self):
+        import urllib.request
+        from urllib.error import HTTPError
+        from http.cookiejar import CookieJar
+        server = m.make_server(self.app, 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        root = "http://127.0.0.1:" + str(server.server_port)
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()), m.NoRedirect())
+        def request(path, body=None, csrf=None, origin=None):
+            headers = {"Origin": origin or self.app.origin, "Content-Type": "application/json"}
+            if csrf: headers["X-Review-CSRF"] = csrf
+            req = urllib.request.Request(root + path, headers=headers, data=json.dumps(body).encode() if body is not None else None)
+            try: response = opener.open(req)
+            except HTTPError as exc: response = exc
+            with response: return response.status, response.read(), response.headers
+        try:
+            status, html, _ = request(m.BASE + "/accounts")
+            self.assertEqual(status, 200)
+            self.assertNotIn(b'publish-form', html)
+            self.assertEqual(request(m.BASE + "/api/accounts/session", {}, origin="https://evil.example")[0], 403)
+            status, raw, _ = request(m.BASE + "/api/accounts/session", {})
+            session = json.loads(raw)
+            self.assertEqual(session["role"], "account_authorizer")
+            self.assertEqual(request(m.BASE + "/api/authorize", {"mode": "live"})[0], 403)
+            _, raw, _ = request(m.BASE + "/api/authorize", {"mode": "live"}, session["csrf"])
+            state = parse_qs(urlsplit(json.loads(raw)["url"]).query)["state"][0]
+            status, _, headers = request('/tt-oauth/callback?' + urlencode({"state":state,"error":"access_denied"}))
+            self.assertEqual(status, 303)
+            self.assertEqual(headers['Location'],m.BASE+'/accounts?oauth=declined')
+            status, raw, _ = request(m.BASE + "/api/test/posts", {}, session["csrf"])
+            self.assertEqual(status, 403)
+            self.assertEqual(json.loads(raw)["error"], "test_access_required")
+            self.assertEqual(self.fixture.publish_count(), 0)
+        finally:
+            server.shutdown();server.server_close();thread.join()
 
 
 if __name__ == "__main__":

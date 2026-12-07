@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,12 @@ if not re.fullmatch(r"[0-9a-f]{40}", args.previous):
 previous = Path("/opt/tiktok-review/releases") / args.previous
 if not (previous / "server.py").is_file():
     raise SystemExit("The prior release is not installed")
+state = Path("/mnt/data-disk/tiktok-review/state/review.sqlite3")
+if state.exists():
+    with sqlite3.connect(str(state)) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "retained_accounts" in tables and db.execute("SELECT COUNT(*) FROM retained_accounts").fetchone()[0]:
+            raise SystemExit("Retained account grants exist. Keep the authorization-retention server; use a compatible rollback without restoring state.")
 stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 backup = Path("/mnt/data-disk/tiktok-review/backups") / (stamp + "-before-rollback")
 backup.mkdir(parents=True, mode=0o700)

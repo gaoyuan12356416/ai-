@@ -2,27 +2,27 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="robots" content="noindex,nofollow">
-  <meta name="referrer" content="no-referrer">
-  <title>盈量 AI 后台 · TikTok 独立联调</title>
+  <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+  <title>我的 TikTok 账号授权 · AI 后台</title>
   <link rel="icon" href="/tiktok-review/logo.jpg">
-  <link rel="stylesheet" href="/tiktok-review/style.css">
   <link rel="stylesheet" href="/tiktok-review/integration.css">
   <script defer src="/tiktok-review/integration.js"></script>
 </head>
 <body>
-<header class="header"><a class="brand" href="/tiktok-review/"><img src="/tiktok-review/logo.jpg" alt="盈量"><span>Yingliang <b>AI Backend</b></span></a><nav><a href="#instructions">测试说明</a><a href="/tiktok-review/privacy">隐私说明</a><button class="secondary small" id="logout" hidden>退出测试</button></nav></header>
-<main id="test-app">
-  <div class="test-heading"><span class="eyebrow">TIKTOK · ISOLATED INTEGRATION TEST</span><h1>先连接账号，再确认发布。</h1><p class="muted">仅使用本次主动授权的账号与原创审核样片。</p></div>
-  <div id="notice" role="status" class="notice" aria-live="polite">正在检查测试入口…</div>
-  <div id="test-workspace"></div>
-  <section class="public-section" id="instructions"><span class="eyebrow">使用说明</span><h2>独立测试通道如何使用</h2>
-    <ol class="test-instructions"><li>用公司提供的完整测试链接打开页面，点击“连接 TikTok 测试账号”。账号持有人在 TikTok 官方页面登录并决定是否授权；本页面不收集 TikTok 密码。</li><li>授权后自动返回本页。核对显示名、@用户名、已授予权限及视频发布设置。仅授权不会发布任何内容。</li><li>需要联调发布时，选择该账号，预览 8 秒原创样片，编辑保留 [TEST] 标记的文案。核对互动选项、内容披露及目标账号，最后点击确认按钮才会发送真实公开发布请求。</li><li>查看平台任务编号和发布状态。TikTok 返回 PUBLISH_COMPLETE 才显示完成；帖子 ID 可能延迟约三分钟。遇到“结果待核对”时请保留回执并联系盈量，不要重复发布。</li><li>测试结束可点击“解除授权”，或在 TikTok 中移除此应用。退出仅清除本地会话与令牌，不会删除已发布帖子，也不代表撤销平台授权。</li></ol>
-    <h3>为什么使用独立通道？</h3><p>线上后台包含公司账号、授权凭据、素材和执行中的任务。此通道使用独立进程、存储和登录身份，只展示当前会话主动授权的 TikTok 账号，不连接生产数据库、账号池、业务素材或任务队列。</p>
-    <p>普通审核账号保留演示发布功能；本次私有测试链接开放真实授权和样片发布。每个账号在本轮联调中只保留一条成功或待核对的样片提交，确认失败后才能再次提交，防止重复发帖。</p>
-    <p>会话与本地令牌保留 12 小时，退出时清除。真实发布回执单独保留，用于核对平台结果和避免重复提交；重新授权同一账号可取回其回执。所有令牌只在服务端加密保存。需要协助或删除个人资料，请联系 <a href="mailto:gaoyuan@yingliangads.com">gaoyuan@yingliangads.com</a>。</p>
-  </section>
-</main>
-<footer><span>北京盈量科技有限公司 · TikTok Accounts API</span><a href="/tiktok-review/guide">审核说明</a></footer>
+<div class="app">
+  <aside class="sidebar"><a class="brand" href="/tiktok-review/accounts"><span class="brand-mark">AI</span><span><strong>AI 后台</strong><small>盈量 · TikTok</small></span></a><nav aria-label="授权导航"><a class="active" href="/tiktok-review/accounts">TikTok 账号授权</a><a href="#instructions">授权说明</a></nav><div class="sidebar-note">独立授权通道<br>连接由你管理的 TikTok 账号</div></aside>
+  <main class="main">
+    <header class="topbar"><div><h1>我的 TikTok 账号授权</h1><p>登录并授权你管理的 TikTok 账号，授权完成后即可关闭页面。</p></div><div class="actions"><button id="refresh-page">刷新页面</button><button id="logout" hidden>退出此页面</button></div></header>
+    <div id="notice" class="notice" role="status" aria-live="polite">正在加载授权状态…</div>
+    <section class="stats" aria-label="授权概览"><article><span>本次连接的账号</span><strong id="account-count">0</strong></article><article><span>已授予视频发布权限</span><strong id="publish-count">0</strong></article><article><span>需要校验或补充权限</span><strong id="pending-count">0</strong></article></section>
+    <section class="panel"><div class="section-head"><div><h2>我的已授权账号</h2><p>可连接多个账号。请在 TikTok 官方授权页核对当前登录账号。</p></div><div class="actions"><button id="refresh-list">刷新列表</button><button class="primary" id="authorize-account" disabled>登录 / 重新授权 TikTok 账号</button></div></div>
+      <div class="config"><span class="chip">应用：盈量ai后台</span><span class="chip" id="oauth-status">正在检查授权配置</span><span class="chip">当前阶段：仅账号授权</span></div>
+      <div class="table-wrap"><table><thead><tr><th>TikTok 账号</th><th>连接状态</th><th>已授予权限</th><th>首次 / 最近授权</th><th>访问凭据 / 续期</th><th>最近校验</th><th>操作</th></tr></thead><tbody id="accounts-body"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody></table></div>
+      <p class="table-note">此页只显示当前浏览器会话连接的账号。授权记录已加密保存在独立通道，关闭页面或退出不会删除授权；会话过期后，重新授权同一账号即可找回连接。</p>
+    </section>
+    <section class="panel instructions" id="instructions"><h2>授权说明</h2><ol><li>点击“登录 / 重新授权 TikTok 账号”，在 TikTok 官方页面登录并核对应用名称“盈量ai后台”。</li><li>确认由本人管理的账号及所需权限，完成后自动返回此页。</li><li>看到账号出现在列表后，将 @用户名告知对接人，即可结束本次操作。后续联调由盈量安排。</li></ol><p>本页仅办理授权、校验状态和解除授权，不提供发帖操作。TikTok 授权时会申请后续联调需要的视频发布权限，授权本身不会创建帖子。</p><p>此通道独立于生产账号池、素材与发布任务。凭据在服务端加密保存，直至解除授权或申请删除；需要撤销连接时使用账号旁的“解除授权”，或在 TikTok 中移除本应用。</p><p><a href="/tiktok-review/privacy">隐私说明</a><span> · </span><a href="mailto:gaoyuan@yingliangads.com">联系盈量</a></p></section>
+    <footer>北京盈量科技有限公司 · TikTok Accounts API</footer>
+  </main>
+</div>
 <dialog id="confirm-dialog"><div id="confirm-body"></div></dialog>
 </body></html>

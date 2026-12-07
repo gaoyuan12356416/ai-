@@ -10,6 +10,31 @@ portal on 2026-12-02. The recording uses synthetic data and contains no reviewer
 
 ## Isolation
 
+### Current authorization-only phase (2026-12-07)
+
+User direction: provide an authorization page like the X account page; the user will
+arrange account holders to authorize before further publishing tests. The shareable
+entry is **https://ai.yingliangads.com/tiktok-review/accounts**, without an invitation
+or backend password. The former `/test#invite=...` entry displays the same page.
+
+- Mirrors the X page's connect/list/verify workflow, with permission and lifecycle
+  columns. It exposes no composer, video preview, publishing action or publication API
+  capability. Public sessions and former invitations receive `account_authorizer`.
+- Each session can access only accounts it has connected. The TikTok callback, not
+  possession of the page URL or a browser-supplied identity, establishes account ownership.
+- New `retained_accounts` metadata keeps authorized grants in encrypted `accounts`
+  storage after browser logout/expiry. Reauthorization of the same TikTok account
+  reuses the account ID, updates the grant and binds its page access to the new session.
+- Ordinary reviewer demo and temporary grants retain their original cleanup behavior.
+- Disconnect deletes retained credentials only after TikTok confirms revocation.
+- Startup preserves any previous test grants and converts old `integration_tester`
+  sessions to authorization-only. Publisher methods remain as tested internal code;
+  no public login route now issues a publishing-capable session. Do not re-enable a
+  publishing role until the user returns with the designated authorized test account.
+
+The earlier private publishing-test design below is historical implementation context,
+superseded by this authorization-only phase for all public entry points.
+
 - No production application import, database, token, material or queue access.
 - Independent OS user, encrypted grant storage, SQLite database, login and session cookie.
 - systemd masks `/mnt/data-disk` and `/var/lib`, exposing only the review state directory;
@@ -94,6 +119,15 @@ privately, not in the public guide or a public Git commit. The included original
 video has no soundtrack, customer media or production account information.
 
 ## Rollback
+
+**Authorization retention compatibility:** the earlier releases delete account grants
+when browser sessions expire. After this phase receives a real grant, do not switch
+back to an unmodified earlier server: carry forward the `retained_accounts` cleanup,
+logout and role restrictions. Preserve the current database and encryption key. A
+page-only rollback may restore static files without changing server code; do not
+re-expose the previous composer. For a full rollback before any real authorization,
+verify that the account and real-post counts are zero, then restore the exact previous
+release. Never restore a database snapshot over current grants or publishing receipts.
 
 For the initial install: `systemctl disable --now tiktok-review.service`; remove only
 `/etc/nginx/default.d/tiktok-review.conf`; `nginx -t && systemctl reload nginx`.

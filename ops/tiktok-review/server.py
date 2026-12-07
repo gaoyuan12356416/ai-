@@ -129,6 +129,9 @@ class ReviewApp:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS session_roles (session_id TEXT PRIMARY KEY, role TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS retained_accounts (account_id TEXT PRIMARY KEY,
+                    first_authorized REAL NOT NULL, last_authorized REAL NOT NULL,
+                    refresh_available INTEGER NOT NULL, refresh_expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS oauth_states (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, mode TEXT NOT NULL, expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, mode TEXT NOT NULL,
                     display_name TEXT NOT NULL, open_id TEXT NOT NULL, scopes TEXT NOT NULL, token TEXT, expires REAL, settings TEXT NOT NULL);
@@ -144,6 +147,10 @@ class ReviewApp:
                     post_ids TEXT NOT NULL DEFAULT '[]', reason TEXT NOT NULL DEFAULT '',
                     created REAL NOT NULL, updated REAL NOT NULL, UNIQUE(session_id,operation_id));
             """)
+            # The shared entry is now authorization-only. Preserve any grants already
+            # connected through the earlier test invitation before expiring its session.
+            db.execute("INSERT OR IGNORE INTO retained_accounts SELECT accounts.id,0,0,0,0 FROM accounts JOIN session_roles ON accounts.session_id=session_roles.session_id WHERE accounts.mode='live' AND session_roles.role IN ('integration_tester','account_authorizer')")
+            db.execute("UPDATE session_roles SET role='account_authorizer' WHERE role='integration_tester'")
             # Interrupted requests remain ambiguous. Never automatically repeat the write.
             db.execute("UPDATE live_posts SET status='OUTCOME_UNKNOWN',reason='service_interrupted' WHERE status='SUBMITTING'")
         if os.name != "nt":
@@ -165,7 +172,8 @@ class ReviewApp:
 
     def cleanup(self):
         with self.db() as db:
-            for table in ("accounts", "posts", "events", "oauth_states", "session_roles"):
+            db.execute("DELETE FROM accounts WHERE session_id IN (SELECT id FROM sessions WHERE expires < ?) AND id NOT IN (SELECT account_id FROM retained_accounts)", (time.time(),))
+            for table in ("posts", "events", "oauth_states", "session_roles"):
                 db.execute("DELETE FROM " + table + " WHERE session_id IN (SELECT id FROM sessions WHERE expires < ?)", (time.time(),))
             db.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
             db.execute("DELETE FROM oauth_states WHERE expires < ?", (time.time(),))
@@ -230,7 +238,7 @@ class ReviewApp:
     def snapshot(self, session):
         sid = session["id"]
         with self.db() as db:
-            accounts = [dict(x) for x in db.execute("SELECT id,mode,display_name,scopes,settings FROM accounts WHERE session_id=?", (sid,))]
+            accounts = [dict(x) for x in db.execute("SELECT a.id,a.mode,a.display_name,a.scopes,a.settings,a.expires AS access_token_expires,r.first_authorized,r.last_authorized,r.refresh_available,r.refresh_expires FROM accounts a LEFT JOIN retained_accounts r ON a.id=r.account_id WHERE a.session_id=?", (sid,))]
             posts = [dict(x) for x in db.execute("SELECT id,account_id,caption,created,options FROM posts WHERE session_id=? ORDER BY created DESC LIMIT 50", (sid,))]
             events = [dict(x) for x in db.execute("SELECT event,detail,created FROM events WHERE session_id=? ORDER BY id DESC LIMIT 30", (sid,))]
         for a in accounts:
@@ -300,9 +308,20 @@ class ReviewApp:
         token = self.cipher.encrypt(json.dumps(result).encode()).decode()
         scopes = str(result.get("scope", "")).split(",")
         with self.db() as db:
-            db.execute("INSERT INTO accounts VALUES (?,?,?,?,?,?,?,?,?)", (aid, sid, "live", "Connected TikTok account", result["open_id"], json.dumps(scopes), token, time.time() + int(result.get("expires_in", 86400)), "{}"))
-            self.event(db, sid, "tiktok_connected", "Official TikTok authorization completed. No post has been submitted.")
+            db.execute("BEGIN IMMEDIATE")
             role = db.execute("SELECT role FROM session_roles WHERE session_id=?", (sid,)).fetchone()
+            retain = bool(role and role["role"] in ("account_authorizer", "integration_tester"))
+            if retain:
+                existing = db.execute("SELECT a.id FROM accounts a JOIN retained_accounts r ON a.id=r.account_id WHERE a.open_id=? AND a.mode='live' LIMIT 1", (result["open_id"],)).fetchone()
+                if existing:
+                    aid = existing["id"]
+            now = time.time()
+            db.execute("INSERT OR REPLACE INTO accounts VALUES (?,?,?,?,?,?,?,?,?)", (aid, sid, "live", "Connected TikTok account", result["open_id"], json.dumps(scopes), token, now + int(result.get("expires_in", 86400)), "{}"))
+            if retain:
+                refresh_expires = now + int(result.get("refresh_token_expires_in", 0)) if result.get("refresh_token_expires_in") else 0
+                db.execute("INSERT INTO retained_accounts VALUES (?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET last_authorized=excluded.last_authorized,refresh_available=excluded.refresh_available,refresh_expires=excluded.refresh_expires",
+                           (aid, now, now, int(bool(result.get("refresh_token"))), refresh_expires))
+            self.event(db, sid, "tiktok_connected", "Official TikTok authorization completed. No post has been submitted.")
             if role and role["role"] == "integration_tester":
                 db.execute("UPDATE live_posts SET session_id=? WHERE account_key=?", (sid, digest(self.client_id + ":" + result["open_id"])))
         try:
@@ -318,6 +337,8 @@ class ReviewApp:
             if account["mode"] == "demo":
                 return {"mode": "demo", "refreshed": True}
             grant = json.loads(self.cipher.decrypt(account["token"].encode()))
+            with self.db() as db:
+                db.execute("UPDATE retained_accounts SET refresh_available=? WHERE account_id=?", (int(bool(grant.get("refresh_token"))), aid))
             if account["expires"] < time.time() + 120:
                 new = self.client.call("tt_user/oauth2/refresh_token/", body={"client_id": self.client_id, "client_secret": self.client_secret,
                     "grant_type": "refresh_token", "refresh_token": grant["refresh_token"]})
@@ -326,6 +347,8 @@ class ReviewApp:
                 grant = {**grant, **new}
                 with self.db() as db:
                     db.execute("UPDATE accounts SET token=?,expires=?,scopes=? WHERE id=? AND session_id=?", (self.cipher.encrypt(json.dumps(grant).encode()).decode(), time.time() + int(grant.get("expires_in", 86400)), json.dumps(str(grant.get("scope", "")).split(",")), aid, sid))
+                    refresh_expires = time.time() + int(new.get("refresh_token_expires_in", 0)) if new.get("refresh_token_expires_in") else None
+                    db.execute("UPDATE retained_accounts SET refresh_available=?,refresh_expires=COALESCE(?,refresh_expires) WHERE account_id=?", (int(bool(grant.get("refresh_token"))), refresh_expires, aid))
             fields = ["display_name"]
             if "user.info.username" in str(grant.get("scope", "")).split(","):
                 fields.append("username")
@@ -342,6 +365,18 @@ class ReviewApp:
                     db.execute("UPDATE accounts SET settings=? WHERE id=? AND session_id=?", (json.dumps(filtered), aid, sid))
             return {"mode": "live", "refreshed": True}
 
+    def verify_account(self, sid, aid):
+        try:
+            return self.refresh_account(sid, aid)
+        except ReviewError as exc:
+            with self.db() as db:
+                row = db.execute("SELECT settings FROM accounts WHERE id=? AND session_id=?", (aid, sid)).fetchone()
+                if row:
+                    settings = json.loads(row["settings"])
+                    settings.update(last_check_error=exc.code, last_check_at=time.time())
+                    db.execute("UPDATE accounts SET settings=? WHERE id=? AND session_id=?", (json.dumps(settings), aid, sid))
+            raise
+
     def disconnect(self, sid, aid):
         with self.lock:
             account = self.account(sid, aid)
@@ -350,6 +385,7 @@ class ReviewApp:
                 self.client.call("tt_user/oauth2/revoke/", body={"client_id": self.client_id, "client_secret": self.client_secret, "access_token": grant["access_token"]})
             with self.db() as db:
                 db.execute("DELETE FROM accounts WHERE id=? AND session_id=?", (aid, sid))
+                db.execute("DELETE FROM retained_accounts WHERE account_id=?", (aid,))
                 self.event(db, sid, "account_disconnected", "Demo connection removed." if account["mode"] == "demo" else "TikTok confirmed revocation; the stored grant was removed.")
         return {"disconnected": True}
 
@@ -357,13 +393,23 @@ class ReviewApp:
         if (not self.invite_hash or len(str(invite)) > 256 or time.time() >= self.invite_expires or
                 not hmac.compare_digest(digest(str(invite)), self.invite_hash)):
             raise ReviewError("invalid_test_invitation", "测试链接无效或已到期，请联系盈量获取新的测试入口。", 401)
+        return self.authorization_session()
+
+    def authorization_session(self):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         with self.db() as db:
             db.execute("INSERT INTO sessions(id,csrf,expires) VALUES (?,?,?)",
                        (digest(token), csrf, time.time() + 12 * 3600))
-            db.execute("INSERT INTO session_roles(session_id,role) VALUES (?,?)", (digest(token), "integration_tester"))
-            self.event(db, digest(token), "test_login", "An isolated integration test session was created.")
-        return token, {"authenticated": True, "csrf": csrf, "role": "integration_tester"}
+            db.execute("INSERT INTO session_roles(session_id,role) VALUES (?,?)", (digest(token), "account_authorizer"))
+            self.event(db, digest(token), "authorization_session", "An isolated authorization-only session was created.")
+        return token, {"authenticated": True, "csrf": csrf, "role": "account_authorizer"}
+
+    def logout(self, sid):
+        with self.db() as db:
+            db.execute("DELETE FROM accounts WHERE session_id=? AND id NOT IN (SELECT account_id FROM retained_accounts)", (sid,))
+            for table in ("posts", "events", "oauth_states", "session_roles"):
+                db.execute("DELETE FROM " + table + " WHERE session_id=?", (sid,))
+            db.execute("DELETE FROM sessions WHERE id=?", (sid,))
 
     def require_tester(self, sid, publishing=False):
         with self.db() as db:
@@ -581,21 +627,30 @@ class Handler(BaseHTTPRequestHandler):
                 token, result = app.test_login(body.get("invite", ""))
                 self.send(200, result, headers={"Set-Cookie": self.cookie(token)})
                 return
+            if path == BASE + "/api/accounts/session":
+                try:
+                    session = self.get_session()
+                    if session.get("role") == "account_authorizer":
+                        self.send(200, {"authenticated": True, "csrf": session["csrf"], "role": session["role"]})
+                        return
+                except ReviewError as exc:
+                    if exc.status != 401:
+                        raise
+                token, result = app.authorization_session()
+                self.send(200, result, headers={"Set-Cookie": self.cookie(token)})
+                return
             session = self.get_session()
             if not hmac.compare_digest(self.headers.get("X-Review-CSRF", ""), session["csrf"]):
                 raise ReviewError("csrf_rejected", "Refresh the page before continuing.", 403)
             sid = session["id"]
             if path == BASE + "/api/logout":
-                with app.db() as db:
-                    for table in ("accounts", "posts", "events", "oauth_states", "session_roles"):
-                        db.execute("DELETE FROM " + table + " WHERE session_id=?", (sid,))
-                    db.execute("DELETE FROM sessions WHERE id=?", (sid,))
+                app.logout(sid)
                 self.send(200, {"signed_out": True}, headers={"Set-Cookie": self.cookie("", True)})
                 return
             actions = {
                 BASE + "/api/authorize": lambda: app.authorize(sid, body.get("mode")),
                 BASE + "/api/demo/callback": lambda: app.demo_callback(sid, body),
-                BASE + "/api/accounts/refresh": lambda: app.refresh_account(sid, str(body.get("account_id", ""))),
+                BASE + "/api/accounts/refresh": lambda: app.verify_account(sid, str(body.get("account_id", ""))),
                 BASE + "/api/accounts/disconnect": lambda: app.disconnect(sid, str(body.get("account_id", ""))),
                 BASE + "/api/posts": lambda: app.publish_demo(sid, body),
                 BASE + "/api/test/posts": lambda: app.publish_live(sid, body),
@@ -613,8 +668,8 @@ class Handler(BaseHTTPRequestHandler):
             destination = BASE + "/workspace"
             try:
                 session = self.get_session()
-                if session.get("role") == "integration_tester":
-                    destination = BASE + "/test"
+                if session.get("role") in ("integration_tester", "account_authorizer"):
+                    destination = BASE + "/accounts"
                 status = app.live_callback(session["id"], parse_qs(urlsplit(self.path).query))
             except ReviewError as exc:
                 status = exc.code
@@ -628,7 +683,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, app.snapshot(self.get_session()))
         elif path == BASE + "/health":
             self.send(200, {"ok": True, "service": "tiktok-review", "version": os.environ.get("REVIEW_VERSION", "development")})
-        elif path == BASE + "/test":
+        elif path in (BASE + "/test", BASE + "/accounts"):
             self.send(200, (STATIC / "integration.html").read_bytes(), "text/html; charset=utf-8")
         elif path in (BASE, BASE + "/", BASE + "/login", BASE + "/workspace", BASE + "/privacy", BASE + "/terms", BASE + "/guide"):
             self.send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
