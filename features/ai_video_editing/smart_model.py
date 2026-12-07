@@ -54,6 +54,26 @@ def model_json(prompt, images=(), workdir=None):
     require(len(images) <= 12 and all(p.is_file() and p.stat().st_size <= 5 * 1024**2 for p in images),
             'smart_model_image_invalid', '模型图像输入无效')
     timeout = max(30, min(600, int(os.environ.get('AI_VIDEO_EDITING_MODEL_TIMEOUT', 210))))
+    fallback = os.environ.get('AI_VIDEO_EDITING_FALLBACK_MODEL', '').strip()
+    try:
+        return _model_json_once(prompt, images, workdir, base, binary, model, timeout)
+    except SmartError as exc:
+        if exc.code != 'smart_model_rate_limited' or not fallback or fallback == model:
+            raise
+    # Retry only this inference, with identical input and the same credentials.
+    # Do not replay a studio run or change the default for concurrent requests.
+    LOG.info('Smart model rate limited; retrying once: primary=%s fallback=%s', model, fallback)
+    try:
+        result = _model_json_once(prompt, images, workdir, base, binary, fallback, timeout)
+    except SmartError as exc:
+        LOG.warning('Smart model fallback failed: model=%s code=%s', fallback, exc.code)
+        raise SmartError(exc.code, '原模型限流，已切换备用模型重试一次，但仍未成功：' + exc.message,
+                         exc.status) from None
+    LOG.info('Smart model fallback succeeded: model=%s', fallback)
+    return result
+
+
+def _model_json_once(prompt, images, workdir, base, binary, model, timeout):
     if base:
         import requests
         require(model, 'smart_model_unconfigured', '通用模型网关缺少模型名', 503)
@@ -70,6 +90,7 @@ def model_json(prompt, images=(), workdir=None):
             response = requests.post(base.rstrip('/') + '/chat/completions', headers=headers,
                                      json={'model': model, 'messages': [{'role': 'user', 'content': content}]},
                                      timeout=(10, timeout), allow_redirects=False)
+            require(response.status_code != 429, 'smart_model_rate_limited', '模型网关暂时限流', 429)
             require(response.status_code == 200, 'smart_model_unavailable', '模型网关调用未成功', 503)
             return parse(response.json()['choices'][0]['message']['content'])
         except (requests.RequestException, ValueError, IndexError, KeyError, TypeError) as exc:
