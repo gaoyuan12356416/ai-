@@ -71,14 +71,18 @@
         themeCell.append(details);
       }
       if (row.detail_status === 'conflict') themeCell.append(el('p', '剧目资源映射存在冲突，暂不展示题材', 'rank-detail-note'));
-      tr.append(rank, drama, el('td', names[row.language_code] || row.language_code), typeCell, audienceCell, themeCell);
+      const englishName = row.english_name || (row.language_code === 'en' ? row.name : '');
+      const englishCell = el('td', englishName || ({ambiguous: '英文剧名待核实', unavailable: '英文剧名暂不可用'}[row.english_name_status] || '暂无英文剧名'),
+        'english-name' + (englishName ? '' : ' english-name-missing'));
+      if (englishName) englishCell.lang = 'en';
+      tr.append(rank, drama, englishCell, el('td', names[row.language_code] || row.language_code), typeCell, audienceCell, themeCell);
       $('rows').append(tr);
     }
     if (!filtered.length) {
       const text = data.list.length ? '当前榜单没有符合搜索条件的短剧，请调整或清空搜索。' :
         data.availability === 'language_empty' ? '该语种当天没有榜单结果' : '该日期榜单尚未采集或尚未产出';
       const tr = el('tr', ''), td = el('td', text, 'empty');
-      td.colSpan = 6; tr.append(td); $('rows').append(tr);
+      td.colSpan = 7; tr.append(td); $('rows').append(tr);
     }
   }
   async function load() {

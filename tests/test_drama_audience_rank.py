@@ -218,6 +218,8 @@ class RankMetadataTests(unittest.TestCase):
                 failed=True
                 calls=0
                 def query(inner,statements,timeout):
+                    if "'kind'" not in statements[0]:
+                        return [dict(app_id=1479, series_code='30702', language='en', name='English title')]
                     inner.calls+=1
                     if inner.failed:raise RuntimeError('source_unavailable')
                     return [dict(self.resource(),kind='ads_drama_resource')]

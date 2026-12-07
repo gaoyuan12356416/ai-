@@ -66,6 +66,56 @@ def fetch_details(cid):
     return resolve_details(cid, read_json(Request(URL+'?'+urlencode({'content_id':cid}))))
 
 
+def refresh_english_titles(reader, root=ROOT, refresh_keys=()):
+    """Cache English names by the already verified product/resource mapping."""
+    known = read(root)
+    pending = {key: value for key, value in known.items()
+               if key in refresh_keys or not value.get('english_name')}
+    codes = sorted({value['resource_id'] for value in pending.values()
+                    if value.get('resource_id') and value['resource_id'] != '0'
+                    and value.get('status') != 'conflict'})
+    titles, failed = defaultdict(set), set()
+    for offset in range(0, len(codes), 100):
+        batch = codes[offset:offset + 100]
+        values = ','.join('0x' + code.encode('utf-8').hex() for code in batch)
+        try:
+            rows = reader.query([
+                "SELECT DISTINCT HEX(JSON_OBJECT('app_id',app_id,'series_code',series_code,"
+                "'language',language,'name',TRIM(name))) FROM kunlunads_dev.ads_drama_info "
+                "WHERE app_id=1479 AND language='en' AND series_code IN (" + values + ") LIMIT 1001"
+            ], timeout=60)
+            if len(rows) > 1000:
+                raise ValueError('rank_english_title_capacity_exceeded')
+            for row in rows:
+                code, name = str(row.get('series_code') or '').strip(), str(row.get('name') or '').strip()
+                if str(row.get('app_id')) == '1479' and row.get('language') == 'en' and code in batch and name:
+                    titles[code].add(name)
+        except Exception as exc:
+            failed.update(batch)
+            print(json.dumps(dict(event='rank_english_titles_pending', error=type(exc).__name__,
+                                  resources=len(batch))), flush=True)
+    saved = 0
+    with closing(database(root, True)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        for key, previous in pending.items():
+            row = db.execute('SELECT payload FROM rank_metadata WHERE app_id=1479 AND content_id=? AND language=?', key).fetchone()
+            value = json.loads(row[0]) if row else {}
+            # A concurrent metadata refresh can change the resource mapping.
+            if value.get('resource_id') != previous.get('resource_id') or value.get('status') != previous.get('status'):
+                continue
+            code = value.get('resource_id', '')
+            if code in failed and value.get('english_name'):
+                continue
+            names = titles[code]
+            state = ('ambiguous' if value.get('status') == 'conflict' or len(names) > 1 else
+                     'unavailable' if code in failed else 'matched' if names else 'missing')
+            value.update(english_name=next(iter(names)) if state == 'matched' else '', english_name_status=state)
+            db.execute('UPDATE rank_metadata SET payload=? WHERE app_id=1479 AND content_id=? AND language=?',
+                       (json.dumps(value, ensure_ascii=False), *key))
+            saved += 1
+    return dict(updated=saved, resources=len(codes), failed_resources=len(failed))
+
+
 def project_types(root=ROOT):
     """Add cached display fields to rank rows; retain provider facts and timestamps.
 
@@ -82,7 +132,9 @@ def project_types(root=ROOT):
             for row in data['list']:
                 detail = details.get((row['series_key'], language(row['language_code'])), {})
                 row.update(resource_type_v2=detail.get('resource_type_v2', ''),
-                           resource_type_status=detail.get('resource_type_status', 'missing'))
+                           resource_type_status=detail.get('resource_type_status', 'missing'),
+                           english_name=detail.get('english_name', ''),
+                           english_name_status=detail.get('english_name_status', 'missing'))
             updated = json.dumps(data, ensure_ascii=False)
             if updated != payload:
                 db.execute('UPDATE snapshots SET payload=? WHERE date=?', (updated, day))
@@ -126,6 +178,9 @@ def refresh(reader, root=ROOT, fetcher=fetch_details, refresh_day=''):
             for key, value in index(resources, infos).items():
                 if key not in missing or key[0] not in batch_ids:
                     continue
+                previous = known.get(key, {})
+                if value['resource_id'] == previous.get('resource_id'):
+                    value.update({k: previous[k] for k in ('english_name', 'english_name_status') if k in previous})
                 db.execute('INSERT OR REPLACE INTO rank_metadata VALUES(1479,?,?,?,?)',
                            (*key, json.dumps(value, ensure_ascii=False), now()))
                 saved += 1
@@ -146,14 +201,18 @@ def refresh(reader, root=ROOT, fetcher=fetch_details, refresh_day=''):
                         if value.get('resource_type_status') == 'missing' and latest.get(key, {}).get('resource_type_v2'):
                             value.update(resource_type_v2=latest[key]['resource_type_v2'],
                                          resource_type_status=latest[key]['resource_type_status'])
+                        previous = latest.get(key, {})
+                        if value['resource_id'] == previous.get('resource_id'):
+                            value.update({k: previous[k] for k in ('english_name', 'english_name_status') if k in previous})
                         db.execute('INSERT OR REPLACE INTO rank_metadata VALUES(1479,?,?,?,?)',
                                    (*key, json.dumps(value, ensure_ascii=False), now()))
                         if value.get('resource_type_status') != 'missing':
                             pending.remove(key)
         except Exception as exc:
             print(json.dumps(dict(event='rank_metadata_api_pending',error=type(exc).__name__)),flush=True)
+    english_titles = refresh_english_titles(reader, root, current)
     return dict(requested=len(missing), saved=len(missing)-len(pending), unresolved=len(pending),
-                projected_snapshots=project_types(root))
+                english_titles=english_titles, projected_snapshots=project_types(root))
 
 
 def main():
@@ -161,9 +220,14 @@ def main():
     from features.social_analytics.warehouse_refresh import Reader, environment
     parser = argparse.ArgumentParser()
     parser.add_argument('--refresh-day', default='')
+    parser.add_argument('--english-only', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(refresh(Reader(environment('/root/drama_material_service/.env')),
-                             refresh_day=args.refresh_day)), flush=True)
+    reader = Reader(environment('/root/drama_material_service/.env'))
+    if args.english_only:
+        result = dict(english_titles=refresh_english_titles(reader), projected_snapshots=project_types())
+    else:
+        result = refresh(reader, refresh_day=args.refresh_day)
+    print(json.dumps(result), flush=True)
 
 
 if __name__ == '__main__':
