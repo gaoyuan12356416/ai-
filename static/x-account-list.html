@@ -30,7 +30,8 @@
     .hidden { display:none !important; }
     .gate { padding:48px 24px; text-align:center; color:var(--muted); }
     .gate strong { display:block; margin-bottom:8px; color:var(--ink); font-size:18px; }
-    .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
+    .stats { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:14px; margin-bottom:8px; }
+    .stats-scope { margin:0 0 18px; color:var(--muted); font-size:13px; }
     .stat { min-height:112px; padding:18px; border:1px solid var(--line); border-radius:16px; background:#fff; box-shadow:0 12px 30px rgba(30,51,83,.05); }
     .stat span { color:var(--muted); font-size:13px; }
     .stat strong { display:block; margin-top:12px; font-size:30px; }
@@ -125,11 +126,13 @@
 
       <div id="pageRoot" class="hidden">
         <section class="stats">
-          <article class="stat"><span>全部 X 账号</span><strong id="totalCount">—</strong></article>
-          <article class="stat"><span>当前 API 已授权</span><strong id="activeCount">—</strong></article>
+          <article class="stat"><span id="totalLabel">全部 X 账号</span><strong id="totalCount">—</strong></article>
+          <article class="stat"><span>当前可发布</span><strong id="publishableCount">—</strong><div class="stat-note">当前 API 已授权且已允许发布</div></article>
+          <article class="stat"><span>已授权 · 未允许发布</span><strong id="unapprovedCount">—</strong><div class="stat-note">需在账号发布权限中允许发布</div></article>
           <article class="stat"><span>已停用/解除授权</span><strong id="disconnectedCount">—</strong></article>
           <article class="stat"><span>授权异常 / 待重新授权</span><div class="stat-actions"><strong id="attentionCount">—</strong><button class="button small" id="showAttention" type="button">查看账号</button></div><div id="attentionDetail" class="stat-note">正在读取具体原因…</div></article>
         </section>
+        <p id="statsScope" class="stats-scope" aria-live="polite">统计与下方列表使用相同筛选范围。</p>
 
         <section class="operating-summary" aria-label="X API 余额与统计更新时间">
           <article class="stat"><div class="stat-actions"><span>X API 实时可用余额（USD）</span><button id="refreshCredits" class="button small" type="button">刷新余额</button></div><strong id="apiCreditsBalance">—</strong><div id="apiCreditsDetail" class="stat-note" aria-live="polite">正在查询当前 API 余额…</div></article>
@@ -143,10 +146,12 @@
           </div>
           <div class="filters">
             <input id="searchInput" type="search" autocomplete="off" aria-label="搜索 X 账号" placeholder="搜索名称、@账号、X ID、授权人或地区" />
-            <select id="statusFilter" aria-label="按授权状态筛选">
+            <select id="statusFilter" aria-label="按账号状态筛选">
               <option value="">全部状态</option>
+              <option value="publishable">当前可发布</option>
+              <option value="unapproved">已授权 · 未允许发布</option>
               <option value="attention">授权异常 / 待重新授权</option>
-              <option value="active">已授权</option>
+              <option value="active">当前 API 已授权（含未允许发布）</option>
               <option value="reauth_required">待重新授权</option>
               <option value="expired">需重新授权</option>
               <option value="scope_missing">权限不完整</option>
@@ -299,14 +304,32 @@
         clearTimeout(toast.timer); toast.timer = setTimeout(() => node.classList.remove("show"), 2600);
       }
 
-      function renderStats() {
-        const items = state.accounts;
-        const active = items.filter(item => item.status === "active").length;
-        const disconnected = items.filter(item => item.status === "disabled" || item.status === "disconnected").length;
+      function accountGroup(item) {
+        if (["disabled", "disconnected"].includes(item.status)) return "disconnected";
+        if (item.status === "active" && item.publish_eligible === true) return "publishable";
+        if (item.status === "active" && item.publish_approved === false) return "unapproved";
+        return "attention";
+      }
+
+      function matchesAccountStatus(item, status) {
+        if (!status) return true;
+        if (["publishable", "unapproved", "attention"].includes(status)) return accountGroup(item) === status;
+        return item.status === status;
+      }
+
+      function renderStats(items) {
+        const counts = {publishable:0, unapproved:0, disconnected:0, attention:0};
+        items.forEach(item => { counts[accountGroup(item)] += 1; });
         el("totalCount").textContent = String(items.length);
-        el("activeCount").textContent = String(active);
-        el("disconnectedCount").textContent = String(disconnected);
-        el("attentionCount").textContent = String(Math.max(0, items.length - active - disconnected));
+        el("publishableCount").textContent = String(counts.publishable);
+        el("unapprovedCount").textContent = String(counts.unapproved);
+        el("disconnectedCount").textContent = String(counts.disconnected);
+        el("attentionCount").textContent = String(counts.attention);
+        const filtered = Boolean(el("searchInput").value.trim() || el("statusFilter").value || el("languageFilter").value);
+        el("totalLabel").textContent = filtered ? "当前筛选账号" : "全部 X 账号";
+        const authorized = items.filter(item => item.status === "active").length;
+        el("statsScope").textContent = `统计范围：${filtered ? "当前筛选" : "全部账号"} ${items.length} / ${state.accounts.length} 个；本范围当前 API 已授权 ${authorized} 个。卡片与下方列表同步筛选。`;
+        el("showAttention").disabled = counts.attention === 0;
         const reasons = new Map();
         items.filter(needsAttention).forEach(item => {
           const reason = attentionReason(item);
@@ -318,10 +341,11 @@
       }
 
       function needsAttention(item) {
-        return !["active", "disabled", "disconnected"].includes(item.status);
+        return accountGroup(item) === "attention";
       }
 
       function attentionReason(item) {
+        if (item.status === "active") return "发布资格待确认";
         if (item.status === "error" && /暂停|suspend/i.test(item.last_error || "")) return "X 平台已暂停";
         return ({reauth_required:"待重新授权", expired:"授权到期", scope_missing:"授权权限不完整",
           revoked:"授权已失效", token_missing:"缺少授权凭据", revoke_pending:"旧退出待处理",
@@ -333,8 +357,7 @@
         const status = el("statusFilter").value;
         const language = el("languageFilter").value;
         return state.accounts.filter(item => {
-          const itemStatus = String(item.status || "");
-          if (status === "attention" ? !needsAttention(item) : status && itemStatus !== status) return false;
+          if (!matchesAccountStatus(item, status)) return false;
           if (language && canonicalLanguage(item.drama_language) !== language) return false;
           if (!query) return true;
           const ownerName = item.owner_name || item.authorized_by_name || "";
@@ -508,6 +531,7 @@
       function renderRows() {
         const body = el("accountRows");
         const items = filteredAccounts();
+        renderStats(items);
         el("resultCount").textContent = `显示 ${items.length} / ${state.accounts.length} 个账号`;
         if (!items.length) { body.innerHTML = `<tr><td colspan="9" class="empty">没有符合当前筛选条件的 X 账号。</td></tr>`; return; }
         body.innerHTML = items.map(item => {
@@ -518,7 +542,10 @@
           const accountHeading = accountUrl
             ? `<a class="profile-link" href="${escapeHtml(accountUrl)}" target="_blank" rel="noopener noreferrer"><strong>${accountName}</strong></a>`
             : `<strong>${accountName}</strong>`;
-          const meta = statusMeta[item.status] || [item.status || "未知","error"];
+          const group = accountGroup(item);
+          const meta = group === "publishable" ? ["可发布", "active"]
+            : group === "unapproved" ? ["已授权 · 未允许发布", "expired"]
+            : statusMeta[item.status] || [item.status || "未知","error"];
           const publishApproved = item.publish_approved === true;
           const verifyButton = item.status === "reauth_required"
             ? `<a class="button small" href="/x-accounts.html">前往重新授权</a>`
@@ -575,7 +602,7 @@
           if (loadVersion !== state.loadVersion) return;
           state.accounts = Array.isArray(result.items) ? result.items : [];
           state.statsMeta = result.operating_stats_meta || null;
-          renderStats(); renderOperatingSummary(); renderLanguageFilter(); renderRows();
+          renderOperatingSummary(); renderLanguageFilter(); renderRows();
           performance.mark("x-account-list-ready");
           window.XTagRevenue?.refresh(state.statsMeta?.version || "");
           void refreshCredits();
@@ -673,7 +700,7 @@
 
       el("reloadAccounts").addEventListener("click", loadData);
       el("refreshCredits").addEventListener("click", refreshCredits);
-      el("showAttention").addEventListener("click", () => { el("statusFilter").value = "attention"; el("languageFilter").value = ""; el("searchInput").value = ""; renderRows(); });
+      el("showAttention").addEventListener("click", () => { el("statusFilter").value = "attention"; renderRows(); });
       el("searchInput").addEventListener("input", renderRows);
       el("statusFilter").addEventListener("change", renderRows);
       el("languageFilter").addEventListener("change", renderRows);
