@@ -6,6 +6,7 @@ import os
 import pwd
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -38,6 +39,10 @@ private = root / "private"
 private.mkdir(exist_ok=True, mode=0o700)
 backup = root / "backups" / datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 backup.mkdir(parents=True, mode=0o700)
+if (state / "review.sqlite3").exists():
+    with sqlite3.connect(str(state / "review.sqlite3")) as active_db, sqlite3.connect(str(backup / "review.sqlite3")) as backup_db:
+        active_db.backup(backup_db)
+    (backup / "review.sqlite3").chmod(0o600)
 try:
     user = pwd.getpwnam("tiktok-review")
 except KeyError:
@@ -77,16 +82,18 @@ if not env_file.exists():
 else:
     lines = [line for line in env_file.read_text().splitlines() if not line.startswith(("REVIEW_VERSION=", "REVIEW_DATA_DIR="))]
     env_file.write_text("\n".join(lines + ["REVIEW_VERSION=" + version, "REVIEW_DATA_DIR=/run/tiktok-review-state"]) + "\n")
-shutil.copy2(source / "deploy/tiktok-review.service", unit_file)
-shutil.copy2(source / "deploy/tiktok-review.conf", nginx_file)
+unit_changed = not unit_file.exists() or unit_file.read_bytes() != (source / "deploy/tiktok-review.service").read_bytes()
+nginx_changed = not nginx_file.exists() or nginx_file.read_bytes() != (source / "deploy/tiktok-review.conf").read_bytes()
+if unit_changed: shutil.copy2(source / "deploy/tiktok-review.service", unit_file)
+if nginx_changed: shutil.copy2(source / "deploy/tiktok-review.conf", nginx_file)
 candidate = current.with_name("current.next")
 if candidate.is_symlink():
     candidate.unlink()
 candidate.symlink_to(source)
 os.replace(candidate, current)
 try:
-    subprocess.check_call(["nginx", "-t"])
-    subprocess.check_call(["systemctl", "daemon-reload"])
+    if nginx_changed: subprocess.check_call(["nginx", "-t"])
+    if unit_changed: subprocess.check_call(["systemctl", "daemon-reload"])
     subprocess.check_call(["systemctl", "enable", "tiktok-review.service"])
     subprocess.check_call(["systemctl", "restart", "tiktok-review.service"])
     for attempt in range(10):
@@ -100,7 +107,7 @@ try:
         time.sleep(1)
     else:
         raise RuntimeError("Review service health did not confirm the deployed version")
-    subprocess.check_call(["systemctl", "reload", "nginx"])
+    if nginx_changed: subprocess.check_call(["systemctl", "reload", "nginx"])
 except Exception:
     for file in (nginx_file, unit_file):
         if before["files"][str(file)]: shutil.copy2(backup / file.name, file)

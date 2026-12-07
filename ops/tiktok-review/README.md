@@ -18,36 +18,64 @@ portal on 2026-12-02. The recording uses synthetic data and contains no reviewer
   accepted by the production backend, whose cookie is `drama_admin_session`.
 - Exact HTTP routes, same-origin JSON writes, CSRF tokens, one-time expiring OAuth state,
   failed-login throttling, encrypted tokens and response DTOs without credentials.
-- Demo publication accepts only the included sample and a synthetic account. It creates
-  local `demo_post_*` receipts. The official client has no publish endpoint and real
-  accounts cannot use the demo post route. No schedules or background publishers exist.
+- Demo publication accepts only the included sample and a synthetic account, creating
+  local `demo_post_*` receipts. Ordinary reviewer credentials cannot call real publishing.
+- Private `/tiktok-review/test#invite=...` invitations establish separate integration
+  test sessions. Invitation secrets are exchanged for HttpOnly sessions, removed from
+  the address bar, and never stored in Git or the public guide. The invitation expires
+  after 14 days; sessions last 12 hours. No schedules or background publishers exist.
+- Real publishing requires a live account in that session, `video.publish`, current
+  account settings, verified sample URL, a `[TEST]` caption, content rights, target-account
+  acknowledgment and explicit final public-post consent. Only `review-sample-v1` is allowed.
+- Durable `live_posts` receipts are committed before the outbound request. Duplicate
+  operations and the same account/sample are reused while pending, ambiguous, or complete.
+  Only confirmed failure/rejection permits a new submission. Restart/timeout never resends.
+- Real receipts survive logout/expiry without retaining tokens. Reauthorizing the same
+  account through a test session restores its receipts; unrelated accounts cannot see them.
 - Session data is erased at logout, or within five minutes after the 12-hour expiry.
   Logout clears local grants; remote revocation is an explicit disconnect action.
 
 ## OAuth implementation status
 
-The new app was rejected before an App ID or secret was issued. The deployed default
-therefore leaves official OAuth unavailable and offers an explicitly labelled demo.
-This is **not** a successful end-to-end TikTok API integration test.
+The app `7715372359020085266` was confirmed approved on 2026-12-07. Checked permission
+leaves: Get account user basic info and Video publish. Approval and passing mock tests
+are **not** evidence of a successful real account authorization or publication; the
+designated account holder must complete those through the private test link.
 
 Implemented: official authorization URL redirect, state/session binding, callback,
 `/tt_user/oauth2/token/`, encrypted token persistence, `/business/get/` with basic fields,
 `/business/video/settings/`, token refresh and remote revocation. Tests use a fake
 TikTok transport. No existing production integration credentials are copied.
 
-After app approval, set all three `TT_REVIEW_CLIENT_ID`, `TT_REVIEW_CLIENT_SECRET`, and
-`TT_REVIEW_AUTHORIZATION_URL` in root-only `/etc/tiktok-review.env`. Obtain the URL from
-**My Apps > App Detail > Basic Information > TikTok account holder authorization URL**;
-do not invent client-key parameters. Register the exact trailing-slash callback:
-`https://ai.yingliangads.com/tt-oauth/callback/`.
+Configure all three `TT_REVIEW_CLIENT_ID`, `TT_REVIEW_CLIENT_SECRET`, and
+`TT_REVIEW_AUTHORIZATION_URL` in root-only `/etc/tiktok-review.env`. The approved app's
+account-holder authorization URL was checked in My Apps. The registered callback has
+**no trailing slash**: `https://ai.yingliangads.com/tt-oauth/callback`.
+Set `TT_REVIEW_REDIRECT_URI` to that exact value; both route forms remain handled.
 The service appends a random state and `disable_auto_auth=1` to the official URL.
 Only restart `tiktok-review.service` after those three values are configured.
-Actual review users may authorize only accounts they control; this portal never sends
-real posts, including after OAuth is enabled.
+Actual users may authorize only accounts they control. An invitation alone does not
+authorize any TikTok account and never triggers a post.
+
+Run `deploy/configure_integration.py --credentials-file <root-only-json>` from the
+exact GitHub release to configure the issued new-app credentials and generate a private
+invitation. It backs up the review env first and preserves the encryption key.
+After deploying the route, run `deploy/verify_sample_url.py` to add a URL-prefix property,
+serve its signature from isolated state, and verify **only** `/tiktok-review/`.
+The verified receipt is `/mnt/data-disk/tiktok-review/state/url-property.json`.
+Private invitation delivery: `/mnt/data-disk/tiktok-review/private/integration-access.json`.
+
+Publishing calls `/business/video/publish/` with the fixed original sample and preserves
+`share_id` plus `request_id`. Read-only polling calls `/business/publish/status/`.
+Only `PUBLISH_COMPLETE` confirms publication; `post_ids` can arrive later. No receipt or
+ambiguous transport outcome is treated as success. Operator reconciliation must preserve
+unknown rows; do not clear them or blindly retry. Revocation removes local grants only
+after TikTok confirms, and never deletes a post or receipt.
 
 ## Validation and deployment
 
-Run `python ops/tiktok-review/test_review.py`, `node --check ops/tiktok-review/static/app.js`
+Run `python -m unittest discover -s ops/tiktok-review -p 'test_*.py'`, `node --check ops/tiktok-review/static/app.js`
+and `node --check ops/tiktok-review/static/integration.js`,
 and `git diff --check`. Security tests cover session separation, CSRF/origin, callback
 replay, permission refusal, encrypted grants, route boundaries and demo idempotency.
 
@@ -55,7 +83,9 @@ Commit and push the exact source first. CPU host fetches that GitHub commit and 
 only `ops/tiktok-review` to `/opt/tiktok-review/releases/<full-commit>`. Run
 `python3 /opt/tiktok-review/releases/<full-commit>/deploy/install.py`.
 The installer preserves previous configuration under `/mnt/data-disk/tiktok-review/backups/`,
-installs the independent systemd unit and exact Nginx routes, and reloads only Nginx.
+installs the independent service, restarts only `tiktok-review.service`, and reloads
+Nginx only if its review route configuration changed. The current SQLite state is backed
+up consistently, but deployment and rollback never replace current receipts or grants.
 Production main/TT service PIDs are recorded before and after.
 
 The initial credentials are stored at
@@ -72,8 +102,13 @@ tokens, queues or services. For subsequent versions, switch `/opt/tiktok-review/
 to the recorded previous release, restore the review-specific unit/Nginx backup only
 when changed, and restart only `tiktok-review.service`. Preserve current encrypted grants
 and the encryption key; never roll back state to resurrect a revoked grant.
+When rolling back to the earlier demo-only release, clear only the three `TT_REVIEW_*`
+OAuth credentials/URL in the active env, retaining its encryption key, invitation and
+all current state. That earlier version assumes the slash callback and cannot start
+with this new app's no-slash authorization URL. Retain the issued credentials privately
+for reactivation. The original session table schema remains compatible with that release.
 
-## Official references checked 2026-12-02
+## Official references checked 2026-12-07
 
 - [Authorization](https://business-api.tiktok.com/portal/docs/accounts-api-authorization/v1.3)
 - [Authentication](https://business-api.tiktok.com/portal/docs/accounts-api-authentication/v1.3)
@@ -81,3 +116,4 @@ and the encryption key; never roll back state to resurrect a revoked grant.
 - [Publishing settings](https://business-api.tiktok.com/portal/docs?id=1816387951979521)
 - [Video publishing](https://business-api.tiktok.com/portal/docs?id=1762228496095234)
 - [Publishing status](https://business-api.tiktok.com/portal/docs?id=1816387106635778)
+- [URL ownership verification](https://business-api.tiktok.com/portal/docs?id=1769324038780930)

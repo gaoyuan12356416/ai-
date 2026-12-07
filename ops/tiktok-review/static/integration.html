@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>盈量 AI 后台 · TikTok 独立联调</title>
+  <link rel="icon" href="/tiktok-review/logo.jpg">
+  <link rel="stylesheet" href="/tiktok-review/style.css">
+  <link rel="stylesheet" href="/tiktok-review/integration.css">
+  <script defer src="/tiktok-review/integration.js"></script>
+</head>
+<body>
+<header class="header"><a class="brand" href="/tiktok-review/"><img src="/tiktok-review/logo.jpg" alt="盈量"><span>Yingliang <b>AI Backend</b></span></a><nav><a href="#instructions">测试说明</a><a href="/tiktok-review/privacy">隐私说明</a><button class="secondary small" id="logout" hidden>退出测试</button></nav></header>
+<main id="test-app">
+  <div class="test-heading"><span class="eyebrow">TIKTOK · ISOLATED INTEGRATION TEST</span><h1>先连接账号，再确认发布。</h1><p class="muted">仅使用本次主动授权的账号与原创审核样片。</p></div>
+  <div id="notice" role="status" class="notice" aria-live="polite">正在检查测试入口…</div>
+  <div id="test-workspace"></div>
+  <section class="public-section" id="instructions"><span class="eyebrow">使用说明</span><h2>独立测试通道如何使用</h2>
+    <ol class="test-instructions"><li>用公司提供的完整测试链接打开页面，点击“连接 TikTok 测试账号”。账号持有人在 TikTok 官方页面登录并决定是否授权；本页面不收集 TikTok 密码。</li><li>授权后自动返回本页。核对显示名、@用户名、已授予权限及视频发布设置。仅授权不会发布任何内容。</li><li>需要联调发布时，选择该账号，预览 8 秒原创样片，编辑保留 [TEST] 标记的文案。核对互动选项、内容披露及目标账号，最后点击确认按钮才会发送真实公开发布请求。</li><li>查看平台任务编号和发布状态。TikTok 返回 PUBLISH_COMPLETE 才显示完成；帖子 ID 可能延迟约三分钟。遇到“结果待核对”时请保留回执并联系盈量，不要重复发布。</li><li>测试结束可点击“解除授权”，或在 TikTok 中移除此应用。退出仅清除本地会话与令牌，不会删除已发布帖子，也不代表撤销平台授权。</li></ol>
+    <h3>为什么使用独立通道？</h3><p>线上后台包含公司账号、授权凭据、素材和执行中的任务。此通道使用独立进程、存储和登录身份，只展示当前会话主动授权的 TikTok 账号，不连接生产数据库、账号池、业务素材或任务队列。</p>
+    <p>普通审核账号保留演示发布功能；本次私有测试链接开放真实授权和样片发布。每个账号在本轮联调中只保留一条成功或待核对的样片提交，确认失败后才能再次提交，防止重复发帖。</p>
+    <p>会话与本地令牌保留 12 小时，退出时清除。真实发布回执单独保留，用于核对平台结果和避免重复提交；重新授权同一账号可取回其回执。所有令牌只在服务端加密保存。需要协助或删除个人资料，请联系 <a href="mailto:gaoyuan@yingliangads.com">gaoyuan@yingliangads.com</a>。</p>
+  </section>
+</main>
+<footer><span>北京盈量科技有限公司 · TikTok Accounts API</span><a href="/tiktok-review/guide">审核说明</a></footer>
+<dialog id="confirm-dialog"><div id="confirm-body"></div></dialog>
+</body></html>
