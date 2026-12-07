@@ -34,6 +34,7 @@ class EnglishTitleTests(unittest.TestCase):
     def test_shared_resource_exact_product_language_and_ambiguity(self):
         rows = [dict(app_id=1479, series_code='42', language='en', name=' English title '),
                 dict(app_id=1479, series_code='42', language='en', name='English title'),
+                dict(app_id=1479, series_code='42', language='en', name='English title(Dubbed)'),
                 dict(app_id=3360, series_code='42', language='en', name='Wrong product'),
                 dict(app_id=1479, series_code='42', language='de', name='Wrong language'),
                 dict(app_id=1479, series_code='43', language='en', name='Title one'),

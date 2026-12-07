@@ -2,6 +2,7 @@
 from collections import defaultdict
 from contextlib import closing
 import json
+import re
 import sqlite3
 from urllib.parse import urlencode
 from urllib.request import Request
@@ -88,6 +89,8 @@ def refresh_english_titles(reader, root=ROOT, refresh_keys=()):
                 raise ValueError('rank_english_title_capacity_exceeded')
             for row in rows:
                 code, name = str(row.get('series_code') or '').strip(), str(row.get('name') or '').strip()
+                # The same drama has original/dubbed English catalog entries.
+                name = re.sub(r'\s*\(Dubbed\)\s*$', '', name, flags=re.IGNORECASE).strip()
                 if str(row.get('app_id')) == '1479' and row.get('language') == 'en' and code in batch and name:
                     titles[code].add(name)
         except Exception as exc:
