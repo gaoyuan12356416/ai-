@@ -10,7 +10,7 @@ EnvironmentFile=/root/drama_material_service/.env
 Environment=AI_VIDEO_EDITING_ROOT=/mnt/data-disk/ai-video-editing
 Environment=AI_VIDEO_EDITING_CODEX_BIN=/usr/bin/codex
 Environment=AI_VIDEO_EDITING_CODEX_HOME=/root/.codex
-Environment=AI_VIDEO_EDITING_VISION_MODEL=gpt-6.1-sol
+Environment=AI_VIDEO_EDITING_VISION_MODEL=gpt-6.1-terra
 EnvironmentFile=-/etc/ai-video-editing/runtime.env
 ExecStart=/usr/bin/python3 -m ai_video_editing.http_api
 Restart=on-failure

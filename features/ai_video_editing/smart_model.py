@@ -1,13 +1,31 @@
 """Direct, operator-configured model inference. Accepts local images or text."""
 import base64
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
 
 from .smart_common import SmartError, require
+
+
+LOG = logging.getLogger(__name__)
+
+
+def cli_failure(stderr, returncode):
+    # Classify only known errors. CLI diagnostics can contain source text or
+    # credentials, so neither logs nor user-facing errors include raw stderr.
+    if re.search(r'^ERROR:[^\r\n]*(?:\b429\b|too many requests|rate.?limit|usage limit)',
+                 stderr, re.I | re.M):
+        error = SmartError('smart_model_rate_limited',
+                           '智能剪辑模型暂时限流，请稍后重试；已导入的素材会保留', 429)
+    else:
+        error = SmartError('smart_model_unavailable', '智能剪辑模型未返回有效结果', 503)
+    LOG.warning('Smart model CLI failed: code=%s exit=%s', error.code, returncode)
+    return error
 
 
 def model_config():
@@ -58,7 +76,8 @@ def model_json(prompt, images=(), workdir=None):
             if isinstance(exc, SmartError):
                 raise
             raise SmartError('smart_model_unavailable', '模型网关未返回有效响应', 503) from None
-    with tempfile.TemporaryDirectory(prefix='ai_edit_model_', dir=workdir) as private:
+    with tempfile.TemporaryDirectory(prefix='ai_edit_model_', dir=workdir) as private, \
+            tempfile.TemporaryFile(dir=private) as diagnostics:
         target = Path(private).resolve() / 'result.json'
         args = [binary, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-C', str(target.parent),
                 '-c', 'approval_policy="never"', '-c', 'features.shell_tool=false',
@@ -75,7 +94,7 @@ def model_json(prompt, images=(), workdir=None):
             env['CODEX_HOME'] = os.environ['AI_VIDEO_EDITING_CODEX_HOME']
         try:
             proc = subprocess.Popen(args, cwd=private, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt')
+                                    stderr=diagnostics, start_new_session=os.name != 'nt')
             try:
                 proc.communicate(prompt.encode('utf8'), timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -87,6 +106,8 @@ def model_json(prompt, images=(), workdir=None):
                 raise SmartError('smart_model_timeout', '模型调用超时', 503) from None
         except OSError:
             raise SmartError('smart_model_unavailable', '无法启动智能剪辑模型', 503) from None
-        require(proc.returncode == 0 and target.is_file() and target.stat().st_size <= 1024**2,
-                'smart_model_unavailable', '智能剪辑模型未返回有效结果', 503)
+        if proc.returncode != 0 or not target.is_file() or target.stat().st_size > 1024**2:
+            diagnostics.seek(0, os.SEEK_END)
+            diagnostics.seek(max(0, diagnostics.tell() - 16384))
+            raise cli_failure(diagnostics.read().decode('utf8', errors='replace'), proc.returncode)
         return parse(target.read_text(encoding='utf8'))
