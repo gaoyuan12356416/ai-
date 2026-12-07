@@ -355,7 +355,10 @@ def claim(c, *, lane="shared", publish_order=None):
             """SELECT 1 FROM cursors JOIN batches ON batches.id=cursors.value
             WHERE cursors.name='generation:imminent-batch' AND batches.finished IS NULL"""
         ).fetchone()
-        reserved = order if ordered else "[]"
+        # Reserve only the imminent lookahead, not the entire runnable queue.
+        # Otherwise a long ready FB queue can only drain in 1/8-row requests,
+        # while the bulk worker generates later work or repeats tiny batches.
+        reserved = dump([row["key"] for row in ordered])
         rows, imminent = normal_claim_rows(c, now, prefer_imminent, reserved)
         if not rows and ordered:
             rows, imminent = prefix, True

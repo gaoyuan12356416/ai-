@@ -485,6 +485,26 @@ class CaptionTests(unittest.TestCase):
             self.assertFalse(store.claim(c, lane="priority", publish_order=[])[1])
             self.assertTrue(store.claim(c, lane="bulk", publish_order=[])[1])
 
+    def test_long_fb_dispatch_queue_batches_tail_without_taking_reserved_head(self):
+        now = time.time()
+        order = [f"fb:auto:{i}" for i in range(1, 121)]
+        with store.connection() as c:
+            for i, key in enumerate(order, start=1):
+                store.enqueue(c, dict(self.task(i, "fa"), key=key, urgent=False,
+                                      publish_at=now, publish_priority=3))
+            c.commit()
+            # A bulk claim must prepare the dispatch tail even when every
+            # pending video is runnable. Only the imminent head is reserved.
+            bulk = store.claim(c, lane="bulk", publish_order=order)[1]
+            self.assertEqual(len(bulk), 100)
+            self.assertFalse(set(order[:store.FB_LOOKAHEAD]) & {t["key"] for t in bulk})
+            priority = store.claim(c, lane="priority", publish_order=order)[1]
+            self.assertEqual([t["key"] for t in priority], order[:1])
+            lookahead = store.claim(c, lane="lookahead", publish_order=order)[1]
+            self.assertEqual([t["key"] for t in lookahead[:7]], order[1:8])
+            claimed = [t["key"] for t in bulk + priority + lookahead]
+            self.assertEqual(len(claimed), len(set(claimed)))
+
     def test_dispatch_probe_and_unavailable_queue_keep_retry_and_bulk_work(self):
         now = time.time()
         with store.connection() as c:
@@ -1007,7 +1027,9 @@ class CaptionTests(unittest.TestCase):
     def test_100_and_101_partial_failure(self):
         with store.connection() as c:
             for i in range(1, 102):
-                store.enqueue(c, self.task(i))
+                # Keep the asserted FIFO order deterministic on coarse clocks.
+                with patch.object(store.time, "time", return_value=float(i)):
+                    store.enqueue(c, self.task(i))
             c.commit()
             batch, rows = store.claim(c)
             self.assertEqual(100, len(rows))
