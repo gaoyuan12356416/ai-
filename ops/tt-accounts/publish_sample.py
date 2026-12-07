@@ -25,7 +25,7 @@ APP_ID = "7715372359020085266"
 SAMPLE_URL = "https://ai.yingliangads.com/tiktok-review/sample.mp4"
 SAMPLE_SHA256 = "8a938ee17b361ed256cf6a8cb7974aa4d603ccc307b94524b4b4bdb4bebc1886"
 CAPTION = "[TEST] TikTok API publishing integration test. Original 8-second demo from Yingliang."
-OPTIONS = {"disable_comment": True, "disable_duet": True, "disable_stitch": True,
+OPTIONS = {"disable_comment": False, "disable_duet": True, "disable_stitch": True,
            "is_brand_organic": False, "is_branded_content": False, "is_ai_generated": False}
 API_ROOT = "https://business-api.tiktok.com/open_api/v1.3/"
 

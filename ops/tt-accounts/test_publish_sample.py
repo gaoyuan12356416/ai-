@@ -41,7 +41,7 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(body["business_id"], ACCOUNT["open_id"])
         self.assertEqual(body["video_url"], m.SAMPLE_URL)
         self.assertTrue(body["post_info"]["caption"].startswith("[TEST]"))
-        self.assertTrue(body["post_info"]["disable_comment"])
+        self.assertFalse(body["post_info"]["disable_comment"])
         self.assertNotIn(GRANT["access_token"].encode(), self.path.read_bytes())
 
     def test_same_or_new_operation_reuses_pending_receipt_without_resubmission(self):
