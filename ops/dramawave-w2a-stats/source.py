@@ -136,7 +136,7 @@ ORDER BY a.account_id, a.id
             accounts.add(value)
         return tuple(sorted(accounts))
 
-    def read_daily(self, account_ids):
+    def read_daily(self, account_ids, start_date=None, end_date=None):
         accounts = tuple(sorted(set(account_ids)))
         if not accounts:
             return []
@@ -181,13 +181,18 @@ GROUP BY dt
 ORDER BY dt
 """.strip()
         first_day = dt.date(2026, 11, 1)
-        last_day = max(first_day, self.today())
+        if start_date is not None:
+            first_day = max(first_day, dt.date.fromisoformat(str(start_date)))
+        last_day = (dt.date.fromisoformat(str(end_date)) if end_date is not None
+                    else max(first_day, self.today()))
+        if last_day < first_day:
+            raise SourceError("invalid source date range")
         statements = []
         day = first_day
         while day <= last_day:
             # The final range is open-ended, preserving any future-dated source
             # rows and avoiding a race if the refresh spans Beijing midnight.
-            comparison = ">=" if day == last_day else "="
+            comparison = ">=" if day == last_day and end_date is None else "="
             date_value = "'%s'" % day.isoformat()
             statements.append(template % (
                 "start_date %s %s" % (comparison, date_value), text_values, values,

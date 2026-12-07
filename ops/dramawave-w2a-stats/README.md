@@ -6,10 +6,10 @@ Independent loopback HTTP service on port 8850, hourly systemd refresh, and an e
 
 - V1.5 delivery source: `kunlunads_dev.ads_tiktok_insights`, Campaign level `category=0`, `start_date >= '2026-11-01'`, exact `advertiser_id` in the configured pool. Impression/click/cost are `SUM(show_cnt)`, `SUM(click_cnt)`, `SUM(stat_cost)`. Do not add category 1/2 totals: they represent the same delivery at other reporting levels.
 - Installation and revenue remain `SUM(installs)` and `SUM(af_revenue0)` from `kunlunads_dev.ads_custom_source_insight`, `dt >= '2026-11-01'`, exact `ad_account_id` in the same pool. All products and pages remain included; the historical `dramawave/2334` URL segments do not filter either source. Source dates and currencies are not converted.
-- Each source aggregates by day independently, then metric-disjoint `UNION ALL` facts are summed for that day. Daily statements run in one gated MySQL connection and one explicit repeatable-read, read-only consistent snapshot. There is no raw-fact JOIN, account intersection, positive-spend filter, or revenue loss for accounts without a delivery row. A day present in only one source retains its available metrics. A failed statement discards the whole result and cannot publish partial data.
+- Each source aggregates by day independently, then metric-disjoint `UNION ALL` facts are summed for that day. Each refresh window runs in one gated MySQL connection and one explicit repeatable-read, read-only consistent snapshot. There is no raw-fact JOIN, account intersection, positive-spend filter, or revenue loss for accounts without a delivery row. A day present in only one source retains its available metrics. A failed statement discards its complete window and cannot publish partial metrics.
 - Configured pool: `648`, verified in `ads_alternative_account_group`; live memberships are non-deleted `ads_alternative_accounts` records. An existing empty pool is successful empty data; a missing/unreadable pool is unavailable.
 - Source adapter uses `/usr/local/bin/mysql-gated` on CPU, fixed read-only endpoint `101.32.56.53:63350`, explicit `@@read_only` validation, one connection at a time, bounded waits and SELECT execution. Never bypass the shared SQL gate for this automation.
-- Each daily metric statement has a 60-second limit; the complete historical batch has a 500-second gate limit and 580-second outer process limit. Membership reads retain 20 seconds. Gate wait is 60 seconds, with one connection and no immediate retries. TikTok uses the advertiser/date `ads` index with an indexable text predicate plus a byte-exact predicate; custom metrics use `stats_date`. Every date since November 1 is reread each cycle. The last statement is open-ended from Beijing today, retaining future-dated source rows and midnight consistency. Integral DECIMAL count columns are parsed exactly without floating-point conversion or truncation.
+- Each daily metric statement has a 60-second limit; each complete window has a 500-second gate limit and 580-second outer process limit. Membership reads retain 20 seconds. Gate wait is 60 seconds, with one connection and no immediate retries. TikTok uses the advertiser/date `ads` index with an indexable text predicate plus a byte-exact predicate; custom metrics use `stats_date`. The recent window's last statement remains open-ended from Beijing today, retaining future-dated source rows and midnight consistency; a historical single-day query has an exact upper bound. Integral DECIMAL counts are parsed without floating-point conversion or truncation.
 - Source diagnostics record query kind, elapsed time, status and numeric MySQL errors only. They never print SQL, driver stderr, account identities or credentials. A failed logging sink does not block an otherwise successful read.
 - HTTP never queries MySQL. SQLite scope hash + snapshot transaction protects complete reads and scope changes. State is `/mnt/data-disk/dramawave-w2a-stats/state`; current release is `/opt/dramawave-w2a-stats/current`.
 - The scope hash includes the report policy as well as pool membership. A snapshot from an older product/page/date policy is unavailable until the first successful current-policy refresh; no database rows or credentials are reset for this transition. Date requests entirely before 2026-11-01 return successful empty data once a current snapshot exists.
@@ -47,6 +47,41 @@ symlink after the same scoped refresh wait. Keep the newest verified snapshot,
 credentials, scope and timer state; do not restore stale data. Use the recorded
 release paths and rollback procedure in the deployment manifest.
 
+## Recent refresh and historical reconciliation (2026-12-07)
+
+The daily full-history loop eventually exhausted its 500-second total budget
+again, leaving the public snapshot at December 2. The operator approved changing
+the refresh frequency: every hour refresh today plus the preceding six Beijing
+dates, then reconcile one earlier day. This supersedes hourly full-history
+recomputation; all dates and metric/account definitions remain available.
+
+A verified same-policy/member snapshot is required for incremental reuse.
+First initialization or changed scope still rebuilds the complete scope. The
+recent window commits atomically after membership readback. Historical work
+then uses its own read-only transaction and another membership readback before
+replacing exactly one day. An empty source day removes its old row. A historical
+query failure retains that day's data and cursor without blocking the successful
+recent commit. `updated_at` and `stale` describe the recent refresh, not the
+freshness of every older date. A long outage's older missing dates are also
+filled by rotation; they are never fabricated as zero.
+
+The additive SQLite state columns `history_next_day`, `history_updated_at` and
+`history_last_error` expose progress and failure internally. The cursor advances
+only after a verified commit and wraps at the recent-window boundary. Thirty
+older days take thirty successful hourly cycles. No source MySQL DDL or writes,
+extra automation connections, timeout increases or external response fields
+are introduced.
+
+For deployment, seed an isolated state directory with the live SQLite backup
+API, refresh with the fetched commit and verify recent rows plus preservation of
+unqueried history. Stop only the hourly timer for the switch and let any active
+refresh finish. Revalidate candidate membership, take another live backup, and
+copy the verified candidate through SQLite's backup API under the live refresh
+lock. Switch the release pointer and restore the timer. The existing HTTP reader
+accepts the additive schema, so it and Nginx require no restart. Roll back only
+the release pointer after the same scoped wait; retain the newest verified
+snapshot and its additive state, credentials and member facts.
+
 ## Deploy
 
 1. Commit and push only these scoped files to GitHub. Fetch the exact SHA on CPU and archive `ops/dramawave-w2a-stats` into `/opt/dramawave-w2a-stats/releases/<SHA>`; retain `<SHA>` as release identity.
@@ -55,7 +90,7 @@ release paths and rollback procedure in the deployment manifest.
 4. Read `/healthz` over loopback, verify API access using the token internally without printing it, check external invalid-token rejection and spoofed XFF rejection, and confirm the timer's next trigger plus successful refresh exit code.
 5. Deliver the API document and a separate local private token file to the user. Never put the token into GitHub, shell arguments, public documents, or logs.
 
-For the V1.5 migration, first warm an isolated `state_dir` using a private copy of the existing server configuration and the exact staged release. Compare its daily totals with independent source aggregates. Save an online SQLite backup of the live snapshot before installing. The new policy hash makes a V1.4 custom-only snapshot unavailable under V1.5 until its first successful refresh. Every refresh rebuilds all available dates since November 1, including the current partial day, so the first successful activation also completes the requested November backfill. Read the authenticated public API after installation, and report only that successful snapshot. On rollback use the helper below to regenerate the previous source policy; do not expose V1.5 data under V1.4.
+For the V1.5 migration, first warm an isolated `state_dir` using a private copy of the existing server configuration and the exact staged release. Compare its daily totals with independent source aggregates. Save an online SQLite backup of the live snapshot before installing. The new policy hash makes a V1.4 custom-only snapshot unavailable under V1.5 until its first successful refresh. Initial scope creation rebuilds all available dates since November 1, including the current partial day; subsequent same-scope refreshes use the recent/historical policy above. Read the authenticated public API after installation, and report only that successful snapshot. On rollback use the helper below to regenerate the previous source policy; do not expose V1.5 data under V1.4.
 
 To activate an already verified candidate without a second long query, revalidate current pool membership against its policy/scope hash, call `deploy.backup(release)`, stop only the refresh timer, and let any active refresh finish. Under the live `refresh_lock`, take an online SQLite backup, stop only this dedicated HTTP service, copy the complete candidate using SQLite's backup API, atomically change `current`, and start this HTTP service. Verify V1.5 health and authenticated public data equality with the candidate, then restore the timer's prior active state and record `installed.json` in the backup directory. Units, Nginx routing, token/CIDRs and the main API remain unchanged. If activation fails, restore both the saved database and previous release while this endpoint is stopped. Subsequent standard rollback still uses the helper below.
 

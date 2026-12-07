@@ -303,6 +303,16 @@ class SourceContractTests(unittest.TestCase):
             with self.assertRaises(source.SourceError):
                 source.MySQLSource(self.config).read_daily(('101',))
 
+    def test_explicit_recent_and_historical_windows_keep_date_boundaries(self):
+        recent = self.source.read_daily(('101', '202'), start_date='2026-11-05')
+        self.assertEqual([r['day'] for r in recent], ['2026-11-05', '2026-11-06'])
+        self.assertEqual(len(self.fixture.queries[-1]), 2)
+        historical = self.source.read_daily(('101', '202'), start_date='2026-11-01', end_date='2026-11-01')
+        self.assertEqual([r['day'] for r in historical], ['2026-11-01'])
+        self.assertEqual(len(self.fixture.queries[-1]), 1)
+        self.assertNotIn('>=', self.fixture.queries[-1][0])
+        self.assertEqual(historical[0]['revenue'], Decimal('11.05'))
+
     def test_query_failure_logs_only_numeric_error_and_timing(self):
         diagnostic = io.StringIO()
         secret = "fixture-private-password"

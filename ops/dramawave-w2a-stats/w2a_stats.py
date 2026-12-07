@@ -26,6 +26,7 @@ from urllib.parse import parse_qsl, urlsplit
 API_PATH = "/api/v1/dramawave/w2a/2334/daily-stats"
 VERSION = "1.5"
 MIN_DAY = "2026-11-01"
+RECENT_DAYS = 7
 REPORT_SCOPE = "account-pool-tiktok-campaign-delivery-custom-af0-from-20261101-v2"
 DEFAULT_CONFIG = "/etc/dramawave-w2a-stats.json"
 DEFAULT_STATE_DIR = "/mnt/data-disk/dramawave-w2a-stats"
@@ -305,6 +306,10 @@ class Store:
                 last_attempt_at TEXT, last_error TEXT
             )""")
             connection.execute("INSERT OR IGNORE INTO state(id) VALUES(1)")
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(state)")}
+            for name in ("history_next_day", "history_updated_at", "history_last_error"):
+                if name not in columns:
+                    connection.execute("ALTER TABLE state ADD COLUMN " + name + " TEXT")
             connection.execute("""CREATE TABLE IF NOT EXISTS daily (
                 day TEXT PRIMARY KEY, impression INTEGER NOT NULL, click INTEGER NOT NULL,
                 install INTEGER NOT NULL, revenue TEXT NOT NULL, cost TEXT NOT NULL
@@ -335,19 +340,46 @@ class Store:
             connection.execute("""UPDATE state SET stale=1, last_attempt_at=?,
                 last_error='source_read_failed' WHERE id=1""", (timestamp,))
 
-    def publish(self, scope_id, rows, timestamp):
+    def publish(self, scope_id, rows, timestamp, replace_from=None):
         with contextlib.closing(self._connect(write=True)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             state = connection.execute("SELECT scope_id,scope_valid FROM state WHERE id=1").fetchone()
             if not state or not state["scope_valid"] or state["scope_id"] != scope_id:
                 raise ValueError("Scope changed during refresh")
-            connection.execute("DELETE FROM daily")
+            if replace_from is None:
+                connection.execute("DELETE FROM daily")
+                connection.execute("""UPDATE state SET history_next_day=?,
+                    history_updated_at=?, history_last_error=NULL WHERE id=1""", (MIN_DAY, timestamp))
+            else:
+                if any(row["day"] < replace_from for row in rows):
+                    raise ValueError("Source returned a day outside the refresh window")
+                connection.execute("DELETE FROM daily WHERE day>=?", (replace_from,))
             connection.executemany("INSERT INTO daily VALUES(?,?,?,?,?,?)", [
                 (row["day"], row["impression"], row["click"], row["install"],
                  format(row["revenue"], ".2f"), format(row["cost"], ".2f")) for row in rows
             ])
             connection.execute("""UPDATE state SET snapshot_scope=?, updated_at=?, stale=0,
                 last_attempt_at=?, last_error=NULL WHERE id=1""", (scope_id, timestamp, timestamp))
+
+    def reconcile_history(self, scope_id, day, rows, next_day, timestamp):
+        if any(row["day"] != day for row in rows):
+            raise ValueError("Source returned a day outside the history window")
+        with contextlib.closing(self._connect(write=True)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            state = connection.execute("SELECT scope_id,snapshot_scope,scope_valid FROM state WHERE id=1").fetchone()
+            if not state or not state["scope_valid"] or state["scope_id"] != scope_id or state["snapshot_scope"] != scope_id:
+                raise ValueError("Scope changed during history refresh")
+            connection.execute("DELETE FROM daily WHERE day=?", (day,))
+            connection.executemany("INSERT INTO daily VALUES(?,?,?,?,?,?)", [
+                (row["day"], row["impression"], row["click"], row["install"],
+                 format(row["revenue"], ".2f"), format(row["cost"], ".2f")) for row in rows
+            ])
+            connection.execute("""UPDATE state SET history_next_day=?, history_updated_at=?,
+                history_last_error=NULL WHERE id=1""", (next_day, timestamp))
+
+    def fail_history(self):
+        with contextlib.closing(self._connect(write=True)) as connection, connection:
+            connection.execute("UPDATE state SET history_last_error='source_read_failed' WHERE id=1")
 
     def read(self, start_date, end_date, pool_id):
         try:
@@ -432,9 +464,18 @@ def refresh(config_path, source=None, now=None):
             except Exception:
                 store.invalidate(config["pool_id"], timestamp, "scope_unavailable")
                 return {"status": "config_not_ready", "reason": "scope_unavailable"}
+            previous = store.inspect()
+            incremental = bool(previous and previous["updated_at"]
+                               and previous["snapshot_scope"] == scope_id
+                               and _current_snapshot_scope(previous, config["pool_id"]))
+            today = dt.datetime.fromisoformat(timestamp).astimezone(dt.timezone(dt.timedelta(hours=8))).date()
+            recent_start = max(dt.date.fromisoformat(MIN_DAY), today - dt.timedelta(days=RECENT_DAYS - 1)).isoformat()
             store.begin_scope(config["pool_id"], scope_id, members, timestamp)
             try:
-                rows = normalize_rows(source.read_daily(members)) if members else []
+                if incremental:
+                    rows = normalize_rows(source.read_daily(members, start_date=recent_start)) if members else []
+                else:
+                    rows = normalize_rows(source.read_daily(members)) if members else []
             except Exception:
                 store.fail_metrics(timestamp)
                 return {"status": "failed", "reason": "source_read_failed"}
@@ -451,8 +492,45 @@ def refresh(config_path, source=None, now=None):
                 store.invalidate(config["pool_id"], timestamp, "scope_unavailable")
                 return {"status": "config_not_ready", "reason": "scope_unavailable"}
             completed_at = _now(now)
-            store.publish(scope_id, rows, completed_at)
-            return {"status": "ok", "rows": len(rows), "updated_at": completed_at}
+            store.publish(scope_id, rows, completed_at, replace_from=recent_start if incremental else None)
+            result = {"status": "ok", "rows": len(rows), "updated_at": completed_at,
+                      "mode": "incremental" if incremental else "full"}
+            if not incremental or recent_start == MIN_DAY:
+                return result
+            # Recent data is already committed. A slow/failed historical day must
+            # not discard it or stop the next hourly recent refresh.
+            history_day = previous.get("history_next_day") or MIN_DAY
+            if not MIN_DAY <= history_day < recent_start:
+                history_day = MIN_DAY
+            try:
+                history_rows = normalize_rows(source.read_daily(
+                    members, start_date=history_day, end_date=history_day)) if members else []
+            except Exception:
+                store.fail_history()
+                result.update(history_status="failed", history_day=history_day)
+                return result
+            try:
+                current = load_config(config_path)
+                if current["pool_id"] != config["pool_id"] or current["state_dir"] != config["state_dir"]:
+                    store.invalidate(current["pool_id"], timestamp, "configuration_changed")
+                    return {"status": "config_not_ready", "reason": "configuration_changed"}
+                checked_scope, checked_members = _scope(current["pool_id"], source.load_scope(current))
+                if checked_scope != scope_id:
+                    store.begin_scope(current["pool_id"], checked_scope, checked_members, timestamp)
+                    return {"status": "failed", "reason": "scope_changed"}
+            except Exception:
+                store.invalidate(config["pool_id"], timestamp, "scope_unavailable")
+                return {"status": "config_not_ready", "reason": "scope_unavailable"}
+            next_day = (dt.date.fromisoformat(history_day) + dt.timedelta(days=1)).isoformat()
+            if next_day >= recent_start:
+                next_day = MIN_DAY
+            try:
+                store.reconcile_history(scope_id, history_day, history_rows, next_day, _now(now))
+                result.update(history_status="ok", history_day=history_day)
+            except (OSError, sqlite3.Error, ValueError):
+                store.fail_history()
+                result.update(history_status="failed", history_day=history_day)
+            return result
     except BusyError:
         return {"status": "busy"}
     except (OSError, sqlite3.Error, ValueError):

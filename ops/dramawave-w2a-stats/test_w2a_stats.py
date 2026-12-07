@@ -46,6 +46,8 @@ class FakeSource:
         self.data_error = None
         self.scope_calls = []
         self.data_calls = []
+        self.range_calls = []
+        self.history_error = None
         self.on_read = None
 
     def load_scope(self, config):
@@ -54,13 +56,18 @@ class FakeSource:
             raise self.scope_error
         return self.accounts
 
-    def read_daily(self, accounts):
+    def read_daily(self, accounts, start_date=None, end_date=None):
         self.data_calls.append(tuple(accounts))
+        self.range_calls.append((start_date, end_date))
         if self.on_read:
             self.on_read()
         if self.data_error:
             raise self.data_error
-        return copy.deepcopy(self.rows)
+        if self.history_error and start_date is not None and start_date == end_date:
+            raise self.history_error
+        return copy.deepcopy([item for item in self.rows
+                              if (start_date is None or item['day'] >= start_date)
+                              and (end_date is None or item['day'] <= end_date)])
 
 
 class ApiContractTests(unittest.TestCase):
@@ -171,6 +178,86 @@ class ApiContractTests(unittest.TestCase):
         status, result = self.query()
         self.assertEqual(status, 503)
         self.assertEqual(result["code"], "DATA_NOT_READY")
+
+    def test_recent_refresh_preserves_unqueried_history_and_rotates_one_day(self):
+        source = FakeSource([row("2026-11-01", revenue="1.00"),
+                             row("2026-11-02", revenue="2.00"),
+                             row("2026-12-01", revenue="3.00")])
+        self.refresh(source)
+        source.rows = [row("2026-11-01", revenue="11.00"),
+                       row("2026-11-02", revenue="22.00"),
+                       row("2026-12-06", revenue="66.00")]
+        now = dt.datetime(2026, 12, 7, 14, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        first = self.refresh(source, now=now)
+        self.assertEqual(first["mode"], "incremental")
+        self.assertEqual(first["history_day"], "2026-11-01")
+        self.assertEqual(source.range_calls[-2:], [("2026-12-01", None), ("2026-11-01", "2026-11-01")])
+        data = self.query("start_date=2026-11-01&end_date=2026-12-07")[1]["data"]
+        self.assertEqual([(r["day"], r["revenue"]) for r in data], [
+            ("2026-11-01", Decimal("11.00")), ("2026-11-02", Decimal("2.00")),
+            ("2026-12-06", Decimal("66.00"))])
+        source.rows = [row("2026-12-06", revenue="67.00")]
+        second = self.refresh(source, now=now + dt.timedelta(hours=1))
+        self.assertEqual(second["history_day"], "2026-11-02")
+        self.assertEqual(self.query("start_date=2026-11-02&end_date=2026-11-02")[1]["data"], [])
+        state = api.Store(self.config["state_dir"]).inspect()
+        self.assertEqual(state["history_next_day"], "2026-11-03")
+        self.assertIsNone(state["history_last_error"])
+
+    def test_failed_history_preserves_old_day_but_recent_data_is_fresh(self):
+        source = FakeSource([row("2026-11-01", revenue="1.00")])
+        self.refresh(source)
+        source.rows = [row("2026-12-06", revenue="66.00")]
+        source.history_error = RuntimeError("history timeout")
+        now = dt.datetime(2026, 12, 7, 14, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        result = self.refresh(source, now=now)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["history_status"], "failed")
+        payload = self.query("start_date=2026-11-01&end_date=2026-12-07")[1]
+        self.assertFalse(payload["stale"])
+        self.assertEqual(payload["updated_at"], now.isoformat(timespec="seconds"))
+        self.assertEqual([r["day"] for r in payload["data"]], ["2026-11-01", "2026-12-06"])
+        state = api.Store(self.config["state_dir"]).inspect()
+        self.assertEqual(state["history_next_day"], "2026-11-01")
+        self.assertEqual(state["history_last_error"], "source_read_failed")
+
+    def test_scope_failure_recovery_reuses_only_reverified_same_scope(self):
+        source = FakeSource([row("2026-11-01")])
+        self.refresh(source)
+        source.scope_error = RuntimeError("scope unavailable")
+        self.refresh(source)
+        self.assertEqual(self.query()[0], 503)
+        source.scope_error = None
+        now = dt.datetime(2026, 12, 7, 6, tzinfo=dt.timezone.utc)
+        self.assertEqual(self.refresh(source, now=now)["mode"], "incremental")
+        source.accounts = ("202",)
+        self.assertEqual(self.refresh(source, now=now)["mode"], "full")
+        self.assertEqual(source.range_calls[-1], (None, None))
+
+    def test_membership_change_during_history_hides_both_old_and_recent_data(self):
+        source = FakeSource([row("2026-11-01")])
+        self.refresh(source)
+        source.rows = [row("2026-12-06")]
+        def change_during_history():
+            start, end = source.range_calls[-1]
+            if end is not None:
+                source.accounts = ("202",)
+        source.on_read = change_during_history
+        now = dt.datetime(2026, 12, 7, 6, tzinfo=dt.timezone.utc)
+        self.assertEqual(self.refresh(source, now=now)["reason"], "scope_changed")
+        self.assertEqual(self.query()[0], 503)
+
+    def test_additive_history_schema_accepts_existing_snapshot_and_old_reader(self):
+        store = api.Store(self.config["state_dir"])
+        store.state_dir.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(str(store.path))) as connection, connection:
+            connection.execute("""CREATE TABLE state (id INTEGER PRIMARY KEY, pool_id TEXT, scope_id TEXT,
+                members_json TEXT, scope_valid INTEGER DEFAULT 0, snapshot_scope TEXT, updated_at TEXT,
+                stale INTEGER DEFAULT 0, last_attempt_at TEXT, last_error TEXT)""")
+        store.initialize()
+        store.initialize()
+        self.assertEqual(self.refresh(FakeSource([row()]))["status"], "ok")
+        self.assertEqual(self.query()[0], 200)
 
     def test_changed_membership_invalidates_old_rows_before_failed_aggregation(self):
         source = FakeSource([row()])
