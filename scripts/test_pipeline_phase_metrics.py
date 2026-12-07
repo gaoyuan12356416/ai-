@@ -128,12 +128,42 @@ class PhaseMetricsTests(unittest.TestCase):
             metric = self.metric('fb', 'platform_confirmation_wait', actor)
         # The newest publication belongs to Bob; apply owner scope before LIMIT.
         self.assertEqual((metric['samples'], metric['p50_seconds']), (2, 10))
-        statement = next(sql for sql in statements if sql.startswith('WITH recent AS'))
+        statement = next(sql for sql in statements if sql.startswith('WITH recent AS') and 'pipeline_event e' in sql)
         with contextlib.closing(original_connect()) as conn:
             plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + statement)]
         self.assertTrue(any('SEARCH f USING INDEX pipeline_publication_time' in step and 'published_at>' in step and 'published_at<' in step for step in plan), plan)
         self.assertTrue(any('SEARCH e USING INDEX pipeline_event_job_type' in step and 'job_id=? AND event_type=?' in step for step in plan), plan)
         self.assertFalse(any('SCAN e' in step or 'AUTOMATIC' in step for step in plan), plan)
+
+    def test_phase_window_keeps_scoped_successes_failures_and_generation(self):
+        for key, owner, age, seconds, status in [
+                ('recent', 'alice', 0, 11, 'published'),
+                ('old', 'alice', 7200, 500, 'published'),
+                ('other', 'bob', 0, 900, 'published'),
+                ('failed', 'alice', 0, 21, 'failed'),
+                ('comment', 'alice', 0, 31, 'failed')]:
+            job = self.claim(key, owner=owner)
+            self.finish(job, metrics={'publish': seconds}, published_at=stamp(self.now-dt.timedelta(seconds=age)))
+            with self.store.transaction() as conn:
+                if status == 'failed':
+                    conn.execute("UPDATE pipeline_job SET status='failed' WHERE id=?", (job['id'],))
+                if key == 'failed':
+                    conn.execute('DELETE FROM pipeline_publication WHERE job_id=?', (job['id'],))
+                conn.execute("INSERT INTO pipeline_phase_metric VALUES(?,?,'publish',9999,NULL,?)",
+                             (job['id'], job['generation']+1, stamp(self.now)))
+        actor = {'is_admin': False, 'user_id': 'alice', 'tenant_key': 'tenant',
+                 'allowed_channels': ['fb'], 'allowed_modules': ['fb_video_publish']}
+        metric = self.metric('fb', 'platform_submit', actor)
+        # A failed comment retains the confirmed publication; no double count.
+        self.assertEqual((metric['samples'], metric['p50_seconds'], metric['p95_seconds']), (3, 21, 31))
+        scope, args, channels = views._scope(actor, {})
+        query, params = views._efficiency_window(scope, args, channels, stamp(self.now-dt.timedelta(hours=1)), stamp(self.now))
+        with contextlib.closing(self.store.connect()) as conn:
+            plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query +
+                'SELECT p.seconds FROM recent j CROSS JOIN pipeline_phase_metric p '
+                'ON p.job_id=j.id AND p.generation=j.generation', params)]
+        self.assertFalse(any('SCAN p' in step for step in plan), plan)
+        self.assertTrue(any('pipeline_job_status_finished' in step and 'finished_at>' in step for step in plan), plan)
 
 
 if __name__ == '__main__': unittest.main()

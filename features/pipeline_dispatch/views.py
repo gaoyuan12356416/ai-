@@ -139,6 +139,33 @@ def capacity_dto(config):
             "channel_limits": {c: config.get("channel_limits", {}).get(c) for c in CHANNELS}}
 
 
+def _efficiency_window(scope, args, channels, start, end):
+    # Bound each outcome by its indexed time before joining phase history.
+    # A single OR across job.finished_at/publication.published_at makes SQLite
+    # visit the entire channel history twice, even for a one-hour view.
+    fields = "j.id,j.generation,j.channel,j.stage,j.scheduled_at,j.started_at,"
+    query = (
+        "SELECT " + fields + "COALESCE(NULLIF(f.published_at,''),j.finished_at) outcome_at "
+        "FROM pipeline_job j INDEXED BY pipeline_job_status_finished "
+        "LEFT JOIN pipeline_publication f ON f.source_key=j.source_key "
+        "WHERE " + scope + " AND j.hold_reason<>'metadata_only' AND j.stage='prepare' "
+        "AND j.status IN ('completed','failed') AND j.finished_at>=? AND j.finished_at<=? "
+        "UNION ALL SELECT " + fields + "f.published_at outcome_at "
+        "FROM pipeline_publication f INDEXED BY pipeline_publication_time "
+        "CROSS JOIN pipeline_job j ON j.source_key=f.source_key AND j.stage='publish' "
+        "WHERE f.channel IN (" + ",".join("?" for _ in channels) + ") "
+        "AND f.published_at>=? AND f.published_at<=? AND " + scope +
+        " AND j.hold_reason<>'metadata_only' "
+        "UNION ALL SELECT " + fields + "j.finished_at outcome_at "
+        "FROM pipeline_job j INDEXED BY pipeline_job_status_finished "
+        "WHERE " + scope + " AND j.hold_reason<>'metadata_only' AND j.stage='publish' "
+        "AND j.status='failed' AND j.finished_at>=? AND j.finished_at<=? "
+        "AND NOT EXISTS (SELECT 1 FROM pipeline_publication f WHERE f.source_key=j.source_key)"
+    )
+    parameters = args + [start, end] + list(channels) + [start, end] + args + args + [start, end]
+    return "WITH recent AS (" + query + ") ", parameters
+
+
 def _summary(conn, scope, args, common, sources, channels, start, end, now):
     active = "('queued','ready','running','legacy_running','unknown','backlog_paused')"
     grouped = "SELECT j.channel,j.stage,j.status,SUM(j.n) n FROM pipeline_monitor_counts j WHERE " + scope
@@ -203,9 +230,8 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
         outcomes = (item["completed"] or 0) + failures
         item["success_rate"] = item["completed"] / outcomes if outcomes else None
     phase_names = {"download": "download", "render": "render", "prepare": "prepare", "artifact_upload": "artifact_transfer", "upload_artifact": "artifact_transfer", "upload": "platform_upload", "platform_upload": "platform_upload", "media_uploading": "platform_upload", "processing": "platform_processing", "platform_processing": "platform_processing"}
-    efficiency_scope = (scope + " AND j.hold_reason<>'metadata_only' AND ((j.stage='prepare' AND j.status IN ('completed','failed') AND j.finished_at>=? AND j.finished_at<=?) OR (j.stage='publish' AND (f.published_at>=? AND f.published_at<=? OR (f.source_key IS NULL AND j.status='failed' AND j.finished_at>=? AND j.finished_at<=?))))")
-    efficiency_args = args + [hour, end, hour, end, hour, end]
-    phase_rows = conn.execute("SELECT j.id,j.channel,j.stage,p.phase,p.seconds FROM pipeline_job j JOIN pipeline_phase_metric p ON p.job_id=j.id AND p.generation=j.generation LEFT JOIN pipeline_publication f ON f.source_key=j.source_key WHERE " + efficiency_scope + " ORDER BY COALESCE(NULLIF(f.published_at,''),j.finished_at) DESC LIMIT ?", efficiency_args + [MAX_TIMING_SAMPLES * 8]).fetchall()
+    efficiency_window, efficiency_args = _efficiency_window(scope, args, channels, hour, end)
+    phase_rows = conn.execute(efficiency_window + "SELECT j.id,j.channel,j.stage,p.phase,p.seconds FROM recent j CROSS JOIN pipeline_phase_metric p ON p.job_id=j.id AND p.generation=j.generation ORDER BY j.outcome_at DESC LIMIT ?", efficiency_args + [MAX_TIMING_SAMPLES * 8]).fetchall()
     phase_samples = {}
     for row in phase_rows:
         phase = "platform_submit" if (row["channel"], row["stage"], row["phase"]) in {
@@ -244,7 +270,7 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
         confirmations.setdefault(row["id"], (published - submitted).total_seconds())
     if confirmations:
         phase_samples[("fb", "publish", "platform_confirmation_wait")] = list(confirmations.values())
-    for row in conn.execute("SELECT j.channel,j.stage,j.scheduled_at,j.started_at FROM pipeline_job j LEFT JOIN pipeline_publication f ON f.source_key=j.source_key WHERE " + efficiency_scope + " AND j.started_at<>'' ORDER BY COALESCE(NULLIF(f.published_at,''),j.finished_at) DESC LIMIT ?", efficiency_args + [MAX_TIMING_SAMPLES]):
+    for row in conn.execute(efficiency_window + "SELECT j.channel,j.stage,j.scheduled_at,j.started_at FROM recent j WHERE j.started_at<>'' ORDER BY j.outcome_at DESC LIMIT ?", efficiency_args + [MAX_TIMING_SAMPLES]):
         wait = _seconds(row["scheduled_at"], row["started_at"])
         if wait is not None:
             phase_samples.setdefault((row["channel"], row["stage"], "queue"), []).append(wait)
