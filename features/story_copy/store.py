@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS packed_alerts(event TEXT PRIMARY KEY,packet TEXT);
 CREATE TABLE IF NOT EXISTS alert_resolutions(event TEXT PRIMARY KEY,reason TEXT NOT NULL,at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_backoff(id INTEGER PRIMARY KEY CHECK(id=1),until_at REAL NOT NULL,
  delay INTEGER NOT NULL,probe_batch INTEGER);
+CREATE TABLE IF NOT EXISTS provider_model_retries(key TEXT PRIMARY KEY,model TEXT NOT NULL,
+ source_model TEXT NOT NULL,reason TEXT NOT NULL,origin_batch INTEGER NOT NULL,created REAL NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0,last_batch INTEGER,last_outcome TEXT NOT NULL DEFAULT 'pending',
+ observed_model TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '',updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors(name TEXT PRIMARY KEY,value INTEGER);
 CREATE TABLE IF NOT EXISTS reviewed_facts(product TEXT,content TEXT,lang TEXT,material_id TEXT,episode INTEGER,
  source_ref TEXT,summary TEXT,PRIMARY KEY(product,content,lang,material_id,episode,source_ref));
@@ -422,6 +426,45 @@ def defer_provider_jobs(c, batch, keys):
             """UPDATE jobs SET state=?,batch=NULL WHERE key=? AND batch=? AND state='generating'""",
             ("retry_wait" if retry else "pending", key, batch),
         )
+
+
+def queue_provider_model_retry(c, batch, keys, source_model, model):
+    """Persist the next model only for this request's unfinished, unfrozen jobs."""
+    now = time.time()
+    c.execute(
+        """INSERT OR IGNORE INTO provider_model_retries
+        (key,model,source_model,reason,origin_batch,created,updated)
+        SELECT key,?,?,'provider_rate_limited',?,?,? FROM jobs
+        WHERE key IN (SELECT value FROM json_each(?)) AND batch=?
+          AND state='generating' AND draft IS NULL AND final IS NULL""",
+        (model, source_model, batch, now, now, dump(list(keys)), batch),
+    )
+    queued = [r[0] for r in c.execute(
+        "SELECT key FROM provider_model_retries WHERE origin_batch=? AND key IN (SELECT value FROM json_each(?))",
+        (batch, dump(list(keys))),
+    )]
+    c.commit()
+    return queued
+
+
+def with_provider_model_retries(c, tasks):
+    models = {r["key"]: r["model"] for r in c.execute(
+        "SELECT key,model FROM provider_model_retries WHERE key IN (SELECT value FROM json_each(?))",
+        (dump([t["key"] for t in tasks]),),
+    )}
+    return [dict(t, provider_retry_model=models[t["key"]]) if t["key"] in models else t for t in tasks]
+
+
+def record_provider_model_retry(c, batch, tasks, observed_model, outcome, error=""):
+    # This records the request result; jobs remains the authority for each
+    # draft/final. Local provider waits are not attempts and never call here.
+    c.executemany(
+        """UPDATE provider_model_retries SET attempts=attempts+1,last_batch=?,
+        last_outcome=?,observed_model=?,last_error=?,updated=? WHERE key=? AND model=?""",
+        [(batch, outcome, observed_model or "", error, time.time(), t["key"], t["provider_retry_model"])
+         for t in tasks],
+    )
+    c.commit()
 
 
 def fail(c, batch, key, reason):

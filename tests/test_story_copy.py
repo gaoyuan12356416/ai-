@@ -572,7 +572,7 @@ class CaptionTests(unittest.TestCase):
             self.assertFalse(store.claim(c)[1])
             self.assertEqual([r["key"] for r in rows], [retry["key"]])
             with patch.object(generator, "splits", return_value=[[r] for r in rows]):
-                def throttled(*args):
+                def throttled(*args, **kwargs):
                     raise generator.ProviderError("codex_request_failed", {"codexErrorInfo":{"httpStatusCode":429}})
                 worker.generate_batch(c,b,rows,throttled)
             gate = c.execute("SELECT * FROM provider_backoff").fetchone()
@@ -581,7 +581,7 @@ class CaptionTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT count(*) FROM retries").fetchone()[0], 1)
         with store.connection() as c, patch.object(time, "time", return_value=stamp+137):
             b,rows=store.claim(c)
-            worker.generate_batch(c,b,rows,lambda tasks, emit, usage: [emit(self.item(t)) for t in tasks])
+            worker.generate_batch(c,b,rows,lambda tasks, emit, usage, **kwargs: [emit(self.item(t)) for t in tasks])
             self.assertFalse(c.execute("SELECT 1 FROM provider_backoff").fetchone())
             self.assertEqual(c.execute("SELECT state FROM retries").fetchone()[0], "succeeded")
             self.assertTrue(store.claim(c)[1])

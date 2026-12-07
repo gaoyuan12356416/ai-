@@ -56,6 +56,7 @@ def generate_batch(c, batch, tasks, runner=generator.run):
     calls = 0
     provider_errors = []
     deferred = set()
+    ready = store.with_provider_model_retries(c, ready)
     for chunk in generator.splits(store.with_x_copy_context(c, ready)) if ready else ():
         by_key = {t["key"]: t for t in chunk}
         submitted = set()
@@ -73,7 +74,9 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 errors[identity] = str(exc)[:120] or "invalid_output"
 
         missed = "missing_model_row"
-        for model in (None, generator.CAPACITY_FALLBACK_MODEL):
+        retry_model = chunk[0].get("provider_retry_model")
+        models = (retry_model,) if retry_model else (None, generator.CAPACITY_FALLBACK_MODEL)
+        for model in models:
             gate = c.execute("SELECT until_at,probe_batch FROM provider_backoff WHERE id=1").fetchone()
             if gate and (gate["until_at"] > time.time() or gate["probe_batch"] != batch):
                 deferred.update(by_key.keys() - submitted)
@@ -89,10 +92,14 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 request = [t for t in chunk if t["key"] in active and t["key"] not in submitted]
                 if not request:
                     break
-                fallback = dict(model=model, keys=[t["key"] for t in request], outcome="attempted")
-                primary_error["fallback"] = fallback
-                LOG.info("caption batch %s capacity fallback model=%s tasks=%s", batch, model, len(request))
+                if retry_model:
+                    LOG.info("caption batch %s persisted 429 retry model=%s tasks=%s", batch, model, len(request))
+                else:
+                    fallback = dict(model=model, keys=[t["key"] for t in request], outcome="attempted")
+                    primary_error["fallback"] = fallback
+                    LOG.info("caption batch %s capacity fallback model=%s tasks=%s", batch, model, len(request))
             usage = {}
+            retry_outcome, retry_error = "failed", ""
             calls += 1
             try:
                 # Refresh after earlier streamed rows/chunks and before retries
@@ -100,14 +107,17 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 request = store.with_x_copy_context(c, request)
                 if model:
                     runner(request, emit, usage, model=model)
-                    fallback.update(outcome="completed", observed_model=usage.get("model"))
+                    if not retry_model:
+                        fallback.update(outcome="completed", observed_model=usage.get("model"))
                 else:
                     runner(request, emit, usage)
+                retry_outcome = "completed"
                 if gate:
                     c.execute("DELETE FROM provider_backoff WHERE id=1 AND probe_batch=?", (batch,))
                     c.commit()
                 break
             except provider_gate.Deferred as exc:
+                retry_outcome = "deferred"
                 calls -= 1  # Local pacing is not an upstream request or a failed draft.
                 deferred.update(by_key.keys() - submitted)
                 LOG.info("caption batch %s waiting for provider %s until=%.0f", batch, exc.reason, exc.until)
@@ -116,6 +126,7 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 is_provider = isinstance(exc, generator.ProviderError)
                 detail = exc.details if is_provider else {"exception": type(exc).__name__}
                 reason = str(exc) if is_provider else "codex_generation_failed"
+                retry_error = reason
                 error = dict(keys=[t["key"] for t in request], reason=reason, details=detail,
                              model=usage.get("model") or model or "default")
                 provider_errors.append(error)
@@ -123,18 +134,28 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 if not model and is_provider and exc.at_capacity and usage.get("model") != generator.CAPACITY_FALLBACK_MODEL:
                     primary_error = error
                     continue
-                if model:
+                if model and not retry_model:
                     fallback.update(outcome="failed", observed_model=usage.get("model"))
                 if is_provider and exc.rate_limited:
                     until = getattr(exc, "provider_gate_until", None)
                     if until is None:
                         until = provider_gate.record_limit(store.ROOT / "work", exc.retry_after)
                     until = store.record_rate_limit(c, batch, exc.retry_after, until=until)
+                    if not model and usage.get("model") != generator.CAPACITY_FALLBACK_MODEL:
+                        queued = store.queue_provider_model_retry(
+                            c, batch, [t["key"] for t in request], usage.get("model") or "default",
+                            generator.CAPACITY_FALLBACK_MODEL,
+                        )
+                        if queued:
+                            error["fallback"] = dict(model=generator.CAPACITY_FALLBACK_MODEL,
+                                                     keys=queued, outcome="queued_after_cooldown")
                     LOG.warning("caption provider cooldown until=%.0f batch=%s", until, batch)
                     deferred.update(by_key.keys() - submitted)
                 missed = str(exc) if str(exc) in alerts.SERVICE_REASONS else "codex_generation_failed"
                 break
             finally:
+                if retry_model and retry_outcome != "deferred":
+                    store.record_provider_model_retry(c, batch, request, usage.get("model"), retry_outcome, retry_error)
                 for i, k in enumerate(("inputTokens", "outputTokens")):
                     if k in usage:
                         tokens[i] = (tokens[i] or 0) + usage[k]

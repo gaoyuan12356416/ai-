@@ -158,9 +158,11 @@ def splits(tasks):
 
     # A queue may now carry retries from another drama or language. Each prompt
     # still has exactly one title/product/language and its own supplied facts.
+    # A persisted 429 retry must not switch fresh tasks in the same story.
     groups = {}
     for task in tasks:
-        groups.setdefault(generation_group_key(task), []).append(task)
+        key = (*generation_group_key(task), task.get("provider_retry_model"))
+        groups.setdefault(key, []).append(task)
     for rows in groups.values():
         yield from fit(rows)
 
