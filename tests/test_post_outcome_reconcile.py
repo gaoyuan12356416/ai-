@@ -100,6 +100,12 @@ class OutcomeTests(unittest.TestCase):
         self.x(); self.db.execute('DELETE FROM d.pipeline_delivery')
         with self.assertRaises(Review): inspect_x(self.db, 1)
 
+    def test_partial_native_projection_is_repaired_on_next_run(self):
+        self.x()
+        self.db.execute('UPDATE x_post_publish_log SET unknown_outcome=0')
+        self.assertEqual(len(reconcile(self.db, 'x', apply=True)['resolved']), 1)
+        self.assertEqual(self.db.execute('SELECT status FROM d.pipeline_job').fetchone()[0], 'failed')
+
     def test_ack_for_wrong_claim_does_not_close(self):
         self.x(); self.db.execute("UPDATE d.pipeline_delivery SET claim_hash='wrong'")
         with self.assertRaises(Review): inspect_x(self.db, 1)

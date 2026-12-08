@@ -16,4 +16,3 @@ ProtectSystem=strict
 ProtectHome=true
 RestrictAddressFamilies=AF_UNIX
 ReadWritePaths=/mnt/data-disk/fb-auto-post-publisher /mnt/data-disk/x-auto-post-publisher /mnt/data-disk/x-tag-publisher /mnt/data-disk/pipeline-dispatch /var/lib/x-post-automation /mnt/data-disk/post-outcome-reconcile
-

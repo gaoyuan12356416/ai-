@@ -62,6 +62,11 @@ def connect(native, dispatch, auto=None, *, apply=False):
                     pass
     if not apply:
         db.execute('PRAGMA query_only=ON')
+    else:
+        # Production EXPLAIN showed a full delivery-ledger scan for each task.
+        db.execute('CREATE INDEX IF NOT EXISTS d.post_outcome_delivery_claim ON pipeline_delivery(job_id,generation,claim_hash)')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_x_operation'").fetchone():
+            db.execute('CREATE INDEX IF NOT EXISTS post_outcome_x_operation_source ON pipeline_x_operation(source_key,generation)')
     return db
 
 
@@ -105,7 +110,7 @@ def inspect_fb(db, task_id):
             'FB publication ledger contradicts no-write proof')
     claims = rows(db, "SELECT * FROM pipeline_fb_claim WHERE source_key=? AND stage='publish'", (key,))
     require(all(not r['receipt_json'] or json.loads(r['receipt_json']) in ({}, None) for r in claims), 'FB native receipt needs review')
-    proof['conclusion'] = 'failed_before_publish_operation'
+    proof.update(conclusion='failed_before_publish_operation', original_error_code=task.get('error_code'))
     return task, job, proof
 
 
@@ -220,14 +225,23 @@ def project(db, lane, identity):
 
 def candidates(db, lane):
     if lane == 'fb':
-        return [r[0] for r in db.execute("SELECT t.id FROM fb_auto_task t JOIN d.pipeline_job j ON j.source_key='fb:auto:'||t.id AND j.stage='publish' WHERE t.status IN ('unknown','running') AND j.status IN ('unknown','failed') ORDER BY t.id")]
-    return [r[0] for r in db.execute("SELECT l.queue_id FROM x_post_publish_log l JOIN d.pipeline_job j ON j.source_key='x:queue:'||l.queue_id AND j.stage='publish' WHERE l.unknown_outcome=1 AND j.status IN ('unknown','failed') ORDER BY l.queue_id")]
+        return [r[0] for r in db.execute("SELECT t.id FROM fb_auto_task t JOIN d.pipeline_job j ON j.source_key='fb:auto:'||t.id AND j.stage='publish' WHERE (t.status IN ('unknown','running') OR (t.status='failed' AND j.status='unknown')) AND j.status IN ('unknown','failed') ORDER BY t.id")]
+    # Attached WAL databases can finish a commit separately after a power loss.
+    # Include projection disagreements so replay converges without any post retry.
+    return [r[0] for r in db.execute("""SELECT l.queue_id FROM x_post_publish_log l
+        JOIN d.pipeline_job j ON j.source_key='x:queue:'||l.queue_id AND j.stage='publish'
+        WHERE j.status IN ('unknown','failed') AND (l.unknown_outcome=1
+            OR (j.status='unknown' AND l.status='failed')
+            OR (l.status='failed' AND EXISTS(SELECT 1 FROM a.x_auto_task t WHERE t.execution_queue_id=l.queue_id
+                AND (t.unknown_outcome=1 OR t.status IN ('unknown','ready','retry_wait','reconciling')))))
+        ORDER BY l.queue_id""")]
 
 
 def reconcile(db, lane, *, apply=False, limit=100, cursor=0):
     ids = candidates(db, lane)
     ordered = [i for i in ids if i > cursor] + [i for i in ids if i <= cursor]
-    result = dict(lane=lane, applied=apply, candidates=len(ids), resolved=[], review=[], cursor=cursor)
+    result = dict(lane=lane, applied=apply, candidates=len(ids), resolved=[], review=[], cursor=cursor,
+                  checked_at_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'))
     for identity in ordered[:limit]:
         result['cursor'] = identity
         try:

@@ -543,6 +543,9 @@ def _collect_auto(db, window, output, row, queue_outcomes, counted_prior, contex
         if task.get("status") == "published" and task.get("publish_id") and parse_time(task.get("published_at_utc")):
             return "published", parse_time(task["published_at_utc"]), "直接发布", ""
         if task.get('status') in {'no_candidate', 'cancelled', 'canceled', 'skipped'}:
+            finished = parse_time(task.get('finished_at_utc'))
+            if finished is not None and finished >= window.cutoff:
+                return 'pending', None, '直接发布', 'execution_pending'
             return 'policy_skipped', None, '直接发布', task.get('error_code') or 'source_closed'
         if (task.get('status') == 'failed' and task.get('error_code') in ACCOUNT_PRECHECK_CODES
                 and 'publish_attempt_count' in task and not task.get('publish_attempt_count')

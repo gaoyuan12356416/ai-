@@ -67,3 +67,11 @@ class XSkipTests(unittest.TestCase):
         row = rows['auto_template']
         self.assertEqual((row['planned_expected'], row['expected'], row['policy_skipped']), (4, 3, 1))
         self.assertEqual((row['failed'], row['unknown'], row['pending']), (1, 1, 1))
+
+    def test_selection_skip_after_cutoff_keeps_original_effective_demand(self):
+        self.template(accounts=[1])
+        self.auto.execute('ALTER TABLE x_auto_task ADD COLUMN finished_at_utc TEXT')
+        self.insert(self.auto, 'x_auto_run', id=1, template_id=1, template_version=1, trigger_type='auto', shanghai_date=self.window.date, publish_time='09:00', status='completed')
+        self.insert(self.auto, 'x_auto_task', id=1, run_id=1, account_id='1', status='no_candidate', error_code='x_auto_no_eligible_material', finished_at_utc='2026-09-09T00:00:00Z')
+        _, rows = self.result()
+        self.assertEqual((rows['auto_template']['expected'], rows['auto_template']['policy_skipped'], rows['auto_template']['pending']), (1, 0, 1))
