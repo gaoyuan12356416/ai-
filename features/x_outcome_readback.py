@@ -98,7 +98,7 @@ def inspect(db, evidence):
     tasks = rows(db, 'SELECT * FROM a.x_auto_task WHERE execution_queue_id=?', (q['id'],))
     require(len(tasks) <= 1, 'multiple auto owners')
     for task in tasks:
-        require(task['account_id'] == q['account_id'] and str(task['material_id']) == str(q['material_id'])
+        require(str(task['account_id']) == str(q['account_id']) and str(task['material_id']) == str(q['material_id'])
                 and task['execution_run_id'] == q['manual_run_id'] and task['execution_log_id'] in (None, log['id'])
                 and task['publish_id'] in ('', post_id) and task['status'] in {'unknown', 'retry_wait', 'reconciling', 'failed', 'ready', 'published'}
                 and not any(task[k] for k in ('claim_token', 'claim_worker', 'lease_expires_at_utc')), 'auto ownership or claim changed')

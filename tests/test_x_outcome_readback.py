@@ -103,7 +103,7 @@ class ReadbackTests(unittest.TestCase):
 
     def test_auto_projection_preserves_original_publish_date_and_recovers_partial_commit(self):
         self.insert('a.x_auto_task', id=99, run_id=9, status='retry_wait', execution_queue_id=1, execution_log_id=None,
-                    account_id=1, material_id='m', publish_id='', publish_url='', claim_token='', claim_worker='', lease_expires_at_utc='', unknown_outcome=1)
+                    account_id='1', material_id='m', publish_id='', publish_url='', claim_token='', claim_worker='', lease_expires_at_utc='', unknown_outcome=1)
         self.insert('a.x_auto_run', id=9, status='running')
         self.insert('a.x_auto_material_ledger', task_id=99, last_task_status='retry_wait')
         result = reconcile(self.db, 'x', self.directory.name, apply=True)
