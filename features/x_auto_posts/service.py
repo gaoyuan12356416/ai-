@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import contextlib
 from types import SimpleNamespace
 import json
 import os
@@ -10,7 +11,9 @@ import random
 import re
 import secrets
 import signal
+import sqlite3
 import threading
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,13 +26,16 @@ from features.x_posts.media_limits import MAX_POST_VIDEO_BYTES
 from features.x_accounts.language import canonical_drama_language
 
 from .client import X_AUTO_ADMIN_PREFIX, contains_sensitive_key, safe_public_message
-from .core import AuditActor, XAutoPostStore
+from . import run_outcomes, target_schedule
+from features import social_random_schedule as target_daily
+from .core import AuditActor, XAutoPostStore, CAPTION_LOOKAHEAD, PREP_RUN_PREFIX
 from .publisher import AutoLiveGates, AutoPostExecutor, selector_rules
 from .repositories import BEIJING_TZ, MetricWindowRepository, ReadOnlyMySQLRepository
 from .selector import ResolverMaterialValidator, SelectionRequest, TwoStageSelector
 from .validation import (
     expected_version,
     normalize_template_payload,
+    profile_model,
     valid_internal_bearer,
 )
 from .x_sidecar import (
@@ -41,9 +47,11 @@ from .x_sidecar import (
 
 UTC = timezone.utc
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 18833
+DEFAULT_PORT = 18843
 MAX_BODY_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+RUN_EVENT_LIMIT = 200
+RUN_EVENT_DETAIL_BYTES = 4096
 
 
 class AutoPostServiceError(RuntimeError):
@@ -114,6 +122,9 @@ def _blacklist_dict(snapshot: Any) -> Dict[str, Any]:
 
 
 def _public_selection(value: Any) -> Any:
+    if isinstance(value, Mapping) and "policy_version" in value and "candidate_labels" in value:
+        from features.x_tag_revenue.tags import localize_audit
+        value = localize_audit(dict(value))
     if isinstance(value, Mapping):
         return {
             str(key): _public_selection(item)
@@ -192,7 +203,7 @@ class XAutoPostService:
         executor: AutoPostExecutor,
         *,
         now_fn=lambda: datetime.now(UTC),
-        runner_kick_path: Any = "/run/x-auto-post/manual-kick",
+        runner_kick_path: Any = "/run/x-tag-auto/manual-kick",
         schedule_grace_seconds: int = 600,
     ):
         self.store = store
@@ -215,9 +226,10 @@ class XAutoPostService:
             raise AutoPostServiceError("x_auto_clock_invalid", "service clock is invalid", 500)
         return value.astimezone(UTC)
 
-    def _template_item(self, snapshot: Any) -> Dict[str, Any]:
+    def _template_item(self, snapshot: Any, latest=None, summaries=None) -> Dict[str, Any]:
         item = self._template_snapshot_item(snapshot)
-        last_run = self.store.get_latest_run_for_template(snapshot.id)
+        item["config"].setdefault("batch_material_account_limit", 1)
+        last_run = self.store.get_latest_run_for_template(snapshot.id) if latest is None else latest.get(snapshot.id)
         next_run_at = ""
         if snapshot.enabled:
             now = self._now()
@@ -236,7 +248,9 @@ class XAutoPostService:
                 if schedule.get("mode") == "fixed":
                     publish_times = list(schedule.get("times") or [])
                 else:
-                    publish_times = self.store.get_random_plan(
+                    with self.store._transaction() as conn:
+                        plan = target_daily.get_day_plan(conn, target_schedule.source_key(snapshot.id), day)
+                    publish_times = sorted({time for target in plan["targets"] for time in target["times"]}) if plan else self.store.get_random_plan(
                         snapshot.id, snapshot.version, day
                     ) or []
                 for publish_time in publish_times:
@@ -257,19 +271,34 @@ class XAutoPostService:
         if next_run_at:
             item["next_run_at"] = next_run_at
         if last_run is not None:
-            item["last_run"] = self._run_item(last_run)
-            item["last_run_status"] = last_run.status
+            if summaries is None:
+                summaries, _ = run_outcomes.read(self.store, [last_run], self._now().isoformat(timespec="seconds"))
+            item["last_run"] = self._run_item(last_run, outcome=summaries[last_run.id])
+            item["last_run_status"] = item["last_run"]["display_status"]
             item["last_run_at"] = last_run.created_at
         return item
 
     @staticmethod
-    def _run_item(run: Any, *, template: Optional[Any] = None, tasks=None) -> Dict[str, Any]:
+    def _run_item(run: Any, *, template: Optional[Any] = None, tasks=None, outcome=None) -> Dict[str, Any]:
         item = run.as_dict()
         item["run_id"] = run.id
+        if "profile_model" in run.blacklist_snapshot:
+            item["profile_model"] = run.blacklist_snapshot["profile_model"]
         if item.get("error_message"):
             item["error_message"] = safe_public_message(item["error_message"])
         snapshot = item.get("blacklist_snapshot")
         if isinstance(snapshot, Mapping):
+            candidate = snapshot.get("candidate_pool", {})
+            if isinstance(candidate, Mapping) and "skipped_candidates" in candidate:
+                pool = candidate["pool"]
+                skipped = [{"id": row["id"], "reason": row["reason"]}
+                           for row in candidate["skipped_candidates"]]
+                item["candidate_pool_summary"] = {
+                    "kind": pool["kind"], "id_type": pool.get("id_type", ""),
+                    "requested_count": len(pool["ids"]),
+                    "matched_count": len(pool["ids"]) - len(skipped),
+                    "skipped_candidates": skipped,
+                }
             item["blacklist_snapshot"] = {
                 "loaded_at_utc": str(snapshot.get("loaded_at_utc") or ""),
                 "source_row_count": int(snapshot.get("source_row_count") or 0),
@@ -278,19 +307,10 @@ class XAutoPostService:
         if template is not None:
             item["template_name"] = template.name
             item["template_snapshot"] = XAutoPostService._template_snapshot_item(template)
-        if tasks is not None:
-            values = list(tasks)
-            item["task_count"] = len(values)
-            item["completed_task_count"] = sum(
-                task.status in {"published", "no_candidate", "skipped"}
-                for task in values
-            )
-            item["failed_task_count"] = sum(
-                task.status in {"failed", "canceled"} for task in values
-            )
-            item["attention_task_count"] = sum(
-                task.status in {"failed", "canceled", "unknown"} for task in values
-            )
+        if outcome is not None:
+            item.update(outcome)
+        elif tasks is not None:
+            item.update(run_outcomes.summary(run, tasks, {}, datetime.now(UTC).isoformat(timespec="seconds")))
         return item
 
     @staticmethod
@@ -298,6 +318,7 @@ class XAutoPostService:
         """Return the frozen template DTO without querying live run state."""
 
         config = dict(snapshot.config)
+        config.setdefault("profile_model", "revenue")
         schedule = config.get("schedule") if isinstance(config.get("schedule"), Mapping) else {}
         if schedule.get("mode") == "fixed":
             schedule_summary = ", ".join(schedule.get("times") or [])
@@ -388,7 +409,14 @@ class XAutoPostService:
             values = [item for item in values if q in item.name.casefold()]
         total = len(values)
         page = values[offset : offset + limit]
-        items = [self._template_item(item) for item in page]
+        all_runs = self.store.list_runs()
+        latest = {}
+        for r in all_runs:
+            latest.setdefault(r.template_id, r)
+        open_runs = [r for r in all_runs if r.status in run_outcomes.OPEN]
+        summaries, _ = run_outcomes.read(self.store, open_runs + [latest[t.id] for t in page if t.id in latest],
+                                        self._now().isoformat(timespec="seconds"))
+        items = [self._template_item(item, latest, summaries) for item in page]
         all_values = self.store.list_templates()
         return {
             "ok": True,
@@ -399,7 +427,7 @@ class XAutoPostService:
                 "enabled": sum(item.enabled for item in all_values),
                 "disabled": sum(not item.enabled for item in all_values),
                 "running": sum(
-                    run.status in {"queued", "running"} for run in self.store.list_runs()
+                    summaries[r.id]["display_status"] == "running" for r in open_runs
                 ),
             },
         }
@@ -409,16 +437,23 @@ class XAutoPostService:
         return {"ok": True, "template": item, "item": item}
 
     def _validate_accounts(self, config: Mapping[str, Any]) -> None:
-        for account_id in config.get("account_ids") or []:
-            account = self._account_snapshot(account_id)
-            if str(account.get("id") or "") != str(account_id) or not bool(
-                account.get("publish_eligible")
-            ):
+        account_ids = config.get("account_ids") or []
+        if not account_ids:
+            return
+        # account_snapshot reloads the whole projected list. Read it once per
+        # request so a large template does not make N full sidecar requests.
+        accounts_by_id: Dict[str, List[Mapping[str, Any]]] = {}
+        for account in self.account_bridge.accounts():
+            accounts_by_id.setdefault(str(account.get("id") or ""), []).append(account)
+        for account_id in account_ids:
+            matches = accounts_by_id.get(str(account_id), [])
+            if len(matches) != 1:
                 raise AutoPostServiceError(
-                    "x_auto_account_not_publishable",
-                    "selected X account is not currently publishable",
-                    409,
+                    "x_auto_account_not_found", "X account was not found", 404
                 )
+            account = matches[0]
+            # Saving keeps the operator's scope, including restricted accounts.
+            # Current publication eligibility is checked when the run is built.
             self._account_language(account)
 
     @staticmethod
@@ -458,6 +493,9 @@ class XAutoPostService:
         payload = dict(raw)
         actor = _actor(payload)
         version = expected_version(payload.pop("expected_version", None))
+        if "batch_material_account_limit" not in payload:
+            saved = self.store.get_template(template_id).config
+            payload["batch_material_account_limit"] = saved.get("batch_material_account_limit", 1)
         normalized = normalize_template_payload(payload)
         name = normalized.pop("name")
         self._validate_accounts(normalized)
@@ -493,6 +531,14 @@ class XAutoPostService:
         )
         public = self._template_item(item)
         return {"ok": True, "template": public, "item": public}
+
+    def delete_template(self, template_id: Any, raw: Mapping[str, Any]) -> Dict[str, Any]:
+        payload = dict(raw)
+        actor = _actor(payload)
+        if set(payload) != {"expected_version"}:
+            raise AutoPostServiceError("invalid_request", "delete request is invalid", 400)
+        return self.store.delete_template(template_id,
+            expected_version=expected_version(payload["expected_version"]), actor=actor)
 
     def set_enabled(self, template_id: Any, enabled: bool, raw: Mapping[str, Any]) -> Dict[str, Any]:
         payload = dict(raw)
@@ -534,13 +580,14 @@ class XAutoPostService:
     def preview(self, template_id: Any, raw: Mapping[str, Any]) -> Dict[str, Any]:
         payload = dict(raw)
         _actor(payload)
-        if set(payload).difference({"expected_version", "account_id"}):
+        if set(payload).difference({"expected_version", "account_id", "profile_model"}):
             raise AutoPostServiceError("invalid_request", "preview request is invalid", 400)
         template = self.store.get_template(template_id)
         if expected_version(payload.get("expected_version")) != template.version:
             raise AutoPostServiceError(
                 "x_auto_template_version_conflict", "template version changed", 409
             )
+        model = profile_model(template.config, payload)
         requested = str(payload.get("account_id") or "").strip()
         account_ids = list(template.config.get("account_ids") or [])
         if requested:
@@ -549,7 +596,12 @@ class XAutoPostService:
                     "invalid_request", "preview account is not in this template", 400
                 )
             account_ids = [requested]
+        discover = getattr(self.selector, "upcoming_plan", None)
+        preview_plan = discover(template.config, self._now()) if discover else None
         results = []
+        limit = template.config.get("batch_material_account_limit", 1)
+        usage = Counter()
+        full = set()
         for index, account_id in enumerate(account_ids, start=1):
             try:
                 account = self._account_snapshot(account_id)
@@ -560,7 +612,9 @@ class XAutoPostService:
                         409,
                     )
                 language = self._account_language(account)
-                selection = self._preview_selector().select_and_reserve(
+                preview_selector = self._preview_selector()
+                preview_selector.preview_profile_model = model
+                selection = preview_selector.select_and_reserve(
                     SelectionRequest(
                         run_id=index,
                         task_id=index,
@@ -569,9 +623,17 @@ class XAutoPostService:
                         account_id=account_id,
                         language=language,
                         rules=selector_rules(template.config, account=account),
+                        preview_upcoming=preview_plan,
+                        batch_full_material_ids=frozenset(full),
                         now=self._now(),
                     )
                 )
+                public_selection = _public_selection(selection.as_dict())
+                material_id = (public_selection.get("material") or {}).get("material_id")
+                if material_id:
+                    usage[material_id] += 1
+                    if usage[material_id] == limit:
+                        full.add(material_id)
             except Exception as exc:
                 results.append(
                     {
@@ -579,6 +641,7 @@ class XAutoPostService:
                         "ok": False,
                         "error_code": str(getattr(exc, "code", "x_auto_preview_failed")),
                         "error_message": safe_public_message(exc),
+                        **({"upcoming": exc.upcoming} if hasattr(exc, "upcoming") else {}),
                     }
                 )
             else:
@@ -587,10 +650,11 @@ class XAutoPostService:
                         "account_id": account_id,
                         "ok": True,
                         "language": language,
-                        "selection": _public_selection(selection.as_dict()),
+                        "selection": public_selection,
                     }
                 )
-        return {"ok": True, "preview": results, "items": results, "reserved": False}
+        return {"ok": True, "profile_model": model, "batch_material_account_limit": limit,
+                "preview": results, "items": results, "reserved": False}
 
     def _run_tasks(self, run: Any, config: Mapping[str, Any]) -> List[Any]:
         existing = {task.account_id: task for task in self.store.list_tasks(run_id=run.id)}
@@ -606,6 +670,7 @@ class XAutoPostService:
                         only_refresh_required=False,
                         preserve_transient_status=True,
                         require_publish_approved=True,
+                        schedule_preflight=True,
                     )
                 )
                 if str(account.get("id") or "") != str(account_id):
@@ -623,6 +688,8 @@ class XAutoPostService:
                 language = self._account_language(account)
                 account["drama_language"] = language
                 account["language_source"] = "account"
+                from features.x_growth_profile.store import publish_profile_context
+                account["selection_profile"] = publish_profile_context(account_id, profile_model(run.blacklist_snapshot))
                 task = self.store.create_task(
                     run_id=run.id,
                     account_id=account_id,
@@ -634,6 +701,19 @@ class XAutoPostService:
                     account_snapshot_version=2,
                 )
             except Exception as exc:
+                if run.run_key.startswith(PREP_RUN_PREFIX):
+                    # Slot admission checks this account again at the planned time.
+                    continue
+                restricted = not bool(getattr(exc, "unknown_outcome", False)) and int(getattr(exc, "status", 500) or 500) == 409 and str(
+                    getattr(exc, "code", "")
+                ) in {
+                    "x_auto_account_not_publishable", "x_account_not_publishable",
+                    "x_post_account_needs_review", "x_post_account_locked",
+                    "x_account_disabled", "x_account_publish_not_approved",
+                    "x_disconnect_pending", "x_token_revoked", "x_token_missing",
+                    "x_token_invalid", "x_account_suspended",
+                    "x_account_verification_rejected",
+                }
                 task = self.store.create_task(
                     run_id=run.id,
                     account_id=account_id,
@@ -646,19 +726,21 @@ class XAutoPostService:
                 )
                 task = self.store.transition_task(
                     task.id,
-                    "failed",
+                    "skipped" if restricted else "failed",
                     expected_statuses={"pending"},
                     updates={
                         "error_code": str(getattr(exc, "code", "x_auto_account_unavailable")),
                         "error_message": safe_public_message(exc),
                     },
-                    event_type="task_account_snapshot_failed",
+                    event_type="task_account_restricted" if restricted else "task_account_snapshot_failed",
                 )
             tasks.append(task)
-        if tasks and all(task.status == "failed" for task in tasks):
+        if tasks and all(task.status in {"failed", "skipped"} for task in tasks):
             current = self.store.get_run(run.id)
             if current.status == "queued":
-                self.store.set_run_status(run.id, "failed", expected_statuses={"queued"})
+                failed = sum(task.status == "failed" for task in tasks)
+                status = "failed" if failed == len(tasks) else "partial_failed" if failed else "completed"
+                self.store.set_run_status(run.id, status, expected_statuses={"queued"})
         return tasks
 
     def _create_run(
@@ -670,7 +752,10 @@ class XAutoPostService:
         publish_time: str,
         run_key: str,
         actor: AuditActor = AuditActor(),
+        model: Optional[str] = None,
+        target_ordinal: Optional[int] = None,
     ) -> Tuple[Any, bool]:
+        model = model or profile_model(template.config)
         with self._run_create_lock:
             existing = self.store.get_run_by_key(run_key)
             if existing is not None:
@@ -682,6 +767,7 @@ class XAutoPostService:
                     or existing.trigger_type != trigger_type
                     or existing.template_version != template.version
                     or frozen.config_sha256 != template.config_sha256
+                    or profile_model(existing.blacklist_snapshot) != model
                 ):
                     raise AutoPostServiceError(
                         "x_auto_run_idempotency_conflict",
@@ -692,7 +778,11 @@ class XAutoPostService:
                 return self.store.get_run(existing.id), False
             blacklist = self.selector.source.blacklist_snapshot()
             shanghai_date = scheduled_at.astimezone(BEIJING_TZ).date().isoformat()
+            discover = getattr(self.selector, "upcoming_plan", None)
+            plan = discover(template.config, self._now()) if discover else None
             run = self.store.create_run(
+                **({"mobo_upcoming": plan} if plan is not None else {}),
+                target_ordinal=target_ordinal,
                 run_key=run_key,
                 template_id=template.id,
                 template_version=template.version,
@@ -700,7 +790,7 @@ class XAutoPostService:
                 scheduled_at_utc=scheduled_at.astimezone(UTC),
                 shanghai_date=shanghai_date,
                 publish_time=publish_time,
-                blacklist_snapshot=_blacklist_dict(blacklist),
+                blacklist_snapshot=dict(_blacklist_dict(blacklist), profile_model=model),
                 actor=actor,
             )
             self._run_tasks(run, template.config)
@@ -720,7 +810,7 @@ class XAutoPostService:
     def run_now(self, template_id: Any, raw: Mapping[str, Any]) -> Dict[str, Any]:
         payload = dict(raw)
         actor = _actor(payload)
-        if set(payload).difference({"expected_version", "confirmed", "idempotency_key"}):
+        if set(payload).difference({"expected_version", "confirmed", "idempotency_key", "profile_model"}):
             raise AutoPostServiceError("invalid_request", "run-now request is invalid", 400)
         if payload.get("confirmed") is not True:
             raise AutoPostServiceError(
@@ -747,6 +837,7 @@ class XAutoPostService:
             scheduled_at=now,
             publish_time=now.astimezone(BEIJING_TZ).strftime("%H:%M"),
             run_key=f"x-auto:manual:v1:{digest}",
+            model=profile_model(template.config, payload),
             actor=actor,
         )
         public = self._run_item(
@@ -755,6 +846,7 @@ class XAutoPostService:
         return {
             "ok": True,
             "run_id": run.id,
+            "profile_model": profile_model(run.blacklist_snapshot),
             "run": public,
             "item": public,
             "runner_wakeup_requested": self._kick(),
@@ -790,6 +882,45 @@ class XAutoPostService:
         times = self._random_times(template, shanghai_date, int(schedule.get("daily_count") or 0))
         return self.store.put_random_plan(template.id, template.version, shanghai_date, times)
 
+    def _target_day(self, template, day):
+        with self.store._transaction() as conn:
+            if day < target_schedule.effective_date(conn):
+                return None
+            saved = target_daily.get_day_plan(conn, target_schedule.source_key(template.id), day)
+            if saved is not None:
+                return saved
+            if template.config.get("schedule", {}).get("mode") != "random":
+                return None
+            enabled_day = datetime.fromisoformat(template.enabled_at_utc.replace("Z", "+00:00")).astimezone(BEIJING_TZ).date().isoformat()
+            if enabled_day >= day:
+                return {"targets": [], "config_version": template.version, "config": template.config}
+            return target_daily.ensure_day_plan(conn, target_schedule.source_key(template.id), day, template.version,
+                template.config, template.config["account_ids"],
+                lambda account: target_schedule.account_times(template.config, account, day, template.version, template.id), now=self._now())
+
+    def _create_target_day(self, template, day):
+        plan = self._target_day(template, day)
+        if plan is None:
+            return None
+        frozen = self.store.get_template(template.id, version=int(plan["config_version"]))
+        created = []
+        for ordinal in range(int(plan["config"]["schedule"]["daily_count"])):
+            times = target_schedule.ordinal_times(plan, ordinal)
+            if not times:
+                continue
+            first = datetime.fromisoformat(min(times.values()).replace("Z", "+00:00"))
+            try:
+                run, was_created = self._create_run(frozen, trigger_type="auto", scheduled_at=first,
+                    publish_time=first.astimezone(BEIJING_TZ).strftime("%H:%M"),
+                    run_key=f"x-auto:auto:{target_daily.POLICY}:{template.id}:{day}:{ordinal}", target_ordinal=ordinal)
+            except Exception as exc:
+                if getattr(exc, "code", "") in {"x_auto_template_not_enabled_for_slot", "x_auto_template_version_conflict"}:
+                    continue
+                raise
+            if was_created:
+                created.append(run.id)
+        return created
+
     def tick(self) -> Dict[str, Any]:
         if not self.executor.gates.is_open:
             return {
@@ -803,47 +934,58 @@ class XAutoPostService:
         try:
             now = self._now()
             shanghai = now.astimezone(BEIJING_TZ)
-            day = shanghai.date().isoformat()
             created = []
+            with self.store._transaction() as conn:
+                target_effective_date = target_schedule.effective_date(conn)
+            self.store.retire_caption_previews(now - timedelta(seconds=self.schedule_grace_seconds))
+            horizon = (now + CAPTION_LOOKAHEAD).astimezone(BEIJING_TZ)
+            oldest = (now - timedelta(seconds=self.schedule_grace_seconds)).astimezone(BEIJING_TZ)
+            days = [oldest, shanghai] if oldest.date() != shanghai.date() else [shanghai]
+            if horizon.date() != shanghai.date():
+                days.append(horizon)
+            # Due releases get first access to the scheduler, including at midnight.
+            slots = []
             for template in self.store.list_templates(enabled=True):
-                for publish_time in self._schedule_times(template, day):
-                    hour, minute = (int(value) for value in publish_time.split(":"))
-                    slot = shanghai.replace(
-                        hour=hour, minute=minute, second=0, microsecond=0
-                    ).astimezone(UTC)
-                    try:
-                        enabled_at = datetime.fromisoformat(
-                            str(template.enabled_at_utc).replace("Z", "+00:00")
-                        ).astimezone(UTC)
-                    except (TypeError, ValueError, OverflowError):
-                        raise AutoPostServiceError(
-                            "x_auto_template_timestamp_invalid",
-                            "template enabled timestamp is invalid",
-                            500,
-                        ) from None
-                    age = (now - slot).total_seconds()
-                    if slot < enabled_at or age < 0 or age > self.schedule_grace_seconds:
-                        continue
-                    try:
-                        run, was_created = self._create_run(
-                            template,
-                            trigger_type="auto",
-                            scheduled_at=slot,
-                            publish_time=publish_time,
-                            run_key=(
-                                f"x-auto:auto:v1:{template.id}:"
-                                f"{day}:{publish_time.replace(':', '')}"
-                            ),
-                        )
-                    except Exception as exc:
-                        if str(getattr(exc, "code", "")) in {
-                            "x_auto_template_not_enabled_for_slot",
-                            "x_auto_template_version_conflict",
-                        }:
+                target_created = self._create_target_day(template, shanghai.date().isoformat())
+                if target_created is not None:
+                    created.extend(target_created)
+                    continue
+                enabled_at = datetime.fromisoformat(template.enabled_at_utc.replace("Z", "+00:00"))
+                for day in days:
+                    date_key = day.date().isoformat()
+                    if template.config["schedule"]["mode"] == "random" and date_key >= target_effective_date:
+                        continue  # Tomorrow is frozen at midnight, not by the legacy lookahead.
+                    for publish_time in self._schedule_times(template, date_key):
+                        hour, minute = map(int, publish_time.split(":"))
+                        slot = day.replace(hour=hour, minute=minute, second=0, microsecond=0).astimezone(UTC)
+                        if slot < enabled_at or not now - timedelta(seconds=self.schedule_grace_seconds) <= slot <= horizon:
                             continue
-                        raise
-                    if was_created:
-                        created.append(run.id)
+                        slots.append((slot, template.id, date_key, publish_time, template))
+            for slot, _, date_key, publish_time, template in sorted(slots, key=lambda s: (s[0], s[1])):
+                slot_key = f"x-auto:auto:v1:{template.id}:{date_key}:{publish_time.replace(':', '')}"
+                preview_key = f"{PREP_RUN_PREFIX}{slot_key}:{template.version}:{template.enabled_at_utc}"
+                ahead = slot > now
+                preview = self.store.get_run_by_key(preview_key)
+                if preview and (ahead or preview.status == "canceled"):
+                    continue
+                if not ahead:
+                    admitted = self.store.get_run_by_key(slot_key)
+                    if admitted and admitted.template_version != template.version:
+                        # This slot was already admitted under its previous frozen version.
+                        continue
+                    if preview and not admitted:
+                        self.store.open_caption_slot(preview_key, slot_key, now)
+                try:
+                    run, was_created = self._create_run(
+                        template, trigger_type="auto", scheduled_at=slot,
+                        publish_time=publish_time, run_key=preview_key if ahead else slot_key,
+                    )
+                except Exception as exc:
+                    if getattr(exc, "code", "") in {"x_auto_template_not_enabled_for_slot", "x_auto_template_version_conflict"}:
+                        continue
+                    raise
+                if was_created:
+                    created.append(run.id)
             return {
                 "ok": True,
                 "created_runs": sorted(set(created)),
@@ -862,7 +1004,7 @@ class XAutoPostService:
         values = self.store.list_runs(
             template_id=None if not template_id else _positive_id(template_id),
             trigger_type=trigger_type or None,
-            status=status or None,
+            status=None if status in run_outcomes.DISPLAY_FILTERS | {"running","queued","unfinished"} else status or None,
         )
         start = _query_one(query, "from")
         end = _query_one(query, "to")
@@ -872,9 +1014,19 @@ class XAutoPostService:
         if end:
             upper = _beijing_date_boundary(end, next_day=True)
             values = [run for run in values if run.scheduled_at_utc < upper]
+        open_runs = [r for r in values if r.status in run_outcomes.OPEN]
+        now = self._now().isoformat(timespec="seconds")
+        outcomes, _ = run_outcomes.read(self.store, open_runs, now)
+        if status == "unfinished":
+            values = open_runs
+        elif status in run_outcomes.DISPLAY_FILTERS | {"running","queued"}:
+            values = [r for r in open_runs if outcomes[r.id]["display_status"] == status]
         total = len(values)
+        page = values[offset : offset + limit]
+        page_states, _ = run_outcomes.read(self.store, [r for r in page if r.id not in outcomes], now)
+        outcomes.update(page_states)
         items = []
-        for run in values[offset : offset + limit]:
+        for run in page:
             try:
                 template = self.store.get_template(run.template_id, version=run.template_version)
             except Exception:
@@ -883,7 +1035,7 @@ class XAutoPostService:
                 self._run_item(
                     run,
                     template=template,
-                    tasks=self.store.list_tasks(run_id=run.id),
+                    outcome=outcomes[run.id],
                 )
             )
         return {
@@ -892,25 +1044,66 @@ class XAutoPostService:
             "items": items,
             "total": total,
             "summary": {
-                "active": sum(run.status in {"queued", "running"} for run in values),
+                "active": sum(run.status in run_outcomes.OPEN and outcomes[run.id]["display_status"] == "running" for run in values),
                 "completed": sum(run.status == "completed" for run in values),
-                "attention": sum(run.status in {"partial_failed", "failed"} for run in values),
+                "attention": sum(run.status in {"partial_failed", "failed"} or (run.status in run_outcomes.OPEN and outcomes[run.id]["display_status"] in {"needs_review","account_blocked","historical_pause"}) for run in values),
             },
         }
+
+    def _run_events(self, run_id: int) -> Tuple[List[Dict[str, Any]], int]:
+        """Read a bounded recent window without loading the full audit trail."""
+        uri = Path(self.store.db_path).resolve().as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            total = conn.execute(
+                "SELECT COUNT(*) FROM x_auto_event WHERE run_id=?", (run_id,)
+            ).fetchone()[0]
+            rows = conn.execute(
+                """SELECT id,run_id,task_id,event_type,from_status,to_status,message,created_at,
+                          CASE WHEN length(CAST(details_json AS BLOB))<=?
+                               THEN details_json ELSE '{}' END AS details_json,
+                          length(CAST(details_json AS BLOB))>? AS details_truncated
+                     FROM x_auto_event WHERE run_id=? ORDER BY id DESC LIMIT ?""",
+                (RUN_EVENT_DETAIL_BYTES, RUN_EVENT_DETAIL_BYTES, run_id, RUN_EVENT_LIMIT),
+            ).fetchall()
+        events = []
+        for row in reversed(rows):
+            item = dict(row)
+            details = json.loads(item.pop("details_json"))
+            item["details_truncated"] = bool(item["details_truncated"])
+            item["details"] = (
+                {"summary": "事件明细较长，完整内容保留在审计记录中"}
+                if item["details_truncated"] else _public_selection(details)
+            )
+            if item["message"]:
+                item["message"] = safe_public_message(item["message"])
+            events.append(item)
+        return events, int(total)
 
     def run(self, run_id: Any) -> Dict[str, Any]:
         run = self.store.get_run(run_id)
         template = self.store.get_template(run.template_id, version=run.template_version)
-        tasks = self.store.list_tasks(run_id=run.id)
-        public_run = self._run_item(run, template=template, tasks=tasks)
-        public_tasks = [self._task_item(task) for task in tasks]
+        now = self._now().isoformat(timespec="seconds")
+        outcome, holds, tasks = run_outcomes.detail(self.store, run, now)
+        public_run = self._run_item(run, template=template, outcome=outcome)
+        public_tasks = []
+        for task in tasks:
+            item = self._task_item(task)
+            category = run_outcomes.category(task, holds, now)
+            item["display_status"] = holds.get(task.id,task.status) if category == "active" else category
+            public_tasks.append(item)
+        events, event_total = self._run_events(run.id)
         return {
             "ok": True,
             "run": public_run,
             "item": public_run,
             "tasks": public_tasks,
             "account_tasks": public_tasks,
-            "events": self.store.list_events(run_id=run.id),
+            "events": events,
+            "events_total": event_total,
+            "events_limit": RUN_EVENT_LIMIT,
+            "events_has_more": event_total > len(events),
         }
 
     def execute_next(self, raw: Mapping[str, Any]) -> Dict[str, Any]:
@@ -951,13 +1144,13 @@ def _env_int(
 
 def _isolated_db_path(source: Mapping[str, str]) -> str:
     root = Path(
-        str(source.get("X_AUTO_POST_STATE_ROOT", "/mnt/data-disk/x-auto-post-publisher"))
+        str(source.get("X_AUTO_POST_STATE_ROOT", "/mnt/data-disk/x-tag-publisher/auto"))
     ).expanduser()
     path = Path(
         str(
             source.get(
                 "X_AUTO_POST_DB_PATH",
-                "/mnt/data-disk/x-auto-post-publisher/x-auto-post.sqlite3",
+                "/mnt/data-disk/x-tag-publisher/auto/x-auto-post.sqlite3",
             )
         )
     ).expanduser()
@@ -965,7 +1158,7 @@ def _isolated_db_path(source: Mapping[str, str]) -> str:
         str(
             source.get(
                 "X_POST_DB_PATH",
-                "/mnt/data-disk/x-post-automation/x-posts.sqlite3",
+                "/mnt/data-disk/x-tag-publisher/x-posts.sqlite3",
             )
         )
     ).expanduser()
@@ -1099,6 +1292,9 @@ def build_service_from_env(
         )
 
     store = XAutoPostStore(db_path)
+    from features.x_tag_publish.policy import initialize_ids, lane_paths
+    lane_paths()
+    initialize_ids(db_path)
     repository = ReadOnlyMySQLRepository(
         source_connection,
         schema=material_schema,
@@ -1134,12 +1330,15 @@ def build_service_from_env(
                 )
             item = dict(candidates[0])
             return {
+                "source_duration": item.get("source_duration"),
+                "drama_deploy_time": item.get("drama_deploy_time"),
                 "material_id": str(item.get("material_id") or ""),
                 "content_id": str(item.get("content_id") or ""),
                 "material_language": str(item.get("material_language") or ""),
                 "description": str(item.get("description") or ""),
                 "drama_name": str(item.get("drama_name") or ""),
                 "material_tag": str(item.get("tag") or ""),
+                "source_provider": str(item.get("source_provider") or "dramawave"),
             }
 
     resolver = XStrictMaterialResolver()
@@ -1174,7 +1373,7 @@ def build_service_from_env(
         media_timeout=_env_int(source, "X_AUTO_POST_MEDIA_TIMEOUT", 30, 5, 120),
         work_dir=str(
             source.get(
-                "X_AUTO_POST_WORK_DIR", "/mnt/data-disk/x-post-automation/daily-work"
+                "X_AUTO_POST_WORK_DIR", "/mnt/data-disk/x-tag-publisher/daily-work"
             )
         ),
         repair_profile=str(
@@ -1278,13 +1477,14 @@ def build_service_from_env(
         dispatch_enabled=dispatch_enabled(source),
         dispatch_cutoff=dispatch_cutoff(source),
     )
-    return XAutoPostService(
+    from features.x_tag_publish.hit_drama import TagAutoPostService
+    return TagAutoPostService(
         store,
         bridge,
         selector,
         executor,
         runner_kick_path=str(
-            source.get("X_AUTO_POST_RUNNER_KICK_PATH", "/run/x-auto-post/manual-kick")
+            source.get("X_AUTO_POST_RUNNER_KICK_PATH", "/run/x-tag-auto/manual-kick")
         ),
         schedule_grace_seconds=_env_int(
             source, "X_AUTO_POST_SCHEDULE_GRACE_SECONDS", 600, 60, 3600
@@ -1306,7 +1506,7 @@ class XAutoPostHTTPServer(ThreadingHTTPServer):
         host, port = server_address
         if host != DEFAULT_HOST or int(port) != DEFAULT_PORT:
             raise AutoPostServiceError(
-                "x_auto_listen_invalid", "service may listen only on 127.0.0.1:18833", 500
+                "x_auto_listen_invalid", "service may listen only on 127.0.0.1:18843", 500
             )
         if not valid_internal_bearer(internal_token):
             raise AutoPostServiceError(
@@ -1430,7 +1630,7 @@ class XAutoPostRequestHandler(BaseHTTPRequestHandler):
             return 200, service.create_template(self._body())
         match = re.fullmatch(
             re.escape(X_AUTO_ADMIN_PREFIX)
-            + r"/templates/([1-9][0-9]*)(?:/(copy|enable|disable|preview|run-now))?",
+            + r"/templates/([1-9][0-9]*)(?:/(copy|delete|enable|disable|preview|run-now))?",
             path,
         )
         if self.command == "POST" and match:
@@ -1440,6 +1640,8 @@ class XAutoPostRequestHandler(BaseHTTPRequestHandler):
                 return 200, service.update_template(template_id, body)
             if action == "copy":
                 return 200, service.copy_template(template_id, body)
+            if action == "delete":
+                return 200, service.delete_template(template_id, body)
             if action == "enable":
                 return 200, service.set_enabled(template_id, True, body)
             if action == "disable":
@@ -1518,3 +1720,6 @@ __all__ = [
     "build_service_from_env",
     "serve",
 ]
+
+# This import is installed only in the independent tag runtime.
+from features.x_tag_publish.selection import ProfileSelector as TwoStageSelector
