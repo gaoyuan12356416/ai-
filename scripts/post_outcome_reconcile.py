@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from features.post_outcome_reconcile import connect, reconcile
 from features.post_preflight_reconcile import reconcile as reconcile_preflight
 from features.reconciled_failure_time import correct_settled
+from features.x_outcome_readback import reconcile as reconcile_readback
 
 
 def main():
@@ -23,6 +24,7 @@ def main():
     p.add_argument('--x-tag', default='/mnt/data-disk/x-tag-publisher/posts.sqlite3')
     p.add_argument('--x-tag-auto', default='/mnt/data-disk/x-tag-publisher/auto/x-auto-post.sqlite3')
     p.add_argument('--dispatch', default='/mnt/data-disk/pipeline-dispatch/dispatch.sqlite3')
+    p.add_argument('--x-readback', default='/mnt/data-disk/x-outcome-readback/receipts')
     args = p.parse_args()
     state = Path(args.state)
     previous = json.loads(state.read_text()) if state.exists() else {}
@@ -35,6 +37,9 @@ def main():
                                          cursor=previous.get(lane, {}).get('cursor', 0))
                 if lane != 'fb':
                     result[lane]['preflight'] = reconcile_preflight(db, apply=args.apply, limit=args.limit)
+                    if lane == 'x-tag':
+                        db.execute('ATTACH DATABASE ? AS auth', (Path(args.x).resolve(strict=True).as_uri() + '?mode=ro',))
+                    result[lane]['readback'] = reconcile_readback(db, lane, args.x_readback, apply=args.apply, limit=args.limit)
             finally:
                 db.close()
         except Exception as exc:
@@ -57,6 +62,8 @@ def main():
     print(json.dumps({k: {'resolved': len(v.get('resolved', [])), 'review': len(v.get('review', [])),
                           'preflight_excluded': len(v.get('preflight', {}).get('excluded', [])),
                           'preflight_review': len(v.get('preflight', {}).get('review', [])),
+                          'readback_confirmed': len(v.get('readback', {}).get('confirmed', [])),
+                          'readback_review': len(v.get('readback', {}).get('review', [])),
                           'candidates': v.get('candidates'), 'time_corrected': len(v.get('corrected', [])),
                           'error': v.get('error')} for k, v in result.items()}))
     return int(any(v.get('error') for v in result.values()))

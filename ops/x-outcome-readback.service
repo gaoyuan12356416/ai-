@@ -1,0 +1,16 @@
+[Unit]
+Description=Read X timelines for missing publication receipts (GET only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=x-post-automation
+Group=x-post-automation
+EnvironmentFile=/etc/x-post-automation.env
+EnvironmentFile=/etc/ads-ai-storage/x-post-automation.service.env
+ExecStart=/usr/bin/python3 /opt/post-outcome-reconcile/current/scripts/x_outcome_readback.py
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+

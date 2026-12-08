@@ -97,6 +97,25 @@ class OutcomeTests(unittest.TestCase):
         self.x(); self.operation('old-post', 'x:POST:/2/tweets', 1)
         with self.assertRaises(Review): inspect_x(self.db, 1)
 
+    def test_post_creating_after_media_upload_without_post_request_converges(self):
+        self.x()
+        self.db.execute("UPDATE x_post_queue SET status='publishing'")
+        self.db.execute("UPDATE x_post_publish_log SET status='post_creating'")
+        self.insert('pipeline_x_checkpoint', source_key='x:queue:1', phase='x_media_uploaded')
+        self.assertEqual(len(reconcile(self.db, 'x', apply=True)['resolved']), 1)
+        self.assertEqual(tuple(self.db.execute('SELECT status,unknown_outcome,x_media_id FROM x_post_publish_log').fetchone()), ('failed', 0, 'media123'))
+
+    def test_post_creating_with_request_or_active_execution_stays_unknown(self):
+        self.x()
+        self.db.execute("UPDATE x_post_queue SET status='publishing'")
+        self.db.execute("UPDATE x_post_publish_log SET status='post_creating'")
+        self.db.execute("UPDATE d.pipeline_job SET status='running'")
+        with self.assertRaises(Review): inspect_x(self.db, 1)
+        self.db.execute("UPDATE d.pipeline_job SET status='unknown'")
+        self.operation('real-post', 'x:POST:/2/tweets', 2)
+        with self.assertRaises(Review): inspect_x(self.db, 1)
+        self.assertEqual(self.db.execute('SELECT unknown_outcome FROM x_post_publish_log').fetchone()[0], 1)
+
     def test_missing_terminal_ack_does_not_expire_to_failure(self):
         self.x(); self.db.execute('DELETE FROM d.pipeline_delivery')
         with self.assertRaises(Review): inspect_x(self.db, 1)

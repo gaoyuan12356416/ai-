@@ -117,8 +117,12 @@ def inspect_fb(db, task_id):
 def inspect_x(db, queue_id):
     q = one(db, 'SELECT * FROM x_post_queue WHERE id=?', (queue_id,))
     log = one(db, 'SELECT * FROM x_post_publish_log WHERE queue_id=?', (queue_id,))
-    require(q['delivery_mode'] == 'direct' and q['status'] in {'queued', 'failed', 'needs_review'}
-            and log['status'] in {'failed', 'reserved'} and log['attempt_count'] > 0
+    # x_media_uploaded advances the native UI phase before the worker obtains
+    # authorization for POST /2/tweets. A stopped worker can therefore leave
+    # post_creating without ever sending that request. The complete operation
+    # and acknowledged-stop proofs below, not this phase label, decide safety.
+    require(q['delivery_mode'] == 'direct' and q['status'] in {'queued', 'failed', 'needs_review', 'publishing'}
+            and log['status'] in {'failed', 'reserved', 'post_creating'} and log['attempt_count'] > 0
             and str(q['account_id']) == str(log['account_id'])
             and not any(log[k] for k in ('x_post_id', 'x_post_url', 'published_at')),
             'native X phase or identity requires review')
