@@ -155,9 +155,11 @@ def inspect_x(db, queue_id):
 
 
 def finish_dispatch(db, job, proof, stamp):
+    from features.reconciled_failure_time import annotate
+    occurred = annotate(db, job, proof, stamp)
     stored = encode(proof)
-    db.execute("UPDATE d.pipeline_job SET status='failed',source_status='failed',error_message=?,canonical_receipt=?,updated_at=?,finished_at=COALESCE(NULLIF(finished_at,''),?) WHERE id=? AND generation=?",
-               (MESSAGE, stored, stamp, stamp, job['id'], job['generation']))
+    db.execute("UPDATE d.pipeline_job SET status='failed',source_status='failed',error_message=?,canonical_receipt=?,updated_at=?,finished_at=? WHERE id=? AND generation=?",
+               (MESSAGE, stored, stamp, occurred or job['finished_at'] or stamp, job['id'], job['generation']))
     db.execute('DELETE FROM d.pipeline_resource WHERE job_id=? AND generation=? AND quarantined=1 AND legacy=0', (job['id'], job['generation']))
     db.execute("INSERT INTO d.pipeline_event(job_id,event_type,details_json,created_at) VALUES(?,'no_post_outcome_reconciled',?,?)", (job['id'], stored, stamp))
 

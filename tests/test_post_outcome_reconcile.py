@@ -38,6 +38,7 @@ class OutcomeTests(unittest.TestCase):
         CREATE TABLE a.x_auto_material_ledger(task_id INTEGER,last_task_status,updated_at);
         CREATE TABLE a.x_auto_run(id INTEGER,status,updated_at,finished_at_utc);
         ''')
+        self.db.execute('ALTER TABLE d.pipeline_job ADD COLUMN started_at TEXT DEFAULT ""')
 
     def insert(self, table, **data):
         self.db.execute('INSERT INTO ' + table + '(' + ','.join(data) + ') VALUES(' + ','.join('?' for _ in data) + ')', tuple(data.values()))

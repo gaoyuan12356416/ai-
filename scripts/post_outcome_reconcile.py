@@ -2,12 +2,14 @@
 """SQLite-only FB/X receipt convergence; preview unless --apply is explicit."""
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from features.post_outcome_reconcile import connect, reconcile
 from features.post_preflight_reconcile import reconcile as reconcile_preflight
+from features.reconciled_failure_time import correct_settled
 
 
 def main():
@@ -38,6 +40,16 @@ def main():
         except Exception as exc:
             # A broken lane must not stop reconciliation in the others.
             result[lane] = {'error': type(exc).__name__}
+    try:
+        uri = Path(args.dispatch).resolve(strict=True).as_uri() + ('?mode=rw' if args.apply else '?mode=ro')
+        db = sqlite3.connect(uri, uri=True, timeout=3, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            result['x_failure_times'] = correct_settled(db, apply=args.apply, limit=args.limit)
+        finally:
+            db.close()
+    except Exception as exc:
+        result['x_failure_times'] = {'error': type(exc).__name__}
     state.parent.mkdir(parents=True, exist_ok=True)
     temp = state.with_suffix('.tmp')
     temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -45,7 +57,8 @@ def main():
     print(json.dumps({k: {'resolved': len(v.get('resolved', [])), 'review': len(v.get('review', [])),
                           'preflight_excluded': len(v.get('preflight', {}).get('excluded', [])),
                           'preflight_review': len(v.get('preflight', {}).get('review', [])),
-                          'candidates': v.get('candidates'), 'error': v.get('error')} for k, v in result.items()}))
+                          'candidates': v.get('candidates'), 'time_corrected': len(v.get('corrected', [])),
+                          'error': v.get('error')} for k, v in result.items()}))
     return int(any(v.get('error') for v in result.values()))
 
 
