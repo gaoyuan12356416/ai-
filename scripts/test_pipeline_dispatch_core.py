@@ -43,6 +43,30 @@ class DispatchCoreTests(unittest.TestCase):
             claims=list(p.map(lambda n: self.store.claim(n,"0","publish")["job"], ["cpu-main","hk-gpu"]))
         self.assertEqual(sum(x is not None for x in claims),1)
 
+    def test_publish_admission_does_not_read_unselected_large_payloads(self):
+        self.store.channel_enabled("youtube", True)
+        marker = "unselected-large-body-"
+        self.offer("youtube:publish:old", channel="youtube", family="publish",
+                   capabilities=["youtube-only"], resource="youtube:channel:old",
+                   payload={"body": marker + "x" * 2_000_000})
+        expected = {"safe": "frozen-winner", "nested": {"keep": [1, 2, 3]}}
+        self.offer("x:auto:winner", payload=expected)
+        original = self.store.connect
+        unwanted_reads = []
+        def connect():
+            conn = original()
+            def decode(value):
+                if marker.encode() in value:
+                    unwanted_reads.append(len(value))
+                return value.decode()
+            conn.text_factory = decode
+            return conn
+        self.store.connect = connect
+        winner = self.claim()
+        self.assertEqual(winner["source_key"], "x:auto:winner")
+        self.assertEqual(winner["payload"], expected)
+        self.assertEqual(unwanted_reads, [])
+
     def test_same_account_queues_publish_independently(self):
         self.offer()
         self.offer("x:auto:2")
