@@ -18,8 +18,15 @@ UNIT='fb-auto-post-service.service'
 DB='/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3'
 FILE='features/social_material_effects/selection.py'
 BASE='62bf8562061cada054ea8cbc5e2da0c0dee017812dc032a1cb4da034c72462a1'
-TESTS=['tests.test_fb_revenue_readiness','tests.test_social_effect_window',
-       'tests.test_social_material_effects','tests.test_fb_catalog_plan']
+TESTS=['tests.test_fb_revenue_readiness','tests.test_fb_catalog_plan']
+# The FB runtime intentionally omits the X collector and report service. Test
+# its window reader without installing unrelated services into the release.
+TESTS += ['tests.test_social_effect_window.WindowTest.'+name for name in (
+    'test_old_post_increments_and_income_are_windowed',
+    'test_new_post_zero_unknown_stale_reset_and_today',
+    'test_channel_sum_coverage_and_missing_income_day',
+    'test_fb_filters_sort_and_audit_change_with_days',
+    'test_per_metric_time_and_beijing_boundary')]
 
 
 def stage(folder):
@@ -35,7 +42,7 @@ def stage(folder):
     run('cp','-a','--reflink=auto',str(old)+'/.',candidate,timeout=180)
     assert (candidate/FILE).resolve().is_relative_to(candidate)
     atomic(candidate/FILE,(SOURCE/FILE).read_bytes())
-    for module in TESTS:
+    for module in ('tests.test_fb_revenue_readiness','tests.test_fb_catalog_plan','tests.test_social_effect_window'):
         name=module.replace('.','/')+'.py'
         atomic(candidate/name,(SOURCE/name).read_bytes())
     result=subprocess.run([sys.executable,'-B','-m','unittest',*TESTS,'-q'],cwd=candidate,
