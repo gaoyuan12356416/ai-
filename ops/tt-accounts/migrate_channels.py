@@ -170,6 +170,9 @@ def activate(manifest):
     run("python3", SRC / "ops/tt-accounts/verify_media_property.py")
     baseline = ROOT / "schedulers-before.json"
     run("python3", HEALTH, "snapshot", "--lane", "tt", "--output", baseline)
+    timer_active = run("systemctl", "show", "tt-promotion-run.timer", "-p", "ActiveState", "--value") == "active"
+    manifest["run_timer_was_active"] = timer_active
+    save(manifest)
     try:
         worker_quiet()
         # Preserve existing task providers before switching the worker's code.
@@ -179,6 +182,8 @@ def activate(manifest):
         secret_file = Path("/etc/tt-accounts-publisher.env")
         if not secret_file.exists():
             write(secret_file, "TT_ACCOUNTS_PUBLISHER_TOKEN=" + secrets.token_urlsafe(48) + "\n", 0o600)
+        content = [line for line in secret_file.read_text().splitlines() if not line.startswith("TT_ACCOUNTS_VERSION=")]
+        write(secret_file, "\n".join(content) + "\nTT_ACCOUNTS_VERSION=" + manifest["commit"] + "\n", 0o600)
         for unit in UNITS:
             content = "[Service]\nEnvironmentFile=/etc/tt-accounts-publisher.env\n"
             if unit == "tt-accounts.service":
@@ -198,6 +203,8 @@ def activate(manifest):
         health(18981)
         health(18920)
     finally:
+        if timer_active:
+            run("systemctl", "start", "tt-promotion-run.timer")
         run("python3", HEALTH, "restore", "--baseline", baseline, "--wait-seconds", "25", "--output", ROOT / "schedulers-after.json")
     if unit_state() != manifest["before_units"]:
         raise RuntimeError("An unrelated service changed; inspect before accepting")
@@ -223,8 +230,10 @@ def rollback(manifest, ui_only=False):
     baseline = ROOT / "rollback-schedulers-before.json"
     if not ui_only:
         run("python3", HEALTH, "snapshot", "--lane", "tt", "--output", baseline)
-        worker_quiet()
+        timer_active = run("systemctl", "show", "tt-promotion-run.timer", "-p", "ActiveState", "--value") == "active"
     try:
+        if not ui_only:
+            worker_quiet()
         for item in manifest["files"]:
             path = Path(item["path"])
             if ui_only and path.name not in ASSETS:
@@ -242,6 +251,8 @@ def rollback(manifest, ui_only=False):
             health(18920)
     finally:
         if not ui_only:
+            if timer_active:
+                run("systemctl", "start", "tt-promotion-run.timer")
             run("python3", HEALTH, "restore", "--baseline", baseline, "--wait-seconds", "25", "--output", ROOT / "rollback-schedulers-after.json")
     print("Rolled back UI" if ui_only else "Rolled back code; account grants, bindings and publishing ledgers retained")
 
@@ -250,7 +261,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("stage", "activate", "rollback", "rollback-ui"))
     parser.add_argument("commit")
+    parser.add_argument("--release", help="Existing release root when using a newer GitHub deployment helper")
     args = parser.parse_args()
+    if args.release:
+        ROOT = Path(args.release).resolve(strict=True)
+        if ROOT.parent != Path("/mnt/data-disk/tt-authorization-migration/releases"):
+            raise RuntimeError("Unexpected migration release root")
+        SRC = ROOT / "source"
     if run("findmnt", "-n", "-o", "UUID", "--target", "/mnt/data-disk") != "3e8ac4e8-7770-456d-9e89-2ec5dd405fa8" or shutil.disk_usage("/mnt/data-disk").free < 1024**3:
         raise RuntimeError("Verified data disk required")
     if ROOT.name != args.commit or (SRC / ".git-commit").read_text().strip() != args.commit:

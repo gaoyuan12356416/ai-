@@ -28,3 +28,9 @@ python3 source/ops/tt-accounts/migrate_channels.py rollback-ui <SHA>
 回滚不还原数据库、不清除 token 或回执。新通道已有外部提交后禁止恢复完全不认识该回执的旧执行器，应先回退 UI，再修复对应适配器。现场验收只调用授权状态、creator settings 和已存在回执查询，不创建额外帖子。
 
 验证记录：本地授权、频道和发布相关 53 项测试通过。服务器组合版本对旧预览冲突及文案回退规则已有后续变更；本分支旧发布套件中 4 项用例在未改动的线上代码上也出现相同失败，另有异步预览测试清理临时库的竞争。部署保留这些线上模块，使用本次授权迁移、频道设置、回执身份和暂停/删除后发布保护的针对性用例验证实际组合运行时，不把旧测试的预期覆盖回生产。
+
+本次上线运行时为 `ed8f8cd21b321abdca94b61e31a42d10247ba994`，服务器针对性 36 项用例通过。通用 TT 调度检查未覆盖独立的 `tt-promotion-run.timer`，因此部署工具需单独记住并恢复该 timer。上线后已恢复该计时器，并修正应用版本环境变量的覆盖顺序。修正版工具位于 `/mnt/data-disk/tt-authorization-migration/ops/current/migrate_channels.py`；回滚该运行时使用：
+
+```sh
+python3 /mnt/data-disk/tt-authorization-migration/ops/current/migrate_channels.py rollback ed8f8cd21b321abdca94b61e31a42d10247ba994 --release /mnt/data-disk/tt-authorization-migration/releases/ed8f8cd21b321abdca94b61e31a42d10247ba994
+```
