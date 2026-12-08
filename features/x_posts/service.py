@@ -4626,6 +4626,9 @@ def ensure_storage(db_path):
             # media recheck may release an unbound candidate.
             from features.x_video_publish.core import ensure_core_schema
             ensure_core_schema(conn)
+            for name in ("schedule_policy", "planned_publish_at_utc"):
+                if name not in {r[1] for r in conn.execute("PRAGMA table_info(x_post_manual_run)")}:
+                    conn.execute("ALTER TABLE x_post_manual_run ADD COLUMN " + name + " TEXT NOT NULL DEFAULT ''")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -9677,6 +9680,8 @@ class XPostStore:
         random_template_enabled=False,
         duration_policy_version=2,
         reuse_context=None,
+        schedule_policy="",
+        planned_publish_at_utc="",
     ):
         reuse_context = dict(reuse_context or {})
         from features.x_material_effects.reuse import freeze_context
@@ -9684,6 +9689,15 @@ class XPostStore:
         if share_scope:
             reuse_context['pool_scope'] = share_scope
         duration_policy_version = duration_policy.version({"duration_policy_version": duration_policy_version})
+        if schedule_policy:
+            if schedule_policy != "target_midnight_v1":
+                raise XPostError("invalid_request", "unsupported schedule policy", 400)
+            planned = datetime.fromisoformat(str(planned_publish_at_utc).replace("Z", "+00:00"))
+            if planned.tzinfo is None:
+                raise XPostError("invalid_request", "planned publish time requires timezone", 400)
+            planned_publish_at_utc = planned.astimezone(timezone.utc).isoformat(timespec="seconds")
+        elif planned_publish_at_utc:
+            raise XPostError("invalid_request", "planned time requires schedule policy", 400)
         random_template_enabled = _random_template_enabled(random_template_enabled)
         material_ids = _manual_material_ids([material_id])
         account_ids = _schedule_account_ids([account_id])
@@ -9754,6 +9768,8 @@ class XPostStore:
                     and str(existing["body_template_sha256"])
                     == body_template_sha256
                     and bool(existing["random_template_enabled"]) == random_template_enabled
+                    and str(existing["schedule_policy"]) == schedule_policy
+                    and str(existing["planned_publish_at_utc"]) == planned_publish_at_utc
                     and str(existing["actor_user_id"]) == actor_user_id
                     and json.loads(existing["reuse_context_json"] or "{}") == reuse_context
                 )
@@ -9846,6 +9862,9 @@ class XPostStore:
                     ),
                 )
                 run_id = int(cursor.lastrowid)
+                if schedule_policy:
+                    conn.execute("UPDATE x_post_manual_run SET schedule_policy=?,planned_publish_at_utc=? WHERE id=?",
+                                 (schedule_policy, planned_publish_at_utc, run_id))
                 conn.execute(
                     "INSERT INTO x_post_manual_material_reservation("
                     "manual_run_id,material_key,state,release_reason,"
@@ -10138,8 +10157,19 @@ class XPostStore:
             ),
         }
 
-    def assert_auto_template_publishable(self, queue_id, log_id):
+    def assert_target_random_due(self, queue_id, now=None):
+        with contextlib.closing(_connect(self.db_path)) as conn:
+            row = conn.execute("SELECT mr.schedule_policy,mr.planned_publish_at_utc FROM x_post_queue q JOIN x_post_manual_run mr ON mr.id=q.manual_run_id WHERE q.id=?", (int(queue_id),)).fetchone()
+        if row and row["schedule_policy"] == "target_midnight_v1":
+            planned = datetime.fromisoformat(row["planned_publish_at_utc"].replace("Z", "+00:00"))
+            if planned > (now or datetime.now(timezone.utc)):
+                raise XPostError("x_post_schedule_not_due", "尚未到频道冻结的发布时间", 409)
+        return True
+
+    def assert_auto_template_publishable(self, queue_id, log_id, *, check_time=True):
         """Recheck the auto recovery fence while the account lock is held."""
+        if check_time:
+            self.assert_target_random_due(queue_id)
         queue_id = _positive_int(queue_id, "queue_id")
         log_id = _positive_int(log_id, "log_id")
         with contextlib.closing(_connect(self.db_path)) as conn:

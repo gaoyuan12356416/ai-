@@ -182,7 +182,7 @@ class XNativeBridge:
                 self.r._personal_run_guard(queue["manual_run_id"], verified)
         return identity, actor, verified
 
-    def _parent(self, queue, log):
+    def _parent(self, queue, log, *, prepare=False):
         parent_ids = [queue.get(k) for k in ("run_id", "catchup_run_id", "schedule_run_id", "manual_run_id") if queue.get(k)]
         if len(parent_ids) != 1:
             raise AdapterError("x_frozen_parent_invalid")
@@ -203,7 +203,7 @@ class XNativeBridge:
             if int(queue["account_id"]) not in json.loads(parent["account_ids_json"]):
                 raise AdapterError("x_parent_account_mismatch")
             if parent["trigger_source"] == "auto_template" and log["status"] == "reserved":
-                self.store.assert_auto_template_publishable(queue["id"], log["id"])
+                self.store.assert_auto_template_publishable(queue["id"], log["id"], check_time=not prepare)
 
     def _links(self, queue, log):
         from features.x_posts.moboreels import assert_queue_publishable
@@ -269,6 +269,8 @@ class XNativeBridge:
             if previous:
                 return self.stored(job, claim)[1]
             queue = self.store.get_queue(int(job["source_id"]))
+            if job["stage"] == "publish":
+                self.store.assert_target_random_due(queue["id"])
             # Deferred/routed inputs are admitted only once the existing route
             # planner has frozen the original media and account identity.
             pending_route = queue.get("delivery_mode") == "duration_pending"
@@ -278,7 +280,7 @@ class XNativeBridge:
                 recovered = authorization(c, queue, log, job) if log["id"] else None
             if log["status"] != "reserved" or (log["attempt_count"] and not recovered) or log["unknown_outcome"]:
                 raise AdapterError("x_existing_attempt_requires_reconciliation")
-            self._parent(queue, log)
+            self._parent(queue, log, prepare=job["stage"] == "prepare")
             source_id, _, source = self.account(queue, target=pending_route, verify_now=True)
             prep = PreparationStore(self.r.POST_DB_PATH)
             frozen = prep.get(queue["id"]) if queue.get("random_template_enabled") else None

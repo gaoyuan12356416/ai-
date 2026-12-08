@@ -390,6 +390,8 @@
     ui.byId("scheduleModeFixed").checked = !randomMode;
     setTimeRows(schedule.times);
     setValue("randomDailyCount", schedule.daily_count || schedule.random_daily_count, "1");
+    setValue("randomStart", schedule.start, "00:00");
+    setValue("randomEnd", schedule.end, "23:59");
     renderScheduleMode();
 
     ui.setText(ui.byId("pageTitle"), `编辑 X 标签画像自动发布模板 · ${state.template.name || templateId}`, "");
@@ -507,7 +509,13 @@
     if (mode === "random") {
       const dailyCount = integerValue("randomDailyCount");
       if (!Number.isInteger(dailyCount) || dailyCount < 1 || dailyCount > 24) throw new Error("每天随机发布次数必须为 1–24。");
-      schedule = { mode: "random", daily_count: dailyCount };
+      const start = ui.byId("randomStart").value;
+      const end = ui.byId("randomEnd").value;
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || start >= end) throw new Error("请设置有效的随机发布时间范围。");
+      const lower = Number(start.slice(0, 2)) * 60 + Number(start.slice(3));
+      const upper = Number(end.slice(0, 2)) * 60 + Number(end.slice(3));
+      if (lower + (lower % 60 === 0 ? 1 : 0) + (dailyCount - 1) * 60 > upper) throw new Error("时间范围不足：每个频道两次发布至少间隔60分钟，并避开整点。");
+      schedule = { mode: "random", daily_count: dailyCount, start, end };
     } else {
       const times = Array.from(new Set(timeValues())).sort();
       if (!times.length) throw new Error("请至少设置一个固定发布时间。");

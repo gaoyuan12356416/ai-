@@ -279,7 +279,11 @@
                 <div id="randomScheduleFields" class="field hidden" style="margin-top: 15px; max-width: 320px;">
                   <label for="randomDailyCount">每天随机发布次数</label>
                   <input id="randomDailyCount" type="number" min="1" max="24" step="1" value="1" />
-                  <span class="helper">模板每天生成一组稳定的随机时刻；每个时刻为所选账号分别创建任务，同账号保持串行。</span>
+                  <label for="randomStart">随机发布开始时间（北京）</label>
+                  <input id="randomStart" type="time" value="00:00" />
+                  <label for="randomEnd">随机发布结束时间（北京）</label>
+                  <input id="randomEnd" type="time" value="23:59" />
+                  <span class="helper">每个频道独立随机，相邻发布至少间隔60分钟，避开整点。当天零点开始准备，到频道自己的时间发布；当天已冻结的排期不因编辑而重抽。</span>
                 </div>
               </section>
             </div>
@@ -328,6 +332,6 @@
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
   <script src="/material-product-picker.js?v=20261118products1"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/x-tag-auto-publish-template.js?v=20261204batch1"></script>
+  <script src="/x-tag-auto-publish-template.js?v=20261208-channel-random-v1"></script>
 </body>
 </html>

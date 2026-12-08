@@ -26,7 +26,8 @@ from features.x_posts.media_limits import MAX_POST_VIDEO_BYTES
 from features.x_accounts.language import canonical_drama_language
 
 from .client import X_AUTO_ADMIN_PREFIX, contains_sensitive_key, safe_public_message
-from . import run_outcomes
+from . import run_outcomes, target_schedule
+from features import social_random_schedule as target_daily
 from .core import AuditActor, XAutoPostStore, CAPTION_LOOKAHEAD, PREP_RUN_PREFIX
 from .publisher import AutoLiveGates, AutoPostExecutor, selector_rules
 from .repositories import BEIJING_TZ, MetricWindowRepository, ReadOnlyMySQLRepository
@@ -247,7 +248,9 @@ class XAutoPostService:
                 if schedule.get("mode") == "fixed":
                     publish_times = list(schedule.get("times") or [])
                 else:
-                    publish_times = self.store.get_random_plan(
+                    with self.store._transaction() as conn:
+                        plan = target_daily.get_day_plan(conn, target_schedule.source_key(snapshot.id), day)
+                    publish_times = sorted({time for target in plan["targets"] for time in target["times"]}) if plan else self.store.get_random_plan(
                         snapshot.id, snapshot.version, day
                     ) or []
                 for publish_time in publish_times:
@@ -750,6 +753,7 @@ class XAutoPostService:
         run_key: str,
         actor: AuditActor = AuditActor(),
         model: Optional[str] = None,
+        target_ordinal: Optional[int] = None,
     ) -> Tuple[Any, bool]:
         model = model or profile_model(template.config)
         with self._run_create_lock:
@@ -778,6 +782,7 @@ class XAutoPostService:
             plan = discover(template.config, self._now()) if discover else None
             run = self.store.create_run(
                 **({"mobo_upcoming": plan} if plan is not None else {}),
+                target_ordinal=target_ordinal,
                 run_key=run_key,
                 template_id=template.id,
                 template_version=template.version,
@@ -877,6 +882,45 @@ class XAutoPostService:
         times = self._random_times(template, shanghai_date, int(schedule.get("daily_count") or 0))
         return self.store.put_random_plan(template.id, template.version, shanghai_date, times)
 
+    def _target_day(self, template, day):
+        with self.store._transaction() as conn:
+            if day < target_schedule.effective_date(conn):
+                return None
+            saved = target_daily.get_day_plan(conn, target_schedule.source_key(template.id), day)
+            if saved is not None:
+                return saved
+            if template.config.get("schedule", {}).get("mode") != "random":
+                return None
+            enabled_day = datetime.fromisoformat(template.enabled_at_utc.replace("Z", "+00:00")).astimezone(BEIJING_TZ).date().isoformat()
+            if enabled_day >= day:
+                return {"targets": [], "config_version": template.version, "config": template.config}
+            return target_daily.ensure_day_plan(conn, target_schedule.source_key(template.id), day, template.version,
+                template.config, template.config["account_ids"],
+                lambda account: target_schedule.account_times(template.config, account, day, template.version, template.id), now=self._now())
+
+    def _create_target_day(self, template, day):
+        plan = self._target_day(template, day)
+        if plan is None:
+            return None
+        frozen = self.store.get_template(template.id, version=int(plan["config_version"]))
+        created = []
+        for ordinal in range(int(plan["config"]["schedule"]["daily_count"])):
+            times = target_schedule.ordinal_times(plan, ordinal)
+            if not times:
+                continue
+            first = datetime.fromisoformat(min(times.values()).replace("Z", "+00:00"))
+            try:
+                run, was_created = self._create_run(frozen, trigger_type="auto", scheduled_at=first,
+                    publish_time=first.astimezone(BEIJING_TZ).strftime("%H:%M"),
+                    run_key=f"x-auto:auto:{target_daily.POLICY}:{template.id}:{day}:{ordinal}", target_ordinal=ordinal)
+            except Exception as exc:
+                if getattr(exc, "code", "") in {"x_auto_template_not_enabled_for_slot", "x_auto_template_version_conflict"}:
+                    continue
+                raise
+            if was_created:
+                created.append(run.id)
+        return created
+
     def tick(self) -> Dict[str, Any]:
         if not self.executor.gates.is_open:
             return {
@@ -891,6 +935,8 @@ class XAutoPostService:
             now = self._now()
             shanghai = now.astimezone(BEIJING_TZ)
             created = []
+            with self.store._transaction() as conn:
+                target_effective_date = target_schedule.effective_date(conn)
             self.store.retire_caption_previews(now - timedelta(seconds=self.schedule_grace_seconds))
             horizon = (now + CAPTION_LOOKAHEAD).astimezone(BEIJING_TZ)
             oldest = (now - timedelta(seconds=self.schedule_grace_seconds)).astimezone(BEIJING_TZ)
@@ -900,9 +946,15 @@ class XAutoPostService:
             # Due releases get first access to the scheduler, including at midnight.
             slots = []
             for template in self.store.list_templates(enabled=True):
+                target_created = self._create_target_day(template, shanghai.date().isoformat())
+                if target_created is not None:
+                    created.extend(target_created)
+                    continue
                 enabled_at = datetime.fromisoformat(template.enabled_at_utc.replace("Z", "+00:00"))
                 for day in days:
                     date_key = day.date().isoformat()
+                    if template.config["schedule"]["mode"] == "random" and date_key >= target_effective_date:
+                        continue  # Tomorrow is frozen at midnight, not by the legacy lookahead.
                     for publish_time in self._schedule_times(template, date_key):
                         hour, minute = map(int, publish_time.split(":"))
                         slot = day.replace(hour=hour, minute=minute, second=0, microsecond=0).astimezone(UTC)

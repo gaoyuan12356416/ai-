@@ -1,0 +1,52 @@
+--- a/features/x_auto_posts/service.py
++++ b/features/x_auto_posts/service.py
+@@ -829,20 +829,8 @@
+ 
+     @staticmethod
+     def _random_times(template: Any, shanghai_date: str, count: int, account_id: str = "") -> List[str]:
+-        digest = hashlib.sha256(
+-            (
+-                str(template.id)
+-                + "|"
+-                + str(template.version)
+-                + "|"
+-                + template.config_sha256
+-                + "|"
+-                + shanghai_date
+-                + ("|" + str(account_id) if account_id else "")
+-            ).encode("utf-8")
+-        ).digest()
+-        generator = random.Random(int.from_bytes(digest[:16], "big"))
+-        return ["%02d:%02d" % divmod(value, 60) for value in sorted(generator.sample(range(1440), count))]
++        from .target_schedule import account_times
++        return account_times(template.config, account_id, shanghai_date, template.version, template.id, count)
+ 
+     def _schedule_times(self, template: Any, shanghai_date: str) -> List[str]:
+         schedule = template.config.get("schedule")
+--- a/features/x_auto_posts/validation.py
++++ b/features/x_auto_posts/validation.py
+@@ -265,13 +265,17 @@
+             raise ValidationError("invalid_request", "固定发布时间不能重复")
+         return {"mode": "fixed", "times": sorted(normalized)}
+     if mode == "random":
+-        _keys(value, required={"mode", "daily_count"}, label="发布时间")
+-        return {
+-            "mode": "random",
+-            "daily_count": _integer(
+-                value.get("daily_count"), "每日随机次数", 1, 24
+-            ),
+-        }
++        _keys(value, required={"mode", "daily_count"}, optional={"start", "end"}, label="发布时间")
++        count = _integer(value.get("daily_count"), "每日随机次数", 1, 24)
++        from .target_schedule import validate_window
++        try:
++            start, end = validate_window(value, count)
++        except ValueError as exc:
++            raise ValidationError("invalid_request", str(exc)) from None
++        result = {"mode": "random", "daily_count": count}
++        if "start" in value or "end" in value:
++            result.update(start=start, end=end)
++        return result
+     raise ValidationError("invalid_request", "发布时间模式无效")
+ 
+ 

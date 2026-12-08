@@ -442,6 +442,10 @@ class AutoPostExecutor:
             or str(run.get("external_task_key") or "") != execution_key(self.store, task)
             or str(run.get("template_ref") or "") != f"x-auto-template-{task.template_id}"
             or int(run.get("template_version") or 0) != task.template_version
+            or (task.schedule_policy and (
+                run.get("schedule_policy") != task.schedule_policy
+                or run.get("planned_publish_at_utc") != task.scheduled_at_utc
+            ))
         ):
             raise AutoPostExecutionError(
                 "x_auto_execution_identity_mismatch",
@@ -501,6 +505,8 @@ class AutoPostExecutor:
             "random_template_enabled": random_template_enabled,
             "actor": "x_auto_post_service",
         }
+        if task.schedule_policy:
+            payload.update(schedule_policy=task.schedule_policy, planned_publish_at_utc=task.scheduled_at_utc)
         if (task.selection.get('x_effect') or {}).get('policy') or task.selection.get('candidate_pool') or task.selection.get('material_window'):
             from features.x_material_effects.reuse import lane
             payload['reuse_task'] = dict(lane=lane(), task_id=task.id)

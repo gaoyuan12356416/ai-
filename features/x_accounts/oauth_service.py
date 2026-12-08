@@ -3673,6 +3673,8 @@ def _auto_template_run(item):
     """Return the frozen execution identity required by the auto runner."""
     source = item if isinstance(item, dict) else {}
     allowed_run = (
+        "schedule_policy",
+        "planned_publish_at_utc",
         "id",
         "trigger_source",
         "external_task_key",
@@ -3766,6 +3768,7 @@ def create_post_auto_template_run_request(payload):
             **({'reuse_context': reuse} if reuse else {}),
             duration_policy_version=payload.get("duration_policy_version", 2),
             random_template_enabled=payload.get("random_template_enabled", False),
+            **({"schedule_policy": payload["schedule_policy"], "planned_publish_at_utc": payload.get("planned_publish_at_utc", "")} if payload.get("schedule_policy") else {}),
         )
     except XPostError as exc:
         _raise_x_post_error(exc)

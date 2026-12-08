@@ -283,13 +283,17 @@ def _schedule(raw: Any) -> Dict[str, Any]:
             raise ValidationError("invalid_request", "固定发布时间不能重复")
         return {"mode": "fixed", "times": sorted(normalized)}
     if mode == "random":
-        _keys(value, required={"mode", "daily_count"}, label="发布时间")
-        return {
-            "mode": "random",
-            "daily_count": _integer(
-                value.get("daily_count"), "每日随机次数", 1, 24
-            ),
-        }
+        _keys(value, required={"mode", "daily_count"}, optional={"start", "end"}, label="发布时间")
+        count = _integer(value.get("daily_count"), "每日随机次数", 1, 24)
+        from .target_schedule import validate_window
+        try:
+            start, end = validate_window(value, count)
+        except ValueError as exc:
+            raise ValidationError("invalid_request", str(exc)) from None
+        result = {"mode": "random", "daily_count": count}
+        if "start" in value or "end" in value:
+            result.update(start=start, end=end)
+        return result
     raise ValidationError("invalid_request", "发布时间模式无效")
 
 

@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 
 from features.x_accounts.language import canonical_drama_language
 from features.x_posts import duration_policy
+from . import target_schedule
+from features import social_random_schedule as target_daily
 from features.pipeline_dispatch.backlog_contract import SCHEMA as BACKLOG_SCHEMA, disposition_record
 
 
@@ -209,11 +211,13 @@ class RunRecord:
     finished_at_utc: str
 
     duration_policy_version: int = 2
+    schedule_policy: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
             "duration_policy_version": self.duration_policy_version,
+            "schedule_policy": self.schedule_policy,
             "run_key": self.run_key,
             "template_id": self.template_id,
             "template_version": self.template_version,
@@ -268,6 +272,7 @@ class TaskRecord:
     updated_at: str
     reserved_at_utc: str
     published_at_utc: str
+    schedule_policy: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -279,6 +284,7 @@ class TaskRecord:
             "account_username": self.account_username,
             "account_display_name": self.account_display_name,
             "trigger_priority": self.trigger_priority,
+            "schedule_policy": self.schedule_policy,
             "scheduled_at_utc": self.scheduled_at_utc,
             "status": self.status,
             "language": self.language,
@@ -841,6 +847,10 @@ def ensure_storage(db_path: Any) -> None:
             )
             if "created_by_tenant_key" not in {r[1] for r in conn.execute("PRAGMA table_info(x_auto_template)")}:
                 conn.execute("ALTER TABLE x_auto_template ADD COLUMN created_by_tenant_key TEXT NOT NULL DEFAULT ''")
+            target_schedule.initialize(conn)
+            for table in ("x_auto_run", "x_auto_task"):
+                if "schedule_policy" not in {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}:
+                    conn.execute("ALTER TABLE " + table + " ADD COLUMN schedule_policy TEXT NOT NULL DEFAULT ''")
             from features.x_material_effects.migrations import auto_ledger
             auto_ledger(conn)
             template_columns = {
@@ -974,6 +984,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
     raw_generation = row["metric_generation_id"]
     return RunRecord(
         duration_policy_version=int(row["duration_policy_version"]),
+        schedule_policy=str(row["schedule_policy"]),
         id=int(row["id"]),
         run_key=str(row["run_key"]),
         template_id=int(row["template_id"]),
@@ -996,6 +1007,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
 
 def _task_from_row(row: sqlite3.Row) -> TaskRecord:
     return TaskRecord(
+        schedule_policy=str(row["schedule_policy"]),
         id=int(row["id"]),
         run_id=int(row["run_id"]),
         template_id=int(row["template_id"]),
@@ -1573,6 +1585,7 @@ class XAutoPostStore:
         metric_generation_id: Optional[Any] = None,
         blacklist_snapshot: Optional[Mapping[str, Any]] = None,
         mobo_upcoming: Optional[Mapping[str, Any]] = None,
+        target_ordinal: Optional[int] = None,
         actor: AuditActor = AuditActor(),
     ) -> RunRecord:
         clean_key = _bounded_text(run_key, "run key", 255)
@@ -1603,6 +1616,16 @@ class XAutoPostStore:
                 raise XAutoPostStoreError("x_auto_template_not_found", "template version was not found", 404)
             if not bool(version_row["confirmed"]):
                 raise XAutoPostStoreError("x_auto_template_version_unconfirmed", "template version must be confirmed before execution", 409)
+            target_slot = None
+            if target_ordinal is not None:
+                if clean_trigger != "auto":
+                    raise XAutoPostStoreError("x_auto_target_schedule_invalid", "target schedules require an automatic run", 409)
+                try:
+                    target_slot = target_schedule.frozen_slot(conn, normalized_template_id, normalized_version, normalized_date, target_ordinal)
+                except ValueError as exc:
+                    raise XAutoPostStoreError("x_auto_target_schedule_invalid", str(exc), 409) from None
+                if scheduled != _utc_iso(min(target_slot["account_times"].values())):
+                    raise XAutoPostStoreError("x_auto_target_schedule_invalid", "batch time differs from frozen account slots", 409)
             if clean_trigger == "auto":
                 current_template = conn.execute(
                     """
@@ -1620,8 +1643,8 @@ class XAutoPostStore:
                 if (
                     current_template is None
                     or not bool(current_template["enabled"])
-                    or int(current_template["current_version"])
-                    != normalized_version
+                    or (target_slot is None and int(current_template["current_version"])
+                    != normalized_version)
                     or not enabled_at
                     or _utc_datetime(scheduled)
                     < _utc_datetime(enabled_at, "template enabled time")
@@ -1640,6 +1663,10 @@ class XAutoPostStore:
                     raise XAutoPostStoreError("x_auto_metric_generation_not_ready", "metric generation is not ready", 409)
             existing = conn.execute("SELECT * FROM x_auto_run WHERE run_key=?", (clean_key,)).fetchone()
             frozen = dict(blacklist_snapshot or {})
+            if target_slot is not None:
+                frozen["target_random"] = target_slot
+            else:
+                frozen.pop("target_random", None)
             # Only new runs adopt the cap. Replaying a pre-upgrade run must
             # compare against its original frozen facts, including an absent cap.
             if existing is None or "batch_material_account_limit" in _json_object(existing["blacklist_snapshot_json"]):
@@ -1707,6 +1734,8 @@ class XAutoPostStore:
                 ),
             )
             run_id = int(cursor.lastrowid)
+            if target_slot is not None:
+                conn.execute("UPDATE x_auto_run SET schedule_policy=? WHERE id=?", (target_daily.POLICY, run_id))
             if mobo_upcoming is not None and "stories" in mobo_upcoming:
                 conn.execute("INSERT INTO x_auto_mobo_upcoming(run_id,plan_json) VALUES(?,?)",
                              (run_id, json.dumps(mobo_upcoming, ensure_ascii=False)))
@@ -2072,7 +2101,8 @@ class XAutoPostStore:
                     clean_account_username,
                     clean_account_display_name,
                     priority,
-                    str(run["scheduled_at_utc"]),
+                    _utc_iso(_json_object(run["blacklist_snapshot_json"])["target_random"]["account_times"][clean_account_id])
+                        if run["schedule_policy"] == target_daily.POLICY else str(run["scheduled_at_utc"]),
                     frozen_language,
                     setting_version,
                     snapshot_json,
@@ -2084,6 +2114,10 @@ class XAutoPostStore:
                 ),
             )
             task_id = int(cursor.lastrowid)
+            if run["schedule_policy"] == target_daily.POLICY:
+                ordinal = _json_object(run["blacklist_snapshot_json"])["target_random"]["ordinal"]
+                conn.execute("UPDATE x_auto_task SET schedule_policy=? WHERE id=?", (target_daily.POLICY, task_id))
+                target_daily.bind_slot(conn, target_schedule.source_key(run["template_id"]), run["shanghai_date"], clean_account_id, ordinal, "x_auto_task", task_id)
             self._event(
                 conn,
                 run_id=normalized_run_id,
@@ -2506,7 +2540,7 @@ class XAutoPostStore:
                     """
                 SELECT * FROM x_auto_task
                 WHERE (
-                    (status='pending' AND (scheduled_at_utc<=? OR run_id IN
+                    (status='pending' AND (scheduled_at_utc<=? OR (schedule_policy='target_midnight_v1' AND scheduled_at_utc<?) OR run_id IN
                         (SELECT id FROM x_auto_run WHERE run_key GLOB 'x-auto:prep:*'
                          AND status IN ('queued','running') AND scheduled_at_utc<=?)))
                     OR (status='selecting' AND (lease_expires_at_utc='' OR lease_expires_at_utc<=?))
@@ -2543,7 +2577,7 @@ class XAutoPostStore:
                     template_id ASC,
                     id ASC
                 """.format(fairness_order=fairness_order),
-                    (current, _utc_iso(current_dt + CAPTION_LOOKAHEAD), current, current, current, current, current, current, current, current, current, current),
+                    (current, target_daily.utc_at((date.fromisoformat(target_daily.local_day(current_dt)) + timedelta(days=1)).isoformat()).replace("Z", "+00:00"), _utc_iso(current_dt + CAPTION_LOOKAHEAD), current, current, current, current, current, current, current, current, current, current),
                 )
             selected: Optional[sqlite3.Row] = None
             for candidate in candidates:
@@ -2937,7 +2971,7 @@ class XAutoPostStore:
                 if hit_timing.get('policy') not in (POLICY, RELEASE_POLICY):
                     raise XAutoPostStoreError('x_auto_hit_timing_invalid', 'invalid hit timing', 409)
                 conn.execute('UPDATE x_auto_task SET scheduled_at_utc=? WHERE id=?',
-                             (_utc_iso(hit_timing['publish_at_utc']), normalized_task_id))
+                             (max(_utc_iso(hit_timing['publish_at_utc']), str(task['scheduled_at_utc'])) if task['schedule_policy'] == target_daily.POLICY else _utc_iso(hit_timing['publish_at_utc']), normalized_task_id))
             elif "mobo_upcoming" in (selection_snapshot or {}) and task["scheduled_at_utc"] < now:
                 # The run retains the original slot. Dispatch the same task at
                 # today's confirmed readiness time after a cross-day wait.
