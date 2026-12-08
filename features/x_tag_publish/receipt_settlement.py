@@ -75,21 +75,30 @@ def one(db, sql, args):
 
 
 def refresh_run(db, rid, stamp):
-    run = one(db,"SELECT status,finished_at_utc FROM a.x_auto_run WHERE id=?",(rid,))
+    run = one(db,"SELECT status,finished_at_utc,error_code,error_message FROM a.x_auto_run WHERE id=?",(rid,))
     if run["status"]=="canceled":
         return
-    tasks=rows(db,"SELECT status,unknown_outcome FROM a.x_auto_task WHERE run_id=?",(rid,))
-    if not all(t["status"] in TERMINAL and not t["unknown_outcome"] for t in tasks):
+    tasks=rows(db,"SELECT status,unknown_outcome,error_code,finished_at_utc FROM a.x_auto_task WHERE run_id=?",(rid,))
+    def ended_review(t):
+        return (t["status"]=="failed" and t["unknown_outcome"]
+                and t["error_code"]=="x_auto_execution_ended_unknown" and t["finished_at_utc"])
+    review=any(ended_review(t) for t in tasks)
+    if not all(t["status"] in TERMINAL and (not t["unknown_outcome"] or ended_review(t)) for t in tasks):
         target="running"
     else:
         failures=sum(t["status"] in {"failed","canceled"} for t in tasks)
         target="completed" if not failures else "failed" if failures==len(tasks) else "partial_failed"
-    if run["status"]==target and (target=="running" or run["finished_at_utc"]):
+    review=review and target!="running"
+    clear_error=target=="completed" or run["error_code"]=="x_auto_run_outcome_review"
+    error="x_auto_run_outcome_review" if review else "" if clear_error else run["error_code"]
+    message=("原发布执行已结束，发布结果未核实；已退出执行重试，保留防重记录并继续只读核查。"
+             if review else "" if clear_error else run["error_message"])
+    if (run["status"]==target and (target=="running" or run["finished_at_utc"])
+            and run["error_code"]==error and run["error_message"]==message):
         return
     db.execute("""UPDATE a.x_auto_run SET status=?,updated_at=?,finished_at_utc=?,
-                  error_code=CASE WHEN ?='completed' THEN '' ELSE error_code END,
-                  error_message=CASE WHEN ?='completed' THEN '' ELSE error_message END WHERE id=?""",
-               (target,stamp,"" if target=="running" else run["finished_at_utc"] or stamp,target,target,rid))
+                  error_code=?,error_message=? WHERE id=?""",
+               (target,stamp,"" if target=="running" else run["finished_at_utc"] or stamp,error,message,rid))
     db.execute("""INSERT INTO a.x_auto_event(run_id,event_type,from_status,to_status,message,details_json,created_at)
                   VALUES(?,'run_receipts_settled',?,?,'按原账号任务回执汇总','{}',?)""",(rid,run["status"],target,stamp))
 

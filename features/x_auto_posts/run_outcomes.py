@@ -107,7 +107,7 @@ def _read(store, runs, now, *, include_tasks):
             part = seen[start:start+400]
             marks = ",".join("?" for _ in part)
             fields = "t.*" if include_tasks else (
-                "t.id,t.run_id,t.status,t.unknown_outcome,t.execution_queue_id,t.scheduled_at_utc,"
+                "t.id,t.run_id,t.status,t.unknown_outcome,t.error_code,t.execution_queue_id,t.scheduled_at_utc,"
                 "t.selected_at_utc,t.reserved_at_utc,t.bridged_at_utc,t.published_at_utc,t.finished_at_utc")
             sql = "SELECT "+fields+" FROM x_auto_task t WHERE t.run_id IN ("+marks+") ORDER BY t.id"
             for row in conn.execute(sql, part):

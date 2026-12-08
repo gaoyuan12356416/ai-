@@ -1,10 +1,16 @@
+import ast
+from contextlib import closing
 import json
+from pathlib import Path
+import sqlite3
+import tempfile
 from types import SimpleNamespace
 import unittest
 
 from features.x_execution_review import reconcile, refresh_auto_run, TASK_REVIEW, RUN_REVIEW
 from features.x_outcome_readback import reconcile as positive_readback
-from features.x_auto_posts.run_outcomes import summary, category
+from features.x_auto_posts.run_outcomes import summary, category, read
+from features.post_outcome_reconcile import one, rows
 from tests import test_x_outcome_readback as fixtures
 
 
@@ -85,3 +91,36 @@ class ExecutionReviewTests(unittest.TestCase):
         self.assertEqual(result['unfinished_task_count'], 2)
         self.assertEqual(result['review_task_count'], 1)
         self.assertEqual(result['task_counts']['active'], 1)
+
+    def test_list_projection_reads_the_same_review_reason_as_detail(self):
+        reconcile(self.db, apply=True)
+        columns = {r[1] for r in self.db.execute('PRAGMA a.table_info(x_auto_task)')}
+        for field in ('scheduled_at_utc', 'selected_at_utc', 'reserved_at_utc', 'bridged_at_utc'):
+            if field not in columns:
+                self.db.execute('ALTER TABLE a.x_auto_task ADD COLUMN '+field+' TEXT')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'auto.sqlite3'
+            with closing(sqlite3.connect(path)) as output:
+                self.db.backup(output, name='a')
+            result, _ = read(SimpleNamespace(db_path=path), [SimpleNamespace(id=9, status='failed')], '2026-12-08T10:00:00Z')
+        self.assertEqual(result[9]['display_status'], 'completed_needs_review')
+        self.assertEqual(result[9]['unfinished_task_count'], 0)
+        self.assertEqual(result[9]['review_task_count'], 1)
+
+    def test_receipt_settlement_cannot_reopen_review_and_clears_late_success(self):
+        # Exercise the actual SQL projection without loading unrelated live
+        # publisher dependencies absent from this standalone reconciler checkout.
+        path = Path(__file__).resolve().parents[1] / 'features/x_tag_publish/receipt_settlement.py'
+        function = next(n for n in ast.parse(path.read_text(encoding='utf-8')).body
+                        if isinstance(n, ast.FunctionDef) and n.name == 'refresh_run')
+        scope = dict(one=one, rows=rows, TERMINAL={'published', 'failed', 'skipped', 'no_candidate', 'canceled'})
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), 'exec'), scope)
+        refresh = scope['refresh_run']
+        self.db.execute('CREATE TABLE a.x_auto_event(run_id,event_type,from_status,to_status,message,details_json,created_at)')
+        reconcile(self.db, apply=True)
+        refresh(self.db, 9, '2026-12-08T10:00:00Z')
+        self.assertEqual(tuple(self.db.execute('SELECT status,error_code FROM a.x_auto_run').fetchone()), ('failed', RUN_REVIEW))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM a.x_auto_event').fetchone()[0], 0)
+        self.db.execute("UPDATE a.x_auto_task SET status='published',unknown_outcome=0,error_code=''")
+        refresh(self.db, 9, '2026-12-08T10:00:01Z')
+        self.assertEqual(tuple(self.db.execute('SELECT status,error_code,error_message FROM a.x_auto_run').fetchone()), ('completed', '', ''))
