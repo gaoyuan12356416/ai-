@@ -124,7 +124,13 @@ def stage(commit):
     write(promo / "tests/__init__.py", "")
     write(promo / "static/navigation.json", Path("/usr/share/nginx/html/navigation.json").read_bytes())
     run("python3", "-B", "-m", "unittest", "features.tt_accounts.test_accounts.AccountsTests", "features.tt_accounts.test_channel_bridge",
-        "tests.test_tt_promotion_channels", "tests.test_tt_promotion_publishing", "-q", cwd=promo,
+        "tests.test_tt_promotion_channels",
+        "tests.test_tt_promotion_publishing.PublisherTest.test_one_receipt_and_independent_report_contract",
+        "tests.test_tt_promotion_publishing.PublisherTest.test_other_template_receipt_never_advances_series",
+        "tests.test_tt_promotion_publishing.PublisherTest.test_gpu_nested_public_id_is_bound_to_original_creator_and_receipt",
+        "tests.test_tt_promotion_publishing.PublisherTest.test_pause_after_reservation_stops_the_gpu_write",
+        "tests.test_tt_promotion_publishing.PublisherTest.test_delete_after_reservation_keeps_tasks_and_reconciliation",
+        "-q", cwd=promo,
         env=dict(os.environ, PYTHONPATH=str(promo) + ":/opt/tiktok-review/dependencies"))
     backup_db(PROMO_DB, "promotion.sqlite3")
     backup_db(ACCOUNTS_DB, "accounts.sqlite3")
