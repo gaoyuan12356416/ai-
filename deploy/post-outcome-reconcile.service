@@ -1,0 +1,19 @@
+[Unit]
+Description=Converge FB and X original no-post failure receipts
+After=local-fs.target
+ConditionPathExists=/mnt/data-disk/pipeline-dispatch/dispatch.sqlite3
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/post-outcome-reconcile/current
+ExecStart=/usr/bin/python3 /opt/post-outcome-reconcile/current/scripts/post_outcome_reconcile.py --apply --state /mnt/data-disk/post-outcome-reconcile/latest.json --limit 100
+TimeoutStartSec=90
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/mnt/data-disk/fb-auto-post-publisher /mnt/data-disk/x-auto-post-publisher /mnt/data-disk/x-tag-publisher /mnt/data-disk/pipeline-dispatch /var/lib/x-post-automation /mnt/data-disk/post-outcome-reconcile
+

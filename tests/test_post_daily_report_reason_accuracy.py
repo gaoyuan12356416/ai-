@@ -30,7 +30,7 @@ class ReasonAccuracyTests(unittest.TestCase):
         x._missing(row, run, 1, account="6")
         x._missing(row, run, 1, account="21", logs_by_id={3090: {"account_id": 21, "unknown_outcome": 1}})
         x._missing(row, run, 1, account="22")
-        self.assertEqual((row["blocked"], row["unqueued"]), (3, 3))
+        self.assertEqual((row["blocked"], row["unqueued"], row['policy_skipped']), (2, 2, 1))
         self.assertEqual([r["code"] for r in row["reasons"]], ["x_account_not_publishable", "x_historical_outcome_hold", "x_post_schedule_partial_capacity"])
         self.assertEqual(row["reasons"][-1]["confidence"], "unknown")
 

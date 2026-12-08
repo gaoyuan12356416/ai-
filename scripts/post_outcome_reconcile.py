@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""SQLite-only FB/X receipt convergence; preview unless --apply is explicit."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from features.post_outcome_reconcile import connect, reconcile
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--apply', action='store_true')
+    p.add_argument('--state', required=True)
+    p.add_argument('--limit', type=int, default=100)
+    p.add_argument('--fb', default='/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3')
+    p.add_argument('--x', default='/var/lib/x-post-automation/accounts.sqlite3')
+    p.add_argument('--x-auto', default='/mnt/data-disk/x-auto-post-publisher/x-auto-post.sqlite3')
+    p.add_argument('--x-tag', default='/mnt/data-disk/x-tag-publisher/posts.sqlite3')
+    p.add_argument('--x-tag-auto', default='/mnt/data-disk/x-tag-publisher/auto/x-auto-post.sqlite3')
+    p.add_argument('--dispatch', default='/mnt/data-disk/pipeline-dispatch/dispatch.sqlite3')
+    args = p.parse_args()
+    state = Path(args.state)
+    previous = json.loads(state.read_text()) if state.exists() else {}
+    result = {}
+    for lane, native, auto in [('fb', args.fb, None), ('x', args.x, args.x_auto), ('x-tag', args.x_tag, args.x_tag_auto)]:
+        try:
+            db = connect(native, args.dispatch, auto, apply=args.apply)
+            try:
+                result[lane] = reconcile(db, lane, apply=args.apply, limit=args.limit,
+                                         cursor=previous.get(lane, {}).get('cursor', 0))
+            finally:
+                db.close()
+        except Exception as exc:
+            # A broken lane must not stop reconciliation in the others.
+            result[lane] = {'error': type(exc).__name__}
+    state.parent.mkdir(parents=True, exist_ok=True)
+    temp = state.with_suffix('.tmp')
+    temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    temp.replace(state)
+    print(json.dumps({k: {'resolved': len(v.get('resolved', [])), 'review': len(v.get('review', [])),
+                          'candidates': v.get('candidates'), 'error': v.get('error')} for k, v in result.items()}))
+    return int(any(v.get('error') for v in result.values()))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

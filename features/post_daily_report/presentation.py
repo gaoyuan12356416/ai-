@@ -172,11 +172,21 @@ def build_card(report, *, compact=False):
         for label, key, color in [('应发', 'expected', 'grey'), ('确认成功', 'success', 'green'), ('未完成', 'unfinished', 'orange')]])]
     if incomplete:
         elements.append(md('⚠️ **数据不完整：≥ 表示已核实的数量下限，另有计划待核实；读取失败仍显示未知，不计为零。**'))
-    elements += [{'tag': 'hr'}, columns(['**平台**', '**应发**', '**成功**', '**未完成**', '**按规则跳过**'], True)]
+    elements += [{'tag': 'hr'}, columns(['**平台**', '**应发**', '**成功**', '**未完成**', '**已跳过**'], True)]
     for s in summaries:
         elements.append(columns(['**%s**' % s['channel'], metric(s, 'expected'),
                                  '<font color="green">**%s**</font>' % number(s['success']),
                                  '<font color="orange">%s</font>' % metric(s, 'unfinished'), number(s['skipped'])]))
+    for channel in report['channels']:
+        if channel.get('expected_basis') != 'effective-v1':
+            continue
+        rows = channel['rows']
+        planned = [r.get('planned_expected') for r in rows]
+        lower = [r.get('planned_expected') if r.get('planned_expected') is not None else r.get('known_planned_expected') for r in rows]
+        item = {'planned': sum(planned) if all(v is not None for v in planned) else None,
+                'planned_lower_bound': sum(lower) if all(v is not None for v in lower) else None}
+        elements.append(note('%s 计划目标 %s；发布前已排除 %s 条，应发为剔除后的有效目标。' % (
+            channel['channel'], metric(item, 'planned'), number(sum(r.get('excluded_before_publish', 0) for r in rows)))))
     elements += [note('成功含次日补发 %s 条；另完成往期计划 %s 条。' % (
         number(sum_known(summaries, 'late')), number(sum_known(summaries, 'prior')))), {'tag': 'hr'}]
     sources, details, explanations, main_reasons = [], [], [], {}
@@ -196,7 +206,7 @@ def build_card(report, *, compact=False):
             if one['unfinished'] != 0:
                 result.append('未完成 %s' % metric(one, 'unfinished'))
             if one['skipped'] != 0:
-                result.append('按规则跳过 %s' % number(one['skipped']))
+                result.append('已跳过 %s' % number(one['skipped']))
             source_lines.append(source + '：' + ' · '.join(result))
             counts = reason_counts(row.get('reasons', []) + [
                 dict(r, outcome='policy_skipped') for r in row.get('policy_reasons', [])])

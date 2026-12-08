@@ -29,7 +29,7 @@ REASONS = {
     'canonical_account_busy': '等待同账号前序任务或有效占用',
     'adapter_unavailable': '当前执行适配器不可用',
     'canonical_link_pending': '短链尚未就绪，发布受阻',
-    'blocked_by_unknown': '同账号历史发布结果待核对，后续任务受阻',
+    'blocked_by_unknown': '同一素材或任务的发布结果待核对',
     'unknown_outcome': '发布结果待核对，不能认定成功或失败',
     'cutover_overdue': '历史任务暂停，保留原任务与回执',
     'canonical_review_or_enqueue': '等待审核或后续入队',
@@ -50,6 +50,7 @@ REASONS = {
     'backlog_archived': '历史任务已按保留记录归档，不再计入待处理',
     'failure_reason_unrecorded': '原任务失败；投影未保留错误码，需查看原记录',
     'execution_pending': '任务待执行',
+    'selection_pending': '等待选材，选材后进入统一调度制作',
 }
 BLOCKED_CODES = {'canonical_task_not_claimable', 'canonical_account_busy', 'adapter_unavailable',
                  'canonical_link_pending', 'blocked_by_unknown', 'canonical_review_or_enqueue'}
@@ -189,7 +190,19 @@ def effective_state(context, source_key, now=None):
     elif status in {'running', 'legacy_running'}:
         state = 'executing'
     elif hold:
-        state, code = 'blocked', hold
+        if (row.get('channel') == 'x' and row.get('family') == 'auto'
+                and row.get('stage') == 'prepare' and status in {'queued', 'ready'}
+                and row.get('source_status') in {'pending', 'retry_wait'} and not code
+                and hold == 'adapter_unavailable'):
+            due = parse_time(row.get('scheduled_at'))
+            resources = object_value(row.get('resource_keys_json'), []) or []
+            if any(r in context.get('blocked_resources', set()) for r in resources):
+                state, code = 'blocked', 'blocked_by_unknown'
+            else:
+                state = 'scheduled' if due and due > now else 'waiting'
+                code = 'selection_pending'
+        else:
+            state, code = 'blocked', hold
     elif status in {'published'}:
         # A status without its canonical target receipt is not proof of delivery.
         state, code = 'unknown', 'unknown_outcome'

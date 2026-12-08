@@ -41,7 +41,10 @@ def validate_channel(channel):
         if expected is not None and row.get("published", 0) + row.get("late", 0) > expected:
             raise ValueError("completion exceeds planned targets")
         if channel.get("accounting") == "actual-fb-v2" and expected is not None:
-            if sum(row.get(k, 0) for k in ("published", "late", "pending", "unknown", "failed", "blocked", "policy_skipped")) != expected:
+            fields = ("published", "late", "pending", "unknown", "failed", "blocked")
+            if row.get('expected_basis') != 'effective-v1':
+                fields += ('policy_skipped',)
+            if sum(row.get(k, 0) for k in fields) != expected:
                 raise ValueError("FB outcome counters do not reconcile with actual targets")
 
 
@@ -55,7 +58,7 @@ def total(rows):
     # An explicit collector lower bound may survive an absent plan. Do not infer
     # a quota from successful Posts or turn an unavailable source into zero.
     bounded = available and all(r.get('expected') is not None or 'known_expected' in r for r in rows)
-    missing = expected - published - late - sum(r.get('policy_skipped', 0) for r in rows)
+    missing = expected - published - late - sum(r.get('policy_skipped', 0) for r in rows if r.get('expected_basis') != 'effective-v1')
     return {"expected": expected if known else None, "known_expected": expected,
             "known_missing": max(0, missing) if bounded else None,
             "expected_lower_bound": expected if bounded else None,

@@ -12,6 +12,8 @@ from .target_plans import load_target_plans, POLICY
 
 
 BJ = timezone(timedelta(hours=8))
+ACCOUNT_PRECHECK_CODES = {'x_account_not_publishable', 'x_video_account_unavailable',
+                         'x_post_account_locked', 'x_account_suspended', 'x_token_invalid'}
 LABELS = {
     "material_pool": "素材池自动排期", "drama_pool": "短剧池自动排期",
     "auto_template": "X Auto 模板", "manual_immediate": "手动立即发布",
@@ -160,8 +162,14 @@ def _missing(row, run, count, account=None, logs_by_id=None):
         _reason(row, 'plan_cancelled', count, outcome='policy_skipped')
         return
     if account is not None and f"账号{account}授权或发布开关不可用" in message:
-        row["blocked"] += count
-        _reason(row, "x_account_not_publishable", count, outcome='blocked')
+        row["policy_skipped"] += count
+        row['unqueued'] -= count
+        _reason(row, "x_account_not_publishable", count, outcome='policy_skipped')
+        return
+    if run.get('status') == 'failed_preflight' and code in ACCOUNT_PRECHECK_CODES:
+        row['policy_skipped'] += count
+        row['unqueued'] -= count
+        _reason(row, code, count, outcome='policy_skipped')
         return
     if account is not None:
         for log_id in re.findall(r"日志(\d+)", message):
@@ -524,7 +532,7 @@ def _collect_auto(db, window, output, row, queue_outcomes, counted_prior, contex
     runs = {r["id"]: r for r in _rows(db, "x_auto_run", ["id", "template_id", "template_version", "trigger_type", "shanghai_date", "publish_time", "status", "error_code", "run_key", "schedule_policy", "scheduled_at_utc", "target_account_id", "blacklist_snapshot_json"])}
     versions = {(r["template_id"], r["version"]): json_value(r.get("config_json"), {}) for r in _rows(db, "x_auto_template_version", ["template_id", "version", "config_json"])}
     tasks_by_run = defaultdict(list)
-    for task in _rows(db, "x_auto_task", ["id", "run_id", "account_id", "status", "execution_queue_id", "publish_id", "published_at_utc", "unknown_outcome", "error_code"]):
+    for task in _rows(db, "x_auto_task", ["id", "run_id", "account_id", "status", "execution_run_id", "execution_queue_id", "execution_log_id", "publish_id", "published_at_utc", "unknown_outcome", "error_code", "publish_attempt_count", "finished_at_utc"]):
         tasks_by_run[task["run_id"]].append(task)
     def native_outcome(task):
         queue_id = task.get("execution_queue_id")
@@ -536,6 +544,13 @@ def _collect_auto(db, window, output, row, queue_outcomes, counted_prior, contex
             return "published", parse_time(task["published_at_utc"]), "直接发布", ""
         if task.get('status') in {'no_candidate', 'cancelled', 'canceled', 'skipped'}:
             return 'policy_skipped', None, '直接发布', task.get('error_code') or 'source_closed'
+        if (task.get('status') == 'failed' and task.get('error_code') in ACCOUNT_PRECHECK_CODES
+                and 'publish_attempt_count' in task and not task.get('publish_attempt_count')
+                and not any(task.get(k) for k in ('execution_run_id', 'execution_queue_id', 'execution_log_id', 'publish_id', 'unknown_outcome'))):
+            finished = parse_time(task.get('finished_at_utc'))
+            if finished is not None and finished >= window.cutoff:
+                return 'pending', None, '直接发布', 'execution_pending'
+            return 'policy_skipped', None, '直接发布', task['error_code']
         if task.get("status") == "failed":
             return "failed", None, "直接发布", task.get("error_code") or "publish_failed"
         return "pending", None, "直接发布", "execution_pending"
@@ -615,4 +630,5 @@ def collect(paths: dict, window) -> dict:
         output['evidence']['profile'] = profile['evidence']
     from .x_cost import collect_cost
     output["cost"] = collect_cost(paths, window.start, window.end)
-    return output
+    from .effective import apply
+    return apply(output)

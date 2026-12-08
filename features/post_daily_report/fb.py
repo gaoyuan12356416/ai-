@@ -78,6 +78,13 @@ def _verified_errors():
 
 _POLICY_SKIPS = {"fb_auto_page_frequency_limit", "fb_auto_drama_cooldown_at_publish",
                  "fb_auto_material_cooldown_at_publish"}
+_SELECTION_SKIPS = {"fb_auto_no_eligible_video", "fb_auto_batch_materials_exhausted",
+                    "fb_auto_no_video_after_drama_cooldown", "fb_auto_no_video_after_material_cooldown"}
+_REASONS.update({
+    'fb_auto_batch_materials_exhausted': ('本批素材已达到 Page 分配上限，发布前跳过', '检查符合条件的素材覆盖量与原素材分配上限'),
+    'fb_auto_no_video_after_drama_cooldown': ('同剧冷却后没有可用视频，发布前跳过', '检查同语素材和同剧冷却条件'),
+    'fb_auto_no_video_after_material_cooldown': ('素材冷却后没有可用视频，发布前跳过', '检查同语素材和素材冷却条件'),
+})
 
 
 def _source(trigger):
@@ -409,7 +416,10 @@ def collect(paths, window):
                                 and attempted is not None and task['id'] not in attempted
                                 and ledger is None and not task.get('material_id')
                                 and not task.get('prepared_at_utc') and not task.get('graph_post_id'))
-                if code in _POLICY_SKIPS or auth_skipped:
+                selection_skipped = (code in _SELECTION_SKIPS and attempted is not None
+                                     and task['id'] not in attempted and ledger is None
+                                     and not task.get('graph_post_id') and not task.get('material_id'))
+                if code in _POLICY_SKIPS or auth_skipped or selection_skipped:
                     row["policy_skipped"] += 1
                     policy_reasons[key][code] += 1
                     continue
@@ -456,6 +466,7 @@ def collect(paths, window):
     with read_db(paths['fb']) as conn:
         video_rows, video_prior = collect_video(conn, window, context, seen_success)
     warnings.extend(context.get('warnings', []))
-    return {"channel": "FB", "accounting": "actual-fb-v2", "accounting_revision": "all-entrypoints-v3",
+    from .effective import apply
+    return apply({"channel": "FB", "accounting": "actual-fb-v2", "accounting_revision": "all-entrypoints-v3",
             "rows": list(groups.values()) + video_rows, "prior_completed": prior + video_prior,
-            "warnings": warnings, "evidence": evidence, "excluded_plans": excluded_plans}
+            "warnings": warnings, "evidence": evidence, "excluded_plans": excluded_plans})

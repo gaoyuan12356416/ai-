@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile FB and X stopped executions every minute
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=post-outcome-reconcile.service
+
+[Install]
+WantedBy=timers.target

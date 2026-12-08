@@ -140,7 +140,8 @@ class XCollectorTests(unittest.TestCase):
             self.insert(self.auto, "x_auto_task", id=account, run_id=1, account_id=str(account), status="no_candidate", error_code="x_auto_no_eligible_material")
         _, rows = self.result()
         row = rows["auto_template"]
-        self.assertEqual((row["expected"], row["published"], row["policy_skipped"], row["pending"]), (4, 0, 2, 2))
+        self.assertEqual((row["expected"], row["published"], row["policy_skipped"], row["pending"]), (2, 0, 2, 2))
+        self.assertEqual(row['planned_expected'], 4)
 
     def test_fixed_schedule_requires_audit_and_respects_enable_interval(self):
         self.db.execute("DELETE FROM x_post_schedule_random_plan WHERE source_type='material'")
