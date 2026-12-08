@@ -1,0 +1,23 @@
+{
+  "features/x_auto_posts/publisher.py": "553ec1a0aeccb5fc6d488a9ff35ad68c4acfe2ba17458a34c6ad8c9a40251e52",
+  "features/x_auto_posts/x_sidecar.py": "ded86c4f6e16a6f15412dd29cc88d6cb5fbb22a4011fac825cc986088cca0232",
+  "features/x_posts/service.py": "8708aebb7cbd6e09c8a9aa3daed2f169f2c8b0dc58af607eafe96015d174547e",
+  "features/x_accounts/oauth_service.py": "502481312e6747c68b5a43b2cb2c9ddf594c3c13a04677343d6981dc155ff945",
+  "features/pipeline_dispatch/x_native.py": "c9b3884baa6e06eb6c31b7b6ddb105742f12c443874db75a9d023b1e09bcb8ae",
+  "features/x_tag_publish/runtime.py": "159f496f6e58e9ff45502a8446c45bc27eb8ab4de78931d163708f3b056bd0cb",
+  "static/x-tag-auto-publish-template.js": "e4a939829361aaa406d5ad0a0a1ad40b225fe6e860b79e35b443da8efddfb066",
+  "static/x-tag-auto-publish-template.html": "7c92303a0beb973e2882e790d4fc608f1df0eee22e37392f77a5c1e35704a1bc",
+  "features/x_auto_posts/service.py": "371c1bf5cb21b4cd23e493a40bcc308a9df065a78fa29d7cf1f050be8cad2590",
+  "features/x_auto_posts/core.py": "cd115248059789aa63174aa1749c5e8cdc0aefe9d69a6e67f24e656b31b43c39",
+  "features/x_auto_posts/validation.py": "72e01d26dd500df60b6629d8f98c71d7a20d207a04f6ca844bb6f011f723cc5d",
+  "features/x_auto_posts/dispatch_reader.py": "1dd1dd7f3d4a429a6490357644cacb5cc93bf21fbf1134220b9edeed8380ed92",
+  "features/x_auto_posts/repositories.py": "87d7b81325eaf993c2be37b3be323b609598ae18001bd0477d87d79e0e41f8ae",
+  "features/x_auto_posts/operator_retry.py": "9bd4356cca5348cd7152088720e3f45b08329e8b1a8fe5cb9330f44914a73792",
+  "features/x_auto_posts/execution_body.py": "10d2994eba3a1b208b5cd1d627d51e12cabe8979f9499164612a964bcd092313",
+  "features/x_auto_posts/client.py": "854a9d42010ce776da117be7201c533acadac11cac8510594d961757af4abd85",
+  "features/x_auto_posts/selector.py": "c11a07be17c568b7ec26856b55f79efc919ecfa249c54b4a0c75dc9f056e6b8f",
+  "features/x_auto_posts/run_outcomes.py": "68e6d179947a83c3cd04d5d5466eeb14d409d4a43234608eef18b54ab2bcbf52",
+  "features/x_auto_posts/selection_recovery.py": "5340fe5e7d8841da323e7c362b0bda09b7883752dcb4484cf74b75de3d8ff6ac",
+  "features/x_auto_posts/__init__.py": "db19dddc7894fd6733f0a68849d67dfde4580b9f2e2cabfe4f455d53b8a1e0d9",
+  "features/x_auto_posts/receipt_reconciliation.py": "1aef2fd489882784de2bc5748154fcd256b7b05157ee019c6e4c61cfcd1f0df7"
+}
