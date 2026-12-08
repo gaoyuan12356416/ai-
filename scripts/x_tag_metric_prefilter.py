@@ -15,6 +15,7 @@ class CandidateSource:
         self.original = original
         self.allowed_content_ids = None
         self.requested = self.skipped = 0
+        self.ranking_skipped = 0
 
     def __getattr__(self, name):
         return getattr(self.original, name)
@@ -53,6 +54,22 @@ def install(service):
     original_selector = service.TwoStageSelector
 
     class MetricPrefilterSelector(original_selector):
+        def _rank_for_publication(self, request, candidates, rejection_counts):
+            from features.social_material_effects.percentile import rules_enabled
+            context = getattr(getattr(self, '_profile_context', None), 'value', None)
+            # Revenue/profile weights are already frozen before this hook.
+            # Candidate-dependent preparation and percentile denominators must
+            # retain their complete original candidate set.
+            if (isinstance(self.source, CandidateSource)
+                    and self.source.allowed_content_ids is not None
+                    and context and context.get('decision') is not None
+                    and not hasattr(context['decision'], 'prepare')
+                    and not rules_enabled(request.rules)):
+                kept = [d for d in candidates if d.content_id in self.source.allowed_content_ids]
+                self.source.ranking_skipped += len(candidates) - len(kept)
+                candidates = kept
+            return super()._rank_for_publication(request, candidates, rejection_counts)
+
         def _select_with_effects(self, request, *, reserve):
             rule = request.rules.material
             empty = MetricTotals()
@@ -72,16 +89,18 @@ def install(service):
                 return super(MetricPrefilterSelector, scoped)._select_with_effects(
                     request, reserve=reserve)
             except NoEligibleMaterial as exc:
-                if scoped.source.skipped:
-                    exc.rejection_counts['drama_without_eligible_material_metrics'] = scoped.source.skipped
+                skipped = scoped.source.skipped + scoped.source.ranking_skipped
+                if skipped:
+                    exc.rejection_counts['drama_without_eligible_material_metrics'] = skipped
                     exc.args = (str(exc) + '；按现有素材消耗/ROAS条件预筛，'
-                                + str(scoped.source.skipped) + ' 部剧无达标素材',)
+                                + str(skipped) + ' 部剧无达标素材',)
                 raise
             finally:
                 print(json.dumps({'selection_metric_prefilter': {
                     'task_id': request.task_id,
                     'source_requests': scoped.source.requested,
                     'source_reads_skipped': scoped.source.skipped,
+                    'dramas_skipped_before_ranking': scoped.source.ranking_skipped,
                     'elapsed_seconds': round(time.monotonic() - started, 3),
                 }}, ensure_ascii=False), flush=True)
 

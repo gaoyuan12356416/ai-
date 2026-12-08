@@ -41,6 +41,9 @@ class Source:
 
 
 class Selector:
+    def _rank_for_publication(self, request, candidates, rejection_counts):
+        return sorted(candidates, key=lambda item: item.rank)
+
     def _select_with_effects(self, request, *, reserve):
         snapshot = self.metrics.load(content_ids=request.content_ids)
         candidates = []
@@ -130,6 +133,33 @@ class Tests(unittest.TestCase):
             fast._select_with_effects(request(), reserve=False)
         self.assertEqual(ctx.exception.rejection_counts, {'drama_without_eligible_material_metrics': 3})
         self.assertIn('3 部剧', str(ctx.exception))
+
+    def test_fixed_weight_ranking_preserves_viable_order_and_skips_useless_labels(self):
+        fast = self.make_selector(snapshot({}))
+        fast.source = CandidateSource(fast.source)
+        fast.source.allowed_content_ids = {'b', 'c'}
+        fast._profile_context = types.SimpleNamespace(value={'decision': object()})
+        candidates = [types.SimpleNamespace(content_id=cid, rank=rank)
+                      for cid, rank in [('a', 0), ('b', 2), ('c', 1)]]
+        with patch.dict(sys.modules, {'features.social_material_effects.percentile':
+                types.SimpleNamespace(rules_enabled=lambda rules: False)}):
+            actual = fast._rank_for_publication(request(), candidates, {})
+        self.assertEqual([d.content_id for d in actual], ['c', 'b'])
+        self.assertEqual(fast.source.ranking_skipped, 1)
+
+    def test_percentile_and_candidate_dependent_profiles_keep_all_ranking_inputs(self):
+        for percentile, decision in [(True, object()), (False, types.SimpleNamespace(prepare=lambda rows: None))]:
+            fast = self.make_selector(snapshot({}))
+            fast.source = CandidateSource(fast.source)
+            fast.source.allowed_content_ids = {'b'}
+            fast._profile_context = types.SimpleNamespace(value={'decision': decision})
+            candidates = [types.SimpleNamespace(content_id=cid, rank=rank)
+                          for cid, rank in [('a', 0), ('b', 1)]]
+            with patch.dict(sys.modules, {'features.social_material_effects.percentile':
+                    types.SimpleNamespace(rules_enabled=lambda rules: percentile)}):
+                actual = fast._rank_for_publication(request(), candidates, {})
+            self.assertEqual([d.content_id for d in actual], ['a', 'b'])
+            self.assertEqual(fast.source.ranking_skipped, 0)
 
 
 if __name__ == '__main__': unittest.main()
