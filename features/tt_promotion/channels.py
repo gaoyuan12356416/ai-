@@ -537,6 +537,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             account_id=aid,
             nickname=account.get("account_name") or account.get("display_name") or aid,
             username=account.get("username") or "",
+            account_link=account.get("account_link") or "",
             drama_language=language,
             language=language,
             enabled=enabled,

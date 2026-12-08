@@ -26,6 +26,16 @@
   }
   const needsFirst = window.TTFirstUse.needed;
   function readiness(row){return row.eligible?"ready":needsFirst(row)?"first":"restricted";}
+  function channelName(row){
+    const label=h(name(row));
+    const link=(row.account_link||"").trim();
+    const handle=(row.backend_username||"").trim().replace(/^@/,"");
+    let url="";
+    if(/^https:\/\/(?:[a-z0-9-]+\.)*tiktok\.com\//i.test(link))url=link;
+    else if(row.backend_authorized && /^[a-z0-9._]+$/i.test(handle))url="https://www.tiktok.com/@"+handle;
+    return url ? `<a class="row-link" href="${h(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+      : `<strong title="暂无频道主页链接">${label}</strong>`;
+  }
   const pct=v=>Number.isInteger(v)?(v/100).toLocaleString("zh-CN",{maximumFractionDigits:2})+"%":"—";
   function profileCells(row){
     const mix=row.audience_mix||[],focus=mix.find(a=>a.name===topLabel(row.audience));
@@ -94,7 +104,7 @@
     id("channels").innerHTML=displayed.map(row=>{
       const account=h(byId(row)),state=readiness(row);
       return `<tr><td class="check"><input type="checkbox" data-select="${account}" aria-label="${h("选择 "+name(row))}" ${selected.has(byId(row))?"checked":""}></td>
-      <td class="identity"><button class="row-link" data-detail="${account}">${h(name(row))}</button><small class="secondary">#${account} · ${h(row.drama_language||"未配置")}</small><small class="secondary">粉丝 ${h(followersText(row.followers))}</small></td>
+      <td class="identity">${channelName(row)}<small class="secondary">#${account} · ${h(row.drama_language||"未配置")}</small><small class="secondary">粉丝 ${h(followersText(row.followers))}</small></td>
       <td class="progress"><span class="metric-label">今日已发 / 应发</span><strong>${h(row.today_published??"—")} / ${h(row.today_expected??"—")}</strong><small class="secondary">最近 ${h(time(row.last_published_at))}</small></td>
       <td class="income"><span class="mobile-only">28 天收入</span><strong>${h(money(row.revenue_28d))}</strong><small class="secondary">累计 ${h(money(row.revenue_total))}</small></td>
       ${profileCells(row)}
@@ -104,6 +114,7 @@
       ${row.backend_authorized===true?`<small class="secondary" title="新应用授权已关联此频道">后台授权${row.backend_username?" · @"+h(row.backend_username):""}</small>`:`<a class="row-link" href="/tt-accounts.html" target="_blank" rel="noopener">去后台授权</a>`}
       ${!row.enabled?badge("已暂停"):""}${state==="first"?`<button class="row-link first-action" data-first="${account}">首次确认</button>`:""}
       ${state==="restricted"?`<small class="secondary">${h(row.reason||"请查看账号授权状态")}</small>`:""}
+      <button type="button" class="row-link" data-detail="${account}" aria-label="${h("频道详情 "+name(row))}">频道详情</button>
       <button type="button" class="row-link channel-delete" data-delete="${account}" aria-label="${h("删除频道 "+name(row))}">删除</button></td></tr>`;
     }).join("") || empty(8,items.length?"当前条件下没有频道":"暂无可见频道");
     selectionState();

@@ -32,6 +32,7 @@ class ChannelTests(unittest.TestCase):
             "items": [
                 {
                     "account_id": "10",
+                    "account_link": "https://vm.tiktok.com/example/",
                     "publish_eligible": True,
                     "account_settings": dict(self.policy, configured=True),
                 }
@@ -139,6 +140,7 @@ class ChannelTests(unittest.TestCase):
         ):
             data = channels.channel_data(self.actor, detail="10", path=self.path, facts=self.source)
         item = data["channel"]
+        self.assertEqual(item["account_link"], self.source["items"][0]["account_link"])
         self.assertEqual(set(data["meta"]["module_errors"]), {"profile"})
         self.assertEqual((item["eligible"], item["enabled"], item["today_published"], item["today_expected"]), (True, True, 2, 3))
         self.assertEqual((item["legacy_scheduled"], item["legacy_conflict"], item["legacy_inflight_count"]), (False, True, 1))

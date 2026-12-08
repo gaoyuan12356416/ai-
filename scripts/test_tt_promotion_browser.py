@@ -16,6 +16,7 @@ def run(screens=None):
         dict(
             account_id="101",
             nickname="剧场甲",
+            account_link="https://vm.tiktok.com/example/",
             drama_language="en",
             eligible=True,
             enabled=True,
@@ -31,6 +32,8 @@ def run(screens=None):
         dict(
             account_id="102",
             nickname="剧场乙",
+            backend_authorized=True,
+            backend_username="drama_b",
             drama_language="fr",
             eligible=False,
             enabled=True,
@@ -350,7 +353,15 @@ def run(screens=None):
         page.locator("[name=sort]").select_option("total_asc")
         expect(page.locator("#channels tr").first).to_contain_text("剧场甲")
         page.locator("#filter-toggle").click()
-        page.get_by_role("button", name="剧场甲").click()
+        profile = page.get_by_role("link", name="剧场甲", exact=True)
+        expect(profile).to_have_attribute("href", channels[0]["account_link"])
+        expect(page.get_by_role("link", name="剧场乙", exact=True)).to_have_attribute("href", "https://www.tiktok.com/@drama_b")
+        page.context.route("https://vm.tiktok.com/example/", lambda route: route.fulfill(body="TikTok"))
+        with page.expect_popup() as popup:
+            profile.click()
+        expect(popup.value).to_have_url(channels[0]["account_link"])
+        popup.value.close()
+        page.get_by_role("button", name="频道详情 剧场甲", exact=True).click()
         expect(page.get_by_text("在用旧模板", exact=False)).to_be_visible()
         page.locator("summary").filter(has_text="女频").click()
         page.locator("summary").filter(has_text="悬疑").click()
@@ -360,7 +371,7 @@ def run(screens=None):
         page.get_by_role("button", name="近 7 天").click()
         expect(page.locator(".kpis")).to_contain_text("17.50")
         page.get_by_role("button", name="关闭", exact=True).click()
-        page.get_by_role("button", name="剧场乙").click()
+        page.get_by_role("button", name="频道详情 剧场乙", exact=True).click()
         expect(page.locator(".kpis")).to_contain_text("待回传")
         expect(page.locator(".kpis")).not_to_contain_text("0.00")
         expect(page.locator("#dialog")).to_contain_text("待设置发布策略")
