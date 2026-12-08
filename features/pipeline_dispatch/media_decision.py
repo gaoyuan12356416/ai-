@@ -376,20 +376,22 @@ def select(c, job, *, at_cutoff, now, excluded=()):
             "artifact": _obj(prior[2]),
             "source_identity": identity,
         }
+    # SQLite 3.26 chooses a scope-only scan for the optional identity/SHA OR.
+    # Find the exact candidate rowids through the existing selective indexes,
+    # then retain every compatibility filter and the original result ordering.
+    matches, match_values = [], []
+    if identity:
+        matches.append("SELECT rowid FROM pipeline_media_artifact WHERE identity=?")
+        match_values.append(identity)
+    if source_sha:
+        matches.append("SELECT rowid FROM pipeline_media_artifact WHERE scope=? AND source_sha=?")
+        match_values.extend([ctx.get("scope", ""), source_sha])
     filters = [
         "a.scope=?",
-        "((a.identity=? AND ?<>'') OR (a.source_sha=? AND ?<>''))",
+        "a.rowid IN (" + " UNION ".join(matches) + ")",
         "(a.source_sha='' OR ?='' OR a.source_sha=?)",
     ]
-    values = [
-        ctx.get("scope", ""),
-        identity,
-        identity,
-        source_sha,
-        source_sha,
-        source_sha,
-        source_sha,
-    ]
+    values = [ctx.get("scope", ""), *match_values, source_sha, source_sha]
     used = (
         "EXISTS(SELECT 1 FROM pipeline_media_use u WHERE u.channel=? AND u.sha=a.sha)"
     )
@@ -412,7 +414,9 @@ def select(c, job, *, at_cutoff, now, excluded=()):
         filters.append("a.sha NOT IN (" + ",".join("?" for _ in denied) + ")")
         values.extend(denied)
     row = c.execute(
-        "SELECT a.producer,a.sha,a.receipt FROM pipeline_media_artifact a WHERE "
+        # NOT INDEXED still permits the integer-primary-key lookup, preventing
+        # SQLite from choosing the broad scope index again on the outer table.
+        "SELECT a.producer,a.sha,a.receipt FROM pipeline_media_artifact a NOT INDEXED WHERE "
         + " AND ".join(filters)
         + " ORDER BY a.created_at DESC,a.producer DESC LIMIT 1",
         values,

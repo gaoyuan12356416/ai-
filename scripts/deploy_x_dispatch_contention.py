@@ -12,6 +12,9 @@ import subprocess
 CURRENT = Path('/opt/pipeline-dispatch/current')
 CORE = 'features/pipeline_dispatch/core.py'
 BASE_HASH = '110e710b6702264ed5a3c523da0ad5390862bffe9f42a03d3aa383a9db5c8ebd'
+COMPACT_HASH = '7f3e18603663c0f8a61cda92ed7faa958f3ce4ddbc1c4694b800ad57d165090e'
+MEDIA = 'features/pipeline_dispatch/media_decision.py'
+MEDIA_BASE = 'de59e4b37afd4c55c590b06136b17242b11ead7e4448e61d0da8cf6432b16144'
 UNIT = 'pipeline-coordinator.service'
 HEALTH = '/opt/publish-scheduler-health/current/scripts/publish_scheduler_health.py'
 PROTECTED = ('x-tag-auto.service', 'x-tag-post.service', 'x-post-automation.service', 'drama-material-api.service')
@@ -33,6 +36,7 @@ def main():
     p.add_argument('action', choices=('prepare', 'activate', 'verify', 'rollback'))
     p.add_argument('--directory', type=Path, required=True)
     p.add_argument('--sha')
+    p.add_argument('--media-selection', action='store_true')
     args = p.parse_args()
     directory = args.directory.resolve()
     directory.relative_to('/mnt/data-disk/x-failure-repair-20261208')
@@ -44,23 +48,35 @@ def main():
         revision = run('git', '-C', str(source), 'rev-parse', 'HEAD')
         assert revision == args.sha and not run('git', '-C', str(source), 'status', '--porcelain', '--untracked-files=no')
         previous = CURRENT.resolve(strict=True)
-        assert sha(previous / CORE) == BASE_HASH, 'reconcile_concurrent_core_changes'
+        expected_core = COMPACT_HASH if args.media_selection else BASE_HASH
+        assert sha(previous / CORE) == expected_core, 'reconcile_concurrent_core_changes'
+        if args.media_selection:
+            assert sha(previous / MEDIA) == MEDIA_BASE, 'reconcile_concurrent_media_changes'
         directory.mkdir(mode=0o700, exist_ok=False)
         candidate = directory / 'candidate'
         shutil.copytree(previous, candidate, symlinks=True)
         shutil.copy2(source / CORE, candidate / CORE)
         py_compile.compile(str(candidate / CORE), doraise=True)
+        if args.media_selection:
+            shutil.copy2(source / MEDIA, candidate / MEDIA)
+            py_compile.compile(str(candidate / MEDIA), doraise=True)
         with sqlite3.connect('file:/mnt/data-disk/pipeline-dispatch/dispatch.sqlite3?mode=ro', uri=True) as db:
             db.execute('BEGIN'); db.execute('SELECT count(*) FROM sqlite_master').fetchone()
             with sqlite3.connect(str(directory / 'dispatch-before.sqlite3')) as backup:
                 db.backup(backup, pages=1024, sleep=.01)
         (directory / 'dispatch-before.sqlite3').chmod(0o600)
         manifest = dict(source=str(source), sha=revision, previous=str(previous), candidate=str(candidate),
-                        original_core_sha256=BASE_HASH, candidate_core_sha256=sha(candidate / CORE),
+                        original_core_sha256=expected_core, candidate_core_sha256=sha(candidate / CORE),
                         coordinator_pid=pid(UNIT), protected_pids={u: pid(u) for u in PROTECTED})
+        if args.media_selection:
+            manifest.update(original_media_sha256=MEDIA_BASE, candidate_media_sha256=sha(candidate / MEDIA))
         manifest_file.write_text(json.dumps(manifest, indent=2))
         print(json.dumps({'prepared': str(directory), 'sha': revision})); return
     m = json.loads(manifest_file.read_text())
+    if m.get('candidate_media_sha256'):
+        expected = m['original_media_sha256'] if args.action == 'activate' else m['candidate_media_sha256']
+        assert sha(CURRENT / MEDIA) == expected
+        assert sha(Path(m['candidate']) / MEDIA) == m['candidate_media_sha256']
     if args.action == 'activate':
         assert CURRENT.resolve() == Path(m['previous']) and sha(CURRENT / CORE) == m['original_core_sha256']
         assert sha(Path(m['candidate']) / CORE) == m['candidate_core_sha256']

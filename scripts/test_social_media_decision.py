@@ -123,6 +123,25 @@ class PreparedMediaTest(unittest.TestCase):
             self.c.execute("SELECT count(*) FROM pipeline_media_use").fetchone()[0], 0
         )
 
+    def test_lookup_work_does_not_grow_with_unrelated_scope_artifacts(self):
+        seed = self.job('fb', 1)
+        self.produce(seed, 'a')
+        row = list(self.c.execute('SELECT * FROM pipeline_media_artifact').fetchone())
+        unrelated = []
+        for number in range(5000):
+            item = list(row)
+            item[0], item[3] = 'fb:other:' + str(number), 'unrelated:' + str(number)
+            unrelated.append(item)
+        self.c.executemany('INSERT INTO pipeline_media_artifact VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', unrelated)
+        target = self.job('x', 99, source='https://example.test/unmatched.mp4')
+        steps = []
+        self.c.set_progress_handler(lambda: steps.append(1) or 0, 1000)
+        try:
+            self.assertIsNone(self.pick(target))
+        finally:
+            self.c.set_progress_handler(None, 0)
+        self.assertLess(len(steps), 10, 'unrelated media scanned while holding the coordinator writer')
+
 
 if __name__ == "__main__":
     unittest.main()
