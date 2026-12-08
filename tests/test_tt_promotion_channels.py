@@ -11,6 +11,9 @@ from features.tt_promotion import channels, http_server
 
 class ChannelTests(unittest.TestCase):
     def setUp(self):
+        authorization = patch("features.tt_promotion.backend_auth.metadata", return_value=({}, ""))
+        authorization.start()
+        self.addCleanup(authorization.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "new.sqlite3"

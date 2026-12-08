@@ -83,6 +83,9 @@
     if(meta.end) labels.push(`截至 ${meta.end} UTC`);
     if(meta.stale) labels.push("沿用上次完整画像");
     id("list-meta").textContent=labels.join(" · ");
+    const pending=items.filter(row=>row.authorization_status==="pending").length;
+    const connected=items.filter(row=>row.backend_authorized===true).length;
+    id("authorization-summary").textContent=`新后台已授权 ${connected} 个 · 待后台授权 ${pending} 个。通过“盈量ai后台”完成授权并核验账号身份后，标记会自动去除。`;
     for(const b of id("directory-overview").querySelectorAll("button")){
       b.querySelector("strong").textContent=b.dataset.scope?items.filter(r=>readiness(r)===b.dataset.scope).length:items.length;
       b.setAttribute("aria-pressed",String(b.dataset.scope===selectedScope));
@@ -97,6 +100,8 @@
       ${profileCells(row)}
       <td class="wide-only handoff-cell">${legacyLabel(row).split(" · ").map(part=>`<span>${h(part)}</span>`).join("")}</td>
       <td class="readiness">${badge(state==="ready"?"可发布":state==="first"?"待选观看范围":"账号受限",state==="ready"?"positive":"warning")}
+      ${row.authorization_status==="pending"?badge("待后台授权","warning"):row.authorization_status==="reauth_required"?badge("后台授权需更新","warning"):row.authorization_status==="unknown"?badge("授权状态待刷新"):""}
+      ${row.backend_authorized===true?`<small class="secondary" title="新应用授权已关联此频道">后台授权${row.backend_username?" · @"+h(row.backend_username):""}</small>`:`<a class="row-link" href="/tt-accounts.html" target="_blank" rel="noopener">去后台授权</a>`}
       ${!row.enabled?badge("已暂停"):""}${state==="first"?`<button class="row-link first-action" data-first="${account}">首次确认</button>`:""}
       ${state==="restricted"?`<small class="secondary">${h(row.reason||"请查看账号授权状态")}</small>`:""}
       <button type="button" class="row-link channel-delete" data-delete="${account}" aria-label="${h("删除频道 "+name(row))}">删除</button></td></tr>`;
@@ -143,6 +148,24 @@
     }
     render();
   }
+  let authorizationBusy=false;
+  async function refreshAuthorization(){
+    if(!catalogReady || authorizationBusy || document.hidden)return;
+    authorizationBusy=true;
+    try{
+      const result=await get("/channels/auth-status"), rows=new Map(result.items.map(row=>[byId(row),row]));
+      const changed=items.some(row=>rows.has(byId(row)) && row.backend_authorized!==rows.get(byId(row)).backend_authorized);
+      items=items.map(row=>({...row,...rows.get(byId(row))}));
+      moduleRetry(id("list-authorization-error"),result.error||"",refreshAuthorization);
+      render();
+      if(changed)await refresh();
+    }catch(error){
+      moduleRetry(id("list-authorization-error"),"授权状态暂未刷新，请稍后重试。",refreshAuthorization);
+    }finally{authorizationBusy=false;}
+  }
+  setInterval(refreshAuthorization,15000);
+  window.addEventListener("focus",refreshAuthorization);
+  document.addEventListener("visibilitychange",refreshAuthorization);
   function contribution(node){
     const percent=node.share_bp==null?"":` · 占比 ${(node.share_bp/100).toFixed(2)}%`;
     return `<span>${h(cents(node.revenue_cents))}${h(percent)} · ${h(node.published_count??"—")} 条发布</span>`;

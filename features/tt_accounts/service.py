@@ -17,21 +17,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from cryptography.fernet import Fernet
+from .errors import AccountsError
 
 COOKIE = "__Host-yl_tt_accounts_oauth"
 CALLBACK = "/tt-oauth/callback"
 PAGE = "/tt-accounts.html"
 API_ROOT = "https://business-api.tiktok.com/open_api/v1.3/"
-
-
-class AccountsError(Exception):
-    def __init__(self, code, message, status=400, request_id="", platform_code=""):
-        self.code, self.message, self.status = code, message, status
-        self.request_id, self.platform_code = request_id, platform_code
-
-    def payload(self):
-        return {"error": self.code, "message": self.message,
-                "request_id": self.request_id, "platform_code": self.platform_code}
 
 
 def digest(value):
@@ -54,7 +45,8 @@ class NoRedirect(HTTPRedirectHandler):
 class TikTokClient:
     def call(self, endpoint, body=None, token=None, params=None):
         if endpoint not in {"tt_user/oauth2/token/", "tt_user/oauth2/refresh_token/",
-                            "tt_user/oauth2/revoke/", "business/get/", "business/video/settings/"}:
+                            "tt_user/oauth2/revoke/", "business/get/", "business/video/settings/",
+                            "business/video/publish/", "business/publish/status/"}:
             raise AccountsError("endpoint_unavailable", "该操作未开放。", 403)
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if token:
@@ -87,6 +79,7 @@ class AccountsApp:
         self.client_id = env["TT_ACCOUNTS_CLIENT_ID"]
         self.client_secret = env["TT_ACCOUNTS_CLIENT_SECRET"]
         self.internal_token = env["TT_ACCOUNTS_INTERNAL_TOKEN"]
+        self.publisher_token = env.get("TT_ACCOUNTS_PUBLISHER_TOKEN", "")
         self.auth_url = env["TT_ACCOUNTS_AUTHORIZATION_URL"]
         self.redirect_uri = env["TT_ACCOUNTS_REDIRECT_URI"]
         self.version = env.get("TT_ACCOUNTS_VERSION", "development")
@@ -130,6 +123,8 @@ class AccountsApp:
             """)
         if os.name != "nt":
             os.chmod(self.db_path, 0o600)
+        from .channel_bridge import ChannelBridge
+        self.channels = ChannelBridge(self)
 
     @contextmanager
     def db(self):
@@ -320,7 +315,22 @@ class AccountsApp:
                     db.execute("UPDATE accounts SET last_error=?,request_id=?,verified=?,updated=? WHERE id=?",
                                (exc.code, exc.request_id, time.time(), time.time(), aid))
                 raise
+        self.notify_channels(actor["tenant_key"])
         return {"item": self.public(self.account(actor, aid))}
+
+    def notify_channels(self, tenant):
+        if not self.publisher_token:
+            return
+        def notify():
+            try:
+                req = Request("http://127.0.0.1:18920/internal/tt-authorization-refresh",
+                              data=json.dumps({"tenant": tenant}).encode(),
+                              headers={"Authorization": "Bearer " + self.publisher_token, "Content-Type": "application/json"})
+                with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=5) as response:
+                    response.read(1024)
+            except (OSError, ValueError):
+                pass  # Channel refresh retries matching; a notification cannot discard a valid grant.
+        threading.Thread(target=notify, daemon=True).start()
 
     def disconnect(self, actor, aid):
         with self.lock(aid):
@@ -372,8 +382,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        expected = "Bearer " + self.server.app.internal_token
-        if not hmac.compare_digest(self.headers.get("Authorization", ""), expected):
+        path = urlsplit(self.path).path
+        channel_request = path.startswith("/internal/channels/")
+        token = self.server.app.publisher_token if channel_request else self.server.app.internal_token
+        if not token or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token):
             return self.send_json(403, {"error": "internal_auth_required"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -382,6 +394,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise AccountsError("invalid_request", "请求必须是 JSON 对象。")
+            if channel_request:
+                return self.send_json(200, self.server.app.channels.dispatch(path, body))
             actor = body.get("actor", {})
             actor_identity(actor)
             path = urlsplit(self.path).path

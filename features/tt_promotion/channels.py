@@ -103,7 +103,12 @@ POLICY_FIELDS = (
 )
 
 
-def creator_info(aid, facts=None):
+def creator_info(aid, facts=None, actor=None, path=None):
+    if actor:
+        from . import backend_auth
+        rows, _ = backend_auth.metadata(actor, path or promotion_db(), facts)
+        if aid in rows:
+            return backend_auth.request("creator", actor["tenant_key"], channel_id=aid, account_id=rows[aid]["account_id"])
     accounts = (public_accounts() if facts is None else facts)["items"]
     if not any(
         str(a.get("source_account_id") or a.get("account_id")) == aid and a.get("publish_eligible")
@@ -114,6 +119,16 @@ def creator_info(aid, facts=None):
     if not isinstance(live, dict) or not isinstance(live.get("privacy_level_options"), list):
         raise ChannelError(503, "平台尚未返回频道发布能力")
     return live
+
+
+def authorization_status(actor, path=None):
+    from . import backend_auth
+    path = path or promotion_db()
+    facts = public_accounts()
+    members = directory_ids(actor, facts, path)
+    rows, error = backend_auth.metadata(actor, path, facts)
+    return {"items": [dict(account_id=aid, **backend_auth.fields(rows.get(aid), error)) for aid in sorted(members)],
+            "error": error, "authorization_url": "/tt-accounts.html"}
 
 
 def _stats():
@@ -447,6 +462,10 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         logging.getLogger(__name__).warning("TT follower snapshot unavailable: %s", type(exc).__name__)
         followers = {}
     errors = {}
+    from . import backend_auth
+    authorizations, auth_error = backend_auth.metadata(actor, path, facts)
+    if auth_error:
+        errors["authorization"] = auth_error
     # Optional read models must never supply account identity or execution permission.
     try:
         profile_set = (
@@ -482,8 +501,19 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         auth_eligible = bool(
             facts.get("account_source_available", True) and account.get("publish_eligible")
         )
+        authorization = authorizations.get(aid)
+        if authorization:
+            # Preserve canonical account restrictions; legacy token expiry alone no longer blocks.
+            auth_eligible = bool(authorization["backend_authorized"] and account.get("is_active") == 1
+                                 and not account.get("disable_publish") and not account.get("is_deleted")
+                                 and account.get("account_status") == 2)
         eligible = auth_eligible and configured
         reason = account.get("eligibility_reason") or ""
+        if authorization:
+            reason = "" if auth_eligible else "请核对后台授权或频道限制"
+            if configured and policy.get("privacy_level") != "PUBLIC_TO_EVERYONE":
+                eligible = False
+                reason = "新应用支持公开发布，请确认观看范围"
         if auth_eligible and not configured:
             reason = "首次发布前请选择观看范围"
         profile = profile_set["accounts"].get(aid) or {"status": "unavailable", "windows": {}}
@@ -503,6 +533,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         legacy_jobs = sum(row["source"] != "promotion" for row in st["inflight"])
         enabled = aid in members and (override.get("enabled") is None or bool(override["enabled"]))
         channel = dict(
+            **backend_auth.fields(authorization, auth_error),
             account_id=aid,
             nickname=account.get("account_name") or account.get("display_name") or aid,
             username=account.get("username") or "",
@@ -610,7 +641,7 @@ def save_settings(actor, payload, facts=None, path=None):
             raise ChannelError(400, "第三方品牌推广不支持仅自己可见")
         from features.tt_posts.service import TTPostService
 
-        TTPostService._assert_creator_settings(creator_info(aid, facts), setting)
+        TTPostService._assert_creator_settings(creator_info(aid, facts, actor, path), setting)
         policies[aid] = json.dumps({k: getattr(setting, k) for k in POLICY_FIELDS})
     # Seed the first independent configuration from existing trusted defaults.
     # Later legacy edits cannot silently change a configured new channel.

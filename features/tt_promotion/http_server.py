@@ -5,7 +5,9 @@ from __future__ import annotations
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hmac
 import logging
+import os
 from pathlib import Path
 import re
 import urllib.error
@@ -76,6 +78,8 @@ def dispatch(method, path, payload, actor, nav):
         return channels.channel_data(actor, section=payload.get("section"))
     if method == "GET" and path == "/channels/candidates":
         return channels.add_candidates(actor)
+    if method == "GET" and path == "/channels/auth-status":
+        return channels.authorization_status(actor)
     if method == "POST" and path == "/channels/add":
         return channels.change_membership(actor, payload)
     if method == "POST" and re.fullmatch(r"/channels/[0-9]+/delete", path):
@@ -85,7 +89,7 @@ def dispatch(method, path, payload, actor, nav):
     if method == "POST" and path == "/channels/settings":
         return channels.save_settings(actor, payload)
     if method == "POST" and re.fullmatch(r"/channels/[0-9]+/creator-info", path):
-        return {"creator_info": channels.creator_info(path.split("/")[2])}
+        return {"creator_info": channels.creator_info(path.split("/")[2], actor=actor)}
     if channel_path:
         raise ChannelError(404, "未找到请求的频道操作")
     inventory = re.fullmatch(r"/templates/([0-9]{1,18})/inventory", path)
@@ -139,6 +143,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and path.path == "/health":
             return self.reply(200, {"ok": True, "service": "tt-promotion"})
         try:
+            if self.command == "POST" and path.path == "/internal/tt-authorization-refresh":
+                from . import backend_auth
+                token = os.environ.get("TT_ACCOUNTS_PUBLISHER_TOKEN", "")
+                if not token or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token):
+                    raise ChannelError(403, "内部身份无效")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ChannelError(400, "无效请求")
+                tenant = str(json.loads(self.rfile.read(length)).get("tenant") or "")
+                if not tenant or len(tenant) > 255:
+                    raise ChannelError(400, "无效租户")
+                backend_auth.snapshot(tenant, channels.promotion_db(), channels.public_accounts())
+                return self.reply(202, {"accepted": True})
             if not path.path.startswith(PREFIX + "/"):
                 raise ChannelError(404, "接口不存在")
             actor = session_actor(self.headers.get("Cookie", ""))
