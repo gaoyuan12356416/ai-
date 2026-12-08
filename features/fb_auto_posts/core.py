@@ -703,6 +703,7 @@ class FBAutoPostStore:
         candidate_snapshots = page_caption.candidate_snapshots({**source_config,'_candidate_limit':candidate_limit,
             '_candidate_per_drama':per_drama,
             '_catalog_seconds':catalog_seconds, '_catalog_trigger':catalog_trigger,
+            '_catalog_manual':trigger_type == 'manual',
             '_profile_selection':paid_priority or profile_enabled,
             '_page_caption_description':page_caption.needs_description(caption_snapshot)},source_pages,materials,caption_snapshot)
         metric_generation_ids=sorted({value for snapshot in candidate_snapshots.values() for value in snapshot.metric_generation_ids})

@@ -4,7 +4,6 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
-import fcntl
 import itertools
 import json
 import os
@@ -19,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from features.fb_auto_posts.metric_mysql import GatedMetricReader, literal
 from features.fb_auto_posts.core import StoreError
+from features.fb_auto_posts.catalog_freshness import prewarm_due, usable
 
 DIRECTORY = Path('/mnt/data-disk/fb-planner-catalog')
 LEDGER = Path('/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3')
@@ -172,7 +172,32 @@ def refresh_resources(db, reader, before):
     print('resources_complete',len(ids),total,flush=True)
 
 
+def refresh_reason(db, started, finished, now, enabled):
+    scope = """json_extract(v.config_json,'$.drama_launch_window_days')=0
+               AND CAST(json_extract(v.config_json,'$.app_id') AS TEXT)='1479'
+               AND json_extract(v.config_json,'$.material_data_source')=6"""
+    due = db.execute(f"""SELECT d.trigger_type, MAX(d.created_at_utc)
+        FROM fb_auto_due_slot d JOIN fb_auto_template t ON t.id=d.template_id
+        JOIN fb_auto_template_version v ON v.template_id=t.id AND v.version=d.template_version
+        WHERE d.status IN ('pending','preparing') AND t.status='enabled' AND {scope}
+        GROUP BY d.trigger_type""")
+    for trigger_type, submitted in due:
+        trigger = datetime.fromisoformat(submitted).timestamp()
+        if not usable(started, finished, trigger, now, manual=trigger_type=='manual'):
+            return 'due_slot'
+    if enabled and prewarm_due(started, finished, now) and db.execute(f"""
+        SELECT 1 FROM fb_auto_template t JOIN fb_auto_template_version v
+        ON v.template_id=t.id AND v.version=t.current_version
+        WHERE t.status='enabled' AND {scope} LIMIT 1""").fetchone():
+        return 'background'
+    local = time.localtime(now)
+    if local.tm_hour == 23 and local.tm_min >= 5 and now-started > 7200:
+        return 'evening'
+    return None
+
+
 def main():
+    import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--force',action='store_true')
     args=parser.parse_args()
@@ -185,22 +210,17 @@ def main():
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: return
         active=directory/'current.sqlite3'
-        previous=0
+        started = finished = 0
         if active.exists():
             with closing(sqlite3.connect(active.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
-                previous=db.execute('SELECT started FROM generation').fetchone()[0]
+                started, finished = db.execute('SELECT started,finished FROM generation').fetchone()
         now=int(time.time())
         if not args.force:
             with closing(sqlite3.connect(LEDGER.as_uri()+'?mode=ro',uri=True)) as db:
-                due=db.execute("""SELECT MAX(d.created_at_utc) FROM fb_auto_due_slot d JOIN fb_auto_template t
-                    ON t.id=d.template_id JOIN fb_auto_template_version v ON v.template_id=t.id AND v.version=d.template_version
-                    WHERE d.status IN ('pending','preparing') AND t.status='enabled'
-                    AND json_extract(v.config_json,'$.drama_launch_window_days')=0
-                    AND CAST(json_extract(v.config_json,'$.app_id') AS TEXT)='1479'
-                    AND json_extract(v.config_json,'$.material_data_source')=6""").fetchone()[0]
-            evening=time.localtime(now).tm_hour==23 and time.localtime(now).tm_min>=5 and now-previous>7200
-            if not evening and (not due or (int(datetime.fromisoformat(due).timestamp())<=previous and now-previous<7200)):
+                reason = refresh_reason(db, started, finished, now, (directory/'enabled').is_file())
+            if not reason:
                 return
+            print('catalog_refresh', reason, flush=True)
         reader=GatedMetricReader(dict(user=os.environ['FB_AUTO_MYSQL_USER'],password=os.environ['FB_AUTO_MYSQL_PASSWORD']))
         remote,concat_limit=reader.query([select('UNIX_TIMESTAMP(),@@group_concat_max_len', '')])[0]
         remote=int(remote)

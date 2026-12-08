@@ -58,6 +58,18 @@ class CatalogTests(unittest.TestCase):
         (self.root/'enabled').unlink()
         self.assertIsNone(open_for_plan(self.config,self.time(200),self.root))
 
+    def test_manual_uses_only_recent_completed_generation(self):
+        from features.fb_auto_posts.catalog_freshness import MANUAL_MAX_AGE
+        config = dict(self.config, _catalog_manual=True, _catalog_trigger=self.time(200).isoformat())
+        # An unfinished successor cannot supersede the published version.
+        (self.root/'building.sqlite3').touch()
+        cat = open_for_plan(config, self.time(100 + MANUAL_MAX_AGE), self.root)
+        self.addCleanup(cat.db.close)
+        self.assertEqual(cat.db.execute('SELECT started FROM generation').fetchone()[0], 100)
+        self.assertIsNone(open_for_plan(config, self.time(101 + MANUAL_MAX_AGE), self.root))
+        self.assertIsNone(open_for_plan(dict(config, _catalog_manual=False), self.time(1000), self.root))
+        self.assertIsNone(open_for_plan(dict(config, _catalog_trigger=None), self.time(1000), self.root))
+
 
     def test_release_window_metadata_is_shared_and_picks_latest_per_raw_id(self):
         from features.fb_auto_posts.planning_catalog import WindowMetadata

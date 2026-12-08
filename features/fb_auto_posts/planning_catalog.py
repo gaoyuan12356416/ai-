@@ -7,6 +7,7 @@ import sqlite3
 from threading import Lock
 
 from features.material_products import selected
+from .catalog_freshness import usable
 from .repositories import RepositoryError, _https
 
 ROOT = Path('/mnt/data-disk/fb-planner-catalog')
@@ -23,7 +24,7 @@ def open_for_plan(config, now, root=ROOT):
         path = root/'current.sqlite3'
         conn = sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True,check_same_thread=False)
         started, finished = conn.execute('SELECT started,finished FROM generation').fetchone()
-        if started >= trigger and now.timestamp()-finished <= 7200:
+        if usable(started, finished, trigger, now.timestamp(), manual=config.get('_catalog_manual') is True):
             return PlanningCatalog(conn)
     except (OSError,sqlite3.Error,TypeError,ValueError):
         pass
