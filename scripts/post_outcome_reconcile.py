@@ -11,6 +11,7 @@ from features.post_outcome_reconcile import connect, reconcile
 from features.post_preflight_reconcile import reconcile as reconcile_preflight
 from features.reconciled_failure_time import correct_settled
 from features.x_outcome_readback import reconcile as reconcile_readback
+from features.x_execution_review import reconcile as reconcile_execution
 
 
 def main():
@@ -40,6 +41,7 @@ def main():
                     if lane == 'x-tag':
                         db.execute('ATTACH DATABASE ? AS auth', (Path(args.x).resolve(strict=True).as_uri() + '?mode=ro',))
                     result[lane]['readback'] = reconcile_readback(db, lane, args.x_readback, apply=args.apply, limit=args.limit)
+                    result[lane]['execution_review'] = reconcile_execution(db, apply=args.apply, limit=args.limit)
             finally:
                 db.close()
         except Exception as exc:
@@ -64,6 +66,7 @@ def main():
                           'preflight_review': len(v.get('preflight', {}).get('review', [])),
                           'readback_confirmed': len(v.get('readback', {}).get('confirmed', [])),
                           'readback_review': len(v.get('readback', {}).get('review', [])),
+                          'execution_ended': len(v.get('execution_review', {}).get('ended', [])),
                           'candidates': v.get('candidates'), 'time_corrected': len(v.get('corrected', [])),
                           'error': v.get('error')} for k, v in result.items()}))
     return int(any(v.get('error') for v in result.values()))

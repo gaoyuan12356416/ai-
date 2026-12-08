@@ -20,7 +20,7 @@ class OutcomeTests(unittest.TestCase):
         CREATE TABLE d.pipeline_receipt(job_id INTEGER);
         CREATE TABLE d.pipeline_checkpoint(job_id INTEGER,phase);
         CREATE TABLE d.pipeline_resource(resource_key,job_id INTEGER,generation INTEGER,quarantined INTEGER,legacy INTEGER);
-        CREATE TABLE d.pipeline_event(job_id INTEGER,event_type,details_json,created_at);
+        CREATE TABLE d.pipeline_event(id INTEGER PRIMARY KEY,job_id INTEGER,event_type,details_json,created_at);
         CREATE TABLE fb_auto_task(id INTEGER PRIMARY KEY,run_id INTEGER,status,graph_post_id,unknown_outcome INTEGER,lease_owner,lease_expires_at_utc,error_code,error_message,completed_at_utc,next_reconcile_at_utc);
         CREATE TABLE fb_auto_publish_attempt(task_id INTEGER);
         CREATE TABLE fb_auto_publish_ledger(task_id INTEGER,graph_post_id,definite_attempts INTEGER,status,unknown_outcome INTEGER,error_code,updated_at_utc);
@@ -36,7 +36,7 @@ class OutcomeTests(unittest.TestCase):
         CREATE TABLE pipeline_x_claim(source_key,stage,generation INTEGER,queue_id INTEGER,log_id INTEGER);
         CREATE TABLE a.x_auto_task(id INTEGER,run_id INTEGER,status,execution_queue_id INTEGER,execution_run_id INTEGER,execution_log_id INTEGER,account_id INTEGER,material_id,publish_id,publish_url,claim_token,claim_worker,lease_expires_at_utc,unknown_outcome INTEGER,error_code,error_message,claim_phase,next_attempt_at_utc,updated_at,finished_at_utc);
         CREATE TABLE a.x_auto_material_ledger(task_id INTEGER,last_task_status,updated_at);
-        CREATE TABLE a.x_auto_run(id INTEGER,status,updated_at,finished_at_utc);
+        CREATE TABLE a.x_auto_run(id INTEGER,status,updated_at,finished_at_utc,error_code TEXT DEFAULT '',error_message TEXT DEFAULT '');
         ''')
         self.db.execute('ALTER TABLE d.pipeline_job ADD COLUMN started_at TEXT DEFAULT ""')
 

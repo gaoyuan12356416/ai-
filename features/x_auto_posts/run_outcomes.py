@@ -6,11 +6,11 @@ import sqlite3
 
 from .core import _task_from_row
 
-TERMINAL = ("published", "skipped", "no_candidate", "failed", "canceled")
+TERMINAL = ("published", "skipped", "no_candidate", "failed", "canceled", "review_required")
 WAITING = ("unknown", "waiting_release", "historical_pause", "account_blocked",
            "waiting_result", "retry_wait", "ready", "pending")
 OPEN = {"running", "queued"}
-DISPLAY_FILTERS = set(WAITING) | {"needs_review", "mixed_wait"}
+DISPLAY_FILTERS = set(WAITING) | {"needs_review", "mixed_wait", "completed_needs_review"}
 
 
 def field(row, name):
@@ -19,6 +19,10 @@ def field(row, name):
 
 def category(task, holds, now):
     status = field(task, "status")
+    if (status == "failed" and field(task, "unknown_outcome")
+            and field(task, "error_code") == "x_auto_execution_ended_unknown"
+            and field(task, "finished_at_utc")):
+        return "review_required"
     if field(task, "unknown_outcome") or status == "unknown":
         return "unknown"
     if status in TERMINAL:
@@ -50,6 +54,8 @@ def summary(run, tasks, holds, now):
     waiting = [key for key in WAITING if counts[key]]
     unfinished = sum(counts[k] for k in WAITING) + counts["active"]
     display = run.status
+    if counts["review_required"] and not unfinished:
+        display = "completed_needs_review"
     if display in OPEN and unfinished:
         if counts["active"]:
             display = "running"
@@ -61,7 +67,10 @@ def summary(run, tasks, holds, now):
                 published_task_count=counts["published"], unfinished_task_count=unfinished,
                 failed_task_count=counts["failed"] + counts["canceled"],
                 completed_task_count=sum(counts[k] for k in ("published", "skipped", "no_candidate")),
-                attention_task_count=sum(counts[k] for k in ("unknown", "failed", "canceled")),
+                attention_task_count=sum(counts[k] for k in ("unknown", "failed", "canceled", "review_required")),
+                review_task_count=counts["review_required"],
+                outcome_unknown_task_count=counts["unknown"] + counts["review_required"],
+                execution_finished_task_count=sum(counts[k] for k in TERMINAL),
                 next_task_at_utc=min(due, default=""), last_progress_at_utc=max(progress, default=""))
 
 

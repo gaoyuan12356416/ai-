@@ -223,11 +223,8 @@ def project(db, lane, identity):
         for task in tasks:
             db.execute("UPDATE a.x_auto_task SET status='failed',unknown_outcome=0,error_code=?,error_message=?,execution_log_id=?,claim_phase='',next_attempt_at_utc='',updated_at=?,finished_at_utc=COALESCE(NULLIF(finished_at_utc,''),?) WHERE id=?", (log['error_code'], MESSAGE, log['id'], stamp, stamp, task['id']))
             db.execute("UPDATE a.x_auto_material_ledger SET last_task_status='failed',updated_at=? WHERE task_id=?", (stamp, task['id']))
-            children = rows(db, 'SELECT status,unknown_outcome FROM a.x_auto_task WHERE run_id=?', (task['run_id'],))
-            terminal = {'published', 'failed', 'skipped', 'no_candidate', 'canceled'}
-            failed = sum(r['status'] in {'failed', 'canceled'} for r in children)
-            status = 'running' if any(r['unknown_outcome'] or r['status'] not in terminal for r in children) else 'failed' if failed == len(children) else 'partial_failed' if failed else 'completed'
-            db.execute("UPDATE a.x_auto_run SET status=?,updated_at=?,finished_at_utc=? WHERE id=? AND status<>'canceled'", (status, stamp, '' if status == 'running' else stamp, task['run_id']))
+            from features.x_execution_review import refresh_auto_run
+            refresh_auto_run(db, task['run_id'], stamp)
     finish_dispatch(db, job, proof, stamp)
     return proof
 

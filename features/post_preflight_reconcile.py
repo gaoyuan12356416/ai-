@@ -93,11 +93,8 @@ def project(db, qid):
         if not previous:
             db.execute("""INSERT INTO a.x_auto_event(run_id,task_id,event_type,from_status,to_status,message,details_json,created_at)
                       VALUES(?,?,'prepublish_account_excluded',?,'skipped',?,?,?)""", (task['run_id'], task['id'], task['status'], MESSAGE, encode(proof), stamp))
-        children = rows(db, 'SELECT status,unknown_outcome FROM a.x_auto_task WHERE run_id=?', (task['run_id'],))
-        failures = sum(r['status'] in {'failed', 'canceled'} for r in children)
-        running = any(r['unknown_outcome'] or r['status'] not in {'published', 'failed', 'skipped', 'no_candidate', 'canceled'} for r in children)
-        status = 'running' if running else 'failed' if failures == len(children) else 'partial_failed' if failures else 'completed'
-        db.execute("UPDATE a.x_auto_run SET status=?,updated_at=?,finished_at_utc=? WHERE id=? AND status<>'canceled'", (status, stamp, '' if running else stamp, task['run_id']))
+        from features.x_execution_review import refresh_auto_run
+        refresh_auto_run(db, task['run_id'], stamp)
     # Native media RPC rechecks its queue under BEGIN IMMEDIATE before applying.
     # Saving the same ticket as skipped also makes an in-flight exact replay safe.
     db.execute("UPDATE d.pipeline_media_gate SET phase='done',retry_at='',error=? WHERE source_key=? AND ticket=?", (code, key, gate['ticket']))

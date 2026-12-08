@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 
 from features.post_outcome_reconcile import Review, encode, one, rows, require, sync_x_run
+from features.x_execution_review import refresh_auto_run
 
 
 def instant(value):
@@ -126,10 +127,7 @@ def project(db, evidence):
     for task in tasks:
         db.execute("UPDATE a.x_auto_task SET status='published',unknown_outcome=0,publish_id=?,publish_url=?,published_at_utc=?,execution_log_id=?,error_code='',error_message='',claim_phase='',next_attempt_at_utc='',finished_at_utc=?,updated_at=? WHERE id=?", (post_id, post_url, published_at, log['id'], published_at, stamp, task['id']))
         db.execute("UPDATE a.x_auto_material_ledger SET last_task_status='published',updated_at=? WHERE task_id=?", (stamp, task['id']))
-        children = rows(db, 'SELECT status,unknown_outcome FROM a.x_auto_task WHERE run_id=?', (task['run_id'],))
-        failed = sum(r['status'] in {'failed', 'canceled'} for r in children)
-        status = 'running' if any(r['unknown_outcome'] or r['status'] not in {'published', 'failed', 'skipped', 'no_candidate', 'canceled'} for r in children) else 'partial_failed' if failed else 'completed'
-        db.execute("UPDATE a.x_auto_run SET status=?,finished_at_utc=?,updated_at=? WHERE id=? AND status<>'canceled'", (status, '' if status == 'running' else stamp, stamp, task['run_id']))
+        refresh_auto_run(db, task['run_id'], stamp)
     db.execute("INSERT INTO d.pipeline_publication(source_key,job_id,channel,owner_user_id,owner_tenant_key,required_module,node_id,publish_id,published_at,proof_json) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key) DO NOTHING",
                (job['source_key'], job['id'], 'x', job['owner_user_id'], job['owner_tenant_key'], job['required_module'], job['node_id'], post_id, published_at, encode(proof)))
     db.execute("UPDATE d.pipeline_job SET status='completed',source_status='published',error_code='',error_message='',canonical_receipt=?,finished_at=?,updated_at=? WHERE id=? AND generation=?", (encode(proof), published_at, stamp, job['id'], job['generation']))

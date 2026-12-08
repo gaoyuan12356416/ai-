@@ -28,6 +28,8 @@
     publishing: "发布中",
     reconciling: "结果核对中",
     completed: "已完成",
+    completed_needs_review: "已结束 · 需核实",
+    review_required: "执行已结束，结果需核实",
     partial_failed: "部分失败",
     published: "已发布",
     failed: "失败",
@@ -65,7 +67,7 @@
   const TASK_COUNT_LABELS = ui.taskCategories;
 
   function taskCounts(item, total) {
-    const counts = ui.objectValue(item.task_counts);
+    const counts = { review_required: 0, ...ui.objectValue(item.task_counts) };
     const values = Object.keys(TASK_COUNT_LABELS).map(key => counts[key]);
     if (!values.every(value => Number.isInteger(value) && value >= 0)) return null;
     return values.reduce((sum, value) => sum + value, 0) === total ? counts : null;
@@ -97,7 +99,7 @@
     const summary = ui.objectValue(payload && (payload.summary || payload.counts));
     const activeStatuses = new Set(["queued", "scheduled", "running", "filtering", "preparing", "publishing", "reconciling"]);
     const completeStatuses = new Set(["completed", "published"]);
-    const attentionStatuses = new Set(["partial_failed", "failed", "needs_review"]);
+    const attentionStatuses = new Set(["partial_failed", "failed", "needs_review", "completed_needs_review"]);
     ui.setText(ui.byId("totalCount"), state.total, "0");
     ui.setText(ui.byId("activeCount"), ui.numberValue(summary.active, state.runs.filter(item => activeStatuses.has(String(item.status || "").toLowerCase())).length), "0");
     ui.setText(ui.byId("completedCount"), ui.numberValue(summary.completed, state.runs.filter(item => completeStatuses.has(String(item.status || "").toLowerCase())).length), "0");
@@ -137,6 +139,8 @@
       if (counts) {
         const unfinished = Number(item.unfinished_task_count) || 0;
         if (unfinished) tasksCell.appendChild(ui.element("div", { className: "secondary", text: `${unfinished} 个未结束` }));
+        const review = Number(item.review_task_count) || 0;
+        if (review) tasksCell.appendChild(ui.element("div", { className: "secondary", text: `${review} 个执行已结束，结果需核实` }));
       } else {
         tasksCell.appendChild(ui.element("div", { className: "secondary", text: `已处理 ${completedTasks}（含无素材或跳过）` }));
       }
