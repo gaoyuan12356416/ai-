@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from features.post_outcome_reconcile import connect, reconcile
+from features.post_preflight_reconcile import reconcile as reconcile_preflight
 
 
 def main():
@@ -30,6 +31,8 @@ def main():
             try:
                 result[lane] = reconcile(db, lane, apply=args.apply, limit=args.limit,
                                          cursor=previous.get(lane, {}).get('cursor', 0))
+                if lane != 'fb':
+                    result[lane]['preflight'] = reconcile_preflight(db, apply=args.apply, limit=args.limit)
             finally:
                 db.close()
         except Exception as exc:
@@ -40,6 +43,8 @@ def main():
     temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     temp.replace(state)
     print(json.dumps({k: {'resolved': len(v.get('resolved', [])), 'review': len(v.get('review', [])),
+                          'preflight_excluded': len(v.get('preflight', {}).get('excluded', [])),
+                          'preflight_review': len(v.get('preflight', {}).get('review', [])),
                           'candidates': v.get('candidates'), 'error': v.get('error')} for k, v in result.items()}))
     return int(any(v.get('error') for v in result.values()))
 

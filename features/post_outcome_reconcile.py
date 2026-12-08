@@ -176,15 +176,18 @@ def sync_x_run(db, q, stamp):
     if table == 'x_post_manual_run':
         failed += db.execute('SELECT COUNT(*) FROM x_post_manual_preflight_failure WHERE manual_run_id=?', (q[field],)).fetchone()[0]
     unknown = sum(bool(r['unknown_outcome']) or r['status'] in {'post_creating', 'repost_creating'} for r in logs)
+    skipped = sum(r['queue_status'] in {'cancelled', 'canceled', 'skipped'} and not r['attempt_count'] and not r['status'] for r in logs)
     if unknown:
         status = 'needs_review'
     elif any(r['error_code'] == 'x_post_rate_limited' for r in logs):
         status = 'stopped'
-    elif published + failed >= run['expected_count']:
+    elif skipped == run['expected_count'] and table == 'x_post_manual_run':
+        status = 'failed_preflight'
+    elif published + failed + skipped >= run['expected_count']:
         status = 'completed' if published == run['expected_count'] else 'completed_with_errors'
     else:
         status = 'running' if any(r['attempt_count'] or r['queue_status'] == 'publishing' for r in logs) else 'queued'
-    finished = stamp if status in {'completed', 'completed_with_errors', 'needs_review', 'stopped'} else ''
+    finished = stamp if status in {'completed', 'completed_with_errors', 'needs_review', 'stopped', 'failed_preflight'} else ''
     db.execute('UPDATE ' + table + ' SET status=?,queued_count=?,published_count=?,failed_count=?,unknown_count=?,finished_at=?,updated_at=? WHERE id=?',
                (status, len(logs), published, failed, unknown, finished, stamp, q[field]))
 
