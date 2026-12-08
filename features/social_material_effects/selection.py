@@ -12,18 +12,28 @@ def normal_language(code):
     return {'jp':'ja','fil':'tl'}.get(text,text)
 
 
-def load(level, source, language, products, root=None, *, dates=None):
+def load(level, source, language, products, root=None, *, dates=None, require_revenue=False):
     root = data.root_path(root)
     sources = data.channels(source)
     # Hold immutable file handles while reading their metadata and rows. The
     # stat fingerprint is only a cache discriminator for the next reader.
     files = tuple((p.stat().st_ino,p.stat().st_mtime_ns) for p in (root/(s+'.sqlite3') for s in sources))
-    return _load(str(root),files,level,sources,normal_language(language),tuple(sorted(v.lower() for v in products)), dates)
+    return _load(str(root),files,level,sources,normal_language(language),tuple(sorted(v.lower() for v in products)), dates, require_revenue)
 
 
 @lru_cache(maxsize=12)
-def _load(root, files, level, sources, language, products, dates=None):
+def _load(root, files, level, sources, language, products, dates=None, require_revenue=False):
     with data.reading(sources,root) as (db,meta):
+        if dates is not None and require_revenue:
+            # Beijing midnight precedes UTC revenue closing by eight hours.
+            # Validate the same immutable generation used for the selection.
+            for source in sources:
+                through = str(meta[source].get('revenue_through') or '')
+                if through < dates[1]:
+                    from features.fb_auto_posts.repositories import RepositoryError
+                    raise RepositoryError('fb_social_revenue_window_not_ready',
+                        f'社媒收入窗口尚未齐备：{source} 需要截至 {dates[1]} UTC，'
+                        f'当前截至 {through or "未知"}；等待快照更新后重试', 409)
         if dates is not None:
             facts = {}
             for source in sources:
@@ -67,11 +77,19 @@ def active(rule):
             for m in data.FILTERS for bound in ('min','max'))
 
 
+def requires_revenue(rule):
+    # Sort-only rules retain unknown-last ordering; eligibility filters need
+    # the closed income window before they can exclude every candidate.
+    return (any(rule.get('x_revenue_'+bound) not in (None,'') for bound in ('min','max'))
+            or (rule.get('social_top_percent') or {}).get('metric') == 'revenue')
+
+
 def pin_facebook_config(config, languages, now):
     """One window/generation for all Page languages and caption groups in a plan."""
     from .percentile import enabled
     from features.material_products import selected
-    if not enabled(config) or '_social_inputs' in config:
+    if '_social_inputs' in config or not (enabled(config) or any(
+            requires_revenue(config.get(level+'_rule',{})) for level in ('drama','material'))):
         return config
     dates = window.bounds(config.get('metric_window_days',7), now)
     try:
@@ -83,7 +101,8 @@ def pin_facebook_config(config, languages, now):
                     rule = config.get(level+'_rule',{})
                     if not active(rule):
                         continue
-                    value = load(level, rule.get('effect_channel','facebook'), lang, selected(config), dates=dates)
+                    value = load(level, rule.get('effect_channel','facebook'), lang, selected(config),
+                                 dates=dates, require_revenue=requires_revenue(rule))
                     if any(k in versions and versions[k] != v for k,v in value[1].items()):
                         changed = True
                         break
@@ -118,7 +137,8 @@ class FacebookRules:
             if '_social_inputs' in config:
                 index, version, _ = config['_social_inputs'][level,self.language]
             else:
-                index, version, _ = load(level,source,language,selected(config),dates=self.dates)
+                index, version, _ = load(level,source,language,selected(config),dates=self.dates,
+                                         require_revenue=requires_revenue(rule))
             limits = []
             for i,metric in enumerate(data.FILTERS):
                 low,high = (rule.get('x_'+metric+'_'+k) for k in ('min','max'))
