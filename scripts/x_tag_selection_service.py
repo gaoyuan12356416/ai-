@@ -11,9 +11,11 @@ sys.path.insert(0, str(base))
 
 from features.x_auto_posts import service
 from x_tag_selection_io import install
+from x_tag_metric_prefilter import install as install_metric_prefilter
 
 if __name__ == '__main__':
     pools, cache = install(service)
+    install_metric_prefilter(service)
     def report():
         while not stop.wait(60):
             values = list(pools.values())
