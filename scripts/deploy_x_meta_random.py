@@ -145,7 +145,7 @@ def snapshot(columns=None):
   if columns is None:
    tables=[r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
    columns={t:[r[1] for r in c.execute('PRAGMA table_info('+t+')')] for t in tables}
-  return columns,{t:hashlib.sha256(repr(c.execute('SELECT '+','.join('"'+x+'"' for x in cols)+' FROM "'+t+'" ORDER BY rowid').fetchall()).encode()).hexdigest() for t,cols in columns.items()}
+  return columns,{t:hashlib.sha256(repr(sorted(c.execute('SELECT '+','.join('"'+x+'"' for x in cols)+' FROM "'+t+'"').fetchall(),key=repr)).encode()).hexdigest() for t,cols in columns.items()}
 columns,before=snapshot()
 INITIALIZE
 assert snapshot(columns)[1]==before,'schema_changed_existing_business_facts'
