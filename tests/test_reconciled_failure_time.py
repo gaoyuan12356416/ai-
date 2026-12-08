@@ -39,6 +39,11 @@ class FailureTimeTests(unittest.TestCase):
         self.assertEqual(result['corrected'], [])
         self.assertEqual(result['missing_evidence'], [1])
 
+    def test_claim_boundary_protects_a_preserved_old_started_at(self):
+        self.db.execute('INSERT INTO pipeline_event VALUES(2,1,?,?,?)',
+            ('claimed','{"generation":1}','2026-12-08T01:00:00+00:00'))
+        self.assertEqual(correct_settled(self.db, apply=True)['corrected'], [])
+
     def test_unknown_and_published_outcomes_are_untouched(self):
         for status in ('unknown', 'published', 'running'):
             self.db.execute('UPDATE pipeline_job SET status=?',(status,))

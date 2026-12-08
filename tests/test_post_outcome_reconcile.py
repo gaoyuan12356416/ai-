@@ -147,6 +147,8 @@ class OutcomeTests(unittest.TestCase):
     def test_delayed_x_reconciliation_retains_original_failure_date(self):
         self.x()
         self.db.execute("UPDATE d.pipeline_job SET started_at='2026-11-03T01:00:00+00:00'")
+        self.insert('d.pipeline_event', id=6, job_id=10, event_type='claimed',
+                    details_json='{"generation":2}', created_at='2026-11-03T01:00:00+00:00')
         self.insert('d.pipeline_event', id=7, job_id=10, event_type='failed',
                     details_json='{"code":"interrupted","unknown":true}', created_at='2026-11-03T01:20:00+00:00')
         result = reconcile(self.db, 'x', apply=True)

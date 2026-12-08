@@ -24,8 +24,22 @@ def failure_event(db, job, schema='d'):
     started = instant(job['started_at'])
     if not started:
         return None
-    # Events are indexed by job/type/id. The current start bounds the generation;
-    # never borrow a previous generation's failure when the latest one has none.
+    # started_at can survive a new generation; use its claimed event too.
+    latest_claim = None
+    for claim in db.execute('SELECT created_at,details_json FROM ' + schema +
+                            ".pipeline_event WHERE job_id=? AND event_type='claimed' ORDER BY id DESC", (job['id'],)):
+        try:
+            details = json.loads(claim['details_json'])
+        except (ValueError, TypeError):
+            continue
+        if details.get('generation') == job['generation']:
+            latest_claim = instant(claim['created_at'])
+            break
+    if latest_claim:
+        started = max(started, latest_claim)
+    elif job['generation'] > 1:
+        return None
+    # Events are indexed by job/type/id. Never borrow a prior generation's failure.
     for event in db.execute('SELECT id,created_at,details_json FROM ' + schema +
                             ".pipeline_event WHERE job_id=? AND event_type='failed' ORDER BY id DESC",
                             (job['id'],)):

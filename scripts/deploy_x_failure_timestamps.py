@@ -28,6 +28,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('action', choices=['prepare','activate','verify','rollback'])
     p.add_argument('--directory', type=Path, required=True)
+    p.add_argument('--previous-deployment', type=Path)
     args = p.parse_args()
     directory = args.directory.resolve()
     directory.relative_to('/mnt/data-disk/x-failure-repair-20261208')
@@ -36,7 +37,13 @@ def main():
         source = Path(__file__).resolve().parents[1]
         assert not run('git','-C',str(source),'status','--porcelain','--untracked-files=no')
         previous = CURRENT.resolve(strict=True)
-        assert all(digest(previous / f) == h for f,h in BASE.items()), 'reconcile_concurrent_changes'
+        expected = BASE
+        if args.previous_deployment:
+            args.previous_deployment.resolve().relative_to('/mnt/data-disk/x-failure-repair-20261208')
+            prior = json.loads((args.previous_deployment / 'manifest.json').read_text())
+            assert previous == Path(prior['candidate'])
+            expected = prior['hashes']
+        assert all(digest(previous / f) == h for f,h in expected.items()), 'reconcile_concurrent_changes'
         directory.mkdir(mode=0o700)
         candidate = directory / 'candidate'
         shutil.copytree(previous, candidate, symlinks=True)
@@ -45,7 +52,7 @@ def main():
             py_compile.compile(str(candidate / f), doraise=True)
         m = dict(source=str(source), sha=run('git','-C',str(source),'rev-parse','HEAD'),
                  previous=str(previous), candidate=str(candidate),
-                 hashes={f:digest(candidate / f) for f in FILES})
+                 hashes={f:digest(candidate / f) for f in FILES}, original_hashes=expected)
         manifest_file.write_text(json.dumps(m,indent=2))
         subprocess.run(['python3',str(candidate / 'scripts/post_outcome_reconcile.py'),
                         '--state',str(directory / 'preview.json'),'--limit','500'],check=True)
@@ -56,7 +63,7 @@ def main():
     m = json.loads(manifest_file.read_text())
     if args.action == 'activate':
         assert CURRENT.resolve() == Path(m['previous'])
-        assert all(digest(CURRENT / f) == h for f,h in BASE.items())
+        assert all(digest(CURRENT / f) == h for f,h in m.get('original_hashes', BASE).items())
         assert all(digest(Path(m['candidate']) / f) == h for f,h in m['hashes'].items())
         switch(m['candidate'])
         print('Switched reconciliation code; the existing timer will use it on its next invocation. No publisher restart.')
