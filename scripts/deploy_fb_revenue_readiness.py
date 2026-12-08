@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from unittest.mock import patch
 
 SOURCE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(SOURCE))
@@ -27,6 +28,29 @@ TESTS += ['tests.test_social_effect_window.WindowTest.'+name for name in (
     'test_channel_sum_coverage_and_missing_income_day',
     'test_fb_filters_sort_and_audit_change_with_days',
     'test_per_metric_time_and_beijing_boundary')]
+
+
+def idle_excel(thread):
+    frames=thread.get('frames',[])
+    return (str(thread.get('thread_name','')).startswith('excel-preview_')
+            and bool(frames) and frames[0].get('name')=='_worker'
+            and str(frames[0].get('filename','')).endswith('/concurrent/futures/thread.py'))
+
+
+def restart_current_fb(folder,action):
+    # Newer FB runtimes retain a preview executor after its request completes.
+    # Ignore only a stack-proven idle executor, never an executing preview.
+    from scripts import deploy_fb_skipped_recheck as drain
+    original=drain.drained
+    def current_drained(pid):
+        proof=original(pid)
+        threads=json.loads(run('/mnt/data-disk/fb-video-publish/maintenance/inspect-tools/bin/py-spy',
+                               'dump','--pid',pid,'--json',timeout=10))
+        if len(threads)==proof['threads']:
+            proof['idle_readbacks']+=sum(bool(idle_excel(t)) for t in threads)
+        return proof
+    with patch.object(drain,'drained',current_drained):
+        restart_fb(folder,action)
 
 
 def stage(folder):
@@ -69,7 +93,7 @@ def switch(folder,rollback=False):
     target=info['previous' if rollback else 'candidate']
     point(LINK,target)
     try:
-        restart_fb(folder,action)
+        restart_current_fb(folder,action)
     except Exception:
         if run('systemctl','show',UNIT,'-p','MainPID','--value')==pid:
             point(LINK,expected)
