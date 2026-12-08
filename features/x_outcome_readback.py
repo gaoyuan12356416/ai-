@@ -88,7 +88,7 @@ def inspect(db, evidence):
     require(not db.execute('SELECT 1 FROM x_post_repost_ledger WHERE queue_id=?', (q['id'],)).fetchone(), 'relay is not a direct post')
     key = 'x:queue:' + str(q['id'])
     job = one(db, "SELECT * FROM d.pipeline_job WHERE source_key=? AND stage='publish'", (key,))
-    require(job['status'] in {'unknown', 'failed', 'completed'} and job['channel'] == 'x' and str(job['source_id']) == str(q['id']), 'execution active or changed identity')
+    require(job['status'] in {'unknown', 'failed', 'completed', 'published'} and job['channel'] == 'x' and str(job['source_id']) == str(q['id']), 'execution active or changed identity')
     native_claims = rows(db, "SELECT queue_id,log_id,generation FROM pipeline_x_claim WHERE source_key=? AND stage='publish'", (key,))
     require(native_claims and all(r['queue_id'] == q['id'] and r['log_id'] == log['id'] for r in native_claims)
             and any(r['generation'] == job['generation'] for r in native_claims), 'original claim binding differs')
@@ -153,7 +153,7 @@ def reconcile(db, lane, evidence_dir, *, apply=False, limit=100):
                 if settled:
                     # Check attached projections too: WAL commits can be partial.
                     q, log, tasks, job = inspect(db, evidence)
-                    if log['status'] == 'published' and job['status'] == 'completed' and all(t['status'] == 'published' and not t['unknown_outcome'] for t in tasks):
+                    if log['status'] == 'published' and job['status'] in {'completed', 'published'} and all(t['status'] == 'published' and not t['unknown_outcome'] for t in tasks):
                         db.commit()
                         continue
             proof = project(db, evidence) if apply else dict(queue_id=evidence['queue_id'], publish_id=evidence['post']['id'])

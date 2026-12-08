@@ -69,6 +69,13 @@ class ReadbackTests(unittest.TestCase):
             inspect(self.db, self.evidence)
         self.assertEqual(self.db.execute('SELECT unknown_outcome FROM x_post_publish_log').fetchone()[0], 1)
 
+    def test_canonical_source_sync_to_published_remains_settled(self):
+        reconcile(self.db, 'x', self.directory.name, apply=True)
+        self.db.execute("UPDATE d.pipeline_job SET status='published'")
+        result = reconcile(self.db, 'x', self.directory.name, apply=True)
+        self.assertEqual(result, {'confirmed': [], 'review': []})
+        self.assertEqual(self.db.execute('SELECT status FROM d.pipeline_job').fetchone()[0], 'published')
+
     def test_wrong_author_media_shortlink_or_time_cannot_confirm(self):
         changes = [dict(author_id='different'), dict(attachments={'media_keys': ['7_other']}),
                    dict(entities={'urls': [{'expanded_url': 'https://example.test/s/2'}]}),
