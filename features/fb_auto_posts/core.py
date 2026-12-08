@@ -1308,12 +1308,28 @@ class FBAutoPostStore:
         with self.connect() as conn:
             conn.execute("BEGIN")
             total = int(conn.execute(f"SELECT COUNT(*) FROM fb_auto_run r JOIN fb_auto_template t ON t.id=r.template_id WHERE 1=1{clause}", params).fetchone()[0])
-            rows = conn.execute(f"SELECT r.*,t.name,t.status template_status FROM fb_auto_run r JOIN fb_auto_template t ON t.id=r.template_id WHERE 1=1{clause} ORDER BY r.id DESC LIMIT ? OFFSET ?", params + (limit, offset)).fetchall()
+            rows = conn.execute(f"""SELECT r.*,t.name,t.status template_status,
+                    d.id AS manual_plan_id,d.created_at_utc AS submitted_at_utc
+                FROM fb_auto_run r JOIN fb_auto_template t ON t.id=r.template_id
+                LEFT JOIN fb_auto_due_slot d ON r.trigger_type='manual' AND d.trigger_type='manual'
+                    AND d.template_id=r.template_id AND d.slot_key=r.slot_key
+                WHERE 1=1{clause} ORDER BY r.id DESC LIMIT ? OFFSET ?""", params + (limit, offset)).fetchall()
             items = [dict(row) for row in rows]
             annotate_runs(conn, items, self.now_fn())
+            # create_run commits before the planner fills in due_slot.run_id.
+            # Match the unique slot key as well to avoid showing both records.
+            unbatched = f"""FROM fb_auto_due_slot d JOIN fb_auto_template t ON t.id=d.template_id
+                WHERE d.trigger_type='manual' AND d.run_id IS NULL {clause}
+                AND NOT EXISTS (SELECT 1 FROM fb_auto_run r
+                                WHERE r.template_id=d.template_id AND r.slot_key=d.slot_key)"""
+            plan_total = conn.execute("SELECT COUNT(*) " + unbatched, params).fetchone()[0]
+            plan_rows = conn.execute("""SELECT d.id AS manual_plan_id,d.template_id,d.template_version,
+                t.name,d.trigger_type,d.status,d.error_code,d.created_at_utc,d.updated_at_utc,d.available_at_utc
+                """ + unbatched + " ORDER BY d.id DESC LIMIT ? OFFSET ?", params + (limit, offset)).fetchall()
         for item in items:
             item.pop("config_json", None)
-        return {"ok": True, "items": items, "total": total, "limit": limit, "offset": offset}
+        return {"ok": True, "items": items, "total": total, "limit": limit, "offset": offset,
+                "manual_plans": [dict(row) for row in plan_rows], "manual_plan_total": plan_total}
 
     def get_run(self, run_id: int, actor: ActorScope) -> Dict[str, Any]:
         from .run_summary import annotate_runs
