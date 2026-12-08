@@ -53,6 +53,12 @@ def show(unit, prop='ActiveState'):
     return run('systemctl','show',unit,'-p',prop,'--value')
 
 
+def as_service(unit, *args, **kwargs):
+    user = show(unit, 'User')
+    prefix = ['runuser', '-u', user, '--'] if user else []
+    return run(*prefix, *args, **kwargs)
+
+
 def health(port):
     for attempt in range(30):
         try:
@@ -222,6 +228,11 @@ def restore_states(states):
 def apply(folder, reverse=False):
     info=json.loads((folder/'manifest.json').read_text())
     assert info['status'] in ('prepared','active','rolled_back')
+    # A deployment-only fix may reuse an already-tested, identical candidate.
+    deployer_commit=verify_source(SOURCE,'HEAD')
+    for rel in TAG_FILES + STATIC:
+        assert sha(SOURCE/rel)==sha(folder/'tag'/rel),'deployer_runtime_differs_from_tested_candidate:'+rel
+    info['deployment_source']=str(SOURCE);info['deployment_commit']=deployer_commit
     action='rollback' if reverse else 'apply'
     if reverse:
         with contextlib.closing(sqlite3.connect(AUTO_DB.as_uri()+'?mode=ro',uri=True)) as c:
@@ -237,6 +248,8 @@ def apply(folder, reverse=False):
             assert sha(live/rel)==hashes['after' if reverse else 'before'],'runtime_file_changed:'+lane+':'+rel
     for name,hashes in info['static'].items():
         assert sha(name)==hashes['after' if reverse else 'before'],'public_asset_changed:'+name
+    for unit,db in [('x-tag-auto.service',AUTO_DB),('x-tag-post.service',POST_DB)]:
+        as_service(unit,sys.executable,'-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("BEGIN IMMEDIATE"); c.rollback(); c.close()',db)
     before=folder/(action+'-schedulers-before.json')
     run(sys.executable,HEALTH,'snapshot','--lane','x','--output',before)
     triggers=['x-tag-auto-runner.timer','x-tag-auto-runner.path','x-tag-auto-scheduler.timer',
@@ -261,14 +274,14 @@ def apply(folder, reverse=False):
             backup(AUTO_DB,folder/'auto-cutover.sqlite3');backup(POST_DB,folder/'posts-cutover.sqlite3')
             code='''import sqlite3,sys
 from features.x_auto_posts.core import XAutoPostStore
-from features.x_posts.service import XPostStore
 from features.x_auto_posts import target_schedule
-XAutoPostStore(sys.argv[1]);XPostStore(sys.argv[2])
+XAutoPostStore(sys.argv[1])
 with sqlite3.connect(sys.argv[1]) as c:
  if c.execute('SELECT 1 FROM social_random_day LIMIT 1').fetchone():raise RuntimeError('unexpected_existing_target_plans')
- c.execute('UPDATE social_random_policy SET effective_date=? WHERE policy IN (?,?)',(sys.argv[3],target_schedule.ROLLOUT,'target_midnight_v1'))
+ c.execute('UPDATE social_random_policy SET effective_date=? WHERE policy IN (?,?)',(sys.argv[2],target_schedule.ROLLOUT,'target_midnight_v1'))
 '''
-            run('runuser','-u','x-post-daily','--',sys.executable,'-c',code,AUTO_DB,POST_DB,info['effective_date'],cwd=folder/'tag',timeout=120)
+            as_service('x-tag-auto.service',sys.executable,'-c',code,AUTO_DB,info['effective_date'],cwd=folder/'tag',timeout=120)
+            as_service('x-tag-post.service',sys.executable,'-c','import sys; from features.x_posts.service import XPostStore; XPostStore(sys.argv[1])',POST_DB,cwd=folder/'tag',timeout=120)
         # The selection I/O/metric wrapper stays installed; only its explicit
         # import base follows the new reviewed runtime.
         if reverse:
