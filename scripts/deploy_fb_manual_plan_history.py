@@ -59,27 +59,36 @@ def switch(folder,reverse):
     manifest = json.loads((folder/'manifest.json').read_text())
     old = Path(manifest['candidate' if reverse else 'previous'])
     new = Path(manifest['previous' if reverse else 'candidate'])
-    assert LINK.resolve()==old and sha(old/CORE)==manifest['after' if reverse else 'before']
+    assert LINK.resolve() in (old,new) and sha(old/CORE)==manifest['after' if reverse else 'before']
     assert sha(new/CORE)==manifest['before' if reverse else 'after']
     action = 'rollback' if reverse else 'apply'
-    for asset in manifest['assets']:
-        assert sha(asset['path'])==asset['after' if reverse else 'before']
     before = folder/(action+'-schedulers-before.json')
-    run(sys.executable,HEALTH,'snapshot','--lane','fb','--output',before)
-    pid = run('systemctl','show','fb-auto-post-service','-p','MainPID','--value')
-    point(LINK,new)
-    try:
-        restart_current_fb(folder,action)
-    except Exception:
-        if run('systemctl','show','fb-auto-post-service','-p','MainPID','--value')==pid:
-            point(LINK,old)
-        raise
-    finally:
+    if LINK.resolve()==old:
+        for asset in manifest['assets']:
+            assert sha(asset['path'])==asset['after' if reverse else 'before']
+        run(sys.executable,HEALTH,'snapshot','--lane','fb','--output',before)
+        pid = run('systemctl','show','fb-auto-post-service','-p','MainPID','--value')
+        point(LINK,new)
+        try:
+            restart_current_fb(folder,action)
+        except Exception:
+            if run('systemctl','show','fb-auto-post-service','-p','MainPID','--value')==pid:
+                point(LINK,old)
+            raise
+        finally:
+            run(sys.executable,HEALTH,'restore','--baseline',before,'--wait-seconds','25',
+                '--output',folder/(action+'-schedulers-after.json'))
+    else:
+        # Resume a completed service switch without interrupting it a second time.
+        pid = run('systemctl','show','fb-auto-post-service','-p','MainPID','--value')
+        assert Path('/proc',pid,'cwd').resolve()==new and before.is_file()
         run(sys.executable,HEALTH,'restore','--baseline',before,'--wait-seconds','25',
             '--output',folder/(action+'-schedulers-after.json'))
-    assert json.loads(run('curl','-fsS','--max-time','6','http://127.0.0.1:18835/health'))['ok']
+    assert json.loads(run('curl','-fsS','--retry','12','--retry-connrefused','--retry-delay','1',
+                          '--max-time','6','http://127.0.0.1:18835/health',timeout=95))['ok']
     for asset in manifest['assets']:
         target = Path(asset['path'])
+        assert sha(target) in (asset['before'],asset['after'])
         source = Path(asset['backup']) if reverse else new/'static'/target.name
         assert sha(source)==asset['before' if reverse else 'after']
         atomic(target,source.read_bytes())
