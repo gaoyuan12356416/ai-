@@ -37,6 +37,22 @@
       : `<strong title="暂无频道主页链接">${label}</strong>`;
   }
   const pct=v=>Number.isInteger(v)?(v/100).toLocaleString("zh-CN",{maximumFractionDigits:2})+"%":"—";
+  function homepageBio(profile){
+    const text=profile?.text || "";
+    const link=/^https?:\/\//i.test(profile?.link || "") ? profile.link : "";
+    const anchor=link ? `<a href="${h(link)}" target="_blank" rel="noopener noreferrer">${h(link)}</a>` : "";
+    let content=h(text);
+    if(link){
+      content=text.includes(link) ? text.split(link).map(h).join(anchor) : content+(text?"\n":"")+anchor;
+    }
+    if(!content){
+      const labels={ok:"未填写简介",private:"私密账号，未显示简介",pending:"待同步简介"};
+      content=`<span class="secondary">${labels[profile?.status] || "主页资料暂不可用"}</span>`;
+    }
+    const checked=profile?.checked_at;
+    const stale=checked && (profile.stale || Date.now()-Date.parse(checked)>2*3600*1000);
+    return `<span class="mobile-only">主页简介</span><div class="bio-original">${content}</div>${stale?`<small class="secondary">上次核实 ${h(time(checked))}</small>`:""}`;
+  }
   function profileCells(row){
     const mix=row.audience_mix||[],focus=mix.find(a=>a.name===topLabel(row.audience));
     const audience=topLabel(row.audience);
@@ -105,6 +121,7 @@
       const account=h(byId(row)),state=readiness(row);
       return `<tr><td class="check"><input type="checkbox" data-select="${account}" aria-label="${h("选择 "+name(row))}" ${selected.has(byId(row))?"checked":""}></td>
       <td class="identity">${channelName(row)}<small class="secondary">#${account} · ${h(row.drama_language||"未配置")}</small><small class="secondary">粉丝 ${h(followersText(row.followers))}</small></td>
+      <td class="homepage-bio">${homepageBio(row.homepage_bio)}</td>
       <td class="progress"><span class="metric-label">今日已发 / 应发</span><strong>${h(row.today_published??"—")} / ${h(row.today_expected??"—")}</strong><small class="secondary">最近 ${h(time(row.last_published_at))}</small></td>
       <td class="income"><span class="mobile-only">28 天收入</span><strong>${h(money(row.revenue_28d))}</strong><small class="secondary">累计 ${h(money(row.revenue_total))}</small></td>
       ${profileCells(row)}
@@ -116,7 +133,7 @@
       ${state==="restricted"?`<small class="secondary">${h(row.reason||"请查看账号授权状态")}</small>`:""}
       <button type="button" class="row-link" data-detail="${account}" aria-label="${h("频道详情 "+name(row))}">频道详情</button>
       <button type="button" class="row-link channel-delete" data-delete="${account}" aria-label="${h("删除频道 "+name(row))}">删除</button></td></tr>`;
-    }).join("") || empty(8,items.length?"当前条件下没有频道":"暂无可见频道");
+    }).join("") || empty(9,items.length?"当前条件下没有频道":"暂无可见频道");
     selectionState();
   }
   const profileKeys=["revenue_28d","revenue_total","audience","themes","has_profile","audience_mix","theme_mix"];
@@ -446,7 +463,7 @@
       if(!items.length){
         id("list-meta").textContent="等待取得频道清单";
         id("channel-summary").textContent="";
-        id("channels").innerHTML=empty(8,"重试后将在这里显示频道。");
+        id("channels").innerHTML=empty(9,"重试后将在这里显示频道。");
       }
     }
   });

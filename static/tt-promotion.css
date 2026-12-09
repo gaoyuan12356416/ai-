@@ -171,7 +171,7 @@ dialog::backdrop { background: rgba(13,31,54,.52); }
   .tt-directory .channel-filters { grid-template-columns:repeat(2,minmax(0,1fr));gap:6px; }
   .tt-directory .channel-filters .channel-search { grid-column:1/-1; }
   .tt-directory .channel-filters #advanced-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .tt-directory .channel-table tbody tr { grid-template-areas:"check identity readiness" ". progress income" ". portrait themes"; }
+  .tt-directory .channel-table tbody tr { grid-template-areas:"check identity readiness" ". progress income" ". portrait themes" ". bio bio"; }
   .tt-directory .channel-table .portrait { grid-area:portrait; }.tt-directory .channel-table .themes { grid-area:themes;text-align:right; }
   .tt-directory .channel-table .progress small { display:none; }.themes div { font-size:12px;line-height:1.4; }
   .first-use-body { padding:0 12px 12px; }
@@ -187,14 +187,16 @@ dialog::backdrop { background: rgba(13,31,54,.52); }
 .metric-range input { min-width:0; }
 .section-head .muted { display:block; margin-top:5px; }
 .section-head .actions { gap:8px; }
-.channel-table table { table-layout:fixed; min-width:1080px; }
+.channel-table table { table-layout:fixed; min-width:1250px; }
 .channel-table .col-check { width:44px; }
-.channel-table .col-identity { width:22%; }
-.channel-table .col-progress { width:14%; }
-.channel-table .col-income { width:14%; }
-.channel-table .col-portrait { width:12%; }
-.channel-table .col-themes { width:15%; }
-.channel-table .col-handoff { width:12%; }
+.channel-table .col-identity { width:16%; }
+.channel-table .col-bio { width:20%; }
+.channel-table .bio-original { white-space:pre-wrap; overflow-wrap:anywhere; }
+.channel-table .col-progress { width:11%; }
+.channel-table .col-income { width:11%; }
+.channel-table .col-portrait { width:10%; }
+.channel-table .col-themes { width:11%; }
+.channel-table .col-handoff { width:10%; }
 .channel-table .col-readiness { width:11%; }
 .channel-table th { padding-block:13px; }
 .channel-table .identity .row-link { line-height:1.6; padding:0; }
@@ -202,7 +204,7 @@ dialog::backdrop { background: rgba(13,31,54,.52); }
 .channel-table .identity .secondary:first-of-type { display:block; }
 .channel-table .progress strong { display:block; font-size:16px; margin-block:3px; }
 .channel-table .progress small { font-size:11px; }
-.channel-table :is(.income,th:nth-child(4)) { text-align:right; padding-right:28px; }
+.channel-table :is(.income,th:nth-child(5)) { text-align:right; padding-right:28px; }
 .channel-table .income strong { font-size:16px; font-weight:650; white-space:nowrap; }
 .channel-table .income small,.themes b { white-space:nowrap; }
 .channel-table .portrait .profile-link { display:flex; justify-content:space-between; gap:12px; width:100%; max-width:180px; text-align:left; }
@@ -237,6 +239,7 @@ dialog::backdrop { background: rgba(13,31,54,.52); }
   .channel-table .readiness { grid-row:1; grid-column:3; max-width:108px; justify-self:end; }
   .channel-table .channel-delete { margin-left:auto; }
   .channel-table .income { padding-right:0; }
+  .channel-table .homepage-bio { grid-area:bio; min-width:0; }
   .channel-table .identity .row-link { font-size:14px; }
   .channel-table .progress strong,.channel-table .income strong { font-size:15px; }
   .channel-table .portrait .profile-link { gap:6px; }

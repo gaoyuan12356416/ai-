@@ -439,6 +439,7 @@ def _followers(account, sample):
 
 
 def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True, section=None, include_removed=False):
+    from . import homepage_bios
     from .profiles import account_followers, profiles_for_accounts
 
     if section not in (None, "profile", "handoff"):
@@ -447,6 +448,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
     path = path or promotion_db()
     facts = public_accounts() if facts is None else facts
     members = directory_ids(actor, facts, path)
+    bios = homepage_bios.snapshot(Path(path)) if with_handoff else {}
     overrides = _setting_rows(path, tenant)
     current = {str(a.get("source_account_id") or a["account_id"]): a for a in facts["items"]}
     for aid in set(overrides) | members:
@@ -565,6 +567,9 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             legacy_inflight_count=legacy_jobs if stats_available else None,
             legacy_conflict=bool(st["old_templates"] or legacy_jobs) if stats_available else None,
         )
+        if with_handoff:
+            url = homepage_bios.source(account, authorization)
+            channel["homepage_bio"] = bios.get(url) or {"status": "pending" if url else "unavailable"}
         if detail is not None:
             return {
                 "channel": channel,

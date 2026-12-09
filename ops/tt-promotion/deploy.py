@@ -35,6 +35,7 @@ UNITS = (
     "tt-promotion-run.timer",
     "tt-promotion-copy.timer",
     "tt-promotion-profile.timer",
+    "tt-promotion-homepage-bios.timer",
 )
 EFFECTS = Path("features/social_analytics/tiktok.py")
 DAILY = Path("features/post_daily_report/tt.py")

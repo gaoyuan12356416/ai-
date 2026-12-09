@@ -1,0 +1,17 @@
+[Unit]
+Description=Refresh public TikTok channel bios and website links
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/tt-promotion
+
+[Service]
+Type=oneshot
+User=tt-post
+Group=tt-post
+WorkingDirectory=/opt/tt-promotion/current
+EnvironmentFile=/etc/tt-post.secrets
+ExecStart=/usr/bin/python3 -B -m features.tt_promotion.homepage_bios
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/tt-promotion
+UMask=0027

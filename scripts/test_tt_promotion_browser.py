@@ -17,6 +17,7 @@ def run(screens=None):
             account_id="101",
             nickname="剧场甲",
             account_link="https://vm.tiktok.com/example/",
+            homepage_bio=dict(status="ok", text="🎬 <Watch>\n下一集", link="https://example.com/tt?a=1&b=2"),
             drama_language="en",
             eligible=True,
             enabled=True,
@@ -34,6 +35,7 @@ def run(screens=None):
             nickname="剧场乙",
             backend_authorized=True,
             backend_username="drama_b",
+            homepage_bio=dict(status="ok", text="", link="https://example.com/link-only"),
             drama_language="fr",
             eligible=False,
             enabled=True,
@@ -339,6 +341,16 @@ def run(screens=None):
         expect(page.locator("#list-meta")).to_contain_text("等待取得频道清单")
         page.locator("#list-identity-error button").click()
         expect(page.locator("#channels tr")).to_have_count(2)
+        expect(page.get_by_role("columnheader", name="主页简介")).to_be_visible()
+        original = page.locator("#channels tr").filter(has_text="剧场甲").locator(".bio-original")
+        assert original.inner_text() == "🎬 <Watch>\n下一集\nhttps://example.com/tt?a=1&b=2"
+        expect(original.get_by_role("link")).to_have_attribute("href", channels[0]["homepage_bio"]["link"])
+        expect(page.locator(".bio-original").get_by_role("link", name="https://example.com/link-only")).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(page.locator(".homepage-bio .mobile-only").first).to_be_visible()
+        expect(original.get_by_role("link")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.set_viewport_size({"width": 1440, "height": 960})
         expect(page.locator("#channels")).to_contain_text("待回传")
         page.locator("#filter-toggle").click()
         page.locator("[name=total_min]").fill("500")

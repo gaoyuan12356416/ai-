@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from features.tt_promotion import channels, http_server
+from features.tt_promotion import channels, homepage_bios, http_server
 
 
 class ChannelTests(unittest.TestCase):
@@ -38,6 +38,34 @@ class ChannelTests(unittest.TestCase):
                 }
             ]
         }
+
+    def test_public_bio_updates_keeps_transient_result_and_clears_removed_link(self):
+        self.source["items"][0]["account_link"] = "https://www.tiktok.com/@demo"
+        channels.directory_ids(self.actor, self.source, self.path)
+        def fields(text, link):
+            return homepage_bios.public_fields({"statusCode": 0, "userInfo": {"user": {
+                "uniqueId": "demo", "signature": text, "bioLink": {"link": link}
+            }}}, "demo")
+        url = self.source["items"][0]["account_link"]
+        raw = " 🎬 <Watch>\n第二行 "
+        link = "https://example.com/tt?r=a&v=1"
+        with patch.object(channels, "promotion_db", return_value=self.path), \
+                patch.object(channels, "public_accounts", return_value=self.source), \
+                patch.object(homepage_bios, "fetch", side_effect=[fields(raw, link), ValueError(), fields("", "")]):
+            homepage_bios.refresh()
+            first = homepage_bios.snapshot(self.path)[url]
+            self.assertEqual((first["text"], first["link"]), (raw, link))
+            homepage_bios.refresh()
+            self.assertEqual(homepage_bios.snapshot(self.path)[url], dict(first, stale=True))
+            homepage_bios.refresh()
+            last = homepage_bios.snapshot(self.path)[url]
+            self.assertEqual((last["status"], last["text"], last["link"]), ("ok", "", ""))
+        self.assertEqual(fields("", "javascript:alert(1)")["link"], "")
+        self.assertEqual(homepage_bios.public_fields({"statusCode": 10221}, "demo")["status"], "unavailable")
+        with self.assertRaises(ValueError):
+            homepage_bios.public_fields({"statusCode": 0, "userInfo": {"user": {
+                "uniqueId": "different", "signature": raw}}}, "demo")
+        self.assertFalse(homepage_bios.tiktok_url("https://www.tiktok.com@example.org/@demo"))
 
     def test_first_edit_seeds_independent_policy_and_unknown_bulk_is_atomic(self):
         channels.save_settings(
