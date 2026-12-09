@@ -758,6 +758,25 @@ class XAccountsTestCase(unittest.TestCase):
                 for call in verify.call_args_list
             )
         )
+    def test_media_scope_alias_preserves_grant_and_refresh_eligibility(self):
+        granted = "offline.access tweet.write media users.read tweet.read"
+        item = self.complete(scope=granted, publish_approved=False)
+        self.assertEqual(item["scopes"], granted.split())
+        self.assertEqual(item["missing_scopes"], [])
+        self.assertEqual(item["status"], "active")
+        self.assertTrue(item["authorization_refreshable"])
+        self.assertFalse(item["publish_eligible"])
+        with contextlib.closing(sqlite3.connect(service.DB_PATH)) as conn:
+            conn.execute("UPDATE x_authorized_account SET status='scope_missing' WHERE id=?", (item["id"],))
+            conn.commit()
+        self.assertEqual(service.find_account(item["id"])["status"], "active")
+        with mock.patch.object(service, "SCOPES", granted.split()):
+            service.require_oauth_config()
+            self.assertTrue(service.config_payload()["configured"])
+        self.assertEqual(service.missing_required_scopes(["media"]), [
+            "tweet.read", "tweet.write", "users.read", "offline.access",
+        ])
+
     def test_missing_scope_is_visible(self):
         granted = "tweet.read tweet.write users.read offline.access"
         item = self.complete(scope=granted)
@@ -1294,13 +1313,15 @@ class XAccountsTestCase(unittest.TestCase):
             "refresh_token": "new-refresh-secret",
             "token_type": "bearer",
             "expires_in": 7200,
-            "scope": " ".join(service.SCOPES),
+            "scope": "tweet.read tweet.write users.read offline.access media",
         }
         account = {"data": {"id": "123456789", "username": "verified", "name": "Verified"}}
         with mock.patch.object(service, "token_request", return_value=refreshed) as refresh_mock, mock.patch.object(service, "user_request", return_value=account):
             verified = service.verify_account(item["id"], self.owner)
         self.assertEqual(verified["status"], "active")
         self.assertEqual(verified["username"], "verified")
+        self.assertIn("media", verified["scopes"])
+        self.assertTrue(verified["authorization_refreshable"])
         self.assertTrue(verified["last_token_refresh_at"].endswith("Z"))
         self.assertTrue(verified["last_verified_at"].endswith("Z"))
         refresh_mock.assert_called_once()

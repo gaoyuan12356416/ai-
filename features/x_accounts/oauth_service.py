@@ -275,11 +275,18 @@ def clean_text(value, limit=MAX_ERROR_TEXT):
     return text[:limit]
 
 
+def missing_required_scopes(scopes):
+    granted = set(scopes)
+    # X can return "media" for the requested "media.write" upload permission.
+    if "media" in granted:
+        granted.add("media.write")
+    return [scope for scope in REQUIRED_SCOPES if scope not in granted]
+
+
 def require_oauth_config():
     if not CLIENT_ID or not CLIENT_SECRET:
         raise ServiceError("x_oauth_not_configured", "X OAuth客户端尚未完整配置", 503)
-    missing = [scope for scope in REQUIRED_SCOPES if scope not in set(SCOPES)]
-    if missing:
+    if missing_required_scopes(SCOPES):
         raise ServiceError("x_oauth_not_configured", "X OAuth必需权限配置不完整", 503)
 
 
@@ -783,7 +790,7 @@ def token_matches_current_app(token):
 
 def status_for(scopes, access_expires_at, token=None, stored="active"):
     scope_set = set(scopes)
-    missing = [scope for scope in REQUIRED_SCOPES if scope not in scope_set]
+    missing = missing_required_scopes(scope_set)
     if stored in EXPLICITLY_DISABLED_STATUSES:
         return stored, missing
     if stored == "reauth_required" or (token is not None and not token_matches_current_app(token)):
@@ -5214,7 +5221,7 @@ def logout_account_for_owner(account_id, actor):
 
 
 def config_payload():
-    required_complete = all(scope in set(SCOPES) for scope in REQUIRED_SCOPES)
+    required_complete = not missing_required_scopes(SCOPES)
     return {
         "configured": bool(CLIENT_ID and CLIENT_SECRET and required_complete),
         "oauth_app_name": OAUTH_APP_NAME,
