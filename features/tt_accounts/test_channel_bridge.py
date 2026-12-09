@@ -176,5 +176,70 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT enabled FROM promotion_channel_setting").fetchone()[0], 0)
 
 
+class DirectoryRegistrationTests(unittest.TestCase):
+    setUp = accounts_test.AccountsTests.setUp
+    tearDown = accounts_test.AccountsTests.tearDown
+    start = accounts_test.AccountsTests.start
+    grant = accounts_test.AccountsTests.grant
+
+    def test_oauth_registration_settings_remove_and_reauthorize(self):
+        from pathlib import Path
+        from features.tt_promotion import channels
+        aid = self.grant()
+        tenant = ACTOR["tenant_key"]
+        path = Path(self.tmp.name) / "promotion.sqlite3"
+        facts = {"items": [], "account_source_available": True}
+        channels.initialize(path)
+        channels.directory_ids(ACTOR, facts, path)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE ttp_public_receipt(account_id TEXT,creator_username TEXT)")
+        def api(action, tenant, **body):
+            return self.app.channels.dispatch("/internal/channels/" + action, dict(body, tenant=tenant))
+        with patch.object(backend_auth, "request", side_effect=api), patch.object(backend_auth, "legacy_identities", return_value={}), \
+                patch("features.tt_promotion.profiles.profiles_for_accounts", return_value={"meta": {}, "accounts": {}}):
+            backend_auth.synchronize(tenant, path, facts, api("status", tenant))
+            status = api("status", tenant)
+            row, = status["items"]
+            cid = row["channel_id"]
+            self.assertEqual(api("register", tenant, account_id=aid, verified_username="example")["channel_id"], cid)
+            self.assertEqual(api("status", "another-tenant")["items"], [])
+            listing = channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"]
+            self.assertEqual([(r["account_id"], r["username"], r["nickname"]) for r in listing],
+                             [(cid, "example", "Example <Test>")])
+            self.assertTrue(listing[0]["auth_eligible"])
+            self.assertFalse(listing[0]["policy_configured"])
+            self.assertEqual(channels.creator_info(cid, facts, ACTOR, path)["creator_username"], "example")
+            task = SimpleNamespace(account_id=cid, prepared_media_url="sample", prepared_output_sha256="hash",
+                                   prepared_duration_sec=8)
+            transport = backend_auth.BusinessGPU(None, dict(tenant=tenant, account_id=aid), task)
+            args = dict(source_account_id=cid, job_id="fixture", queue={})
+            with patch.object(channels, "public_accounts", return_value=facts), patch.object(transport, "call", return_value={"publish_id": "fixture"}):
+                self.assertEqual(transport.publish(**args)["publish_id"], "fixture")
+                with patch.object(backend_auth, "legacy_identities", return_value={"655": {"username": "example"}}):
+                    with self.assertRaisesRegex(Exception, "频道当前不允许发布"):
+                        transport.publish(**args)
+            settings = {"account_ids": [cid], "settings": {"drama_language": "es"}}
+            self.assertEqual(channels.save_settings(ACTOR, settings, facts, path)["updated"], 1)
+            channels.change_membership(ACTOR, {"account_ids": [cid]}, remove=True, facts=facts, path=path)
+            self.assertEqual(channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"], [])
+            self.assertEqual(channels.add_candidates(ACTOR, facts, path)["items"][0]["account_id"], cid)
+            self.grant()
+            listing = channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"]
+            self.assertEqual([(r["account_id"], r["language"], r["enabled"]) for r in listing], [(cid, "es", False)])
+            self.app.disconnect(ACTOR, aid)
+            self.assertFalse(channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"][0]["auth_eligible"])
+
+    def test_grant_without_publish_permission_is_visible_and_cannot_publish(self):
+        self.client.scopes = "user.info.basic,user.info.username"
+        aid = self.grant()
+        tenant = ACTOR["tenant_key"]
+        self.app.channels.register(tenant, dict(account_id=aid, verified_username="example"))
+        row, = self.app.channels.status(tenant)["items"]
+        self.assertTrue(row["directory_authorized"])
+        self.assertFalse(row["backend_authorized"])
+        with self.assertRaises(AccountsError):
+            self.app.channels.creator(tenant, {"account_id": aid, "channel_id": row["channel_id"]})
+
+
 if __name__ == "__main__":
     unittest.main()

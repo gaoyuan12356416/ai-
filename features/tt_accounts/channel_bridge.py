@@ -49,13 +49,17 @@ class ChannelBridge:
                              and (row["access_expires"] > time.time() or renewable))
             items.append(dict(channel_id=binding["channel_id"], account_id=binding["account_id"],
                               username=row["username"] if row else binding["username"],
+                              display_name=row["display_name"] if row else binding["username"],
+                              native_channel=not binding["legacy_identity"],
+                              directory_authorized=bool(row and row["token"] and not row["disconnected"]
+                                                        and row["verified"] and not row["last_error"]),
                               backend_authorized=connected, authorization_source="backend",
                               authorization_status="authorized" if connected else "reauth_required",
                               last_authorized_at=row["last_authorized"] if row else 0))
         bound = {r["account_id"] for r in bindings}
         candidates = [dict(id=r["id"], username=r["username"], display_name=r["display_name"])
-                      for r in rows if r["id"] not in bound and r["verified"] and r["username"]
-                      and r["token"] and not r["disconnected"] and "video.publish" in json.loads(r["scopes"])]
+                      for r in rows if r["id"] not in bound and r["verified"] and not r["last_error"]
+                      and r["token"] and not r["disconnected"]]
         return {"items": items, "unbound": candidates, "app_name": "盈量ai后台"}
 
     def bind(self, tenant, body):
@@ -71,8 +75,7 @@ class ChannelBridge:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM accounts WHERE id=? AND tenant_key=? AND client_id=?",
                              (aid, tenant, self.app.client_id)).fetchone()
-            if (not row or not row["verified"] or row["disconnected"] or handle(row["username"]) != username
-                    or "video.publish" not in json.loads(row["scopes"])):
+            if not row or not row["verified"] or row["disconnected"] or handle(row["username"]) != username:
                 raise AccountsError("identity_mismatch", "新旧应用返回的 TikTok 账号身份不一致。", 409)
             existing = db.execute("SELECT * FROM channel_bindings WHERE tenant=? AND (channel_id=? OR account_id=?)",
                                   (tenant, channel, aid)).fetchall()
@@ -81,6 +84,30 @@ class ChannelBridge:
             db.execute("INSERT OR REPLACE INTO channel_bindings VALUES(?,?,?,?,?,?)",
                        (tenant, channel, aid, legacy, username, time.time()))
         return {"bound": True, "channel_id": channel}
+
+    def register(self, tenant, body):
+        """Allocate one stable directory ID to a verified grant without a legacy channel."""
+        aid = str(body.get("account_id") or "")
+        with self.app.lock(aid), self.app.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM accounts WHERE id=? AND tenant_key=? AND client_id=?",
+                             (aid, tenant, self.app.client_id)).fetchone()
+            username = handle(body.get("verified_username"))
+            if (not row or handle(row["username"]) != username or not row["verified"] or row["last_error"]
+                    or row["disconnected"] or not row["token"]):
+                raise AccountsError("identity_mismatch", "后台账号身份或授权状态已变化。", 409)
+            existing = db.execute("SELECT channel_id FROM channel_bindings WHERE tenant=? AND account_id=?",
+                                  (tenant, aid)).fetchone()
+            if existing:
+                return {"channel_id": existing["channel_id"]}
+            # Numeric IDs are required by existing settings, publisher and history routes.
+            start = 8000000000000
+            last = db.execute("SELECT max(CAST(channel_id AS INTEGER)) FROM channel_bindings "
+                              "WHERE legacy_identity=''").fetchone()[0]
+            channel = str(max(start, last or 0) + 1)
+            db.execute("INSERT INTO channel_bindings VALUES(?,?,?,?,?,?)",
+                       (tenant, channel, aid, "", username, time.time()))
+        return {"channel_id": channel}
 
     def account(self, tenant, body):
         channel, aid = str(body.get("channel_id") or ""), str(body.get("account_id") or "")
@@ -214,7 +241,8 @@ class ChannelBridge:
             raise AccountsError("tenant_required", "后台租户身份无效。", 403)
         if path == "/internal/channels/status":
             return self.status(tenant)
-        methods = {"bind": self.bind, "creator": self.creator, "publish": self.publish, "reconcile": self.reconcile}
+        methods = {"bind": self.bind, "register": self.register, "creator": self.creator,
+                   "publish": self.publish, "reconcile": self.reconcile}
         method = methods.get(path.rsplit("/", 1)[-1])
         if not method:
             raise AccountsError("not_found", "接口不存在。", 404)

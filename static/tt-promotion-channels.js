@@ -68,7 +68,7 @@
     const controls=filters.elements;
     const query=controls.search.value.trim().toLowerCase();
     return items.filter(row=>{
-      return (!selectedScope || readiness(row)===selectedScope) && (!query || [name(row),row.username,row.account_id].some(piece=>String(piece??"").toLowerCase().includes(query)))
+      return (!selectedScope || readiness(row)===selectedScope) && (!query || [name(row),row.username,row.account_id,"@"+(row.backend_username||"")].some(piece=>String(piece??"").toLowerCase().includes(query)))
         && (!controls.language.value || row.drama_language===controls.language.value)
         && (!controls.eligible.value || !!row.eligible===(controls.eligible.value==="yes"))
         && (!controls.participating.value || row.enabled===(controls.participating.value==="yes"))
@@ -111,7 +111,7 @@
     id("list-meta").textContent=labels.join(" · ");
     const pending=items.filter(row=>row.authorization_status==="pending").length;
     const connected=items.filter(row=>row.backend_authorized===true).length;
-    id("authorization-summary").textContent=`新后台已授权 ${connected} 个 · 待后台授权 ${pending} 个。通过“盈量ai后台”完成授权并核验账号身份后，标记会自动去除。`;
+    id("authorization-summary").textContent=`新后台已授权 ${connected} 个 · 待后台授权 ${pending} 个。通过 AI 后台授权的账号会自动加入频道管理。`;
     for(const b of id("directory-overview").querySelectorAll("button")){
       b.querySelector("strong").textContent=b.dataset.scope?items.filter(r=>readiness(r)===b.dataset.scope).length:items.length;
       b.setAttribute("aria-pressed",String(b.dataset.scope===selectedScope));
@@ -391,7 +391,7 @@
     }
     if(seq!==detailRequest || !id("dialog").open)return;
     const candidates=result.items,chosen=new Set();
-    modal("添加频道",`<form id="add-channels"><p class="muted">从已授权并同步的 TT 频道中选择。已在列表中的频道不会重复显示；新授权完成同步后，可在这里添加。</p>
+    modal("添加频道",`<form id="add-channels"><p class="muted">可在这里添加已从 SocialKit 同步的频道，或重新加入已移出的频道。</p>
       <label class="field">搜索频道<input id="candidate-search" type="search" placeholder="昵称或账号 ID"></label>
       <div id="candidate-list" class="channel-add-list"></div>
       <p class="muted">重新添加已删除的频道会保留原设置和暂停状态，可在列表中通过“批量设置”恢复参与。</p>

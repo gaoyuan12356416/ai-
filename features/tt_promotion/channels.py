@@ -92,6 +92,40 @@ def public_accounts():
     return data
 
 
+def with_backend_accounts(facts, bindings):
+    from . import backend_auth
+    natives = [r for r in bindings.values() if r.get("native_channel")]
+    if not natives:
+        return facts
+    items = list(facts["items"])
+    source = {str(r.get("source_account_id") or r["account_id"]): r for r in items}
+    identities = backend_auth.legacy_identities()
+    aliases = set()
+    for grant in natives:
+        username = grant["username"]
+        same = [aid for aid, r in (identities or {}).items() if username and r["username"] == username.lower()]
+        aliases.update(same)
+        old = source.get(same[0], {}) if len(same) == 1 else {}
+        allowed = bool(grant["backend_authorized"] and identities is not None and
+                       (not same or old.get("is_active") == 1 and old.get("account_status") == 2
+                        and not old.get("is_deleted") and not old.get("disable_publish")))
+        items.append(dict(account_id=grant["channel_id"], source_account_id=grant["channel_id"],
+                          account_name=grant["display_name"] or username, username=username,
+                          account_link="https://www.tiktok.com/@" + username if username else "",
+                          is_active=int(allowed), account_status=2 if allowed else 0,
+                          publish_eligible=allowed, fan_count=old.get("fan_count"),
+                          has_metric_snapshot=old.get("has_metric_snapshot")))
+    return dict(facts, items=items, backend_aliases=aliases)
+
+
+def account_catalog(actor, facts, path):
+    from . import backend_auth
+    facts = public_accounts() if facts is None else facts
+    directory_ids(actor, facts, path)
+    bindings, error = backend_auth.metadata(actor, path, facts)
+    return with_backend_accounts(facts, bindings), bindings, error
+
+
 POLICY_FIELDS = (
     "privacy_level",
     "allow_comment",
@@ -124,9 +158,8 @@ def creator_info(aid, facts=None, actor=None, path=None):
 def authorization_status(actor, path=None):
     from . import backend_auth
     path = path or promotion_db()
-    facts = public_accounts()
+    facts, rows, error = account_catalog(actor, None, path)
     members = directory_ids(actor, facts, path)
-    rows, error = backend_auth.metadata(actor, path, facts)
     return {"items": [dict(account_id=aid, **backend_auth.fields(rows.get(aid), error)) for aid in sorted(members)],
             "error": error, "authorization_url": "/tt-accounts.html"}
 
@@ -351,16 +384,16 @@ def directory_ids(actor, facts, path):
 
 
 def add_candidates(actor, facts=None, path=None):
-    facts = public_accounts() if facts is None else facts
+    path = path or promotion_db()
+    facts, _, _ = account_catalog(actor, facts, path)
     if facts.get("account_source_available") is False:
         raise ChannelError(503, "频道来源暂不可用，请稍后重试")
-    path = path or promotion_db()
     members = directory_ids(actor, facts, path)
     settings = _setting_rows(path, actor["tenant_key"])
     items = []
     for row in facts["items"]:
         aid = str(row.get("source_account_id") or row["account_id"])
-        if aid in members:
+        if aid in members or aid in facts.get("backend_aliases", ()):
             continue
         prior = settings.get(aid, {})
         items.append(dict(
@@ -382,10 +415,9 @@ def change_membership(actor, payload, *, remove=False, facts=None, path=None):
     ids = set(map(str, raw))
     if remove and len(ids) != 1:
         raise ChannelError(400, "请逐个删除频道")
-    facts = public_accounts() if facts is None else facts
     path = path or promotion_db()
-    directory_ids(actor, facts, path)
-    source_ids = {str(a.get("source_account_id") or a["account_id"]) for a in facts["items"]}
+    facts, _, _ = account_catalog(actor, facts, path)
+    source_ids = {str(a.get("source_account_id") or a["account_id"]) for a in facts["items"]} - set(facts.get("backend_aliases", ()))
     if not remove and (facts.get("account_source_available") is False or not ids <= source_ids):
         raise ChannelError(409, "所选频道已不在当前授权清单中，请刷新后重试")
     tenant, stamp = actor["tenant_key"], datetime.now(timezone.utc).isoformat()
@@ -446,7 +478,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         raise ChannelError(400, "未知的频道数据模块")
     tenant = actor["tenant_key"]
     path = path or promotion_db()
-    facts = public_accounts() if facts is None else facts
+    facts, authorizations, auth_error = account_catalog(actor, facts, path)
     members = directory_ids(actor, facts, path)
     bios = homepage_bios.snapshot(Path(path)) if with_handoff else {}
     overrides = _setting_rows(path, tenant)
@@ -465,7 +497,6 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         followers = {}
     errors = {}
     from . import backend_auth
-    authorizations, auth_error = backend_auth.metadata(actor, path, facts)
     if auth_error:
         errors["authorization"] = auth_error
     # Optional read models must never supply account identity or execution permission.
@@ -615,8 +646,8 @@ def save_settings(actor, payload, facts=None, path=None):
     ):
         raise ChannelError(400, "请选择剧语言")
     lang = normalize_drama_language(values["drama_language"]) if "drama_language" in values else None
-    facts = public_accounts() if facts is None else facts
     path = path or promotion_db()
+    facts, _, _ = account_catalog(actor, facts, path)
     members = directory_ids(actor, facts, path)
     existing = _setting_rows(path, actor["tenant_key"])
     visible = {str(a.get("source_account_id") or a.get("account_id")) for a in facts["items"]} | set(

@@ -5,6 +5,7 @@ No new TikTok token enters the promotion process, snapshots, GPU or channel DTO.
 from contextlib import contextmanager, closing
 from contextvars import ContextVar
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 
 _sync_lock = threading.Lock()
-_syncing, _last_sync = set(), {}
+_syncing, _last_sync, _refresh_again = set(), {}, set()
 
 
 def request(action, tenant, **body):
@@ -68,38 +69,61 @@ def cached(tenant, path):
             "SELECT channel_id,payload FROM ttp_backend_binding WHERE tenant=?", (tenant,))}
 
 
+def legacy_identities():
+    try:
+        with open("/mnt/data-disk/tt-channel-identities/legacy.json", encoding="utf-8") as src:
+            return json.load(src)
+    except (OSError, ValueError):
+        return None
+
+
 def synchronize(tenant, path, facts, status):
-    """Match only official creator identities; nicknames/receipts merely order candidates."""
+    """Use public metadata for discovery and live creator identity for every legacy binding."""
     from .channels import _accounts_request
     try:
         with closing(sqlite3.connect(path, timeout=5)) as db:
             hints = {str(a): str(u).lower() for a, u in db.execute(
                 "SELECT account_id,creator_username FROM ttp_public_receipt WHERE creator_username<>''")}
-            directory = db.execute("SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (tenant,)).fetchone()
-            visible = set(json.loads(directory[0])) if directory else set()
-            visible.update(r[0] for r in db.execute("SELECT account_id FROM promotion_channel_setting WHERE tenant=?", (tenant,)))
-        bound = {r["channel_id"] for r in status["items"]}
-        candidates = [r for r in facts["items"] if str(r.get("source_account_id") or r.get("account_id")) in visible - bound]
+        index = legacy_identities()
+        source = {str(r.get("source_account_id") or r["account_id"]): r for r in facts["items"]}
+        live = {}
         for new in status.get("unbound", []):
             username = new["username"].lstrip("@").lower()
-            def priority(row):
-                aid = str(row.get("source_account_id") or row.get("account_id"))
-                return (hints.get(aid) != username,
-                        (row.get("account_name") or row.get("display_name")) != new["display_name"], aid)
-            for old in sorted(candidates, key=priority):
-                aid = str(old.get("source_account_id") or old.get("account_id"))
+            # Include removed and never-selected channels. A profile or nickname is
+            # only a hint; a failed positive match must not create a duplicate.
+            if not username:
+                request("register", tenant, account_id=new["id"], verified_username="")
+                continue
+            indexed = {aid for aid, r in (index or {}).items() if r["username"] == username
+                       or (not r["username"] and r.get("name") == new["display_name"])}
+            candidates = indexed | {aid for aid, r in source.items()
+                                    if not (index or {}).get(aid, {}).get("username")
+                                    or hints.get(aid) == username
+                                    or (r.get("account_name") or r.get("display_name")) == new["display_name"]}
+            unresolved = index is None or facts.get("account_source_available") is False
+            matches = []
+            for aid in sorted(candidates):
+                old = source.get(aid, {})
                 if not old.get("publish_eligible"):
+                    unresolved = True
                     continue
                 try:
-                    info = _accounts_request("/creator-info", {"source_account_id": aid}).get("item") or {}
-                    if str(info.get("creator_username") or "").lstrip("@").lower() != username:
-                        continue
-                    request("bind", tenant, channel_id=aid, account_id=new["id"],
-                            verified_username=info["creator_username"],
-                            legacy_identity=old.get("external_account_id") or old.get("username") or "")
-                    break
+                    if aid not in live:
+                        live[aid] = _accounts_request("/creator-info", {"source_account_id": aid})["item"]["creator_username"].lstrip("@").lower()
+                    if live[aid] == username:
+                        matches.append((aid, old))
                 except Exception as exc:
+                    unresolved = True
                     logging.getLogger(__name__).warning("TT channel identity check deferred for %s: %s", aid, type(exc).__name__)
+            try:
+                if len(matches) == 1:
+                    aid, old = matches[0]
+                    request("bind", tenant, channel_id=aid, account_id=new["id"], verified_username=username,
+                            legacy_identity=old.get("external_account_id") or old.get("username") or "")
+                elif not matches and not unresolved:
+                    request("register", tenant, account_id=new["id"], verified_username=username)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("TT channel registration deferred: %s", type(exc).__name__)
         snapshot(tenant, path, sync=False)
     except Exception as exc:
         logging.getLogger(__name__).warning("TT authorization matching deferred: %s", type(exc).__name__)
@@ -107,18 +131,45 @@ def synchronize(tenant, path, facts, status):
         with _sync_lock:
             _syncing.discard(tenant)
             _last_sync[tenant] = time.monotonic()
+            again = tenant in _refresh_again
+            _refresh_again.discard(tenant)
+        if again:
+            snapshot(tenant, path, facts, notified=True)
 
 
-def snapshot(tenant, path, facts=None, *, sync=True):
+def add_authorized_members(db, tenant, rows):
+    directory = db.execute("SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (tenant,)).fetchone()
+    if not directory:
+        return
+    members = set(json.loads(directory[0]))
+    additions = {r["channel_id"]: r["last_authorized_at"] for r in rows
+                 if r.get("directory_authorized", r["backend_authorized"]) and r["channel_id"] not in members}
+    if not additions:
+        return
+    for aid, removed in db.execute("SELECT account_id,updated_at FROM promotion_channel_setting "
+                                   "WHERE tenant=? AND enabled=0", (tenant,)):
+        if aid in additions and datetime.fromisoformat(removed).timestamp() >= additions[aid]:
+            del additions[aid]
+    if additions:
+        db.execute("UPDATE promotion_channel_directory SET account_ids_json=?,updated_by=?,updated_at=? WHERE tenant=?",
+                   (json.dumps(sorted(members.union(additions))), "tt-accounts", datetime.now(timezone.utc).isoformat(), tenant))
+
+
+def snapshot(tenant, path, facts=None, *, sync=True, notified=False):
     initialize(path)
     status = request("status", tenant)
     with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         for row in status["items"]:
             db.execute("INSERT OR REPLACE INTO ttp_backend_binding VALUES(?,?,?,?)",
                        (tenant, row["channel_id"], json.dumps(row), time.time()))
+        if status["items"]:
+            add_authorized_members(db, tenant, status["items"])
     if sync and facts and status.get("unbound"):
         with _sync_lock:
-            if tenant not in _syncing and time.monotonic() - _last_sync.get(tenant, -1000) >= 60:
+            if notified and tenant in _syncing:
+                _refresh_again.add(tenant)
+            if tenant not in _syncing and (notified or time.monotonic() - _last_sync.get(tenant, -1000) >= 60):
                 _syncing.add(tenant)
                 threading.Thread(target=synchronize, args=(tenant, path, facts, status), daemon=True).start()
     return {r["channel_id"]: r for r in status["items"]}
@@ -191,11 +242,18 @@ class BusinessGPU:
                 "creator_info": self.call("creator", args)}
 
     def publish(self, **args):
-        from .channels import public_accounts
+        from .channels import public_accounts, with_backend_accounts
         from features.tt_posts.service import GPUClientError
         try:
             facts = public_accounts()
             account = next((r for r in facts["items"] if str(r.get("source_account_id") or r.get("account_id")) == self.task.account_id), {})
+            if not account:
+                status = request("status", self.route["tenant"])
+                binding = next((r for r in status["items"] if r["channel_id"] == self.task.account_id
+                                and r["account_id"] == self.route["account_id"]), None)
+                if binding and binding.get("native_channel"):
+                    facts = with_backend_accounts(facts, {self.task.account_id: binding})
+                    account = facts["items"][-1]
         except Exception:
             raise GPUClientError("tt_account_metadata_unavailable", "暂时无法核对频道限制", 503, publish_was_not_created=True) from None
         if (facts.get("account_source_available") is False or account.get("is_active") != 1 or

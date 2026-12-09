@@ -154,7 +154,10 @@ class Handler(BaseHTTPRequestHandler):
                 tenant = str(json.loads(self.rfile.read(length)).get("tenant") or "")
                 if not tenant or len(tenant) > 255:
                     raise ChannelError(400, "无效租户")
-                backend_auth.snapshot(tenant, channels.promotion_db(), channels.public_accounts())
+                facts = channels.public_accounts()
+                path_db = channels.promotion_db()
+                channels.directory_ids({"tenant_key": tenant, "user_id": "tt-accounts"}, facts, path_db)
+                backend_auth.snapshot(tenant, path_db, facts, notified=True)
                 return self.reply(202, {"accepted": True})
             if not path.path.startswith(PREFIX + "/"):
                 raise ChannelError(404, "接口不存在")
