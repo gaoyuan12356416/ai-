@@ -127,6 +127,21 @@ class FacebookAttributionTests(unittest.TestCase):
         self.assertTrue(all(row["publications"][0]["date"] == "2026-10-19" for row in catalog))
         self.assertTrue(all(value["freshness"] == "fresh" for value in meta.values()))
 
+    def test_legacy_scan_passes_old_capacity_and_keeps_late_receipt(self):
+        self.change("UPDATE fb_auto_task SET status='ready',graph_post_id=''")
+        self.change("UPDATE fb_auto_publish_ledger SET status='ready',graph_post_id=''")
+        with database(self.source) as conn:
+            conn.executemany("INSERT INTO fb_auto_task(id,status,long_url) VALUES(?,'skipped','')",
+                             ((i,) for i in range(2, 250003)))
+        self.assertEqual(self.run_collect()["sources"]["2049"]["count"], 1)
+        self.change("UPDATE fb_auto_task SET status='published',graph_post_id='999_100' WHERE id=1")
+        self.change("UPDATE fb_auto_publish_ledger SET status='published',graph_post_id='999_100'")
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["changed"], 1)
+        self.assertEqual(len(json.loads(self.saved()["publications_json"])), 1)
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["changed"], 0)
+        with fb.readonly(self.source) as conn:
+            self.assertEqual(sum(1 for _ in fb.iter_rows(conn, "fb_auto_task", "id")), 250002)
+
     def make_moboreels(self):
         saved = dict(creator=dict(user_id="creator", tenant_key="tenant-A"),
                      material=dict(material_id="55", content_id="dramA", resource_type_v2="moboreels"),
@@ -142,7 +157,7 @@ class FacebookAttributionTests(unittest.TestCase):
         self.make_moboreels()
         reader = fb._read_old
         def legacy_reader(conn):
-            records = reader(conn)
+            records = list(reader(conn))
             for record in records:
                 record["evidence"].pop("moboreels", None)
             return records
@@ -258,7 +273,7 @@ class FacebookAttributionTests(unittest.TestCase):
         reader = fb._read_new
 
         def legacy_reader(conn):
-            records = reader(conn)
+            records = list(reader(conn))
             for record in records:
                 record["evidence"].pop("moboreels", None)
             return records

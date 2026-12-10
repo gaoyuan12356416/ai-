@@ -23,7 +23,6 @@ DEFAULT_USERS_DB = "/root/drama_material_service/data/drama_material_jobs.sqlite
 DEFAULT_LEDGER = "/mnt/data-disk/social-analytics/attribution.sqlite3"
 VERSION = "facebook-report-attribution-v1"
 SITES = ("2049", "2310")
-MAX_ROWS = 250000
 PARAMETERS = {"c", "af_adset", "af_adset_id", "af_ad", "af_ad_id", "af_channel", "af_c_id", "af_dp"}
 
 
@@ -103,14 +102,14 @@ def readonly(path):
         conn.close()
 
 
+def iter_rows(conn, table, columns, where=""):
+    # The SQLite cursor streams fixed internal queries from one read transaction.
+    query = "SELECT " + columns + " FROM " + table + (" WHERE " + where if where else "")
+    return (dict(row) for row in conn.execute(query))
+
+
 def rows(conn, table, columns, where=""):
-    # All identifiers and predicates come from fixed source contracts below.
-    result = [dict(row) for row in conn.execute(
-        "SELECT " + columns + " FROM " + table + (" WHERE " + where if where else "") +
-        " LIMIT " + str(MAX_ROWS + 1))]
-    if len(result) > MAX_ROWS:
-        raise AttributionError("source_capacity_exceeded")
-    return result
+    return list(iter_rows(conn, table, columns, where))
 
 
 def index(records, key):
@@ -149,10 +148,11 @@ def parse_link(url, site, task_id):
     try:
         parsed = urlsplit(required(url))
         query = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=30, strict_parsing=True)
-        path = "/ads/0/2049/view" if site == "2049" else "/ads/101/2310/view"
+        paths = (("/ads/0/2049/view", "/ads/101/2310/view") if site == "2049"
+                 else ("/ads/101/2310/view",))
         if (parsed.scheme != "https" or parsed.hostname != "www.dramawavew2a.com"
                 or parsed.port is not None or parsed.username or parsed.password or parsed.fragment
-                or parsed.path != path or set(query) != PARAMETERS
+                or parsed.path not in paths or set(query) != PARAMETERS
                 or any(len(value) != 1 or not value[0] for value in query.values())):
             raise ValueError()
         result = {key: value[0] for key, value in query.items()}
@@ -167,16 +167,17 @@ def parse_link(url, site, task_id):
 def _read_old(conn):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(fb_auto_task)")}
     product_column = ",moboreels_json" if "moboreels_json" in columns else ""
-    tasks = rows(conn, "fb_auto_task", "id,run_id,template_id,template_version,page_id,material_id,"
-                 "content_id,status,long_url,short_url,graph_post_id,unknown_outcome,created_at_utc,completed_at_utc" + product_column)
+    tasks = iter_rows(conn, "fb_auto_task",
+                      "id,run_id,template_id,template_version,page_id,material_id,content_id,status,long_url,"
+                      "short_url,graph_post_id,unknown_outcome,created_at_utc,completed_at_utc" + product_column,
+                      "long_url <> '' OR status = 'published'")
     templates = index(rows(conn, "fb_auto_template",
                            "id,owner_user_id,created_by,created_name,created_at_utc"), "id")
     versions = index(rows(conn, "fb_auto_template_version",
                           "template_id,created_by,created_at_utc", "version=1"), "template_id")
     runs = index(rows(conn, "fb_auto_run", "id,template_id,template_version,trigger_type"), "id")
-    ledgers = index(rows(conn, "fb_auto_publish_ledger",
-                        "task_id,page_id,material_id,status,graph_post_id,unknown_outcome,updated_at_utc"), "task_id")
-    result = []
+    ledgers = index(iter_rows(conn, "fb_auto_publish_ledger",
+                            "task_id,page_id,material_id,status,graph_post_id,unknown_outcome,updated_at_utc"), "task_id")
     for task in tasks:
         if not task["long_url"]:
             # Not every legacy task generates a link (e.g. skipped/no-url
@@ -206,8 +207,7 @@ def _read_old(conn):
                 evidence["moboreels"] = {"invalid_snapshot_hash": digest(raw)}
         facts = dict(task=take(task, "status graph_post_id unknown_outcome completed_at_utc"),
                      ledger=ledgers.get(str(task["id"])))
-        result.append(dict(record_id=str(task["id"]), evidence=evidence, facts=facts))
-    return result
+        yield dict(record_id=str(task["id"]), evidence=evidence, facts=facts)
 
 
 def _read_new(conn):
@@ -353,14 +353,15 @@ def _freeze_pool_owner(conn, record, users, now):
         (record_id, canonical(proof), observed, canonical(identity), status, error, frozen_at, observed, now))
 
 
-def source_snapshot(path):
+def source_snapshot(path, *, include_record=None):
     """Independent failures: a missing/new schema must not erase legacy rows."""
     result, failures = {}, {}
     try:
         with readonly(path) as conn:
             for site, reader in (("2049", _read_old), ("2310", _read_new)):
                 try:
-                    result[site] = reader(conn)
+                    result[site] = [record for record in reader(conn)
+                                    if include_record is None or include_record(site, record)]
                 except Exception as exc:
                     failures[site] = exc.code if isinstance(exc, AttributionError) else "source_read_failed"
     except Exception:
@@ -764,7 +765,21 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     _tighten_sidecar_mode(sidecar)
             schema(conn)
             schema_ready = True
-            captured, failures = source_snapshot(fb_db)
+            # Frozen and identical legacy records need no ledger write. Scan all
+            # historical inputs so late receipts and edits to old tasks are seen.
+            frozen = dict(conn.execute("SELECT record_id,source_hash FROM social_facebook_identity "
+                                       "WHERE site_id='2049' AND status='frozen' AND version=?", (VERSION,)))
+            observed = {site: {} for site in SITES}
+
+            def changed_record(site, record):
+                key = record["record_id"]
+                if key in observed[site]:
+                    raise AttributionError("source_duplicate_identity")
+                source_hash = digest(record)
+                observed[site][key] = source_hash
+                return site != "2049" or frozen.get(key) != source_hash
+
+            captured, failures = source_snapshot(fb_db, include_record=changed_record)
             try:
                 users = users_snapshot(users_db)
             except Exception:
@@ -786,15 +801,13 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     summary[site] = dict(status="stale", count=count, error=failures[site], changed=0)
                     continue
                 records, changed = captured[site], 0
-                ids = {record["record_id"] for record in records}
-                if len(ids) != len(records):
-                    raise AttributionError("source_duplicate_identity")
+                hashes = observed[site]
                 for record in records:
                     changed += _upsert_record(conn, site, record, users, now) != "reused"
                     if site == "2310":
                         _freeze_pool_owner(conn, record, users, now)
                 for previous in conn.execute("SELECT record_id,status FROM social_facebook_identity WHERE site_id=?", (site,)).fetchall():
-                    if previous["record_id"] not in ids and previous["status"] != "conflict":
+                    if previous["record_id"] not in hashes and previous["status"] != "conflict":
                         conn.execute("""UPDATE social_facebook_identity SET status='conflict',
                             error_code='source_record_missing',status_at=? WHERE site_id=? AND record_id=?""",
                                      (now, site, previous["record_id"]))
@@ -810,9 +823,9 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     status=excluded.status,error_code=excluded.error_code,row_count=excluded.row_count,
                     conflict_count=excluded.conflict_count,source_hash=excluded.source_hash""",
                              (site, now, now, now if mode == "full" or old_state is None else old_state["last_full_at"],
-                              state, "attribution_conflicts" if conflicts else "", len(records), conflicts,
-                              digest([(record["record_id"], digest(record)) for record in records])))
-                summary[site] = dict(status=state, count=len(records), conflicts=conflicts, changed=changed)
+                              state, "attribution_conflicts" if conflicts else "", len(hashes), conflicts,
+                              digest(list(hashes.items()))))
+                summary[site] = dict(status=state, count=len(hashes), conflicts=conflicts, changed=changed)
             conn.commit()
             return dict(status="complete" if all(v["status"] == "complete" for v in summary.values()) else "partial",
                         mode=mode, collected_at=now, sources=summary)
@@ -868,7 +881,7 @@ def read_facebook(app):
                                          error=("归属证据存在冲突，已列待归属" if state["conflict_count"] else
                                                 "归属采集过期或失败，使用上次安全快照" if not fresh else ""))
                     site_rows = []
-                    for record in rows(conn, "social_facebook_identity", "*", "site_id='" + site + "'"):
+                    for record in iter_rows(conn, "social_facebook_identity", "*", "site_id='" + site + "'"):
                         if record["version"] != VERSION:
                             raise AttributionError("ledger_version_unsupported")
                         identity = obj(record["identity_json"])
