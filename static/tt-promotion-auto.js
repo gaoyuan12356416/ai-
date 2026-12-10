@@ -69,6 +69,10 @@
     const disabled=busy||blocked?" disabled":"";
     const label=uncertain?"状态待核对":enabled?"已启用":"已停用";
     const title=uncertain?"刷新列表以核对状态":enabled?"点击关闭自动发布":"点击开启自动发布";
+    const dailyCount=c.schedule?.mode==="random"?c.schedule.daily_count:c.schedule?.times?.length;
+    const schedule=byRelease(c.drama_launch_window_days)
+      ?`按剧目可投放时间<small class="secondary">每日 ${h(dailyCount)} 条 / 频道</small>`
+      :c.schedule?.mode==="random"?h(scheduleText(c.schedule)):(c.schedule?.times||[]).map(value=>`<span class="schedule-slot">${h(value)}</span>`).join(" ")||"—";
     const button=(act,text,primary=false,needsConfig=true)=>`<button type="button" class="button${primary?" primary":""}" data-act="${act}" data-id="${h(tid)}"${busy||(needsConfig&&blocked)?" disabled":""}>${text}</button>`;
     return `<tr data-template-id="${h(tid)}">
       <td class="template-name" data-label="模板"><strong>${h(tName(t))}</strong><small class="secondary">#${h(tid)} · v${h(t.version)}</small></td>
@@ -76,7 +80,7 @@
         <button type="button" class="template-status-switch" role="switch" data-act="toggle" data-id="${h(tid)}"
           aria-checked="${!!enabled}" aria-busy="${busy}" aria-label="${h(tName(t))} 自动发布" title="${title}"${uncertain?" disabled":disabled}></button></div></td>
       <td class="template-channels" data-label="频道"><strong>${h(c.account_ids?.length??0)} 个频道</strong><small class="secondary">${c.model==="rules"?"模板规则":"收入画像"}<span class="copy-mode">${c.ai_copy?"AI 文案":"模板文案"}</span></small></td>
-      <td class="template-schedule" data-label="发布时间">${c.schedule?.mode==="random"?h(scheduleText(c.schedule)):(c.schedule?.times||[]).map(value=>`<span class="schedule-slot">${h(value)}</span>`).join(" ")||"—"}</td>
+      <td class="template-schedule" data-label="发布时间">${schedule}</td>
       <td class="template-rules" data-label="两层排序">剧：${h(listSort(c.drama_rule))}<small class="secondary">素材：${h(listSort(c.material_rule))}</small></td>
       <td class="template-next" data-label="下次执行">${h(time(enabled?stat?.next_at:null))}</td>
       <td class="template-latest" data-label="最近运行">${stat?.latest?`${statusBadge(stat.latest.status)} ${countsHtml(stat.latest,t.id)}<button class="row-link" data-open-run="${h(stat.latest.id)}">#${h(stat.latest.id)}</button>${stat.latest.created_at?`<small class="secondary">${h(time(stat.latest.created_at))}</small>`:""}`:stat?"暂无批次":"—"}</td>
@@ -285,13 +289,24 @@
     form.querySelector(`[data-effect-info="${key}"]`).textContent=source==="tiktok"?"按指标窗口内发生的归属收入筛选和排序；收入沿用 UTC 统计日，不含今天。":"按指标窗口内新增的社媒表现筛选和排序，不含今天。互动取北京日末可用快照差额，采集时间影响精度；缺少起止快照时未知，不用累计值补齐。收入按同日期范围的 UTC 发生日汇总。";
   }
 
-  function launchWindow(input){
-    let value=input.value.trim().replaceAll("～","~");
+  function parseLaunchWindow(raw){
+    let value=String(raw??"").trim().replaceAll("～","~");
     if((value.startsWith("[")&&value.endsWith("]"))||(value.startsWith("【")&&value.endsWith("】")))value=value.slice(1,-1).trim();
     if(/^\d{1,10}$/.test(value)&&Number(value)<=3650)return Number(value);
     const span=value.match(/^(-?\d+)\s*~\s*(-?\d+)$/);
     if(span&&Number(span[1])>=-3650&&Number(span[2])<=3650&&Number(span[1])<=Number(span[2]))return Number(span[1])+"~"+Number(span[2]);
-    input.focus();throw new Error("剧目上线窗口请填 0、天数或从小到大的相对天数区间，例如 -1~0。");
+    return null;
+  }
+  function byRelease(raw){
+    const window=parseLaunchWindow(raw);
+    if(typeof window!=="string")return false;
+    const [low,high]=window.split("~").map(Number);
+    return low<0&&high<=0;
+  }
+  function launchWindow(input){
+    const value=parseLaunchWindow(input.value);
+    if(value!==null)return value;
+    input.focus();throw new Error("剧目可投放时间请填 0、天数或从小到大的相对天数区间，例如 -1~0。");
   }
 
   function setupSchedule(form, schedule, changed) {
@@ -396,7 +411,7 @@
       form.querySelector("[data-ai-caption-help]").hidden=!aiCopy;
       const count=fixed?new Set(times).size:Number(e.count.value)||0;
       id("edit-summary").textContent=`${ids.length} 个频道 × 每日 ${count} 条 = ${ids.length*count} 条计划`;
-      id("edit-times").textContent=fixed?`北京时间 · ${times.join("、")||"待设置时间点"}`:"北京时间 · 各频道随机排期";
+      id("edit-times").textContent=byRelease(e.drama_launch_window_days.value)?"北京时间 · 按剧目可投放时间排期":fixed?`北京时间 · ${times.join("、")||"待设置时间点"}`:"北京时间 · 各频道随机排期";
       const typeCount=form.querySelectorAll("[name=resource_type]:checked").length;
       form.querySelector("[data-type-count]").textContent=typeCount?`已选 ${typeCount} 类`:"不限";
       const sorts=key=>(e[key+"_sort_by"].value.startsWith("x_")?text(e[key+"_effect_channel"])+" · ":"")+text(e[key+"_sort_by"])+" · "+text(e[key+"_sort_direction"]);
