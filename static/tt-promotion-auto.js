@@ -87,7 +87,7 @@
       <td class="template-owner" data-label="操作人">${h(stat?.operator_name||"—")}</td>
       <td class="template-actions" data-label="操作"><div class="template-row-actions">${button("edit","编辑")}${button("records","记录",false,false)}${button("run","预演与执行",true)}
         <details ${expanded?"open":""}><summary class="button" aria-label="${h(tName(t))} 更多操作">更多操作</summary>
-          <div class="template-extra-actions">${button("drama","指定爆款剧")}${button("material","指定素材")}${button("inventory","素材池库存",false,false)}</div>
+          <div class="template-extra-actions">${button("copy","复制模板")}${button("drama","指定爆款剧")}${button("material","指定素材")}${button("inventory","素材池库存",false,false)}</div>
         </details></div></td></tr>`;
   }
   function templateRows(){
@@ -178,7 +178,7 @@
       rows=rows.map(c=>byAccount.get(byId(c))||{...c,eligible:false,auth_eligible:false,reason:"账号当前不可用"});
       draw();onChange();
     });
-    draw();return ()=>rows.map(byId).filter(x=>selected.has(x));
+    draw();return (keepSelectionOrder=false)=>keepSelectionOrder?[...selected]:rows.map(byId).filter(x=>selected.has(x));
   }
   function guardClose(changed){
     allowClose=changed;
@@ -346,10 +346,11 @@
 
   const numberField=(name,label,value,min,max)=>`<label>${h(label)}<input type="number" min="${min}" max="${max}" step="1" name="${name}" value="${h(value)}" required></label>`;
 
-  function edit(t, preselected=[]) {
-    const c=t?cfg(t):{}, fresh=!t, area=id("editor-view");
+  function edit(t, {preselected=[],copyFrom=null}={}) {
+    const source=copyFrom||t, c=source?cfg(source):{}, fresh=!t, area=id("editor-view");
     const heading=document.querySelector(".topbar h1");
-    const title=fresh?"创建自动发布模板":`编辑模板 · ${tName(t)}`;
+    const title=copyFrom?`复制模板 · ${tName(copyFrom)}`:fresh?"创建自动发布模板":`编辑模板 · ${tName(t)}`;
+    const initialName=copyFrom?Array.from("副本 · "+tName(copyFrom)).slice(0,120).join(""):t?.name||"";
     heading.textContent=title;
     document.title=title+" · TT 平台推广";
     id("list-view").hidden=true;
@@ -358,7 +359,7 @@
     const panel=(title,content)=>`<section class="panel editor-section"><h2>${title}</h2>${content}</section>`;
     area.innerHTML=`<div class="editor-nav"><button type="button" class="row-link" data-editor-back>← 返回模板列表</button><button type="button" class="row-link" data-jump-summary>查看保存摘要 ↓</button></div><form id="edit-template"><div class="editor-main">
       ${panel("基础信息",`<div class="form-grid basic-fields">
-        <label class="stretch">模板名称<input name="name" value="${h(t?.name||"")}" required maxlength="120" placeholder="例如：英语频道晚间推广"></label>
+        <label class="stretch">模板名称<input name="name" value="${h(initialName)}" required maxlength="120" placeholder="例如：英语频道晚间推广"></label>
         <label>选材方式<select name="model"><option value="income">频道收入画像</option><option value="rules">模板规则</option></select></label>
         <label>视频制作<select name="video_template"><option value="random_overlay">随机模板</option><option value="direct_outro">固定教程片尾</option></select></label></div>`)}
       ${panel("选择 TT 频道",picker(true))}
@@ -387,7 +388,7 @@
       </div><aside class="panel editor-summary" tabindex="-1" aria-label="保存摘要"><h2>保存摘要</h2><div id="edit-volume"><strong id="edit-summary"></strong><small id="edit-times"></small></div>
       <dl>${[["version","模板版本"],["accounts","已选频道"],["languages","剧语言"],["model","选材方式"],["window","指标统计窗口"],["drama","剧目排序"],["material","素材排序"],["video","视频制作"],["copy","文案来源"]].map(([key,title])=>`<div><dt>${title}</dt><dd data-summary="${key}"></dd></div>`).join("")}</dl>
       <p class="muted">${fresh?"草稿保存后可预演，启用后按排期执行。":t.enabled?"保存后保持启用，新版本用于后续生成的日计划。":"保存后保持停用，可继续预演新版本。"}</p>
-      <button class="button primary" type="submit">${fresh?"保存草稿":"保存新版本"}</button>
+      <button class="button primary" type="submit">${copyFrom?"保存为新模板":fresh?"保存草稿":"保存新版本"}</button>
       <button class="button" type="button" data-return>返回模板列表</button></aside></form>`;
     const form=id("edit-template"), e=form.elements;
     e.model.value=c.model||"income";
@@ -400,7 +401,7 @@
       syncEffectSource(form,key);
       e[key+"_effect_channel"].oninput=()=>syncEffectSource(form,key);
     }
-    const initial=(fresh?preselected:c.account_ids||[]).map(String);
+    const initial=(c.account_ids||preselected).map(String);
     const getIds=setupPicker(form,pickerRows(initial),initial,changed);
     const getTimes=setupSchedule(form,c.schedule,changed);
     const text=control=>control.selectedOptions[0]?.textContent||"—";
@@ -460,7 +461,7 @@
       if(button.disabled)return;
       button.disabled=true;
       try {
-        const account_ids=getIds();
+        const account_ids=getIds(Boolean(copyFrom));
         if(!account_ids.length)throw new Error("至少选择一个目标频道。");
         const fixed=e.schedule_mode.value==="fixed", times=getTimes();
         if(fixed&&(!times.length||times.some(v=>!v)||new Set(times).size!==times.length))throw new Error("请至少填写一个北京时间，各时间点不能重复。");
@@ -914,6 +915,7 @@
     const b=ev.target.closest("[data-act]");if(!b)return;const t=templates.find(row=>String(row.id)===b.dataset.id);if(!t)return;
     if(b.dataset.act==="records")await toHistory(t.id);
     if(b.dataset.act==="edit")location.assign(location.pathname+"?editor="+encodeURIComponent(t.id));
+    if(b.dataset.act==="copy")location.assign(location.pathname+"?editor=new&copy_from="+encodeURIComponent(t.id));
     if(b.dataset.act==="run")execution(t);
     if(["drama","material"].includes(b.dataset.act))execution(t,b.dataset.act);
     if(b.dataset.act==="toggle")await toggle(t);
@@ -926,12 +928,17 @@
   id("history-filters").onreset=()=>setTimeout(()=>{historyQuery=selectedHistory();historyPage=1;void loadHistory();},0);
   function importSelected(){
     if(!canConfigure()||importHandled)return;
-    const wanted=(new URLSearchParams(location.search).get("accounts")||"").split(",").map(s=>s.trim()).filter(Boolean),visible=new Set(channels.map(byId));
+    const params=new URLSearchParams(location.search);
+    const wanted=(params.get("accounts")||"").split(",").map(s=>s.trim()).filter(Boolean),visible=new Set(channels.map(byId));
     importedAccounts=[...new Set(wanted)].filter(a=>visible.has(a));
     importHandled=true;
-    const target=new URLSearchParams(location.search).get("editor");
-    if(target==="new"||(!target&&wanted.length)){
-      edit(null,importedAccounts);
+    const target=params.get("editor");
+    if(target==="new"&&params.has("copy_from")){
+      const source=templates.find(item=>String(item.id)===params.get("copy_from"));
+      if(source)edit(null,{copyFrom:source});
+      else notify("待复制的模板不存在或当前账号无权查看。");
+    }else if(target==="new"||(!target&&wanted.length)){
+      edit(null,{preselected:importedAccounts});
       if(wanted.length)notify(importedAccounts.length?`已带入 ${importedAccounts.length} 个频道。`:"所选频道当前不可见，请重新选择。");
     }else if(target){
       const template=templates.find(item=>String(item.id)===target);

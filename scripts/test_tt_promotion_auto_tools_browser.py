@@ -86,7 +86,8 @@ class Fixture:
             return 200, dict(items=self.channels)
         if ep == "/templates":
             if method == "POST":
-                self.templates.append(dict(id=8, name=body["name"], version=1, enabled=False, config=body))
+                new_id = max(t["id"] for t in self.templates) + 1
+                self.templates.append(dict(id=new_id, name=body["name"], version=1, enabled=False, config=body))
             return 200, dict(items=self.templates)
         if ep == "/stats/templates":
             if self.stats_error:
@@ -363,6 +364,26 @@ def run(screens=None):
         loc("#template-source-error button").click()
         loc("[data-view=templates]").click()
         expect(loc("[data-act=run]").first).to_be_enabled()
+        original = loc("tr[data-template-id='8']")
+        original.locator("summary").click()
+        original.get_by_role("button", name="复制模板").click()
+        expect(form.locator("[name=name]")).to_have_value("副本 · " + draft["name"])
+        expect(form.locator("[name=drama_launch_window_days]")).to_have_value("-1~0")
+        form.locator("[name=name]").fill("新剧发布副本")
+        form.get_by_role("button", name="保存为新模板").click()
+        expect(loc("tr[data-template-id='9']")).to_contain_text("新剧发布副本")
+        expect(loc("tr[data-template-id='9'] [role=switch]")).to_have_attribute("aria-checked", "false")
+        assert fx.sent("/templates") == [draft, {**draft, "name": "新剧发布副本"}]
+        assert not fx.sent("/templates/8")
+
+        page.goto(BASE + "/tt-promotion-auto.html?editor=new&copy_from=7")
+        expect(form.locator("[name=schedule_mode][value=fixed]")).to_be_checked()
+        form.locator("[data-return]").click()
+        expect(loc("tr[data-template-id='7'] [role=switch]")).to_have_attribute("aria-checked", "true")
+        assert len(fx.templates) == 3
+        page.goto(BASE + "/tt-promotion-auto.html?editor=new&copy_from=999")
+        expect(loc("#notice")).to_contain_text("待复制的模板不存在")
+        expect(form).to_have_count(0)
         for ep, code, msg in [("/channels", 403, "没有访问"), ("/templates", 401, "已过期")]:
             fx.denied = {ep: code}
             page.goto(BASE+"/tt-promotion-auto.html")
