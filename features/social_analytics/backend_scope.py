@@ -9,41 +9,62 @@ from .report import FIELDS, ReportError, add, campaign_index, empty, resolve
 
 SCOPE = "ai_backend_confirmed_publications_and_manual_shortlinks"
 DAILY_PAGE_BATCH = 64
+DAILY_GROUP_BATCH = 4096
 
 
 def _daily_facebook_rows(app, sql, coverage, pages):
-    """Keep each indexed read small; discard the entire source on any failure."""
+    """Read disjoint Page sets and seek through all exact groups on one UTC day."""
     from .routes import MAX_ROWS, query_source_rows
-    literal = lambda value: "0x" + str(value).encode("utf-8").hex()
-    batches = [pages[i:i + DAILY_PAGE_BATCH] for i in range(0, len(pages), DAILY_PAGE_BATCH)]
+    limit = min(DAILY_GROUP_BATCH, MAX_ROWS)
+    prefix, suffix = sql.rsplit(" LIMIT ", 1)
+    if int(suffix) != MAX_ROWS + 1:
+        raise ReportError("Facebook 分批查询缺少预期的行数边界", 503)
+
+    def literal(value):
+        return "0x" + value.hex() if value else "X''"
 
     def read_batch(batch):
-        # The plain column uses adset_dt; the binary predicate makes batches
-        # disjoint even for collation-equivalent Page IDs. Exact triples are
-        # still checked below before any metric can enter the report.
-        values = [literal(page) for page in batch]
+        values = [literal(page.encode("utf-8")) for page in batch]
         predicate = ("adset_id IN (" + ",".join("CONVERT(%s USING utf8mb4)" % v for v in values) +
-                     ") AND BINARY adset_id IN (" + ",".join(values) + ")")
-        statement = sql.replace("FORCE INDEX(sd)", "FORCE INDEX(adset_dt)")
-        statement = statement.replace("GROUP BY dt,BINARY campaign_id",
-                                      "AND " + predicate + " GROUP BY dt,BINARY campaign_id")
-        return query_source_rows(app, statement, MAX_ROWS)
+                     ") AND BINARY adset_id IN (" + ",".join(values) + ")"
+                     " AND campaign_id IS NOT NULL AND ad_id IS NOT NULL")
+        order = "BINARY adset_id,BINARY campaign_id,BINARY ad_id"
+        cursor, result = None, []
+        while True:
+            where = predicate
+            if cursor is not None:
+                where += " AND (" + order + ") > (" + ",".join(map(literal, cursor)) + ")"
+            stmt = prefix.replace("FORCE INDEX(sd)", "FORCE INDEX(adset_dt)").replace(
+                "GROUP BY dt,BINARY campaign_id", "AND " + where + " GROUP BY dt,BINARY campaign_id")
+            stmt += " ORDER BY " + order + " LIMIT " + str(limit)
+            items = query_source_rows(app, stmt, limit)
+            for row in items:
+                key = tuple(str(row[field]).encode("utf-8") for field in ("adset_id","campaign_id","ad_id"))
+                if cursor is not None and key <= cursor:
+                    raise ReportError("Facebook 分批查询的排序键重复或倒退", 503)
+                cursor = key
+            result.extend(items)
+            if len(items) < limit:
+                return result
 
-    rows = []
+    # Separate gated queries cannot share a MySQL transaction. Compare the
+    # whole source day's row multiset around the batch reads, including exact
+    # grouping keys and all values used by metric_sql. COUNT and additive
+    # checksums retain duplicate multiplicity. A refresh discards the run.
+    stamp = "SHA2(JSON_ARRAY(campaign_id,adset_id,ad_id,campaign,clicks,views,installs,recharge,revenue,refund_revenue,updated_at),256)"
+    checksum = ",".join("CAST(SUM(CAST(CONV(SUBSTR(" + stamp + "," + str(pos) +
+        ",16),16,10) AS DECIMAL(20,0))) AS CHAR)" for pos in (1,17))
+    coverage = coverage.replace("'_coverage_only',1", "'_coverage_only',1,'_source_stamp',JSON_ARRAY(COUNT(*)," + checksum + ")")
+    before = query_source_rows(app, coverage, 93)
+    batches = [pages[i:i + DAILY_PAGE_BATCH] for i in range(0, len(pages), DAILY_PAGE_BATCH)]
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="social-daily-fb") as executor:
-        pending = [executor.submit(read_batch, batch) for batch in batches]
-        try:
-            for future in pending:
-                rows.extend(future.result())
-                if len(rows) > MAX_ROWS:
-                    raise ReportError("数据量超过在线查询上限，请缩小日期范围", 400)
-        except BaseException:
-            for future in pending:
-                future.cancel()
-            raise
-    # Read date coverage once, including days with no backend traffic. This
-    # index-only read carries no unrelated campaign or financial data.
-    rows.extend(query_source_rows(app, coverage, 93))
+        rows = [row for batch in executor.map(read_batch, batches) for row in batch]
+    after = query_source_rows(app, coverage, 93)
+    if before != after:
+        raise ReportError("Facebook 单日效果在分批读取期间已更新，本轮重新采集", 503)
+    for row in after:
+        row.pop("_source_stamp", None)
+    rows.extend(after)
     return rows
 
 
@@ -123,14 +144,14 @@ def facebook_source(app, start, end, site, allowed_sources=None):
             'revenue_cents',0,'refund_cents',0,'updated_at','','_coverage_only',1))
             FROM kunlunads_dev.ads_facebook_page_insight FORCE INDEX(sd)
             WHERE site_id='%s' AND dt BETWEEN '%s' AND '%s' GROUP BY dt LIMIT 93""" % (site, site, start, end)
-        if "SOCIAL_DAILY_FB_SOURCES" in app:
+        if "SOCIAL_DAILY_FB_SOURCES" in app and start == end:
             rows = _daily_facebook_rows(app, sql, coverage, pages)
         else:
             sql = sql.replace("GROUP BY dt,BINARY campaign_id", "AND " + predicate + " GROUP BY dt,BINARY campaign_id")
             rows = query_source_rows(app, "(" + sql + ") UNION ALL (" + coverage + ")", MAX_ROWS + 93)
     else:
         rows = query_source_rows(app, sql, MAX_ROWS)
-    if sum(not row.get("_coverage_only") for row in rows) > MAX_ROWS:
+    if ("SOCIAL_DAILY_FB_SOURCES" not in app or start != end) and sum(not row.get("_coverage_only") for row in rows) > MAX_ROWS:
         raise ReportError("数据量超过在线查询上限，请缩小日期范围", 400)
     seen = set()
     for row in rows:

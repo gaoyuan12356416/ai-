@@ -164,11 +164,11 @@ class BackendScopeTests(unittest.TestCase):
             rows, _ = facebook_source(settings, DAY, DAY, "2049")
         statements = [call.args[1] for call in query.call_args_list]
         self.assertTrue(any("FORCE INDEX(adset_dt)" in sql and "BINARY adset_id IN" in sql for sql in statements))
-        self.assertEqual(sum("_coverage_only" in sql for sql in statements), 1)
+        self.assertEqual(sum("_coverage_only" in sql for sql in statements), 2)
         self.assertEqual(len(rows), 2)
         self.assertEqual(sum(row["revenue_cents"] for row in rows), 100)
 
-    def test_daily_pages_are_batched_and_coverage_is_read_once(self):
+    def test_daily_pages_are_batched_and_source_is_verified(self):
         from features.social_analytics import routes
         allowed = [(str(i), "page-%03d" % i, "material") for i in range(130)]
         def read(app, sql, limit):
@@ -181,7 +181,7 @@ class BackendScopeTests(unittest.TestCase):
             return [metric(cid=t[0], adset_id=t[1]) for t in included]
         with patch.object(routes, "query_source_rows", side_effect=read) as query:
             rows, _ = facebook_source({"SOCIAL_DAILY_FB_SOURCES": {"2049": allowed}}, DAY, DAY, "2049")
-        self.assertEqual(query.call_count, 4)
+        self.assertEqual(query.call_count, 5)
         self.assertEqual(sum(row["revenue_cents"] for row in rows), 13000)
         self.assertEqual(len(rows), 131)
 
@@ -201,8 +201,35 @@ class BackendScopeTests(unittest.TestCase):
         coverage = metric(cid="", adset_id="", ad_id="", cents=0, _coverage_only=1)
         with patch.object(routes, "query_source_rows", return_value=[coverage]) as query:
             rows, _ = facebook_source({"SOCIAL_DAILY_FB_SOURCES": {"2049": []}}, DAY, DAY, "2049")
-        query.assert_called_once()
+        self.assertEqual(query.call_count, 2)
         self.assertEqual(rows, [coverage])
+
+    def test_hot_page_and_site_over_fifty_thousand_exact_groups(self):
+        import bisect
+        import re
+        from features.social_analytics import routes
+        allowed = [(str(i), "page", "material") for i in range(50003)]
+        keys = sorted(k[0] for k in allowed)
+        coverage = metric(cid="", adset_id="", ad_id="", cents=0, _coverage_only=1)
+        def read(app, sql, limit):
+            if "_coverage_only" in sql:
+                return [dict(coverage, _source_stamp=[50003, "same"])]
+            self.assertIn("ORDER BY BINARY adset_id,BINARY campaign_id,BINARY ad_id", sql)
+            seek = re.search(r"\) > \(0x[0-9a-f]+,0x([0-9a-f]+),0x[0-9a-f]+\)", sql)
+            start = bisect.bisect(keys, bytes.fromhex(seek[1]).decode()) if seek else 0
+            return [metric(cid=k, adset_id="page") for k in keys[start:start+limit]]
+        with patch.object(routes, "query_source_rows", side_effect=read):
+            rows, _ = facebook_source({"SOCIAL_DAILY_FB_SOURCES":{"2049":allowed}}, DAY, DAY, "2049")
+        self.assertEqual({r["campaign_id"] for r in rows if not r.get("_coverage_only")}, {k[0] for k in allowed})
+        self.assertEqual(sum(r["revenue_cents"] for r in rows), 5000300)
+
+    def test_mid_read_refresh_invalidates_all_batches(self):
+        from features.social_analytics import routes
+        coverage = metric(cid="", adset_id="", ad_id="", cents=0, _coverage_only=1)
+        with patch.object(routes, "query_source_rows", side_effect=[[dict(coverage,_source_stamp=[1])],
+                [metric()], [dict(coverage,_source_stamp=[2])]]):
+            with self.assertRaises(ReportError):
+                facebook_source({"SOCIAL_DAILY_FB_SOURCES":{"2049":[("6","page","material")]}}, DAY, DAY,"2049")
 
     def test_candidate_overflow_fails_before_exact_tuple_filter(self):
         from features.social_analytics import routes

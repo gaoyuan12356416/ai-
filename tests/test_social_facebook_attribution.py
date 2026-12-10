@@ -127,6 +127,51 @@ class FacebookAttributionTests(unittest.TestCase):
         self.assertTrue(all(row["publications"][0]["date"] == "2026-10-19" for row in catalog))
         self.assertTrue(all(value["freshness"] == "fresh" for value in meta.values()))
 
+    def test_source_cursor_tracks_late_updates_rollbacks_and_parent_changes(self):
+        from features.social_analytics.facebook_changes import install
+        self.change("UPDATE fb_auto_task SET status='ready',graph_post_id=''")
+        self.change("UPDATE fb_auto_publish_ledger SET status='ready',graph_post_id=''")
+        with database(self.source) as conn:
+            install(conn)
+        self.assertEqual(self.run_collect()["sources"]["2049"]["scan"], "baseline")
+        result = self.run_collect(LATER)["sources"]
+        self.assertTrue(all(r["scan"] == "incremental" and r["inspected"] == 0 for r in result.values()))
+        with database(self.source) as conn:
+            conn.execute("UPDATE fb_auto_task SET long_url='rolled-back'")
+            conn.rollback()
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["inspected"], 0)
+        self.change("UPDATE fb_auto_task SET status='published',graph_post_id='999_100' WHERE id=1")
+        self.change("UPDATE fb_auto_publish_ledger SET status='published',graph_post_id='999_100'")
+        with patch.object(fb, "_upsert_record", side_effect=ValueError("transaction failed")):
+            with self.assertRaises(ValueError):
+                self.run_collect(LATER)
+        result = self.run_collect(LATER)
+        self.assertEqual(result["sources"]["2049"]["inspected"], 1)
+        self.assertEqual(len(json.loads(self.saved()["publications_json"])), 1)
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["inspected"], 0)
+        self.change("UPDATE fb_auto_template SET created_by='different'")
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["conflicts"], 1)
+        self.change("DELETE FROM fb_auto_task WHERE id=1")
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["count"], 0)
+        self.change("UPDATE fb_video_task SET graph_post_id='changed'")
+        self.assertEqual(self.run_collect(LATER)["sources"]["2310"]["conflicts"], 1)
+        with database(self.source) as conn:
+            conn.execute("DROP TRIGGER social_fb_track_fb_auto_task_insert")
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["scan"], "baseline")
+        with database(self.source) as conn:
+            install(conn)
+        self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["scan"], "baseline")
+
+    def test_replace_of_alternate_unique_key_registers_displaced_task(self):
+        from features.social_analytics.facebook_changes import install
+        with database(self.source) as conn:
+            conn.execute("CREATE UNIQUE INDEX natural_task ON fb_auto_task(run_id,page_id)")
+            install(conn)
+        self.run_collect()
+        self.change("INSERT OR REPLACE INTO fb_auto_task(id,run_id,page_id,status,long_url) VALUES(2,10,'999','skipped','')")
+        site = self.run_collect(LATER)["sources"]["2049"]
+        self.assertEqual((site["scan"],site["count"],site["conflicts"]), ("incremental",0,1))
+
     def test_legacy_scan_passes_old_capacity_and_keeps_late_receipt(self):
         self.change("UPDATE fb_auto_task SET status='ready',graph_post_id=''")
         self.change("UPDATE fb_auto_publish_ledger SET status='ready',graph_post_id=''")

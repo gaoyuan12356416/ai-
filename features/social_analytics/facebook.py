@@ -12,6 +12,7 @@ import re
 import sqlite3
 import stat
 import time
+from . import facebook_changes as changes
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -164,20 +165,36 @@ def parse_link(url, site, task_id):
         raise AttributionError("link_identity_invalid") from None
 
 
-def _read_old(conn):
+def selected(conn, table, columns, where="", *, field=None, values=None):
+    if values is None:
+        return iter_rows(conn, table, columns, where)
+    values = list(values)
+    terms = ([where] if where else []) + [field + " IN (" + changes.placeholders(values) + ")"]
+    sql = "SELECT " + columns + " FROM " + table + " WHERE " + " AND ".join(terms)
+    return (dict(row) for row in conn.execute(sql, values))
+
+
+def _read_old(conn, ids=None):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(fb_auto_task)")}
     product_column = ",moboreels_json" if "moboreels_json" in columns else ""
-    tasks = iter_rows(conn, "fb_auto_task",
-                      "id,run_id,template_id,template_version,page_id,material_id,content_id,status,long_url,"
-                      "short_url,graph_post_id,unknown_outcome,created_at_utc,completed_at_utc" + product_column,
-                      "long_url <> '' OR status = 'published'")
-    templates = index(rows(conn, "fb_auto_template",
-                           "id,owner_user_id,created_by,created_name,created_at_utc"), "id")
-    versions = index(rows(conn, "fb_auto_template_version",
-                          "template_id,created_by,created_at_utc", "version=1"), "template_id")
-    runs = index(rows(conn, "fb_auto_run", "id,template_id,template_version,trigger_type"), "id")
-    ledgers = index(iter_rows(conn, "fb_auto_publish_ledger",
-                            "task_id,page_id,material_id,status,graph_post_id,unknown_outcome,updated_at_utc"), "task_id")
+    tasks = selected(conn, "fb_auto_task",
+        "id,run_id,template_id,template_version,page_id,material_id,content_id,status,long_url,"
+        "short_url,graph_post_id,unknown_outcome,created_at_utc,completed_at_utc" + product_column,
+        "(long_url <> '' OR status = 'published')", field="id", values=ids)
+    templates_needed = runs_needed = None
+    if ids is not None:
+        tasks = list(tasks)
+        templates_needed = {r["template_id"] for r in tasks}
+        runs_needed = {r["run_id"] for r in tasks}
+    templates = index(selected(conn, "fb_auto_template",
+        "id,owner_user_id,created_by,created_name,created_at_utc", field="id", values=templates_needed), "id")
+    versions = index(selected(conn, "fb_auto_template_version", "template_id,created_by,created_at_utc",
+        "version=1", field="template_id", values=templates_needed), "template_id")
+    runs = index(selected(conn, "fb_auto_run", "id,template_id,template_version,trigger_type",
+        field="id", values=runs_needed), "id")
+    ledgers = index(selected(conn, "fb_auto_publish_ledger",
+        "task_id,page_id,material_id,status,graph_post_id,unknown_outcome,updated_at_utc",
+        field="task_id", values=ids), "task_id")
     for task in tasks:
         if not task["long_url"]:
             # Not every legacy task generates a link (e.g. skipped/no-url
@@ -210,16 +227,18 @@ def _read_old(conn):
         yield dict(record_id=str(task["id"]), evidence=evidence, facts=facts)
 
 
-def _read_new(conn):
+def _read_new(conn, ids=None):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(fb_video_task)")}
     pool_columns = ",source_kind,pool_instance_id" if "source_kind" in columns else ""
-    tasks = rows(conn, "fb_video_task", "task_id,batch_id,tenant_key,owner_user_id,page_id,material_id,"
+    tasks = list(selected(conn, "fb_video_task", "task_id,batch_id,tenant_key,owner_user_id,page_id,material_id,"
                  "content_id,status,snapshot_json,ledger_id,long_url,short_url,graph_post_id,unknown_outcome,"
-                 "created_at_utc,updated_at_utc" + pool_columns)
+                 "created_at_utc,updated_at_utc" + pool_columns, field="task_id", values=ids))
     pool_owners = _read_pool_owners(conn, tasks)
-    links = index(rows(conn, "fb_video_link", "id,task_id,long_url,short_url,created_at_utc"), "id")
-    batches = index(rows(conn, "fb_video_batch",
-                         "batch_id,tenant_key,owner_user_id,owner_name,operation_id,created_at_utc"), "batch_id")
+    links = index(selected(conn, "fb_video_link", "id,task_id,long_url,short_url,created_at_utc",
+                           field="task_id", values=ids), "id")
+    batches = index(selected(conn, "fb_video_batch",
+                         "batch_id,tenant_key,owner_user_id,owner_name,operation_id,created_at_utc",
+                         field="batch_id", values={r["batch_id"] for r in tasks} if ids is not None else None), "batch_id")
     result = []
     for task in tasks:
         # Strip media URLs and unrelated source fields before hashing/storage.
@@ -353,14 +372,29 @@ def _freeze_pool_owner(conn, record, users, now):
         (record_id, canonical(proof), observed, canonical(identity), status, error, frozen_at, observed, now))
 
 
-def source_snapshot(path, *, include_record=None):
+def source_snapshot(path, *, include_record=None, ledger=None, plans=None, mode="full"):
     """Independent failures: a missing/new schema must not erase legacy rows."""
     result, failures = {}, {}
     try:
         with readonly(path) as conn:
+            position = changes.position(conn) if ledger is not None else None
+            if position:
+                stat = Path(path).stat()
+                position = (f"{position[0]}:{stat.st_dev}:{stat.st_ino}", position[1])
             for site, reader in (("2049", _read_old), ("2310", _read_new)):
                 try:
-                    result[site] = [record for record in reader(conn)
+                    dirty = None
+                    if position and mode == "incremental":
+                        cursor = ledger.execute("SELECT epoch,seq FROM social_fb_cursor WHERE site_id=?", (site,)).fetchone()
+                        if cursor and cursor["epoch"] == position[0] and cursor["seq"] <= position[1]:
+                            dirty = changes.dirty_ids(conn, ledger, site, cursor["seq"])
+                    if plans is not None:
+                        plans[site] = position, dirty
+                    if dirty is None:
+                        source = reader(conn)
+                    else:
+                        source = (r for batch in changes.chunks(dirty) for r in reader(conn, batch))
+                    result[site] = [record for record in source
                                     if include_record is None or include_record(site, record)]
                 except Exception as exc:
                     failures[site] = exc.code if isinstance(exc, AttributionError) else "source_read_failed"
@@ -625,6 +659,10 @@ def schema(conn):
           site_id TEXT PRIMARY KEY,last_attempt_at TEXT NOT NULL,last_success_at TEXT NOT NULL,
           last_full_at TEXT NOT NULL,status TEXT NOT NULL,error_code TEXT NOT NULL,
           row_count INTEGER NOT NULL,conflict_count INTEGER NOT NULL,source_hash TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS social_fb_cursor(site_id TEXT PRIMARY KEY, epoch TEXT NOT NULL, seq INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS social_fb_members(site_id TEXT NOT NULL, record_id TEXT NOT NULL, hash TEXT NOT NULL,
+          PRIMARY KEY(site_id,record_id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS social_fb_pending ON social_facebook_identity(site_id,record_id) WHERE status<>'frozen';
         CREATE TABLE IF NOT EXISTS social_facebook_pool_owner(
           record_id TEXT PRIMARY KEY,evidence_json TEXT NOT NULL,evidence_hash TEXT NOT NULL,
           identity_json TEXT NOT NULL,status TEXT NOT NULL,error_code TEXT NOT NULL,
@@ -733,13 +771,41 @@ def _upsert_record(conn, site, record, users, now):
     return status
 
 
+def update_members(conn, site, position, dirty, hashes, previous):
+    """Maintain source membership and an order-independent fingerprint without scanning history."""
+    if not position:
+        conn.execute("DELETE FROM social_fb_cursor WHERE site_id=?", (site,))
+        return len(hashes), digest(list(hashes.items()))
+    count, checksum = 0, 0
+    if dirty is None:
+        conn.execute("DELETE FROM social_fb_members WHERE site_id=?", (site,))
+        for key, value in hashes.items():
+            checksum ^= int(digest([key, value]), 16)
+        conn.executemany("INSERT INTO social_fb_members VALUES(?,?,?)", ((site,k,v) for k,v in hashes.items()))
+        count = len(hashes)
+    else:
+        count, checksum = previous["row_count"], int(previous["source_hash"], 16)
+        for key in dirty:
+            row = conn.execute("SELECT hash FROM social_fb_members WHERE site_id=? AND record_id=?", (site,key)).fetchone()
+            old, new = row[0] if row else None, hashes.get(key)
+            if old == new:
+                continue
+            if old:
+                checksum ^= int(digest([key, old]), 16)
+                count -= 1
+            if new:
+                conn.execute("INSERT OR REPLACE INTO social_fb_members VALUES(?,?,?)", (site,key,new))
+                checksum ^= int(digest([key, new]), 16)
+                count += 1
+            else:
+                conn.execute("DELETE FROM social_fb_members WHERE site_id=? AND record_id=?", (site,key))
+    conn.execute("INSERT OR REPLACE INTO social_fb_cursor VALUES(?,?,?)", (site,*position))
+    return count, format(checksum, "064x")
+
+
 def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGER, *,
             now=None, mode="incremental", lock_path=None):
-    """One atomic collection. Incremental writes only changed source hashes.
-
-    Legacy tables have no mutation watermark, so both modes perform a bounded
-    source scan; skipping that scan would miss edits to old identity evidence.
-    """
+    """Commit each successfully read site's changes and its source position atomically."""
     now = timestamp(now)
     if mode not in {"full", "incremental"}:
         raise AttributionError("collector_mode_invalid")
@@ -765,21 +831,23 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     _tighten_sidecar_mode(sidecar)
             schema(conn)
             schema_ready = True
-            # Frozen and identical legacy records need no ledger write. Scan all
-            # historical inputs so late receipts and edits to old tasks are seen.
-            frozen = dict(conn.execute("SELECT record_id,source_hash FROM social_facebook_identity "
-                                       "WHERE site_id='2049' AND status='frozen' AND version=?", (VERSION,)))
-            observed = {site: {} for site in SITES}
+            plans, observed, frozen = {}, {site: {} for site in SITES}, None
 
             def changed_record(site, record):
+                nonlocal frozen
                 key = record["record_id"]
                 if key in observed[site]:
                     raise AttributionError("source_duplicate_identity")
                 source_hash = digest(record)
                 observed[site][key] = source_hash
-                return site != "2049" or frozen.get(key) != source_hash
+                if site != "2049" or plans[site][1] is not None:
+                    return True
+                if frozen is None:
+                    frozen = dict(conn.execute("SELECT record_id,source_hash FROM social_facebook_identity "
+                                               "WHERE site_id='2049' AND status='frozen' AND version=?", (VERSION,)))
+                return frozen.get(key) != source_hash
 
-            captured, failures = source_snapshot(fb_db, include_record=changed_record)
+            captured, failures = source_snapshot(fb_db, include_record=changed_record, ledger=conn, plans=plans, mode=mode)
             try:
                 users = users_snapshot(users_db)
             except Exception:
@@ -806,26 +874,33 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     changed += _upsert_record(conn, site, record, users, now) != "reused"
                     if site == "2310":
                         _freeze_pool_owner(conn, record, users, now)
-                for previous in conn.execute("SELECT record_id,status FROM social_facebook_identity WHERE site_id=?", (site,)).fetchall():
-                    if previous["record_id"] not in hashes and previous["status"] != "conflict":
-                        conn.execute("""UPDATE social_facebook_identity SET status='conflict',
-                            error_code='source_record_missing',status_at=? WHERE site_id=? AND record_id=?""",
-                                     (now, site, previous["record_id"]))
-                        changed += 1
-                conflicts = conn.execute("SELECT COUNT(*) FROM social_facebook_identity i WHERE site_id=? AND "
-                                         "(status<>'frozen' OR (site_id='2310' AND EXISTS (SELECT 1 FROM "
-                                         "social_facebook_pool_owner p WHERE p.record_id=i.record_id AND p.status<>'frozen')))",
+                position, dirty = plans[site]
+                if dirty is None:
+                    previous = conn.execute("SELECT record_id FROM social_facebook_identity WHERE site_id=?", (site,))
+                    missing = {r[0] for r in previous}.difference(hashes)
+                else:
+                    missing = dirty.difference(hashes)
+                for key in missing:
+                    changed += conn.execute("UPDATE social_facebook_identity SET status='conflict',"
+                        "error_code='source_record_missing',status_at=? WHERE site_id=? AND record_id=? AND status<>'conflict'",
+                        (now, site, key)).rowcount
+                conflicts = conn.execute("SELECT count(*) FROM social_facebook_identity WHERE site_id=? AND status<>'frozen'",
                                          (site,)).fetchone()[0]
+                if site == "2310":
+                    conflicts += conn.execute("SELECT count(*) FROM social_facebook_pool_owner p JOIN social_facebook_identity i "
+                        "ON i.site_id='2310' AND i.record_id=p.record_id WHERE p.status<>'frozen' AND i.status='frozen'").fetchone()[0]
+                count, snapshot_hash = update_members(conn, site, position, dirty, hashes, old_state)
                 state = "partial" if conflicts else "complete"
                 conn.execute("""INSERT INTO social_facebook_source VALUES(?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(site_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
                     last_success_at=excluded.last_success_at,last_full_at=excluded.last_full_at,
                     status=excluded.status,error_code=excluded.error_code,row_count=excluded.row_count,
                     conflict_count=excluded.conflict_count,source_hash=excluded.source_hash""",
-                             (site, now, now, now if mode == "full" or old_state is None else old_state["last_full_at"],
-                              state, "attribution_conflicts" if conflicts else "", len(hashes), conflicts,
-                              digest(list(hashes.items()))))
-                summary[site] = dict(status=state, count=len(hashes), conflicts=conflicts, changed=changed)
+                             (site, now, now, now if dirty is None or old_state is None else old_state["last_full_at"],
+                              state, "attribution_conflicts" if conflicts else "", count, conflicts,
+                              snapshot_hash))
+                summary[site] = dict(status=state, count=count, conflicts=conflicts, changed=changed,
+                                     scan="baseline" if dirty is None else "incremental", inspected=len(hashes))
             conn.commit()
             return dict(status="complete" if all(v["status"] == "complete" for v in summary.values()) else "partial",
                         mode=mode, collected_at=now, sources=summary)
