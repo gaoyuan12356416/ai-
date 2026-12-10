@@ -18,6 +18,7 @@ import h11
 
 from features.fb_page_assignment.runtime import log
 from .service import Assignment, RequestTrace, private_error
+from features.tt_assignment.service import ROUTE as TT_ROUTE, Service as TTService
 
 ROUTE = b"/api/integrations/v2/drama-page-assignments"
 BODY_LIMIT = 65536
@@ -96,11 +97,12 @@ async def reply(http, writer, status, body, request_id, close=False):
 
 
 class Endpoint:
-    def __init__(self, service, token, sources, diagnostics=None):
+    def __init__(self, service, token, sources, diagnostics=None, tt=None):
         if not token or len(token) < 32:
             raise ValueError("assignment_token_required")
         self.service, self.token, self.sources = service, ("Bearer " + token).encode(), sources
         self.diagnostics = diagnostics
+        self.tt = tt
         self.clients = set()
         self.stopping = False
 
@@ -136,16 +138,20 @@ class Endpoint:
                 if item.target == b"/healthz" and item.method == b"GET":
                     await reply(http, writer, 200, {"ok":True,"version":2}, request_id, True)
                     break
-                if item.target != ROUTE or item.method != b"POST":
-                    await reply(http, writer, 405 if item.target == ROUTE else 404, {"error":"unknown_operation"}, request_id, True)
+                tt_call = item.target == TT_ROUTE and self.tt is not None
+                known = tt_call or (item.target == ROUTE and self.service is not None)
+                if not known or item.method != b"POST":
+                    await reply(http, writer, 405 if known else 404, {"error":"unknown_operation"}, request_id, True)
                     break
                 headers = dict(item.headers)
                 if not hmac.compare_digest(headers.get(b"authorization", b""), self.token):
-                    self.service.notify("auth", code="unauthorized", event_id=request_id)
+                    if not tt_call:
+                        self.service.notify("auth", code="unauthorized", event_id=request_id)
                     await reply(http, writer, 401, {"error":"unauthorized"}, request_id, True)
                     break
-                self.service.recover("auth")
-                authenticated = True
+                if not tt_call:
+                    self.service.recover("auth")
+                authenticated = not tt_call
                 raw = bytearray()
                 while True:
                     part = await event(reader, http, started+10)
@@ -155,9 +161,14 @@ class Endpoint:
                         return
                     raw.extend(part.data)
                     if len(raw) > BODY_LIMIT:
-                        self.service.notify("contract", code="body_too_large", event_id=request_id)
+                        if not tt_call:
+                            self.service.notify("contract", code="body_too_large", event_id=request_id)
                         await reply(http, writer, 413, {"error":"body_too_large"}, request_id, True)
                         return
+                if tt_call:
+                    status, body = await self.tt.submit(raw, request_id, started + SERVER_BUDGET)
+                    await reply(http, writer, status, body, request_id, True)
+                    break
                 trace = RequestTrace()
                 try:
                     payload = json.loads(raw.decode("utf-8"))
@@ -197,7 +208,8 @@ class Endpoint:
                 self.service.notify("request_transport", code=type(exc).__name__, event_id=request_id)
         except Exception as exc:
             log("v2_handler_failure", request_id=request_id, category=type(exc).__name__)
-            self.service.notify("request_internal", code="handler_failure", event_id=request_id)
+            if self.service is not None and not locals().get("tt_call", False):
+                self.service.notify("request_internal", code="handler_failure", event_id=request_id)
             try:
                 await reply(http, writer, 503, {"error":"internal_error"}, request_id, True)
             except (OSError, h11.LocalProtocolError, asyncio.TimeoutError):
@@ -223,7 +235,8 @@ async def main_async(args):
     background = Workers(store, busy=assignment.busy)
     assignment.alerts = background
     background.start()
-    endpoint = Endpoint(assignment, token, Sources(args.sources, args.bind))
+    tt = TTService()
+    endpoint = Endpoint(assignment, token, Sources(args.sources, args.bind), tt=tt)
     stop = asyncio.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(signum, stop.set)
@@ -237,6 +250,7 @@ async def main_async(args):
     finally:
         await assignment.close()
         await asyncio.to_thread(background.close)
+        await asyncio.to_thread(tt.close)
 
 
 def main():

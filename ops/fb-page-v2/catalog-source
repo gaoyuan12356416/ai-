@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    tt-assignment-sha) exec cat /mnt/data-disk/tt-assignment/state/accounts.json.sha256 ;;
+    tt-assignment-data) exec cat /mnt/data-disk/tt-assignment/state/accounts.json.gz ;;
+esac
 cd /opt/fb-page-assignment-v2/current
 export PYTHONDONTWRITEBYTECODE=1
 exec /usr/bin/python3 -m features.fb_page_assignment_v2.catalog_transport serve

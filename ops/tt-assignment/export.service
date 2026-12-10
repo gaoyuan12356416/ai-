@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish verified TT advertising account and income portraits
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tt-promotion/current
+Environment=PYTHONPATH=/opt/tt-promotion/current
+EnvironmentFile=/etc/tt-post.secrets
+EnvironmentFile=/etc/tt-assignment.env
+UMask=0077
+Nice=10
+ExecStart=/usr/bin/python3 -B /opt/tt-assignment/current/ops/tt-assignment/export.py --tenant ${TT_ASSIGNMENT_TENANT} --output /mnt/data-disk/tt-assignment/state/accounts.json.gz

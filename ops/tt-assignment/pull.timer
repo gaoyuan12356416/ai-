@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new TT channel catalog
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=60s
+Unit=tt-assignment-pull.service
+
+[Install]
+WantedBy=timers.target

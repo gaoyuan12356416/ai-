@@ -51,7 +51,9 @@ class Business:
         for bc in sorted({bc for bc, aid in active}):
             unique_assets = defaultdict(set)
             for row in self.pages("bc/asset/get/", "list", bc_id=bc, asset_type="TT_ACCOUNT"):
-                label = row["asset_name"].strip().casefold()
+                label = str(row.get("asset_name") or "").strip().casefold()
+                if not label:
+                    continue
                 unique_assets[label].add(str(row["asset_id"]))
             if not unique_assets:
                 continue
@@ -129,7 +131,7 @@ def extract(args):
         branches = {a["key"]: {t["key"]:t["share_bp"] for t in a["children"]
                               if t.get("matchable") and (t["share_bp"] or 0)>0}
                     for a in valid if a["revenue_cents"] == top}
-        channels.append(dict(channel=cid, asset_id=asset, language=lang, cents=window["revenue_cents"],
+        channels.append(dict(channel=cid, asset_id=asset, language=norm(lang), cents=window["revenue_cents"],
                              branches=branches))
     if len({v["asset_id"] for v in channels}) != len(channels):
         raise RuntimeError("duplicate_channel_asset_binding")
@@ -182,9 +184,11 @@ def main():
     data = extract(args)
     raw = json.dumps(data,ensure_ascii=False,separators=(",",":")).encode()
     args.output.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=args.output.parent,delete=False) as f:
-        f.write(gzip.compress(raw,compresslevel=3,mtime=0)); f.flush(); os.fsync(f.fileno())
-    os.replace(f.name,args.output)
+    packed = gzip.compress(raw,compresslevel=3,mtime=0)
+    for path, value in [(args.output, packed), (args.output.with_suffix(".sha256"), hashlib.sha256(packed).hexdigest().encode())]:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+            f.write(value); f.flush(); os.fsync(f.fileno())
+        os.replace(f.name,path)
     print(json.dumps(dict(portrait=data["portrait"], channels=len(data["channels"]),
                           unmapped=data["unmapped"], warm=len(data["warm"]), sha256=hashlib.sha256(raw).hexdigest())))
 

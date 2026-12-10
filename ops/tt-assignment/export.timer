@@ -1,0 +1,10 @@
+[Unit]
+Description=Update TT account assignments every fifteen minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=15min
+Unit=tt-assignment-export.service
+
+[Install]
+WantedBy=timers.target

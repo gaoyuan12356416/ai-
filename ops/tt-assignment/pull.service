@@ -1,0 +1,11 @@
+[Unit]
+Description=Fetch verified TT channel portraits for the publisher API
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/fb-page-assignment-v2/current
+Environment=PYTHONPATH=/opt/fb-page-assignment-v2/current
+UMask=0077
+Nice=10
+ExecStart=/opt/pipeline-dispatch/venvs/68407465a58d99f9dd2c9a14da000f167115f804/bin/python -B ops/tt-assignment/pull.py
