@@ -5,6 +5,8 @@ import importlib.util
 import os
 import pathlib
 import sys
+import json
+import tempfile
 import unittest
 from unittest import mock
 
@@ -208,6 +210,37 @@ class TargetTransactionTest(unittest.TestCase):
         self.assertFalse(connection.committed)
         self.assertTrue(connection.rolled_back)
         self.assertTrue(connection.closed)
+
+
+class ChannelFollowerTest(unittest.TestCase):
+    def test_overlay_keeps_real_zero_and_unknown_and_excludes_removed_rows(self):
+        channels = {8: (8, "New", "", 0), 9: (9, "Missing", "", None)}
+        c = mock.MagicMock()
+        MODULE.apply_channel_followers(c, channels)
+        self.assertEqual([args.args[1] for args in c.execute.call_args_list], [
+            (8, "New", "", 0, 1), (9, "Missing", "", 0, 0), (8, 9)])
+        self.assertIn("last_seen_sync_id='channel_followers'", c.execute.call_args.args[0])
+        for field in ("access_token", "token_status", "account_status", "disable_publish"):
+            self.assertNotIn(field, MODULE.CHANNEL_SQL.split("ON DUPLICATE KEY UPDATE")[1])
+
+    def test_full_and_metrics_only_share_projection_without_replaying_credentials(self):
+        for only in (False, True):
+            connection = FakeConnection()
+            with mock.patch.object(MODULE, "_connect", return_value=connection):
+                MODULE.sync_target(None, [] if only else [source_row()], "batch",
+                                   channels={101: (101, "Known", "", 57)}, followers_only=only)
+            sqls = [sql for sql, _ in connection.cursor_instance.executions]
+            self.assertEqual(MODULE.DEACTIVATE_SQL in sqls, not only)
+            self.assertEqual(MODULE.UPSERT_SQL in sqls, not only)
+            self.assertIn(MODULE.CHANNEL_SQL, sqls)
+            self.assertTrue(connection.committed)
+
+    def test_raw_fallback_file_contains_only_counts_and_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "raw.json"
+            with mock.patch.object(MODULE, "RAW_FANS", path):
+                MODULE.save_raw_followers([source_row(1), source_row(2, has_metrics=0)])
+            self.assertEqual(json.loads(path.read_text()), {"1": 20, "2": None})
 
 
 class MaxRowsTest(unittest.TestCase):

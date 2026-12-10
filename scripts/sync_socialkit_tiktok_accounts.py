@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import sys
+import tempfile
 import uuid
 from collections import Counter
 from contextlib import contextmanager
@@ -29,6 +31,8 @@ TARGET_TABLE = "tiktok_personal_account_snapshot"
 QUALIFIED_TARGET_TABLE = "`ads_ai`.`tiktok_personal_account_snapshot`"
 DEFAULT_MAX_SOURCE_ROWS = 1000
 DEFAULT_LOCK_FILE = "/run/lock/socialkit_tiktok_account_sync.lock"
+CONFIRMED_FANS = Path("/mnt/data-disk/tt-followers-committed/channel-followers.json")
+RAW_FANS = Path("/mnt/data-disk/tt-socialkit-follower-input/socialkit-fans.json")
 
 
 class SyncSafetyError(RuntimeError):
@@ -150,7 +154,72 @@ SET is_active = 0,
     updated_at = CURRENT_TIMESTAMP(6)
 WHERE is_active = 1
   AND last_seen_sync_id <> %s
+  AND last_seen_sync_id <> 'channel_followers'
 """.format(table=QUALIFIED_TARGET_TABLE)
+
+# Only rows created for reporting have the channel marker. Authenticated
+# SocialKit records receive follower fields only during a homepage refresh.
+CHANNEL_SQL = """
+INSERT INTO ads_ai.tiktok_personal_account_snapshot
+ (source_account_id,team_id,account_name,account_link,fan_count,has_metric_snapshot,
+  disable_publish,last_seen_sync_id,last_seen_at)
+VALUES (%s,0,%s,%s,%s,%s,1,'channel_followers',CURRENT_TIMESTAMP(6))
+ON DUPLICATE KEY UPDATE fan_count=VALUES(fan_count), has_metric_snapshot=VALUES(has_metric_snapshot),
+ account_name=IF(last_seen_sync_id='channel_followers',VALUES(account_name),account_name),
+ account_link=IF(last_seen_sync_id='channel_followers',VALUES(account_link),account_link),
+ is_active=IF(last_seen_sync_id='channel_followers',1,is_active),
+ last_seen_at=IF(last_seen_sync_id='channel_followers',VALUES(last_seen_at),last_seen_at)
+"""
+
+
+def channel_followers():
+    snapshot = json.loads(CONFIRMED_FANS.read_text(encoding="utf-8"))
+    channels = {}
+    for tenant, members in snapshot["tenants"].items():
+        for owner, aid, name, username, count in members:
+            if (owner != tenant or type(aid) is not int or aid <= 0 or
+                    count is not None and (type(count) is not int or not 0 <= count < 2**63)):
+                raise SyncSafetyError("invalid channel follower measurement")
+            if aid in channels and channels[aid][-1] != count:
+                raise SyncSafetyError("conflicting follower measurements for one channel ID")
+            channels[aid] = (aid, name, "https://www.tiktok.com/@" + username if username else "", count)
+    return channels
+
+
+def save_raw_followers(rows):
+    # Preserve the independent SocialKit input for fallback when a public
+    # profile no longer exposes a count. Never persist any other source field.
+    data = {str(r["source_account_id"]): r["fan_count"] if r["has_metric_snapshot"] else None for r in rows}
+    with tempfile.NamedTemporaryFile(dir=RAW_FANS.parent, mode="w", delete=False) as f:
+        path = Path(f.name)
+        try:
+            json.dump(data, f)
+        except BaseException:
+            f.close()
+            path.unlink(missing_ok=True)
+            raise
+    try:
+        path.chmod(0o640)
+        os.replace(path, RAW_FANS)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def apply_channel_followers(cursor, channels, source_ids=None):
+    for aid, name, link, count in sorted(channels.values()):
+        if source_ids is not None and aid not in source_ids:
+            # A former SocialKit row may still belong to the channel directory.
+            # DEACTIVATE_SQL already revoked it in this transaction.
+            cursor.execute("""UPDATE ads_ai.tiktok_personal_account_snapshot
+                SET last_seen_sync_id='channel_followers',token_status=1,account_status=1,disable_publish=1
+                WHERE source_account_id=%s AND is_active=0 AND access_token IS NULL""", (aid,))
+        cursor.execute(CHANNEL_SQL, (aid, name, link, count or 0, int(count is not None)))
+    sql = """UPDATE ads_ai.tiktok_personal_account_snapshot SET is_active=0
+             WHERE last_seen_sync_id='channel_followers' AND is_active=1"""
+    ids = sorted(channels)
+    if ids:
+        sql += " AND source_account_id NOT IN (" + ",".join(["%s"] * len(ids)) + ")"
+    cursor.execute(sql, tuple(ids))
 
 
 def _required_env(name: str) -> str:
@@ -195,6 +264,13 @@ def load_target_config() -> MysqlConfig:
             "SOCIALKIT_TT_TARGET_MYSQL_DATABASE", TARGET_DATABASE
         ).strip(),
     )
+    validate_config(config, role="target")
+    return config
+
+
+def load_follower_target_config() -> MysqlConfig:
+    config = MysqlConfig(TARGET_HOST, TARGET_PORT, _required_env("TT_FOLLOWERS_MYSQL_USER"),
+                         _required_env("TT_FOLLOWERS_MYSQL_PASSWORD"), TARGET_DATABASE)
     validate_config(config, role="target")
     return config
 
@@ -330,7 +406,7 @@ def _upsert_values(row: Mapping[str, Any], run_id: str) -> tuple:
 
 
 def sync_target(
-    config: MysqlConfig, rows: Iterable[Mapping[str, Any]], run_id: str
+    config: MysqlConfig, rows: Iterable[Mapping[str, Any]], run_id: str, *, channels=None, followers_only=False
 ) -> Dict[str, int]:
     rows = list(rows)
     connection = _connect(config, role="target")
@@ -350,8 +426,11 @@ def sync_target(
             for row in rows:
                 cursor.execute(UPSERT_SQL, _upsert_values(row, run_id))
                 upsert_operations += 1
-            cursor.execute(DEACTIVATE_SQL, (run_id,))
-            deactivated_rows = max(0, int(cursor.rowcount or 0))
+            if not followers_only:
+                cursor.execute(DEACTIVATE_SQL, (run_id,))
+                deactivated_rows = max(0, int(cursor.rowcount or 0))
+            if channels is not None:
+                apply_channel_followers(cursor, channels, None if followers_only else {r["source_account_id"] for r in rows})
         connection.commit()
     except Exception:
         connection.rollback()
@@ -399,7 +478,7 @@ def build_summary(
 
 
 @contextmanager
-def process_lock(path: str):
+def process_lock(path: str, wait=False):
     if os.name != "posix":
         yield
         return
@@ -410,7 +489,7 @@ def process_lock(path: str):
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(descriptor, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise SyncAlreadyRunning("another sync process owns the lock") from exc
         yield
@@ -427,6 +506,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="read and validate the source without writing ads_ai",
     )
+    parser.add_argument("--followers-only", action="store_true", help="apply only the committed channel follower snapshot")
     return parser.parse_args(argv)
 
 
@@ -449,12 +529,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_id = uuid.uuid4().hex
     lock_file = os.environ.get("SOCIALKIT_TT_SYNC_LOCK_FILE", DEFAULT_LOCK_FILE)
     try:
-        with process_lock(lock_file):
+        overlay = os.environ.get("SOCIALKIT_TT_CHANNEL_FOLLOWERS") == "1"
+        with process_lock(lock_file, wait=overlay or args.followers_only):
+            if args.followers_only:
+                channels = channel_followers()
+                if not args.dry_run:
+                    sync_target(load_follower_target_config(), [], run_id, channels=channels, followers_only=True)
+                print(json.dumps({"status": "ok", "channel_followers": len(channels)}))
+                return 0
             rows = fetch_source_rows(load_source_config(), max_rows=_max_source_rows())
             if args.dry_run:
                 summary = build_summary(rows, run_id=run_id, dry_run=True)
             else:
-                target_result = sync_target(load_target_config(), rows, run_id=run_id)
+                channels = None
+                if overlay and CONFIRMED_FANS.is_file():
+                    try:
+                        channels = channel_followers()
+                    except (OSError, ValueError, KeyError, TypeError, SyncSafetyError) as exc:
+                        print("Follower overlay unavailable: " + type(exc).__name__, file=sys.stderr)
+                target_result = sync_target(load_target_config(), rows, run_id=run_id, channels=channels)
+                if overlay:
+                    save_raw_followers(rows)
                 summary = build_summary(
                     rows,
                     run_id=run_id,
