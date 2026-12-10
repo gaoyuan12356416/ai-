@@ -77,7 +77,10 @@ class CaptionRecoveryTest(unittest.TestCase):
         pub_copy.process_one(self.path, provider)
         pub_copy.process_one(self.path, provider)
         self.assertEqual([r[0] for r in self.rows("SELECT caption_body FROM ttp_copy ORDER BY rowid")], [old, fresh])
-        self.assertEqual(provider.call_args_list[1].args[0]["recent_captions"], [pub_copy.caption_parts(old)])
+        first = provider.call_args_list[0].args[0]["general_angle"]
+        second = provider.call_args_list[1].args[0]
+        self.assertNotEqual(first, second["general_angle"])
+        self.assertEqual(second["recent_captions"], [dict(pub_copy.caption_parts(old), angle=first)])
 
     def test_optional_rewrite_failure_keeps_valid_first_caption(self):
         self.add_copy()
