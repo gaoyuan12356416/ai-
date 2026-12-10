@@ -1141,6 +1141,7 @@ class TTAutoPostStore:
         description: Optional[Any] = None,
         actor: AuditActor = AuditActor(),
         confirmation: Optional[Mapping[str, Any]] = None,
+        preserve_enabled: bool = False,
     ) -> TemplateSnapshot:
         normalized_id = _positive_int(template_id, "template id")
         expected = _positive_int(expected_version, "expected version")
@@ -1156,6 +1157,9 @@ class TTAutoPostStore:
             if int(current["current_version"]) != expected:
                 raise TTAutoPostStoreError("tt_auto_template_version_conflict", "template version changed", 409)
             next_version = expected + 1
+            enabled = bool(preserve_enabled and current["enabled"])
+            if enabled and not confirmed:
+                raise TTAutoPostStoreError("tt_auto_template_version_unconfirmed", "enabled version must be confirmed", 409)
             clean_name = str(current["name"]) if name is None else _bounded_text(name, "template name", MAX_NAME_CHARS)
             clean_description = (
                 str(current["description"] or "")
@@ -1189,14 +1193,16 @@ class TTAutoPostStore:
             conn.execute(
                 """
                 UPDATE tt_auto_template
-                SET name=?,description=?,current_version=?,enabled=0,
-                    enabled_at_utc='',updated_by_user_id=?,updated_by_name=?,updated_at=?
+                SET name=?,description=?,current_version=?,enabled=?,
+                    enabled_at_utc=?,updated_by_user_id=?,updated_by_name=?,updated_at=?
                 WHERE id=?
                 """,
                 (
                     clean_name,
                     clean_description,
                     next_version,
+                    int(enabled),
+                    current["enabled_at_utc"] if enabled else "",
                     actor.user_id,
                     actor.name,
                     now,

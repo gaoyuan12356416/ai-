@@ -8,6 +8,7 @@ import re
 from features.tt_auto_posts.legacy_reader import LEGACY_MATERIAL_TABLES
 from .channels import ChannelError
 from .pub_native import old_databases
+from .pub_launch import schedules_by_release
 from .pub_store import BEIJING, connection, dump, iso, load, now
 from .publishing import clean_ids, day_slots, visible
 
@@ -126,11 +127,23 @@ def history(db, actor, scope, query):
 def next_time(db, template, current):
     today = current.astimezone(BEIJING).date()
     cutoff = iso(current)
+    release_due = db.execute(
+        """SELECT min(s.scheduled_at) FROM ttp_slot s JOIN ttp_job j ON j.id=s.job_id
+           LEFT JOIN tt_auto_task t ON t.run_id=s.native_run_id AND t.account_id=s.account_id
+           WHERE j.template_id=? AND j.trigger_type='auto' AND json_extract(s.opts,'$._by_release')=1
+           AND s.state IN ('reserved','enqueued') AND s.scheduled_at>=? AND
+           coalesce(t.status,'') NOT IN ('failed','published','skipped','missed','no_candidate','canceled','cancelled')""",
+        (template.id, cutoff),
+    ).fetchone()[0]
     for day in (today, today + timedelta(days=1)):
         day_key = day.isoformat()
         frozen = db.execute(
-            "SELECT slots FROM ttp_day WHERE template_id=? AND day=?", (template.id, day_key)
+            """SELECT d.slots,v.config_json FROM ttp_day d JOIN tt_auto_template_version v
+               ON v.template_id=d.template_id AND v.version=d.version WHERE d.template_id=? AND d.day=?""",
+            (template.id, day_key),
         ).fetchone()
+        if schedules_by_release(load(frozen["config_json"]) if frozen else template.config):
+            continue
         if frozen:
             times = (at for _, at in load(frozen["slots"]))
         else:
@@ -141,8 +154,8 @@ def next_time(db, template, current):
             )
         earliest = min((at for at in times if at >= cutoff), default=None)
         if earliest:
-            return earliest
-    return None
+            return min(earliest, release_due) if release_due else earliest
+    return release_due
 
 
 def templates(db, actor, scope):

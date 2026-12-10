@@ -317,6 +317,7 @@ class Publisher:
             return public(
                 self.store.update_template(
                     t.id,
+                    preserve_enabled=True,
                     expected_version=t.version,
                     name=name,
                     config=cfg,
@@ -595,6 +596,8 @@ class Publisher:
                     db.execute("INSERT OR IGNORE INTO ttp_pool VALUES(?,?)", (t.id, m))
             for acct, at in pairs:
                 slot_opts = {k: v for k, v in opts.items() if k not in ("preview_rows", "adoptions")}
+                if trigger == "auto" and pub_launch.schedules_by_release(t.config):
+                    slot_opts["_by_release"] = True
                 if acct in opts.get("preview_rows", {}):
                     slot_opts["expected"] = opts["preview_rows"][acct]
                     expected = slot_opts["expected"]
@@ -605,8 +608,9 @@ class Publisher:
                 if acct in opts.get("adoptions", {}):
                     slot_opts["adopted_draft"] = opts["adoptions"][acct]
                 # One new owner per account/minute. Older native run IDs remain separate.
-                dup = db.execute(
+                dup = not slot_opts.get("_by_release") and db.execute(
                     """SELECT slot_key FROM ttp_slot WHERE account_id=? AND
+                    (state<>'planned' OR json_extract(opts,'$._by_release') IS NULL) AND
                     abs((julianday(scheduled_at)-julianday(?))*86400)<60 AND state NOT IN ('skipped','missed','failed') LIMIT 1""",
                     (acct, at),
                 ).fetchone()
@@ -700,7 +704,8 @@ class Publisher:
                 """SELECT 1 FROM ttp_slot s JOIN ttp_job j ON j.id=s.job_id
                 LEFT JOIN tt_auto_task t ON t.run_id=s.native_run_id AND t.account_id=s.account_id
                 WHERE s.account_id=? AND s.slot_key<>? AND s.state NOT IN ('skipped','missed','failed') AND
-                ((abs(julianday(s.scheduled_at)-julianday(?))*86400<60 AND NOT
+                ((abs(julianday(s.scheduled_at)-julianday(?))*86400<60 AND
+                  (s.state<>'planned' OR json_extract(s.opts,'$._by_release') IS NULL) AND NOT
                   (j.trigger_type='auto' AND j.template_id=? AND s.scheduled_at=?)) OR
                  t.status IN ('publishing','reconciling','unknown') OR t.unknown_outcome=1 OR
                  (t.status='retry_wait' AND (t.claim_phase='reconcile' OR coalesce(t.publish_id,'')<>''))) LIMIT 1""",
@@ -726,8 +731,9 @@ class Publisher:
             if r[0]
         }
 
-    def sample(self, t, channel, opts, at, key, blocked=(), *, inspect=False, gate=None, own=""):
+    def sample(self, t, channel, opts, at, key, blocked=(), *, inspect=False, gate=None, own="", preview_slots=()):
         acct = str(channel["account_id"])
+        by_release = opts.get("_by_release", False)
         row = dict(
             account_id=acct,
             scheduled_at_utc=at,
@@ -737,25 +743,44 @@ class Publisher:
             caption="",
             seed=key,
         )
-        reason, hits = self.gate(channel, at, own=own) if gate is None else gate
+        reason, hits = self.gate(channel, None if by_release else at, own=own) if gate is None else gate
         if reason and (not hits or not inspect):
             return dict(row, reason=reason, conflicts=hits)
         with connection(self.path) as db:
             opts = self._spec(db, t, acct, opts)
             opts.setdefault("_catalog_at", iso(now()))
-            if opts["mode"] != "serial":
+            if opts["mode"] != "serial" and not by_release:
                 opts["cooling"] = sorted(
                     set(opts.get("cooling", [])) | self.cooling(db, acct, at, t.config["cooldown_days"])
                 )
-        choice = self.runtime.preview(t, channel, opts, key, blocked)
+            selection_opts = opts
+            if by_release:
+                anchor = datetime.fromisoformat(opts.get("_launch_anchor") or opts["_catalog_at"])
+                earliest, latest = pub_launch.bounds(t.config["drama_launch_window_days"], anchor)
+                margin = max(60, t.config["cooldown_days"] * 86400)
+                occupied = db.execute(
+                    """SELECT scheduled_at,json_extract(choice,'$.content_id') FROM ttp_slot
+                       WHERE account_id=? AND slot_key<>? AND state NOT IN ('skipped','missed','failed')
+                       AND (state<>'planned' OR json_extract(opts,'$._by_release') IS NULL)
+                       AND scheduled_at BETWEEN ? AND ?""",
+                    (acct, own, iso(datetime.fromtimestamp(earliest-margin, BEIJING)),
+                     iso(datetime.fromtimestamp(latest+margin, BEIJING))),
+                )
+                occupied = [(datetime.fromisoformat(slot).timestamp(), cid) for slot, cid in occupied]
+                selection_opts = dict(opts, _release_slots=occupied + [(s.timestamp(), c) for s, c in preview_slots])
+        choice = self.runtime.preview(t, channel, selection_opts, key, blocked)
         effective, release = pub_launch.times(at, choice.get("deploy_time"))
+        if by_release:
+            if not release:
+                raise PublicationError("剧目缺少可投放时间", 409)
+            effective = release
         row.update(
             planned_at_utc=opts.get("_requested_at") or at,
             scheduled_at_utc=effective,
             release_at_utc=release,
-            release_deferred=bool(release and release > (opts.get("_launch_anchor") or opts["_catalog_at"])),
+            release_deferred=by_release or bool(release and release > (opts.get("_launch_anchor") or opts["_catalog_at"])),
         )
-        if effective != at:
+        if by_release or effective != at:
             _, extra = self.gate(channel, effective, own=own)
             hits = list(dict.fromkeys([*hits, *extra]))
         if choice["material_id"] in blocked or (
@@ -932,6 +957,7 @@ class Publisher:
             opts = inputs["opts"]
             scope = load(snap["scope"])
             t = self.store.get_template(snap["template"], version=snap["schedule_version"])
+            by_release = bool(inputs.get("plan_date")) and pub_launch.schedules_by_release(t.config)
             worker = copy(self)
             if hasattr(self.runtime, "preview_session"):
                 worker.runtime = self.runtime.preview_session()
@@ -943,7 +969,7 @@ class Publisher:
                 detail = None
                 try:
                     reason, hits = worker.gate(
-                        scope[r["account"]], r["at"], day_template=t.id if inputs.get("plan_date") else None
+                        scope[r["account"]], None if by_release else r["at"], day_template=t.id if inputs.get("plan_date") else None
                     )
                     if reason:
                         detail = dict(reason=reason, conflicts=hits)
@@ -985,6 +1011,9 @@ class Publisher:
                         if abs((stamp - other).total_seconds()) < t.config["cooldown_days"] * 86400
                     ]
                     spec = dict(opts, cooling=banned, _catalog_at=snap["created_at"])
+                    if by_release:
+                        midnight = datetime.fromisoformat(inputs["plan_date"]).replace(tzinfo=BEIJING)
+                        spec.update(_by_release=True, _launch_anchor=max(iso(midnight), snap["created_at"]), cooling=[])
                     try:
                         if bound and opts["mode"] == "serial":
                             raise PublicationError("此次连载分配到频道 " + bound, 409)
@@ -996,6 +1025,7 @@ class Publisher:
                             seed,
                             seen,
                             inspect=inspect,
+                            preview_slots=previous,
                             gate=(item.get("reason", ""), item.get("conflicts", [])),
                         )
                         item.pop("options", None)
@@ -1188,11 +1218,13 @@ class Publisher:
                     "SELECT * FROM ttp_day WHERE template_id=? AND day=?", (t.id, today)
                 ).fetchone()
                 if not record:
+                    by_release = pub_launch.schedules_by_release(t.config)
+                    enabled_at = iso(datetime.fromisoformat(t.enabled_at_utc.replace("Z", "+00:00")))
                     slots = [
                         (acct, at)
                         for acct in t.config["account_ids"]
                         for at in day_slots(t, acct, today)
-                        if at >= iso(datetime.fromisoformat(t.enabled_at_utc.replace("Z", "+00:00")))
+                        if by_release or at >= enabled_at
                     ]
                     db.execute("INSERT INTO ttp_day VALUES(?,?,?,?)", (t.id, today, t.version, dump(slots)))
                     version, pairs = t.version, slots
@@ -1213,7 +1245,8 @@ class Publisher:
                 WHERE (s.state='planned' OR
                       (s.state='reserved' AND (c.state IN ('final','failed') OR c.slot_key IS NULL)))
                 AND s.next_at<=?
-                AND (s.scheduled_at<=? OR (s.state='planned' AND json_extract(s.opts,'$._requested_at')<=?))
+                AND (s.scheduled_at<=? OR (s.state='planned' AND
+                    (json_extract(s.opts,'$._requested_at')<=? OR json_extract(s.opts,'$._by_release')=1)))
                 ORDER BY s.scheduled_at,s.job_id,s.rowid LIMIT ?""",
                 (
                     iso(current),
@@ -1254,11 +1287,13 @@ class Publisher:
     def _advance(self, s, ch, current):
         t = self.store.get_template(s["template_id"], version=s["version"])
         if s["state"] == "planned":
-            if s["trigger_type"] == "auto" and current > datetime.fromisoformat(
-                s["scheduled_at"]
-            ) + timedelta(minutes=20):
-                raise PublicationError("计划时段已过", 409)
             options = load(s["opts"])
+            if s["trigger_type"] == "auto":
+                nominal = datetime.fromisoformat(s["scheduled_at"])
+                expired = (nominal.astimezone(BEIJING).date() < current.astimezone(BEIJING).date()
+                           if options.get("_by_release") else current > nominal + timedelta(minutes=20))
+                if expired:
+                    raise PublicationError("计划时段已过", 409)
             item = self.sample(
                 t,
                 ch,
@@ -1301,9 +1336,10 @@ class Publisher:
                 ):
                     raise PublicationError("该频道已预约相同剧目，仍在冷却期", 409)
                 if (
-                    item["scheduled_at_utc"] != s["scheduled_at"]
+                    (opts.get("_by_release") or item["scheduled_at_utc"] != s["scheduled_at"])
                     and db.execute(
                         """SELECT 1 FROM ttp_slot WHERE account_id=? AND slot_key<>? AND state NOT IN ('skipped','missed','failed')
+                       AND (state<>'planned' OR json_extract(opts,'$._by_release') IS NULL)
                        AND abs(julianday(scheduled_at)-julianday(?))*86400<60 LIMIT 1""",
                         (s["account_id"], s["slot_key"], item["scheduled_at_utc"]),
                     ).fetchone()

@@ -32,6 +32,14 @@ def bounds(window, anchor):
     return (max(1, epoch - window * 86400) if window else 1), epoch
 
 
+def schedules_by_release(config):
+    window = normalize(config.get("drama_launch_window_days", 0))
+    if isinstance(window, int):
+        return False
+    low, high = map(int, window.split("~"))
+    return low < 0 and high <= 0
+
+
 def native_config(config):
     """Native TT's rule parser accepts integer days and two built-in sort keys."""
     result = dict(config)

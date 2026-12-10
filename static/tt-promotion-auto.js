@@ -349,11 +349,12 @@
       ${panel("选择 TT 频道",picker(true))}
       ${panel("两层筛选与排序",`<div class="window-fields form-grid">
         ${numberField("metric_window_days","指标统计窗口（完整天，投放及社媒）",c.metric_window_days??7,1,30)}
-        <label>剧目上线窗口（相对天数）<input name="drama_launch_window_days" value="${h(c.drama_launch_window_days??30)}" placeholder="0、30 或 -1~0" required></label>
+        <label>剧目可投放时间（相对天数）<input name="drama_launch_window_days" list="launch-windows" value="${h(c.drama_launch_window_days??30)}" placeholder="例如 -1~0" required></label>
+        <datalist id="launch-windows"><option value="-1~0">新剧 · 未来 24 小时可投放</option><option value="7">近 7 天可投放</option><option value="0">全部已可投放剧目</option></datalist>
         ${numberField("material_window_days","素材入库窗口（天）",c.material_window_days??30,0,3650)}
         ${numberField("cooldown_days","同频道同剧冷却（天）",c.cooldown_days??7,0,3650)}</div>
         <dl class="window-guide">
-          <dt>剧目上线</dt><dd>0 选全部已上线剧，7 选近 7 天上线的剧，-1~0 选未来 24 小时内上线的剧。未来剧最早安排在上线时发布。</dd>
+          <dt>可投放时间</dt><dd>-1~0 选从筛选时刻起 24 小时内可投放的新剧。自动排期使用剧目的可投放时刻，每频道条数沿用模板设置。7 选近 7 天已可投放的剧，0 选全部已可投放的剧。</dd>
           <dt>素材入库</dt><dd>按素材入库时间筛选。30 仅看近 30 天入库，0 可选所有入库日期。</dd>
           <dt>发布排重</dt><dd>按素材 ID 核对新旧发布账本，排除已用素材和在途占用。调整入库天数仍沿用同一份排重记录。同剧冷却按频道和剧目单独计算。</dd>
         </dl>
@@ -370,7 +371,7 @@
         <div class="macro-tools"><span>插入变量</span>${[["{desc}","素材描述"],["{{drama_name}}","剧名"],["{code}","四位码"],["{url}","归因链接"]].map(([v,label])=>`<button class="row-link" type="button" data-macro="${h(v)}">${label}</button>`).join("")}</div>`)}
       </div><aside class="panel editor-summary" tabindex="-1" aria-label="保存摘要"><h2>保存摘要</h2><div id="edit-volume"><strong id="edit-summary"></strong><small id="edit-times"></small></div>
       <dl>${[["version","模板版本"],["accounts","已选频道"],["languages","剧语言"],["model","选材方式"],["window","指标统计窗口"],["drama","剧目排序"],["material","素材排序"],["video","视频制作"],["copy","文案来源"]].map(([key,title])=>`<div><dt>${title}</dt><dd data-summary="${key}"></dd></div>`).join("")}</dl>
-      <p class="muted">${fresh?"草稿保存后可预演，启用后按排期执行。":t.enabled?"当前模板已启用。新版本用于后续排期。":"保存后可继续预演此版本。"}</p>
+      <p class="muted">${fresh?"草稿保存后可预演，启用后按排期执行。":t.enabled?"保存后保持启用，新版本用于后续生成的日计划。":"保存后保持停用，可继续预演新版本。"}</p>
       <button class="button primary" type="submit">${fresh?"保存草稿":"保存新版本"}</button>
       <button class="button" type="button" data-return>返回模板列表</button></aside></form>`;
     const form=id("edit-template"), e=form.elements;
@@ -525,7 +526,7 @@
   function effectiveSchedule(row){
     const effective=row.scheduled_at_utc,original=row.planned_at_utc,release=row.release_at_utc;
     const changed=original&&effective&&Date.parse(original)!==Date.parse(effective);
-    return `<small class="secondary">有效排期（北京） ${h(time(effective))}</small>${changed?`<small class="secondary">原排期 ${h(time(original))}</small>`:""}${release?`<small class="secondary">剧目上线 ${h(time(release))}</small>`:""}`;
+    return `<small class="secondary">有效排期（北京） ${h(time(effective))}</small>${changed?`<small class="secondary">原排期 ${h(time(original))}</small>`:""}${release?`<small class="secondary">剧目可投放 ${h(time(release))}</small>`:""}`;
   }
   function effectProof(effect,rule){
     if(!effect){

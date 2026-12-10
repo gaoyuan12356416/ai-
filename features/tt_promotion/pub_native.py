@@ -120,7 +120,7 @@ def make_selector(native, store, spec, channel, seed, blocked=(), slot_key="", e
     launch = pub_launch.normalize(spec.get("drama_launch_window_days", 0))
     anchor = datetime.fromisoformat(spec["_launch_anchor"]) if spec.get("_launch_anchor") else asof
     earliest, latest = pub_launch.bounds(launch, anchor)
-    cutoff = (now() if slot_key else asof) - timedelta(days=spec.get("material_window_days", 0))
+    cutoff = (now() if slot_key and not spec.get("_by_release") else asof) - timedelta(days=spec.get("material_window_days", 0))
     excluded = set(spec.get("cooling") or [])
 
     class ScopedSource:
@@ -156,6 +156,12 @@ def make_selector(native, store, spec, channel, seed, blocked=(), slot_key="", e
                 # Only the hard gate consumes this clock. Metric dates, reservation and cooldown stay real.
                 request = replace(request, now=datetime.fromtimestamp(latest, asof.tzinfo))
             candidates = super()._eligible_dramas(request, rows, *args)
+            if spec.get("_release_slots"):
+                cooldown = spec.get("cooldown_days", 0) * 86400
+                candidates = [candidate for candidate in candidates if not any(
+                    abs(candidate.deploy_time - at) < (max(60, cooldown) if cid == candidate.content_id else 60)
+                    for at, cid in spec["_release_slots"]
+                )]
             if effects is not None:
                 candidates = effects.apply("drama", candidates, args[-1])
             self.ranking = {}
@@ -664,7 +670,9 @@ def promotion_executor(native, path):
                             with connection(path, write=True) as db:
                                 if db.execute(
                                     """SELECT 1 FROM ttp_slot WHERE account_id=? AND slot_key<>?
-                                    AND state NOT IN ('skipped','missed','failed') AND abs(julianday(scheduled_at)-julianday(?))*86400<60 LIMIT 1""",
+                                    AND state NOT IN ('skipped','missed','failed')
+                                    AND (state<>'planned' OR json_extract(opts,'$._by_release') IS NULL)
+                                    AND abs(julianday(scheduled_at)-julianday(?))*86400<60 LIMIT 1""",
                                     (task.account_id, row["slot_key"], due),
                                 ).fetchone():
                                     raise AutoPostExecutionError(
