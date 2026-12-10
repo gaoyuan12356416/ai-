@@ -453,21 +453,24 @@ def change_membership(actor, payload, *, remove=False, facts=None, path=None):
     return {"updated": len(changed), "account_ids": sorted(ids)}
 
 
-def _followers(account, sample):
+def _followers(account, sample, homepage):
+    public_count = homepage.get("followers")
+    if public_count is not None and homepage.get("followers_source") == "statsV2":
+        return public_count
     raw = account.get("fan_count")
     flag = account.get("has_metric_snapshot")
     if flag == 0 or raw is not None and type(raw) is not int:
-        return None
+        return public_count
     if type(raw) is int and (raw > 0 or raw == 0 and flag == 1):
         return raw
     # The existing account DTO converts missing counts to zero and omits the
     # metric flag. Compare the sample's account sync tick to distinguish them.
     if raw not in (None, 0) or not sample or not sample.get("seen_at"):
-        return None
+        return public_count
     seen_at = str(account.get("last_seen_at") or "").replace("T", " ")[:19]
     if seen_at == sample["seen_at"] and (raw is None or raw == sample["count"]):
         return sample["count"]
-    return None
+    return public_count
 
 
 def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True, section=None, include_removed=False):
@@ -567,7 +570,6 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         enabled = aid in members and (override.get("enabled") is None or bool(override["enabled"]))
         url = homepage_bios.source(account, authorization)
         bio = bios.get(url) or {"status": "pending" if url else "unavailable"}
-        count = _followers(account, followers.get(aid))
         channel = dict(
             **backend_auth.fields(authorization, auth_error),
             account_id=aid,
@@ -589,7 +591,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             publish_policy=policy,
             revenue_28d=None if amount is None else amount / 100,
             revenue_total=None if cumulative is None else cumulative / 100,
-            followers=count if count is not None else bio.get("followers"),
+            followers=_followers(account, followers.get(aid), bio),
             has_profile=None if profile.get("status") == "unavailable" else bool(first),
             audience=first.get("name"),
             themes=[t.get("name") for t in first.get("children", [])[:3]],

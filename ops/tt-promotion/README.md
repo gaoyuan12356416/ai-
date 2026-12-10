@@ -6,7 +6,7 @@
 
 频道管理的「主页简介」读取本地 `homepage-bios.json` 快照。独立的 `tt-promotion-homepage-bios.timer` 每小时第 15 分钟更新一次，按频道目录里的 TikTok 主页地址核对公开简介与网站链接。页面打开时只读快照。首次部署可运行 `systemctl start tt-promotion-homepage-bios.service` 生成首份数据。私密或不可读的主页单独标识，网络故障时保留上次已读原文并显示核实时间。
 
-同一次主页请求也采集粉丝数，优先读取 `userInfo.statsV2.followerCount`，缺失时读取 `userInfo.stats.followerCount`。频道优先显示已有的有效账号统计，缺少统计时显示对应主页快照里的粉丝数。真实的零显示为 0，两处都没有数字时显示「待回传」。
+所有频道按相同顺序显示粉丝数：先用对应 TikTok 主页的精确值（`userInfo.statsV2.followerCount`），其次用已有的有效账号统计，最后用主页普通统计（`userInfo.stats.followerCount`，可能取整）。主页快照记录数字来源，旧快照中来源未知的数字沿用普通统计的优先级。真实的零显示为 0，所有来源都缺失时显示「待回传」。
 
 使用已推送的 GitHub 提交，在 CPU 数据盘的独立检出中运行 `python3 ops/tt-promotion/deploy.py stage COMMIT`、`init COMMIT`。先以实际 TT 服务账号及现有 TT 环境运行候选目录下的 `verify_runtime.py`。该脚本在临时库中建草稿并调用预演，读取真实账号、画像和素材。发布日报及效果仓分别从新版冻结计划及确认回执读入，统一归入 TT 自动模板。
 

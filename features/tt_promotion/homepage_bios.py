@@ -44,19 +44,19 @@ def source(account, binding):
     return ""
 
 
-def follower_count(info):
+def follower_measurement(info):
     # statsV2 carries the exact count; stats can contain a rounded count.
     for key in ("statsV2", "stats"):
         stats = info.get(key)
         value = stats.get("followerCount") if isinstance(stats, dict) else None
         if type(value) is int and value >= 0:
-            return value
+            return value, key
         if isinstance(value, str) and value.isascii() and value.isdecimal():
             try:
-                return int(value)
+                return int(value), key
             except ValueError:
                 continue
-    return None
+    return None, None
 
 
 def public_fields(detail, handle):
@@ -74,8 +74,9 @@ def public_fields(detail, handle):
     if not isinstance(bio, str) and not private:
         raise ValueError("profile text missing")
     link = (user.get("bioLink") or {}).get("link")
+    followers, followers_source = follower_measurement(info)
     return {"status": "private" if private else "ok", "text": bio or "",
-            "link": link if web_url(link) else "", "followers": follower_count(info)}
+            "link": link if web_url(link) else "", "followers": followers, "followers_source": followers_source}
 
 
 def fetch(url):
