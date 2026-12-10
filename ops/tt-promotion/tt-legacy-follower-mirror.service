@@ -1,0 +1,15 @@
+[Unit]
+Description=Mirror committed channel followers into the legacy ads_ai TikTok snapshot
+RequiresMountsFor=/mnt/data-disk/tt-followers-committed
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tt-promotion-channel-followers-db.env
+ExecStart=/usr/bin/python3 -B /opt/tt-legacy-followers/current/sync_socialkit_tiktok_accounts.py --followers-only
+TimeoutStartSec=180
+ProtectSystem=strict
+ReadWritePaths=/run/lock
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077

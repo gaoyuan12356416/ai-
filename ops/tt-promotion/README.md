@@ -19,3 +19,6 @@
 在原提交的检出目录使用 `python3 ops/tt-promotion/deploy.py rollback COMMIT`。部署清单与原文件位于 `/mnt/data-disk/tt-promotion-releases/COMMIT`。脚本逐项比对部署指纹，遇到后续改动时停止。已有真实任务时保留读取这些事实所需的报表来源，外部提交待核对时先完成核对。频道配置、任务、作品回执、已分配的归因码与收入历史保存在数据盘。
 
 隐藏旧菜单和停用旧模板分别由运营操作。旧账本保留给统一报表和历史核对使用。
+### 旧粉丝字段
+
+粉丝写库成功后，`tt-legacy-follower-mirror.service` 将同一批已提交的频道值同步至 `ads_ai.tiktok_personal_account_snapshot.fan_count`。频道编号对应 `source_account_id`；有效数值（包括 0）保留 `has_metric_snapshot=1`。仅用于频道指标的新增行使用 `team_id=0` 和 `last_seen_sync_id='channel_followers'`，旧授权状态为未授权、禁止发布，其他未采集指标使用旧表默认值。每小时 SocialKit 快照任务在提交前应用同一批频道粉丝数，并把独立的原始 SocialKit 粉丝数写入数据盘供下轮回退。两种旧表更新使用同一把主机锁；退出频道目录且没有 SocialKit 来源的记录标记为非活跃。

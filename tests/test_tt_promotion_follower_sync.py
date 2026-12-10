@@ -41,6 +41,9 @@ class FollowerSyncTests(unittest.TestCase):
                 self.assertTrue(exported["synced_at_utc"].endswith("+00:00"))
                 bios.clear()
                 self.assertEqual(follower_sync.directory_rows()["A"][0][-1], 9)
+                with patch.object(follower_sync, "RAW_DIR", path.parent):
+                    (path.parent / "socialkit-fans.json").write_text('{"1":0}', encoding="utf-8")
+                    self.assertEqual(follower_sync.directory_rows()["A"][0][-1], 0)
 
     def test_transaction_commits_after_all_tenants_only(self):
         db = MagicMock()

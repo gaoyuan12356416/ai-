@@ -5,11 +5,14 @@ import argparse
 import json
 import logging
 import os
+from pathlib import Path
 
 from features.tt_promotion import channels, homepage_bios, profiles
 
 
 FILENAME = "channel-followers-db.json"
+RAW_DIR = Path("/mnt/data-disk/tt-socialkit-follower-input")
+CONFIRMED_DIR = Path("/mnt/data-disk/tt-followers-committed")
 UPSERT = """INSERT INTO ads_ai.tiktok_channel_followers
     (tenant_key, channel_id, channel_name, username, follower_count, is_active, synced_at_utc)
     VALUES (%s, %s, %s, %s, %s, 1, %s)
@@ -23,6 +26,7 @@ def directory_rows():
     if facts.get("account_source_available") is False:
         raise RuntimeError("TikTok account directory unavailable")
     bios = homepage_bios.snapshot(path)
+    raw_counts = profiles._snapshot(RAW_DIR, "socialkit-fans.json")
     try:
         samples = profiles.account_followers()
     except (OSError, ValueError) as exc:
@@ -42,7 +46,13 @@ def directory_rows():
                 account = accounts.get(aid, {})
                 binding = bindings.get(aid, {})
                 url = homepage_bios.source(account, binding)
-                count = channels._followers(account, samples.get(aid), bios.get(url) or {})
+                metric_account, sample = account, samples.get(aid)
+                if raw_counts is not None and (aid in raw_counts or not binding.get("native_channel")):
+                    # The legacy table now mirrors our output. Use the independent
+                    # SocialKit observation for the fallback, including a real zero.
+                    raw = raw_counts.get(aid)
+                    metric_account, sample = {"fan_count": raw, "has_metric_snapshot": int(raw is not None)}, None
+                count = channels._followers(metric_account, sample, bios.get(url) or {})
                 members.append((tenant, int(aid), account.get("account_name") or account.get("display_name") or aid,
                                 binding.get("username") or account.get("username") or "", count))
     return rows
@@ -80,6 +90,8 @@ def sync_database():
         connect_timeout=3, read_timeout=8, write_timeout=8, autocommit=False,
     )) as db:
         write_snapshot(db, directory, stamp)
+    if os.environ.get("TT_MIRROR_LEGACY_FOLLOWERS") == "1":
+        profiles._write_snapshot(CONFIRMED_DIR, "channel-followers.json", snapshot)
     print("TikTok follower counts committed: %d channels, %d tenants, %s UTC"
           % (sum(map(len, directory.values())), len(directory), stamp))
 
