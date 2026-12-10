@@ -60,8 +60,8 @@ def dispatch(handler, parsed, app):
         if not handler._require_same_origin_json():
             return
         # Do not accept actor/owner identity from client-supplied JSON.
-        if parsed.path == "/api/tt-accounts/authorize":
-            action = "authorize"
+        if parsed.path in ("/api/tt-accounts/authorize", "/api/tt-accounts/direct-post/authorize"):
+            action = "direct-post-authorize" if "/direct-post/" in parsed.path else "authorize"
             cookie = SimpleCookie(handler.headers.get("Cookie", ""))
             binding = cookie[COOKIE].value if COOKIE in cookie else ""
             if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}", binding):
@@ -72,6 +72,11 @@ def dispatch(handler, parsed, app):
             match = re.fullmatch(r"/api/tt-accounts/(tt_[a-f0-9]{24})/(verify|disconnect)", parsed.path)
             if match:
                 payload["account_id"], action = match.groups()
+            else:
+                match = re.fullmatch(r"/api/tt-accounts/direct-post/(dp_[a-f0-9]{24})/(verify|disconnect)", parsed.path)
+                if match:
+                    payload["account_id"], operation = match.groups()
+                    action = "direct-post-" + operation
     if not action:
         return respond(handler, 404, {"error": "not_found"}, no_store=True)
     try:

@@ -103,6 +103,12 @@
           <div id="configChips" class="config"></div>
           <div class="table-wrap"><table><thead><tr><th>TikTok 账号</th><th>连接状态</th><th>已授权权限</th><th>首次 / 最近授权</th><th>访问凭据 / 续期</th><th>最近校验</th><th>操作</th></tr></thead><tbody id="accountRows"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody></table></div>
         </section>
+        <section class="panel" style="margin-top:20px" id="directPost">
+          <div class="section-head"><div><h2>Direct Post 授权与时长查询</h2><p>连接自己的 TikTok 账号，查询 TikTok 允许该账号发布的视频时长。</p></div>
+            <button class="button primary" id="directAuthorize" disabled>授权 Direct Post</button></div>
+          <p id="directStatus" role="status">正在读取应用配置…</p>
+          <div class="table-wrap"><table><thead><tr><th>TikTok 账号</th><th>视频时长上限</th><th>最近查询</th><th>操作</th></tr></thead><tbody id="directRows"></tbody></table></div>
+        </section>
         <section class="panel" style="margin-top:20px;line-height:1.9">
           <h2 style="margin:0 0 10px;font-size:18px">授权说明</h2>
           <ol style="padding-left:22px"><li>点击“登录 / 重新授权 TikTok 账号”，在 TikTok 官方页面登录并核对应用名称“盈量ai后台”。</li><li>确认本人管理的账号及权限，完成后自动回到本页。账号会绑定发起授权的 AI 后台用户。</li><li>返回<a href="/tt-promotion-channels.html">频道管理</a>，后台会核验并关联同一个 TikTok 频道，自动去除“待后台授权”标记。若仍有标记，请核对 @用户名及校验状态。</li></ol>
@@ -116,6 +122,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/ui-topbar.js"></script>
   <script src="/quick-nav.js?v=tt-accounts-20261207"></script>
-  <script src="/tt-accounts.js?v=20261207"></script>
+  <script src="/tt-accounts.js?v=20261210-direct-post"></script>
 </body>
 </html>

@@ -125,6 +125,8 @@ class AccountsApp:
             os.chmod(self.db_path, 0o600)
         from .channel_bridge import ChannelBridge
         self.channels = ChannelBridge(self)
+        from .direct_post import DirectPost
+        self.direct_post = DirectPost(self, env)
 
     @contextmanager
     def db(self):
@@ -149,17 +151,22 @@ class AccountsApp:
 
     def config(self):
         return {"configured": True, "oauth_app_name": "盈量ai后台", "client_id": self.client_id,
-                "callback_url": self.redirect_uri, "scopes": self.scopes, "version": self.version}
+                "callback_url": self.redirect_uri, "scopes": self.scopes, "version": self.version,
+                "direct_post_configured": self.direct_post.configured}
 
-    def authorize(self, actor, binding):
+    def authorize(self, actor, binding, *, direct_post=False):
+        if direct_post:
+            self.direct_post.require_config()
         tenant, user = actor_identity(actor)
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}", str(binding)):
             raise AccountsError("invalid_request", "授权会话无效，请刷新页面。")
-        state = "tta_" + secrets.token_urlsafe(32)
+        state = ("tta_dp." if direct_post else "tta_") + secrets.token_urlsafe(32)
         with self.db() as db:
             db.execute("DELETE FROM oauth_states WHERE expires < ?", (time.time(),))
             db.execute("INSERT INTO oauth_states VALUES(?,?,?,?,?,?)",
                        (digest(state), digest(binding), tenant, user, str(actor.get("name") or "")[:160], time.time() + 600))
+        if direct_post:
+            return self.direct_post.authorization(state)
         parsed = urlsplit(self.auth_url)
         query = parse_qs(parsed.query)
         query.update(state=[state], disable_auto_auth=["1"])
@@ -185,6 +192,8 @@ class AccountsApp:
         if (not code or len(code) > 4096 or
                 (params.get("auth_code") and params.get("code") and params["auth_code"] != params["code"])):
             raise AccountsError("invalid_auth_code", "TikTok 未返回有效的授权码，请重新授权。")
+        if params["state"][0].startswith("tta_dp."):
+            return self.direct_post.complete(actor, code)
         grant = self.client.call("tt_user/oauth2/token/", body={"client_id": self.client_id,
             "client_secret": self.client_secret, "grant_type": "authorization_code",
             "auth_code": code, "redirect_uri": self.redirect_uri})
@@ -408,8 +417,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.app.config()
             elif path == "/internal/accounts":
                 result = self.server.app.accounts(actor)
-            elif path == "/internal/authorize":
-                result = self.server.app.authorize(actor, body.get("binding", ""))
+                result["direct_post_items"] = self.server.app.direct_post.list_accounts(actor)
+            elif path in ("/internal/authorize", "/internal/direct-post-authorize"):
+                result = self.server.app.authorize(actor, body.get("binding", ""),
+                                                   direct_post=path == "/internal/direct-post-authorize")
+            elif path in ("/internal/direct-post-verify", "/internal/direct-post-disconnect"):
+                method = self.server.app.direct_post.verify if path.endswith("-verify") else self.server.app.direct_post.disconnect
+                result = method(actor, body.get("account_id", ""))
             elif path in ("/internal/verify", "/internal/disconnect"):
                 method = self.server.app.verify if path.endswith("/verify") else self.server.app.disconnect
                 result = method(actor, str(body.get("account_id") or ""))

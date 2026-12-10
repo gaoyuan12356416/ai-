@@ -29,9 +29,11 @@
   function showOauthNotice() {
     const params = new URLSearchParams(location.search), result = params.get("oauth");
     if (!result) return;
-    el("oauthNotice").classList.toggle("error", result !== "success");
+    el("oauthNotice").classList.toggle("error", !["success", "direct_post_success"].includes(result));
     el("oauthNoticeText").textContent = result === "success"
       ? "TikTok 授权已保存，账号已归属当前后台用户。请查看下方账号信息和校验状态。"
+      : result === "direct_post_success" ? "Direct Post 已授权，可在下方查看 TikTok 返回的账号和时长上限。"
+      : result === "direct_post_pending" ? "Direct Post 授权已保存，时长查询尚未成功。请查看下方记录并重新查询。"
       : result === "declined" ? "本次 TikTok 授权已取消，未新增账号。"
       : errors[params.get("reason")] || "TikTok 授权未完成，请重新发起授权。";
     el("oauthNotice").classList.remove("hidden");
@@ -41,6 +43,10 @@
     const config = state.config || {};
     el("configChips").innerHTML = `<span class="chip">应用：${escapeHtml(config.oauth_app_name || "盈量ai后台")}</span><span class="chip">OAuth：${config.configured ? "已配置" : "未配置"}</span><span class="chip">授权归属：当前后台用户</span>`;
     el("authorizeAccount").disabled = !config.configured || state.busy;
+    el("directAuthorize").disabled = !config.direct_post_configured || state.busy;
+    el("directStatus").textContent = config.direct_post_configured
+      ? "授权后会自动查询一次，也可手动获取最新上限。"
+      : "待配置 TikTok for Developers 应用。管理员需在应用中启用 Direct Post 并配置开发者凭据。";
   }
   function renderStats() {
     el("totalCount").textContent = state.accounts.filter(item => item.status !== "disconnected").length;
@@ -74,16 +80,22 @@
       const [config, result] = await Promise.all([api("/api/tt-accounts/config"), api("/api/tt-accounts")]);
       state.config = config; state.accounts = Array.isArray(result.items) ? result.items : [];
       renderConfig(); renderStats(); renderRows();
+      const direct = result.direct_post_items || [];
+      el("directRows").innerHTML = direct.map(item => {
+        const seconds = item.max_seconds;
+        const limit = Number.isInteger(seconds) && seconds > 0 ? Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒（" + seconds + " 秒）" : "待查询";
+        return `<tr><td>${item.username ? "@" + escapeHtml(item.username.replace(/^@/, "")) : "待核实账号"}</td><td>${limit}</td><td>${escapeHtml(item.last_error || formatTime(item.checked))}</td><td><button class="button small" data-direct="verify" data-id="${escapeHtml(item.id)}">查询时长</button> <button class="button small danger" data-direct="disconnect" data-id="${escapeHtml(item.id)}">解除授权</button></td></tr>`;
+      }).join("") || '<tr><td colspan="4" class="empty">当前后台用户还没有 Direct Post 授权记录。</td></tr>';
     } catch (error) {
       el("accountRows").innerHTML = `<tr><td colspan="7" class="empty">加载失败：${escapeHtml(error.message)}</td></tr>`;
       toast(error.message);
     }
   }
-  async function authorize() {
+  async function authorize(direct = false) {
     if (state.busy) return;
     state.busy = true; renderConfig();
     try {
-      const result = await api("/api/tt-accounts/authorize", {method:"POST", body:"{}"});
+      const result = await api(direct ? "/api/tt-accounts/direct-post/authorize" : "/api/tt-accounts/authorize", {method:"POST", body:"{}"});
       const url = new URL(result.authorization_url);
       if (url.protocol !== "https:" || url.hostname !== "www.tiktok.com" || url.pathname.replace(/\/$/, "") !== "/v2/auth/authorize") throw new Error("授权地址不正确");
       location.assign(url.href);
@@ -109,7 +121,20 @@
     if (!(user.is_admin || user.permissions && user.permissions.tt_accounts)) { el("permissionGate").classList.remove("hidden"); return; }
     el("pageRoot").classList.remove("hidden"); showOauthNotice(); await loadData();
   }
-  el("authorizeAccount").addEventListener("click", authorize);
+  el("authorizeAccount").addEventListener("click", () => authorize());
+  el("directAuthorize").addEventListener("click", () => authorize(true));
+  el("directRows").addEventListener("click", async event => {
+    const button = event.target.closest("[data-direct]");
+    if (!button) return;
+    const operation = button.dataset.direct;
+    if (operation === "disconnect" && !confirm("解除这个账号的 Direct Post 授权？")) return;
+    button.disabled = true;
+    try {
+      await api(`/api/tt-accounts/direct-post/${encodeURIComponent(button.dataset.id)}/${operation}`, {method:"POST", body:"{}"});
+      toast(operation === "verify" ? "已获取 TikTok 的最新时长上限" : "已解除 Direct Post 授权");
+    } catch (error) { toast(error.message); }
+    finally { await loadData(); }
+  });
   el("reloadAccounts").addEventListener("click", loadData);
   el("dismissNotice").addEventListener("click", () => el("oauthNotice").classList.add("hidden"));
   el("accountRows").addEventListener("click", event => {
