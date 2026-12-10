@@ -1,0 +1,17 @@
+[Unit]
+Description=DramaWave TikTok publishing identity assignments
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/tt-assignment/current
+EnvironmentFile=/etc/ai-backend-offload/sql-client.env
+EnvironmentFile=/etc/fb-page-assignment-v2.env
+UMask=0077
+ExecStart=/opt/pipeline-dispatch/venvs/68407465a58d99f9dd2c9a14da000f167115f804/bin/python -B -m features.tt_assignment.server --root /data/tt-assignment/state --snapshot /data/tt-assignment/accounts.json.gz --socket /run/tt-assignment/production.sock
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

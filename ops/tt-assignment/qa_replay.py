@@ -18,7 +18,7 @@ ROUTE="/api/integrations/v2/drama-tiktok-account-assignments"
 
 async def run(args):
     u=urlsplit(args.origin)
-    if u.hostname!="10.89.0.125" or u.port!=8945:
+    if u.hostname!="10.89.0.125" or u.port!=8944:
         raise ValueError("qa target")
     token=args.token_file.read_text().strip()
     async def http(method,path,payload=None):

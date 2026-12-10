@@ -18,7 +18,8 @@ import h11
 
 from features.fb_page_assignment.runtime import log
 from .service import Assignment, RequestTrace, private_error
-from features.tt_assignment.service import ROUTE as TT_ROUTE, Service as TTService
+from features.tt_assignment.service import ROUTE as TT_ROUTE
+from features.tt_assignment import relay
 
 ROUTE = b"/api/integrations/v2/drama-page-assignments"
 BODY_LIMIT = 65536
@@ -97,12 +98,13 @@ async def reply(http, writer, status, body, request_id, close=False):
 
 
 class Endpoint:
-    def __init__(self, service, token, sources, diagnostics=None, tt=None):
+    def __init__(self, service, token, sources, diagnostics=None, tt=None, relay_tt=False):
         if not token or len(token) < 32:
             raise ValueError("assignment_token_required")
         self.service, self.token, self.sources = service, ("Bearer " + token).encode(), sources
         self.diagnostics = diagnostics
         self.tt = tt
+        self.relay_tt = relay_tt
         self.clients = set()
         self.stopping = False
 
@@ -127,6 +129,29 @@ class Endpoint:
                 allowed = self.sources.allows(peer)
                 if not allowed:
                     await reply(http, writer, 403, {"error":"source_forbidden"}, request_id, True)
+                    break
+                if self.relay_tt and item.target in (TT_ROUTE,b"/qa/status"):
+                    expected = b"POST" if item.target == TT_ROUTE else b"GET"
+                    if item.method != expected:
+                        await reply(http,writer,405,{"error":"unknown_operation"},request_id,True)
+                        break
+                    raw = bytearray()
+                    while True:
+                        part = await event(reader,http,started+10)
+                        if isinstance(part,h11.EndOfMessage):
+                            break
+                        if not isinstance(part,h11.Data):
+                            return
+                        raw.extend(part.data)
+                        if len(raw)>BODY_LIMIT:
+                            await reply(http,writer,413,{"error":"body_too_large"},request_id,True)
+                            return
+                    try:
+                        status, body = await asyncio.wait_for(relay.request(item.method,item.target,
+                            dict(item.headers).get(b"authorization",b""),raw),max(.001,started+SERVER_BUDGET-time.monotonic()))
+                    except (OSError,ValueError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                        status, body = 503, {"error":"tt_selection_unavailable"}
+                    await reply(http,writer,status,body,request_id,True)
                     break
                 if self.diagnostics is not None and item.target == b"/qa/status" and item.method == b"GET":
                     headers = dict(item.headers)
@@ -235,8 +260,7 @@ async def main_async(args):
     background = Workers(store, busy=assignment.busy)
     assignment.alerts = background
     background.start()
-    tt = TTService()
-    endpoint = Endpoint(assignment, token, Sources(args.sources, args.bind), tt=tt)
+    endpoint = Endpoint(assignment, token, Sources(args.sources, args.bind), relay_tt=True)
     stop = asyncio.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(signum, stop.set)
@@ -250,7 +274,6 @@ async def main_async(args):
     finally:
         await assignment.close()
         await asyncio.to_thread(background.close)
-        await asyncio.to_thread(tt.close)
 
 
 def main():
