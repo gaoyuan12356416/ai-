@@ -42,19 +42,42 @@ class Business:
                 raise RuntimeError("business_api_%s_%s" % (route, value.get("code")))
             data = value["data"]
             items.extend(data[key])
-            if page >= int((data.get("page_info") or {}).get("total_page") or 1):
+            info = data.get("page_info") or {}
+            if page >= int(info.get("total_page") or 1):
+                if route == "bc/asset/get/" and len({str(r["asset_id"]) for r in items}) != int(info["total_number"]):
+                    raise ValueError("incomplete_business_assets")
                 return items
             page += 1
+
+    def asset_labels(self, bc, active):
+        labels = defaultdict(set)
+        # BC sometimes omits a real account's display name on just one read.
+        # Reconcile complete inventories, using only IDs still present on the last read.
+        for attempt in range(3):
+            try:
+                rows = self.pages("bc/asset/get/", "list", bc_id=bc, asset_type="TT_ACCOUNT")
+            except ValueError:
+                if attempt == 2:
+                    raise
+                continue
+            current = {str(r["asset_id"]) for r in rows}
+            for row in rows:
+                label = str(row.get("asset_name") or "").strip().casefold()
+                if label:
+                    labels[str(row["asset_id"])].add(label)
+            if all(labels[aid] for aid in current if (bc, aid) in active):
+                break
+        by_name = defaultdict(set)
+        for aid in current:
+            for label in labels[aid]:
+                by_name[label].add(aid)
+        # Ambiguous names and mid-refresh renames cannot establish an identity.
+        return {name: ids for name, ids in by_name.items() if len(ids) == 1 and len(labels[next(iter(ids))]) == 1}
 
     def bindings(self, active):
         matches = defaultdict(set)
         for bc in sorted({bc for bc, aid in active}):
-            unique_assets = defaultdict(set)
-            for row in self.pages("bc/asset/get/", "list", bc_id=bc, asset_type="TT_ACCOUNT"):
-                label = str(row.get("asset_name") or "").strip().casefold()
-                if not label:
-                    continue
-                unique_assets[label].add(str(row["asset_id"]))
+            unique_assets = self.asset_labels(bc, active)
             if not unique_assets:
                 continue
             ads = self.pages_first_advertisers(bc)
