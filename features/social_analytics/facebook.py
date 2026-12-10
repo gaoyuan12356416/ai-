@@ -23,7 +23,6 @@ DEFAULT_USERS_DB = "/root/drama_material_service/data/drama_material_jobs.sqlite
 DEFAULT_LEDGER = "/mnt/data-disk/social-analytics/attribution.sqlite3"
 VERSION = "facebook-report-attribution-v1"
 SITES = ("2049", "2310")
-MAX_ROWS = 250000
 PARAMETERS = {"c", "af_adset", "af_adset_id", "af_ad", "af_ad_id", "af_channel", "af_c_id", "af_dp"}
 
 
@@ -103,14 +102,14 @@ def readonly(path):
         conn.close()
 
 
+def iter_rows(conn, table, columns, where=""):
+    # The SQLite cursor streams fixed internal queries from one read transaction.
+    query = "SELECT " + columns + " FROM " + table + (" WHERE " + where if where else "")
+    return (dict(row) for row in conn.execute(query))
+
+
 def rows(conn, table, columns, where=""):
-    # All identifiers and predicates come from fixed source contracts below.
-    result = [dict(row) for row in conn.execute(
-        "SELECT " + columns + " FROM " + table + (" WHERE " + where if where else "") +
-        " LIMIT " + str(MAX_ROWS + 1))]
-    if len(result) > MAX_ROWS:
-        raise AttributionError("source_capacity_exceeded")
-    return result
+    return list(iter_rows(conn, table, columns, where))
 
 
 def index(records, key):
@@ -755,7 +754,7 @@ def read_facebook(app):
                                          error=("归属证据存在冲突，已列待归属" if state["conflict_count"] else
                                                 "归属采集过期或失败，使用上次安全快照" if not fresh else ""))
                     site_rows = []
-                    for record in rows(conn, "social_facebook_identity", "*", "site_id='" + site + "'"):
+                    for record in iter_rows(conn, "social_facebook_identity", "*", "site_id='" + site + "'"):
                         if record["version"] != VERSION:
                             raise AttributionError("ledger_version_unsupported")
                         identity = obj(record["identity_json"])
