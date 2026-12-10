@@ -14,46 +14,50 @@ from .hierarchy import VERSION as HIERARCHY_VERSION
 from .taxonomy import VERSION as TAXONOMY_VERSION
 from .storage import ProfileWriter
 from .serving import publish as publish_serving
+from .metadata_cache import cached_metadata
 from features.social_analytics.warehouse_reader import current, connect, DEFAULT_ROOT as WAREHOUSE_ROOT
 from features.social_analytics.warehouse_refresh import Reader, environment, atomic_json
 
 DEFAULT_ROOT = '/mnt/data-disk/x-channel-tag-revenue'
 
 
-def bounded_query(reader, ids, template):
+def bounded_query(reader, ids, template, stats=None, counter=None):
     """A slow label range retries as smaller read-only ranges, never partial data."""
     values = ','.join('0x' + value.encode('utf-8').hex() for value in ids)
     try:
+        if stats is not None:
+            stats[counter] += 1
         rows = reader.query([template % values], timeout=60)
     except RuntimeError as exc:
         if re.fullmatch(r'source_query_failed_(?:3024|1317)', str(exc)) and len(ids) > 1:
             middle = len(ids) // 2
-            return bounded_query(reader, ids[:middle], template) + bounded_query(reader, ids[middle:], template)
+            return (bounded_query(reader, ids[:middle], template, stats, counter)
+                    + bounded_query(reader, ids[middle:], template, stats, counter))
         raise
     if len(rows) >= 50001:
         raise RuntimeError('label_query_capacity_exceeded')
     return rows
 
 
-def collect_labels(reader, ids):
+def collect_labels(reader, ids, stats=None):
     rows = []
     for offset in range(0, len(ids), 25):
         statement = """SELECT DISTINCT HEX(JSON_OBJECT('content_id',content_id,'app_id',app_id,
           'language',language,'series_code',series_code,'labels',labels))
           FROM kunlunads_dev.ads_drama_resource FORCE INDEX(content_id)
           WHERE app_id=1479 AND content_id IN (%s) LIMIT 50001"""
-        rows.extend(bounded_query(reader, ids[offset:offset + 25], statement))
+        rows.extend(bounded_query(reader, ids[offset:offset + 25], statement, stats, 'label_queries'))
     return rows
 
 
-def collect_drama_info(reader, ids):
+def collect_drama_info(reader, ids, stats=None):
     rows=[]
     for offset in range(0,len(ids),25):
         sql="""SELECT DISTINCT HEX(JSON_OBJECT('content_id',content_id,'app_id',app_id,
           'language',language,'series_code',series_code,'resource_type',resource_type))
           FROM kunlunads_dev.ads_drama_info FORCE INDEX(ac)
           WHERE app_id=1479 AND content_id IN (%s) LIMIT 50001"""
-        rows.extend(bounded_query(reader,ids[offset:offset+25],sql))
+        rows.extend(bounded_query(reader, ids[offset:offset+25], sql, stats, 'info_queries'))
     return rows
 
 
@@ -88,9 +92,9 @@ def refresh(root, warehouse_root, env_path, *, prepare_only=False):
             env = environment(env_path)
             reader = Reader(env)
             stage = 'drama_labels'
-            resources = collect_labels(reader, ids)
-            stage = 'drama_info'
-            drama_info = collect_drama_info(reader, ids)
+            resources, drama_info, cache_stats = cached_metadata(
+                root / 'drama-metadata-v1.json', reader, ids, collect_labels, collect_drama_info)
+            print(json.dumps(dict(event='portrait_metadata_cache', **cache_stats)), flush=True)
             stage = 'portrait'
             result = build(catalog, metrics, resources, end, drama_info)
             version = now.strftime('%Y%m%dT%H%M%S%fZ')
@@ -130,7 +134,7 @@ def refresh(root, warehouse_root, env_path, *, prepare_only=False):
             publish_serving(root, result, stored)
             old = json.loads((root / 'current.json').read_text()) if (root / 'current.json').exists() else {}
             atomic_json(root / 'current.json', dict(file=filename, version=version, previous=old.get('file')))
-            atomic_json(root / 'status.json', dict(status='ok', attempted_at=now.isoformat()))
+            atomic_json(root / 'status.json', dict(status='ok', attempted_at=now.isoformat(), metadata_cache=cache_stats))
             keep = {filename, old.get('file')}
             for snapshot in directory.glob('*.json'):
                 if str(snapshot.relative_to(root)) not in keep:
