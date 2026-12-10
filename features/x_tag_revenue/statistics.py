@@ -8,9 +8,9 @@ from features.x_account_stats.service import (
 )
 
 
-def build_statistics(data, ledger_path, now):
+def build_statistics(data, ledger_path, now, *, tag_ledger_path):
     yesterday = now.astimezone(SHANGHAI).date() - timedelta(days=1)
-    counts, _, _ = read_ledger_metrics(ledger_path, yesterday)
+    counts, _, _ = read_ledger_metrics(ledger_path, yesterday, additional_ledgers=(tag_ledger_path,))
     with closing(_open_ledger(ledger_path)) as db:
         accounts = db.execute('SELECT id,x_user_id FROM x_authorized_account').fetchall()
     result = {}

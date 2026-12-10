@@ -108,7 +108,9 @@ def refresh(root, warehouse_root, env_path, *, prepare_only=False):
             stage = 'operating_statistics'
             from .statistics import build_statistics
             result['operating_stats'] = build_statistics(
-                result, os.environ.get('X_ACCOUNT_STATS_LEDGER_DB', '/var/lib/x-post-automation/accounts.sqlite3'), now)
+                result, os.environ.get('X_ACCOUNT_STATS_LEDGER_DB', '/var/lib/x-post-automation/accounts.sqlite3'),
+                now, tag_ledger_path=os.environ.get('SOCIAL_ANALYTICS_X_TAG_DB_PATH',
+                                                     '/mnt/data-disk/x-tag-publisher/posts.sqlite3'))
             stage = 'snapshot_file'
             directory = root / 'snapshots'
             directory.mkdir(exist_ok=True)

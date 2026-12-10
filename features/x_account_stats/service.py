@@ -111,7 +111,7 @@ def _open_ledger(path: os.PathLike[str] | str) -> sqlite3.Connection:
 
 
 def read_ledger_metrics(
-    db_path: os.PathLike[str] | str, yesterday: date
+    db_path: os.PathLike[str] | str, yesterday: date, *, additional_ledgers=()
 ) -> tuple[dict[int, dict[str, int]], dict[str, int], dict[str, int]]:
     """Read confirmed actor counts and frozen campaign-ID account ownership.
 
@@ -136,21 +136,43 @@ def read_ledger_metrics(
         "unconfirmed": 0,
         "ledger_conflicts": 0,
     }
-    with contextlib.closing(_open_ledger(db_path)) as conn:
-        rows = conn.execute(
+    seen_actions = set()
+
+    def count_action(account_id, kind, platform_id, published_at):
+        action = (account_id, kind, platform_id)
+        if action in seen_actions:
+            return
+        seen_actions.add(action)
+        metrics[account_id][kind + "_total"] += 1
+        if _is_beijing_date(published_at, yesterday):
+            metrics[account_id][kind + "_yesterday"] += 1
+
+    with contextlib.ExitStack() as stack:
+        connections = []
+        for path in (db_path, *additional_ledgers):
+            conn = stack.enter_context(contextlib.closing(_open_ledger(path)))
+            conn.execute("BEGIN")
+            connections.append(conn)
+
+        def ledger_rows(query):
+            for conn in connections:
+                yield from conn.execute(query)
+
+        rows = ledger_rows(
             """
             SELECT q.id AS queue_id,q.account_id,q.delivery_mode,
                    l.account_id AS log_account_id,l.status,l.x_post_id,
-                   l.published_at,l.long_url
+                   l.published_at,l.long_url,l.unknown_outcome
             FROM x_post_queue q
             JOIN x_post_publish_log l ON l.queue_id=q.id
             """
-        ).fetchall()
+        )
         for row in rows:
             account_id = int(row["account_id"])
             confirmed = (
                 str(row["status"] or "") == "published"
                 and bool(str(row["x_post_id"] or ""))
+                and not row["unknown_outcome"]
             )
             campaign_id = campaign_id_from_long_url(row["long_url"])
             if not campaign_id:
@@ -167,23 +189,22 @@ def read_ledger_metrics(
             if (
                 str(row["delivery_mode"] or "direct") == "direct"
                 and confirmed
+                and int(row["log_account_id"]) == account_id
             ):
-                metrics[account_id]["published_posts_total"] += 1
-                if _is_beijing_date(row["published_at"], yesterday):
-                    metrics[account_id]["published_posts_yesterday"] += 1
+                count_action(account_id, "published_posts", row["x_post_id"], row["published_at"])
 
-        relay_rows = conn.execute(
+        relay_rows = ledger_rows(
             """
             SELECT r.relay_account_id AS ledger_relay_account_id,
                    r.target_account_id AS ledger_target_account_id,
-                   r.status,r.source_post_id,r.source_published_at,r.reposted_at,
+                   r.status,r.source_post_id,r.source_published_at,r.reposted_at,r.unknown_outcome,
                    q.id AS queue_id,q.account_id AS queue_target_account_id,
                    q.relay_account_id AS queue_relay_account_id,
                    q.delivery_mode AS queue_delivery_mode
             FROM x_post_repost_ledger r
             LEFT JOIN x_post_queue q ON q.id=r.queue_id
             """
-        ).fetchall()
+        )
         for row in relay_rows:
             consistent = (
                 row["queue_id"] is not None
@@ -202,14 +223,10 @@ def read_ledger_metrics(
                 row["source_published_at"]
             ):
                 relay_id = int(row["queue_relay_account_id"])
-                metrics[relay_id]["published_posts_total"] += 1
-                if _is_beijing_date(row["source_published_at"], yesterday):
-                    metrics[relay_id]["published_posts_yesterday"] += 1
-            if str(row["status"] or "") == "reposted":
+                count_action(relay_id, "published_posts", row["source_post_id"], row["source_published_at"])
+            if row["status"] == "reposted" and row["source_post_id"] and not row["unknown_outcome"]:
                 target_id = int(row["queue_target_account_id"])
-                metrics[target_id]["reposts_total"] += 1
-                if _is_beijing_date(row["reposted_at"], yesterday):
-                    metrics[target_id]["reposts_yesterday"] += 1
+                count_action(target_id, "reposts", row["source_post_id"], row["reposted_at"])
 
     exact_campaigns: dict[str, int] = {}
     for campaign, account_ids in campaign_accounts.items():
