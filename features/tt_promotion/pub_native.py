@@ -709,4 +709,5 @@ def promotion_executor(native, path):
 
     executor = Executor.__new__(Executor)
     executor.__dict__.update(native.executor.__dict__)
-    return executor
+    from .backend_auth import wrap_executor
+    return wrap_executor(executor, path)
