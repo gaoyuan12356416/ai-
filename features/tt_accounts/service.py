@@ -223,7 +223,7 @@ class AccountsApp:
         # Save the grant before optional profile/settings reads. Their failure must
         # not discard an otherwise successful authorization.
         try:
-            self.verify(actor, aid)
+            self.verify(actor, aid, collect_followers=True)
         except AccountsError:
             pass
         return "success"
@@ -289,15 +289,18 @@ class AccountsApp:
                         now + self.duration(new, "expires_in", 86400), expiry, int(bool(grant.get("refresh_token"))), now, row["id"]))
         return grant
 
-    def verify(self, actor, aid):
+    def verify(self, actor, aid, *, collect_followers=False):
         with self.lock(aid):
             row = self.account(actor, aid)
+            follower_username = ""
             try:
                 grant = self.usable_grant(row)
                 scopes = self.grant_scopes(grant)
                 fields = ["display_name"] + (["username"] if "user.info.username" in scopes else [])
                 profile = self.client.call("business/get/", token=grant["access_token"],
                     params={"business_id": row["open_id"], "fields": json.dumps(fields)})
+                if collect_followers:
+                    follower_username = str(profile.get("username") or "")
                 with self.db() as db:
                     db.execute("UPDATE accounts SET display_name=?,username=?,updated=? WHERE id=?",
                                (str(profile.get("display_name") or "已连接 TikTok 账号")[:160],
@@ -314,17 +317,19 @@ class AccountsApp:
                 with self.db() as db:
                     db.execute("UPDATE accounts SET last_error=?,request_id=?,verified=?,updated=? WHERE id=?",
                                (exc.code, exc.request_id, time.time(), time.time(), aid))
+                if follower_username:
+                    self.notify_channels(actor["tenant_key"], follower_username)
                 raise
-        self.notify_channels(actor["tenant_key"])
+        self.notify_channels(actor["tenant_key"], follower_username)
         return {"item": self.public(self.account(actor, aid))}
 
-    def notify_channels(self, tenant):
+    def notify_channels(self, tenant, follower_username=""):
         if not self.publisher_token:
             return
         def notify():
             try:
                 req = Request("http://127.0.0.1:18920/internal/tt-authorization-refresh",
-                              data=json.dumps({"tenant": tenant}).encode(),
+                              data=json.dumps({"tenant": tenant, "follower_username": follower_username}).encode(),
                               headers={"Authorization": "Bearer " + self.publisher_token, "Content-Type": "application/json"})
                 with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=5) as response:
                     response.read(1024)

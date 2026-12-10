@@ -71,6 +71,28 @@ class ChannelTests(unittest.TestCase):
                 "uniqueId": "different", "signature": raw}}}, "demo")
         self.assertFalse(homepage_bios.tiktok_url("https://www.tiktok.com@example.org/@demo"))
 
+    def test_authorization_fetches_only_verified_handle_and_survives_hourly_race(self):
+        url = "https://www.tiktok.com/@new"
+        other = "https://www.tiktok.com/@other"
+        old = {"checked_at": "2020-01-01", "username": "other", "followers": 8}
+        homepage_bios.save_results(self.path, {other: old})
+        before = homepage_bios.snapshot(self.path)
+        profile = {"username": "new", "followers": 0, "followers_source": "statsV2"}
+        with patch.object(homepage_bios, "fetch", return_value=profile) as fetch:
+            homepage_bios.refresh_authorized(self.path, "New")
+            fetch.assert_called_once_with(url)
+        # An hourly run enumerated members before the authorization arrived.
+        homepage_bios.save_results(self.path, {other: old}, before)
+        saved = homepage_bios.snapshot(self.path)
+        self.assertEqual(saved[other], old)
+        self.assertEqual(saved[url]["followers"], 0)
+        self.assertEqual(homepage_bios.channel_profile(saved, "https://vm.tiktok.com/short/",
+                                                      {"username": "New"}), saved[url])
+        with patch.object(homepage_bios, "fetch", side_effect=ValueError("unavailable")):
+            homepage_bios.refresh_authorized(self.path, "New")
+        homepage_bios.save_results(self.path, {url: dict(profile, followers=99, checked_at="2020-01-01")})
+        self.assertEqual(homepage_bios.snapshot(self.path)[url], saved[url])
+
     def test_missing_and_invalid_follower_metrics_keep_bio(self):
         for stats in ({}, {"statsV2": []}, {"stats": {"followerCount": True}},
                       {"statsV2": {"followerCount": "1.2K"}, "stats": {"followerCount": -1}}):

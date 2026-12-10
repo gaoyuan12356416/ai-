@@ -569,7 +569,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         legacy_jobs = sum(row["source"] != "promotion" for row in st["inflight"])
         enabled = aid in members and (override.get("enabled") is None or bool(override["enabled"]))
         url = homepage_bios.source(account, authorization)
-        bio = bios.get(url) or {"status": "pending" if url else "unavailable"}
+        bio = homepage_bios.channel_profile(bios, url, authorization) or {"status": "pending" if url else "unavailable"}
         channel = dict(
             **backend_auth.fields(authorization, auth_error),
             account_id=aid,
@@ -603,8 +603,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             legacy_inflight_count=legacy_jobs if stats_available else None,
             legacy_conflict=bool(st["old_templates"] or legacy_jobs) if stats_available else None,
         )
-        if with_handoff:
-            channel["homepage_bio"] = bio
+        channel["homepage_bio"] = bio
         if detail is not None:
             return {
                 "channel": channel,

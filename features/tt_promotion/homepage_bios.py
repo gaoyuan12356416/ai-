@@ -1,10 +1,11 @@
 """Hourly snapshots of public TikTok bios, website links and follower counts."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
+import sqlite3
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -75,7 +76,7 @@ def public_fields(detail, handle):
         raise ValueError("profile text missing")
     link = (user.get("bioLink") or {}).get("link")
     followers, followers_source = follower_measurement(info)
-    return {"status": "private" if private else "ok", "text": bio or "",
+    return {"status": "private" if private else "ok", "username": user["uniqueId"], "text": bio or "",
             "link": link if web_url(link) else "", "followers": followers, "followers_source": followers_source}
 
 
@@ -116,8 +117,55 @@ def snapshot(path):
         return {}
 
 
+def save_results(path, results, previous=None):
+    # Both writers share this short transaction. Network I/O happens before it.
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        current = dict(snapshot(path))
+        if previous is not None:
+            # Binding can complete just after the hourly job enumerates members.
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            for url in previous.keys() - results.keys():
+                if previous[url].get("on_authorization") and previous[url].get("checked_at", "") >= cutoff:
+                    continue
+                if current.get(url) == previous[url]:
+                    current.pop(url, None)
+        for url, result in results.items():
+            saved = current.get(url, {})
+            if saved.get("checked_at", "") > result.get("checked_at", ""):
+                continue
+            current[url] = result
+        _write_snapshot(path.parent, FILENAME, current)
+
+
+def channel_profile(bios, url, authorization):
+    saved = bios.get(url) or {}
+    username = (authorization or {}).get("username") or ""
+    direct = bios.get("https://www.tiktok.com/@" + username.lower()) or {}
+    if (username and str(direct.get("username", "")).casefold() == username.casefold()
+            and direct.get("checked_at", "") > saved.get("checked_at", "")):
+        return direct
+    return saved
+
+
+def refresh_authorized(path, username):
+    if not isinstance(username, str) or not HANDLE.fullmatch(username):
+        return
+    url = "https://www.tiktok.com/@" + username.lower()
+    try:
+        observed = datetime.now(timezone.utc).isoformat()
+        result = fetch(url)
+        if (str(result.get("username") or "").casefold() != username.casefold()
+                or result.get("followers") is None):
+            raise ValueError("profile has no confirmed follower count")
+        save_results(path, {url: dict(result, checked_at=observed, on_authorization=True)})
+    except (requests.RequestException, ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+        logging.getLogger(__name__).warning("TT authorization followers deferred for @%s: %s", username, type(exc).__name__)
+
+
 def refresh():
     path = channels.promotion_db()
+    previous = snapshot(path)
     facts = channels.public_accounts()
     if facts.get("account_source_available") is False:
         raise RuntimeError("channel directory source unavailable")
@@ -133,12 +181,12 @@ def refresh():
                 url = source(accounts.get(aid, {}), bindings.get(aid))
                 if url:
                     targets.add(url)
-    previous = snapshot(path)
 
     def check(url):
         try:
+            observed = datetime.now(timezone.utc).isoformat()
             result = fetch(url)
-            result["checked_at"] = datetime.now(timezone.utc).isoformat()
+            result["checked_at"] = observed
         except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as exc:
             logging.getLogger(__name__).warning("Public profile lookup failed: %s", type(exc).__name__)
             result = dict(previous.get(url) or {"status": "unavailable"}, stale=True)
@@ -146,7 +194,7 @@ def refresh():
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = dict(pool.map(check, sorted(targets)))
-    _write_snapshot(path.parent, FILENAME, results)
+    save_results(path, results, previous)
     print("public profiles: %d targets, %d lookup failures" % (len(results), sum(bool(v.get("stale")) for v in results.values())))
 
 

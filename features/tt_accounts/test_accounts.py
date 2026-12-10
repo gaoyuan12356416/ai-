@@ -45,6 +45,20 @@ class AccountsTests(unittest.TestCase):
                     "TT_ACCOUNTS_AUTHORIZATION_URL": "https://www.tiktok.com/v2/auth/authorize?client_key=app-id&scope=user.info.basic,video.publish&response_type=code&redirect_uri=" + callback}
         self.app = AccountsApp(self.env, self.client)
 
+    def test_follower_notice_only_for_successful_oauth_identity(self):
+        with patch.object(self.app, "notify_channels") as notice:
+            self.assertEqual(self.app.callback({"state": [self.start()], "error": ["access_denied"]}, BINDING), "declined")
+            notice.assert_not_called()
+            aid = self.grant()
+            notice.assert_called_once_with(ACTOR["tenant_key"], "example")
+            notice.reset_mock()
+            self.app.verify(ACTOR, aid)
+            notice.assert_called_once_with(ACTOR["tenant_key"], "")
+            notice.reset_mock()
+            self.client.fail = "business/video/settings/"
+            self.grant()
+            notice.assert_called_once_with(ACTOR["tenant_key"], "example")
+
     def tearDown(self):
         self.tmp.cleanup()
 

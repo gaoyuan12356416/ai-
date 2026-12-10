@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -151,11 +152,16 @@ class Handler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 1024:
                     raise ChannelError(400, "无效请求")
-                tenant = str(json.loads(self.rfile.read(length)).get("tenant") or "")
+                notice = json.loads(self.rfile.read(length))
+                tenant = str(notice.get("tenant") or "")
                 if not tenant or len(tenant) > 255:
                     raise ChannelError(400, "无效租户")
-                facts = channels.public_accounts()
                 path_db = channels.promotion_db()
+                if notice.get("follower_username"):
+                    from . import homepage_bios
+                    threading.Thread(target=homepage_bios.refresh_authorized,
+                                     args=(path_db, notice["follower_username"]), daemon=True).start()
+                facts = channels.public_accounts()
                 channels.directory_ids({"tenant_key": tenant, "user_id": "tt-accounts"}, facts, path_db)
                 backend_auth.snapshot(tenant, path_db, facts, notified=True)
                 return self.reply(202, {"accepted": True})
