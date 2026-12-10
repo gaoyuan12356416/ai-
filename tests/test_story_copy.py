@@ -943,6 +943,74 @@ class CaptionTests(unittest.TestCase):
             self.assertNotIn("focus", item)
             self.assertNotIn("suggested_angle", item)
 
+    def test_grounded_focus_cache_rotation_runtime_and_unchanged_format(self):
+        tasks = [self.task(i, family) for i, family in enumerate(("fa", "fv", "xm", "ta"), 1)]
+        for task in tasks:
+            task.update(facts={"series": "Ada hides the seal. Ben finds the ribbon."}, publish_batch="one-run")
+        sources_seen, assigned = [], {}
+        def provider(instructions, raw, receive, usage, **kwargs):
+            request = json.loads(raw)
+            if "sources" in request:
+                sources_seen.extend(request["sources"])
+                for source in request["sources"]:
+                    receive(dict(id=source["id"], angles=[
+                        dict(quote="invented scene", suspense="A false question?"),
+                        dict(quote="Ada hides the seal", suspense="Will it stay hidden?"),
+                        dict(quote="Ben finds the ribbon", suspense="What can he learn from it?")]))
+                return
+            for row in request["tasks"]:
+                task = next(t for t in tasks if t["key"] == row["id"])
+                assigned[row["id"]] = row["story_focus"]
+                receive(dict(self.item(task), focus_check="on_focus"))
+        with store.connection() as c, patch.object(generator, "run_request", side_effect=provider):
+            # Separate requests exercise the persistent source cache and platform history.
+            for task in tasks:
+                store.enqueue(c, task)
+                c.commit()
+                batch, rows = store.claim(c)
+                worker.generate_batch(c, batch, rows)
+                draft = json.loads(c.execute("SELECT draft FROM jobs WHERE key=?", (task["key"],)).fetchone()[0])
+                text = model.render(task, draft, "https://example.org/watch")
+                self.assertEqual(text.splitlines(), ["https://example.org/watch", draft["cta"], "",
+                    draft["opening"], draft["icon"] + " " + draft["turn"], "",
+                    " ".join("#"+tag for tag in draft["tags"])])
+            self.assertEqual(len(sources_seen), 1)
+            self.assertNotEqual(assigned[tasks[0]["key"]], assigned[tasks[1]["key"]])
+            self.assertNotEqual(assigned[tasks[2]["key"]], assigned[tasks[3]["key"]])
+
+    def test_focus_prioritizes_episode_and_rechecks_near_duplicate_per_scope(self):
+        from features.story_copy import story_angles
+        tasks = [self.task(i, "fa") for i in range(1, 4)]
+        for task in tasks:
+            task.update(facts=dict(series="Series background.", clip="Clip context.",
+                                   episode="Ada hides the seal. Ben finds the ribbon."),
+                        publish_batch="one-run", _angle_batch=1)
+        def planner(_rules, raw, receive):
+            for source in json.loads(raw)["sources"]:
+                self.assertEqual(source["passage"], tasks[0]["facts"]["episode"])
+                receive(dict(id=source["id"], angles=[]))
+        with store.connection() as c:
+            for t in tasks:
+                store.enqueue(c, t)
+            c.commit()
+            batch, _ = store.claim(c)
+            first, second, third = generator.story_angles.assign(c, tasks, planner)
+            self.assertEqual(first["story_focus"]["ref"], "episode")
+            self.assertNotEqual(first["story_focus"], second["story_focus"])
+            self.assertIn(third["story_focus"], [first["story_focus"], second["story_focus"]])
+            def item(t):
+                return dict(self.item(t), opening="Ada hides the ancient seal under cover of night.",
+                            turn="Ben finds the missing ribbon that could reveal her secret.",
+                            refs=["episode"], _story_pick=t["_story_pick"],
+                            _story_focus=t["story_focus"], focus_check="on_focus")
+            store.accept(c, batch, first, item(first))
+            with self.assertRaisesRegex(ValueError, "story_focus_mismatch"):
+                store.accept(c, batch, second, dict(item(second), opening=item(second)["opening"]+" Again."))
+            store.fail(c, batch, second["key"], "story_focus_mismatch")
+            c.commit()
+            retry = story_angles.assign(c, [second], planner)[0]
+            self.assertNotEqual(retry["story_focus"], second["story_focus"])
+
     def test_each_task_gets_a_stable_platform_and_language_target(self):
         for family in ("fa", "fv", "xm", "xd", "ta"):
             for lang in ("en", "ja", "ko", "zh-Hant"):

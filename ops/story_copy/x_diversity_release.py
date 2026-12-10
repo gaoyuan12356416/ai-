@@ -50,13 +50,14 @@ def stage(args):
     shutil.copytree(old, new, symlinks=True, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     hashes = {}
     for rel in FILES:
-        before = subprocess.check_output(['git', '-C', str(args.repo), 'show', BASE + ':' + rel])
-        if (old / rel).read_bytes() != before:
+        existed = bool(run('git', '-C', args.repo, 'ls-tree', '--name-only', BASE, '--', rel))
+        before = subprocess.check_output(['git', '-C', str(args.repo), 'show', BASE + ':' + rel]) if existed else None
+        if (old / rel).is_symlink() or ((old / rel).read_bytes() if (old / rel).exists() else None) != before:
             raise RuntimeError('Live source differs from reviewed baseline: ' + rel)
         if (new / rel).is_symlink():
             raise RuntimeError('Changed source is symlinked: ' + rel)
         (new / rel).write_bytes(subprocess.check_output(['git', '-C', str(args.repo), 'show', args.revision + ':' + rel]))
-        hashes[rel] = dict(before=digest(old / rel), after=digest(new / rel))
+        hashes[rel] = dict(before=digest(old / rel) if existed else None, after=digest(new / rel))
     with closing(connect(True)) as source, closing(sqlite3.connect(root / 'backup/captions.sqlite3')) as target:
         source.backup(target, pages=2048, sleep=.1)
         if target.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
@@ -72,7 +73,8 @@ def stage(args):
 def check_sources(manifest):
     for rel, hashes in manifest['files'].items():
         for which in ('before', 'after'):
-            if digest(Path(manifest[which]) / rel) != hashes[which]:
+            path = Path(manifest[which]) / rel
+            if (digest(path) if path.exists() else None) != hashes[which] or path.is_symlink():
                 raise RuntimeError('Recorded source changed: ' + rel)
 
 

@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from . import provider_gate, store
+from . import provider_gate, store, story_angles
 from .publish_length import publish_limit
 from .model import body_length_target, click_prefix, generation_group_key
 
@@ -93,6 +93,19 @@ If only series facts were supplied, use a series premise and do not describe any
 If evidence is insufficient return an object with the id and error "insufficient_evidence". Never use an earlier task's output as another task's reply."""
     + "\n"
     + HOOK_RULES
+    + """
+When story_focus is present it controls the opening fact and the reader's unresolved question.
+For FB, tell the two beats from that specific situation, letting the second beat change what
+the reader understands. For X, lead with one sharp observation and land one concise turn.
+Write idiomatically for each language. Do not copy the internal question as a formula.
+Use the supplied focus ref in refs. Use only verified facts for the second beat. Prefer episode
+or clip evidence when present. The angle field briefly names the actual fact and suspense in
+the completed prose. After drafting, reread BOTH lines together: compare their meaning with
+the focus, the other same-platform rows in this request and (for X only) x_copy_to_avoid.
+Revise any drift or avoidable repetition before returning. Cosmetic differences do not count.
+Return focus_check as 'on_focus', 'drift', or 'avoidable_repeat'. Reusing a supported angle
+when the available evidence is exhausted is fine; give it a fresh, grounded treatment.
+Do not change the CTA format, title, links, icons or hashtags to manufacture differences."""
 )
 
 
@@ -126,6 +139,7 @@ def prompt(tasks):
                 episode=t.get("episode"),
                 clip=t.get("clip", ""),
                 audience=t.get("audience", []),
+                **({"story_focus": t["story_focus"]} if "story_focus" in t else {}),
             )
         )
     request = dict(
@@ -146,10 +160,13 @@ def splits(tasks):
     output = int(os.environ.get("STORY_COPY_OUTPUT_BUDGET", "28000"))
 
     def fit(rows):
+        unique_sources = len({story_angles.source_for(t)[0] for t in rows if t.get("facts")})
+        # The cold extraction request may return six evidence quotes per distinct source.
+        estimated_output = max(275 * len(rows), 650 * unique_sources)
         estimate = (
-            len(prompt(rows).encode("utf-8")) // 2 + 260 * len(rows) + 1600
+            len(prompt(rows).encode("utf-8")) // 2 + estimated_output + 1600
         )
-        if len(rows) > 1 and (estimate > context or 260 * len(rows) > output):
+        if len(rows) > 1 and (estimate > context or estimated_output > output):
             mid = (len(rows) + 1) // 2
             yield from fit(rows[:mid])
             yield from fit(rows[mid:])
@@ -193,7 +210,34 @@ class Lines:
 
 
 def run(rows, emit, usage, *, model=None):
-    run_request(INSTRUCTIONS, prompt(rows), emit, usage, model=model)
+    if "_angle_batch" not in rows[0]:
+        return run_request(INSTRUCTIONS, prompt(rows), emit, usage, model=model)
+
+    def invoke(instructions, request, receive):
+        details = {}
+        try:
+            run_request(instructions, request, receive, details, model=model)
+        finally:
+            for field in ("inputTokens", "outputTokens"):
+                if field in details:
+                    usage[field] = usage.get(field, 0) + details[field]
+            if details.get("model"):
+                usage["model"] = details["model"]
+
+    def extract(instructions, request, receive):
+        invoke(instructions, request, receive)
+        usage["planning_calls"] = 1
+
+    with store.connection() as db:
+        planned = story_angles.assign(db, rows, extract, recovery=bool(rows[0].get("provider_retry_model")))
+    by_key = {t["key"]: t for t in planned}
+
+    def receive(item):
+        task = by_key.get(item.get("id"))
+        if task:
+            emit(dict(item, _story_focus=task["story_focus"], _story_pick=task["_story_pick"]))
+
+    invoke(INSTRUCTIONS, prompt(planned), receive)
 
 
 def run_request(instructions, request, emit, usage, *, model=None):

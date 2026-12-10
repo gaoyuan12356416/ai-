@@ -178,7 +178,8 @@ class ProviderModelRetryTests(unittest.TestCase):
             usage["model"] = model or "gpt-6.1-sol"
             if model is None:
                 raise generator.ProviderError("codex_generation_failed", {"httpStatusCode": 429, "retryAfterSeconds": 75})
-            emit(self.item(task))
+            self.assertIn("story_focus", json.loads(request)["tasks"][0])
+            emit(dict(self.item(task), focus_check="on_focus"))
 
         with store.connection() as c, patch.object(generator, "_run_request", side_effect=transport):
             store.enqueue(c, task)

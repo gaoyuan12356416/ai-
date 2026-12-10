@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import provider_gate
+from . import provider_gate, story_angles
 
 from .model import (
     ENDPOINTS,
@@ -104,7 +104,7 @@ def initialize():
     DB.parent.mkdir(parents=True, exist_ok=True)
     with connection() as c:
         c.execute("PRAGMA journal_mode=WAL")
-        c.executescript(SCHEMA)
+        c.executescript(SCHEMA + story_angles.SCHEMA)
         # Keep historical duplicates and the FB contract intact. New X drafts
         # are checked under accept()'s write transaction, across all X endpoints.
         c.execute("BEGIN IMMEDIATE")
@@ -512,6 +512,8 @@ def with_x_copy_context(c, tasks):
                     continue
                 draft = json.loads(row["draft"])
                 examples[row["hash"]] = dict(opening=draft["opening"], turn=draft["turn"])
+                if draft.get("story_focus"):
+                    examples[row["hash"]]["prior_focus"] = draft["story_focus"]
                 if len(examples) == 30:
                     break
             groups[group] = list(examples.values())
@@ -542,6 +544,13 @@ def accept(c, batch, task, item):
         ).fetchone():
             raise ValueError("duplicate_x_copy")
         clean.update(options[0])
+        if item.get("_story_focus"):
+            focus = item["_story_focus"]
+            source, index, _ = item["_story_pick"]
+            if (focus["ref"] not in clean["refs"] or item.get("focus_check") != "on_focus"
+                    or story_angles.repeated_treatment(c, task, item)):
+                raise ValueError("story_focus_mismatch")
+            clean.update(story_focus=focus, focus_source=source, focus_index=index)
         changed = c.execute(
             "UPDATE jobs SET state='ready',draft=?,plot=?,hash=?,reason='' WHERE key=? AND batch=? AND state='generating'",
             (dump(clean), plot, digest, task["key"], batch),

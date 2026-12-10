@@ -104,7 +104,7 @@ def generate_batch(c, batch, tasks, runner=generator.run):
             try:
                 # Refresh after earlier streamed rows/chunks and before retries
                 # or capacity fallback. Only the affected X tasks get examples.
-                request = store.with_x_copy_context(c, request)
+                request = [dict(t, _angle_batch=batch) for t in store.with_x_copy_context(c, request)]
                 if model:
                     runner(request, emit, usage, model=model)
                     if not retry_model:
@@ -154,6 +154,7 @@ def generate_batch(c, batch, tasks, runner=generator.run):
                 missed = str(exc) if str(exc) in alerts.SERVICE_REASONS else "codex_generation_failed"
                 break
             finally:
+                calls += usage.get("planning_calls", 0)
                 if retry_model and retry_outcome != "deferred":
                     store.record_provider_model_retry(c, batch, request, usage.get("model"), retry_outcome, retry_error)
                 for i, k in enumerate(("inputTokens", "outputTokens")):
