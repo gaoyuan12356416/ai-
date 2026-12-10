@@ -162,6 +162,22 @@ class FacebookAttributionTests(unittest.TestCase):
             install(conn)
         self.assertEqual(self.run_collect(LATER)["sources"]["2049"]["scan"], "baseline")
 
+    def test_backlog_stays_stale_until_every_changed_key_is_committed(self):
+        from features.social_analytics import facebook_changes as changes
+        with database(self.source) as conn:
+            changes.install(conn)
+        self.run_collect()
+        for key in (2,3,4):
+            self.change("INSERT INTO fb_auto_task(id,status,long_url) VALUES(?,'skipped','')", (key,))
+        with patch.object(changes, "TASKS_PER_RUN", 1):
+            first = self.run_collect(LATER)["sources"]["2049"]
+            self.assertEqual((first["status"],first["pending"]), ("stale",2))
+            self.assertEqual(self.read(LATER)[2]["facebook:2049"]["freshness"], "stale")
+            self.change("UPDATE fb_auto_publish_ledger SET graph_post_id='late' WHERE task_id=1")
+            for _ in range(3):
+                final = self.run_collect(LATER)["sources"]["2049"]
+            self.assertEqual((final["status"],final["pending"],final["conflicts"]), ("partial",0,1))
+
     def test_replace_of_alternate_unique_key_registers_displaced_task(self):
         from features.social_analytics.facebook_changes import install
         with database(self.source) as conn:

@@ -25,6 +25,7 @@ PARENT_TASKS = {
     "group_run": "SELECT task_id FROM fb_group_pool_reservation WHERE run_id",
 }
 PREFIX = "social_fb_track_"
+TASKS_PER_RUN = 2000
 
 
 def chunks(values, size=300):
@@ -145,7 +146,7 @@ def position(conn):
     return epoch, head
 
 
-def dirty_ids(source, ledger, site, mark):
+def dirty_ids(source, ledger, site, mark, retry_unresolved):
     ids = set()
     parents = {}
     for kind, ref in source.execute("SELECT kind,ref FROM social_fb_changes WHERE seq>? AND site=?", (mark, site)):
@@ -158,6 +159,8 @@ def dirty_ids(source, ledger, site, mark):
             sql = PARENT_TASKS[kind] + " IN (" + placeholders(batch) + ")"
             ids.update(str(row[0]) for row in source.execute(sql, batch) if row[0] is not None)
     # Directory changes may resolve previously unfrozen users without a publisher event.
+    if not retry_unresolved:
+        return ids
     ids.update(r[0] for r in ledger.execute("SELECT record_id FROM social_facebook_identity WHERE site_id=? AND status<>'frozen'", (site,)))
     if site == "2310":
         ids.update(r[0] for r in ledger.execute("SELECT record_id FROM social_facebook_pool_owner WHERE status<>'frozen'"))

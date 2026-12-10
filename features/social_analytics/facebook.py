@@ -372,7 +372,7 @@ def _freeze_pool_owner(conn, record, users, now):
         (record_id, canonical(proof), observed, canonical(identity), status, error, frozen_at, observed, now))
 
 
-def source_snapshot(path, *, include_record=None, ledger=None, plans=None, mode="full"):
+def source_snapshot(path, *, include_record=None, ledger=None, plans=None, mode="full", directory_hash=None):
     """Independent failures: a missing/new schema must not erase legacy rows."""
     result, failures = {}, {}
     try:
@@ -383,13 +383,20 @@ def source_snapshot(path, *, include_record=None, ledger=None, plans=None, mode=
                 position = (f"{position[0]}:{stat.st_dev}:{stat.st_ino}", position[1])
             for site, reader in (("2049", _read_old), ("2310", _read_new)):
                 try:
-                    dirty = None
+                    dirty, deferred = None, set()
                     if position and mode == "incremental":
                         cursor = ledger.execute("SELECT epoch,seq FROM social_fb_cursor WHERE site_id=?", (site,)).fetchone()
                         if cursor and cursor["epoch"] == position[0] and cursor["seq"] <= position[1]:
-                            dirty = changes.dirty_ids(conn, ledger, site, cursor["seq"])
+                            previous = ledger.execute("SELECT hash FROM social_fb_directory WHERE site_id=?", (site,)).fetchone()
+                            discovered = changes.dirty_ids(conn, ledger, site, cursor["seq"],
+                                                           not previous or previous[0] != directory_hash)
+                            dirty = {r[0] for r in ledger.execute("SELECT record_id FROM social_fb_work WHERE site_id=? "
+                                      "ORDER BY record_id LIMIT ?", (site, changes.TASKS_PER_RUN))}
+                            available = changes.TASKS_PER_RUN - len(dirty)
+                            dirty.update(sorted(discovered - dirty)[:available])
+                            deferred = discovered - dirty
                     if plans is not None:
-                        plans[site] = position, dirty
+                        plans[site] = position, dirty, deferred
                     if dirty is None:
                         source = reader(conn)
                     else:
@@ -660,6 +667,9 @@ def schema(conn):
           last_full_at TEXT NOT NULL,status TEXT NOT NULL,error_code TEXT NOT NULL,
           row_count INTEGER NOT NULL,conflict_count INTEGER NOT NULL,source_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS social_fb_cursor(site_id TEXT PRIMARY KEY, epoch TEXT NOT NULL, seq INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS social_fb_directory(site_id TEXT PRIMARY KEY, hash TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS social_fb_work(site_id TEXT NOT NULL, record_id TEXT NOT NULL,
+          PRIMARY KEY(site_id,record_id)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS social_fb_members(site_id TEXT NOT NULL, record_id TEXT NOT NULL, hash TEXT NOT NULL,
           PRIMARY KEY(site_id,record_id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS social_fb_pending ON social_facebook_identity(site_id,record_id) WHERE status<>'frozen';
@@ -847,11 +857,14 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                                                "WHERE site_id='2049' AND status='frozen' AND version=?", (VERSION,)))
                 return frozen.get(key) != source_hash
 
-            captured, failures = source_snapshot(fb_db, include_record=changed_record, ledger=conn, plans=plans, mode=mode)
             try:
                 users = users_snapshot(users_db)
+                directory_hash = digest(users)
             except Exception:
-                users = None
+                users = directory_hash = None
+            captured, failures = source_snapshot(fb_db, include_record=changed_record, ledger=conn, plans=plans,
+                                                 mode=mode, directory_hash=directory_hash)
+            if users is None:
                 failures.update(dict.fromkeys(SITES, "user_directory_read_failed"))
             conn.execute("BEGIN IMMEDIATE")
             summary = {}
@@ -874,7 +887,7 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     changed += _upsert_record(conn, site, record, users, now) != "reused"
                     if site == "2310":
                         _freeze_pool_owner(conn, record, users, now)
-                position, dirty = plans[site]
+                position, dirty, deferred = plans[site]
                 if dirty is None:
                     previous = conn.execute("SELECT record_id FROM social_facebook_identity WHERE site_id=?", (site,))
                     missing = {r[0] for r in previous}.difference(hashes)
@@ -890,17 +903,30 @@ def collect(fb_db=DEFAULT_FB_DB, users_db=DEFAULT_USERS_DB, ledger=DEFAULT_LEDGE
                     conflicts += conn.execute("SELECT count(*) FROM social_facebook_pool_owner p JOIN social_facebook_identity i "
                         "ON i.site_id='2310' AND i.record_id=p.record_id WHERE p.status<>'frozen' AND i.status='frozen'").fetchone()[0]
                 count, snapshot_hash = update_members(conn, site, position, dirty, hashes, old_state)
+                if dirty is None:
+                    conn.execute("DELETE FROM social_fb_work WHERE site_id=?", (site,))
+                else:
+                    conn.executemany("DELETE FROM social_fb_work WHERE site_id=? AND record_id=?", ((site,k) for k in dirty))
+                    conn.executemany("INSERT OR IGNORE INTO social_fb_work VALUES(?,?)", ((site,k) for k in deferred))
+                pending = conn.execute("SELECT count(*) FROM social_fb_work WHERE site_id=?", (site,)).fetchone()[0]
+                if position:
+                    conn.execute("INSERT OR REPLACE INTO social_fb_directory VALUES(?,?)", (site,directory_hash))
                 state = "partial" if conflicts else "complete"
+                reason = "attribution_conflicts" if conflicts else ""
+                success_at = now
+                if pending:
+                    state, reason = "stale", "incremental_catching_up"
+                    success_at = old_state["last_success_at"]
                 conn.execute("""INSERT INTO social_facebook_source VALUES(?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(site_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
                     last_success_at=excluded.last_success_at,last_full_at=excluded.last_full_at,
                     status=excluded.status,error_code=excluded.error_code,row_count=excluded.row_count,
                     conflict_count=excluded.conflict_count,source_hash=excluded.source_hash""",
-                             (site, now, now, now if dirty is None or old_state is None else old_state["last_full_at"],
-                              state, "attribution_conflicts" if conflicts else "", count, conflicts,
+                             (site, now, success_at, now if dirty is None or old_state is None else old_state["last_full_at"],
+                              state, reason, count, conflicts,
                               snapshot_hash))
                 summary[site] = dict(status=state, count=count, conflicts=conflicts, changed=changed,
-                                     scan="baseline" if dirty is None else "incremental", inspected=len(hashes))
+                                     scan="baseline" if dirty is None else "incremental", inspected=len(hashes), pending=pending)
             conn.commit()
             return dict(status="complete" if all(v["status"] == "complete" for v in summary.values()) else "partial",
                         mode=mode, collected_at=now, sources=summary)
