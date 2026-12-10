@@ -1,0 +1,14 @@
+[Unit]
+Description=Manually refresh TT promotion channel status
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/tt-promotion-channel-refresh.py
+TimeoutStartSec=15min
+RuntimeDirectory=tt-promotion-channel-refresh
+RuntimeDirectoryPreserve=yes
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

@@ -77,6 +77,12 @@ def dispatch(method, path, payload, actor, nav):
         raise ChannelError(403, "没有此功能的访问权限")
     if method == "GET" and path == "/channels":
         return channels.channel_data(actor, section=payload.get("section"))
+    if path == "/channels/refresh":
+        from . import channel_refresh
+        if method == "POST":
+            return channel_refresh.start()
+        if method == "GET":
+            return channel_refresh.status()
     if method == "GET" and path == "/channels/candidates":
         return channels.add_candidates(actor)
     if method == "GET" and path == "/channels/auth-status":

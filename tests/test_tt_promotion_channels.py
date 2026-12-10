@@ -313,7 +313,8 @@ class ChannelTests(unittest.TestCase):
 
     def test_membership_endpoints_require_channel_permission(self):
         nav = json.loads((Path(__file__).resolve().parents[1] / "static/navigation.json").read_text(encoding="utf8"))
-        for method, endpoint in (("GET", "/channels/candidates"), ("POST", "/channels/add"), ("POST", "/channels/10/delete")):
+        for method, endpoint in (("GET", "/channels/candidates"), ("POST", "/channels/add"), ("POST", "/channels/10/delete"),
+                                 ("GET", "/channels/refresh"), ("POST", "/channels/refresh")):
             with self.assertRaises(channels.ChannelError) as denied:
                 http_server.dispatch(method, endpoint, {"account_ids": ["10"]}, dict(self.actor, permissions={"tt_promotion_auto": True}), nav)
             self.assertEqual(denied.exception.status, 403)

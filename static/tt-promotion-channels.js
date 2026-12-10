@@ -196,6 +196,38 @@
     }
   }
   let authorizationBusy=false;
+  const refreshButton=id("manual-refresh"), refreshResult=id("refresh-result");
+  async function manualRefresh(startRun){
+    if(refreshButton.disabled)return;
+    refreshButton.disabled=true;
+    try{
+      let run=startRun?await post("/channels/refresh",{}):await get("/channels/refresh");
+      if(!startRun && run.state!=="running")return;
+      while(run.state==="running"){
+        refreshButton.textContent="刷新中…";
+        refreshResult.textContent="正在刷新全部频道 · "+run.step;
+        await new Promise(resolve=>setTimeout(resolve,2000));
+        run=await get("/channels/refresh");
+      }
+      if(run.state==="idle")throw new Error("未取得本次刷新结果，请重试。");
+      try{await refresh();}catch(error){
+        throw new Error("后台刷新已结束，列表读取失败。"+error.message);
+      }
+      const notes=[];
+      if(run.state==="failed" || run.failed?.length)notes.push("未完成："+(run.failed||[]).join("、"));
+      const stale=items.filter(row=>row.homepage_bio?.stale).length;
+      if(stale)notes.push(stale+" 个频道的主页资料暂未更新");
+      notes.push(...Object.values(meta.module_errors||{}));
+      if(meta.stale)notes.push("收入画像沿用上次快照");
+      refreshResult.textContent=`本次刷新已结束，共 ${items.length} 个频道。`+notes.join("；");
+    }catch(error){
+      if(startRun || refreshButton.textContent==="刷新中…")refreshResult.textContent="手动刷新："+error.message;
+    }finally{
+      refreshButton.disabled=false;
+      refreshButton.textContent="手动刷新";
+    }
+  }
+  action(refreshButton,"click",()=>manualRefresh(true));
   async function refreshAuthorization(){
     if(!catalogReady || authorizationBusy || document.hidden)return;
     authorizationBusy=true;
@@ -505,6 +537,7 @@
     try {
       await refresh();
       moduleRetry(id("list-identity-error"),"");
+      void manualRefresh(false);
     } catch(e) {
       if(e.status===401 || e.status===403)throw e;
       moduleRetry(id("list-identity-error"),"频道清单暂时无法读取。"+(items.length?"以下为上次加载结果。 ":" ")+e.message,()=>id("refreshPage").onclick());

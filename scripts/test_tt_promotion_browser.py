@@ -155,6 +155,16 @@ def run(screens=None):
                         route.fulfill(status=503, json={"message": "频道服务暂时不可用"})
                         return
                     data = dict(items=channels, meta=dict(end="2026-11-24"))
+                elif endpoint == "/channels/auth-status":
+                    data = {"items": []}
+                elif endpoint == "/channels/refresh":
+                    if req.method == "POST":
+                        assert post == {}
+                        data = {"state": "running", "step": "账号状态"}
+                    elif ("POST", endpoint, {}) in requests:
+                        data = {"state": "failed", "failed": ["收入画像"]}
+                    else:
+                        data = {"state": "idle"}
                 elif endpoint == "/channels/101":
                     data = dict(
                         channel=channels[0],
@@ -356,6 +366,14 @@ def run(screens=None):
         page.locator("[name=total_min]").fill("500")
         expect(page.locator("#channels tr")).to_have_count(1)
         expect(page.locator("#channels")).to_contain_text("525.50")
+        page.locator("#manual-refresh").click()
+        expect(page.locator("#manual-refresh")).to_be_disabled()
+        expect(page.locator("#refresh-result")).to_contain_text("正在刷新全部频道")
+        page.locator("#manual-refresh").dispatch_event("click")
+        expect(page.locator("#refresh-result")).to_contain_text("共 2 个频道。未完成：收入画像")
+        expect(page.locator("#manual-refresh")).to_be_enabled()
+        expect(page.locator("#channels tr")).to_have_count(1)
+        assert requests.count(("POST", "/channels/refresh", {})) == 1
         page.locator("[name=total_min]").fill("")
         page.locator("[name=followers_min]").fill("101")
         expect(page.locator("#channels tbody, #channels")).to_contain_text("剧场乙")
