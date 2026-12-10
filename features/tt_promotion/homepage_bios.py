@@ -1,4 +1,4 @@
-"""Hourly snapshots of public TikTok profile text and website links."""
+"""Hourly snapshots of public TikTok bios, website links and follower counts."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -44,11 +44,27 @@ def source(account, binding):
     return ""
 
 
+def follower_count(info):
+    # statsV2 carries the exact count; stats can contain a rounded count.
+    for key in ("statsV2", "stats"):
+        stats = info.get(key)
+        value = stats.get("followerCount") if isinstance(stats, dict) else None
+        if type(value) is int and value >= 0:
+            return value
+        if isinstance(value, str) and value.isascii() and value.isdecimal():
+            try:
+                return int(value)
+            except ValueError:
+                continue
+    return None
+
+
 def public_fields(detail, handle):
     code = detail.get("statusCode")
     if code in (10202, 10221):
         return {"status": "unavailable"}
-    user = (detail.get("userInfo") or {}).get("user") or {}
+    info = detail.get("userInfo") or {}
+    user = info.get("user") or {}
     if str(user.get("uniqueId") or "").lower() != handle.lower():
         raise ValueError("profile identity not confirmed")
     if code not in (0, 10222):
@@ -58,7 +74,8 @@ def public_fields(detail, handle):
     if not isinstance(bio, str) and not private:
         raise ValueError("profile text missing")
     link = (user.get("bioLink") or {}).get("link")
-    return {"status": "private" if private else "ok", "text": bio or "", "link": link if web_url(link) else ""}
+    return {"status": "private" if private else "ok", "text": bio or "",
+            "link": link if web_url(link) else "", "followers": follower_count(info)}
 
 
 def fetch(url):

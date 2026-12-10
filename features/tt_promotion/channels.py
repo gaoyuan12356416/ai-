@@ -480,7 +480,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
     path = path or promotion_db()
     facts, authorizations, auth_error = account_catalog(actor, facts, path)
     members = directory_ids(actor, facts, path)
-    bios = homepage_bios.snapshot(Path(path)) if with_handoff else {}
+    bios = homepage_bios.snapshot(Path(path))
     overrides = _setting_rows(path, tenant)
     current = {str(a.get("source_account_id") or a["account_id"]): a for a in facts["items"]}
     for aid in set(overrides) | members:
@@ -565,6 +565,9 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
         st = stats[aid]
         legacy_jobs = sum(row["source"] != "promotion" for row in st["inflight"])
         enabled = aid in members and (override.get("enabled") is None or bool(override["enabled"]))
+        url = homepage_bios.source(account, authorization)
+        bio = bios.get(url) or {"status": "pending" if url else "unavailable"}
+        count = _followers(account, followers.get(aid))
         channel = dict(
             **backend_auth.fields(authorization, auth_error),
             account_id=aid,
@@ -586,7 +589,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             publish_policy=policy,
             revenue_28d=None if amount is None else amount / 100,
             revenue_total=None if cumulative is None else cumulative / 100,
-            followers=_followers(account, followers.get(aid)),
+            followers=count if count is not None else bio.get("followers"),
             has_profile=None if profile.get("status") == "unavailable" else bool(first),
             audience=first.get("name"),
             themes=[t.get("name") for t in first.get("children", [])[:3]],
@@ -599,8 +602,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             legacy_conflict=bool(st["old_templates"] or legacy_jobs) if stats_available else None,
         )
         if with_handoff:
-            url = homepage_bios.source(account, authorization)
-            channel["homepage_bio"] = bios.get(url) or {"status": "pending" if url else "unavailable"}
+            channel["homepage_bio"] = bio
         if detail is not None:
             return {
                 "channel": channel,

@@ -42,8 +42,8 @@ class ChannelTests(unittest.TestCase):
     def test_public_bio_updates_keeps_transient_result_and_clears_removed_link(self):
         self.source["items"][0]["account_link"] = "https://www.tiktok.com/@demo"
         channels.directory_ids(self.actor, self.source, self.path)
-        def fields(text, link):
-            return homepage_bios.public_fields({"statusCode": 0, "userInfo": {"user": {
+        def fields(text, link, **stats):
+            return homepage_bios.public_fields({"statusCode": 0, "userInfo": {**stats, "user": {
                 "uniqueId": "demo", "signature": text, "bioLink": {"link": link}
             }}}, "demo")
         url = self.source["items"][0]["account_link"]
@@ -51,14 +51,18 @@ class ChannelTests(unittest.TestCase):
         link = "https://example.com/tt?r=a&v=1"
         with patch.object(channels, "promotion_db", return_value=self.path), \
                 patch.object(channels, "public_accounts", return_value=self.source), \
-                patch.object(homepage_bios, "fetch", side_effect=[fields(raw, link), ValueError(), fields("", "")]):
+                patch.object(homepage_bios, "fetch", side_effect=[
+                    fields(raw, link, statsV2={"followerCount": "1234"}, stats={"followerCount": 1200}),
+                    ValueError(), fields("", "", stats={"followerCount": 0})]):
             homepage_bios.refresh()
             first = homepage_bios.snapshot(self.path)[url]
+            self.assertEqual(first["followers"], 1234)
             self.assertEqual((first["text"], first["link"]), (raw, link))
             homepage_bios.refresh()
             self.assertEqual(homepage_bios.snapshot(self.path)[url], dict(first, stale=True))
             homepage_bios.refresh()
             last = homepage_bios.snapshot(self.path)[url]
+            self.assertEqual(last["followers"], 0)
             self.assertEqual((last["status"], last["text"], last["link"]), ("ok", "", ""))
         self.assertEqual(fields("", "javascript:alert(1)")["link"], "")
         self.assertEqual(homepage_bios.public_fields({"statusCode": 10221}, "demo")["status"], "unavailable")
@@ -66,6 +70,27 @@ class ChannelTests(unittest.TestCase):
             homepage_bios.public_fields({"statusCode": 0, "userInfo": {"user": {
                 "uniqueId": "different", "signature": raw}}}, "demo")
         self.assertFalse(homepage_bios.tiktok_url("https://www.tiktok.com@example.org/@demo"))
+
+    def test_missing_and_invalid_follower_metrics_keep_bio(self):
+        for stats in ({}, {"statsV2": []}, {"stats": {"followerCount": True}},
+                      {"statsV2": {"followerCount": "1.2K"}, "stats": {"followerCount": -1}}):
+            info = dict(stats, user={"uniqueId": "demo", "signature": "Profile"})
+            result = homepage_bios.public_fields({"statusCode": 0, "userInfo": info}, "demo")
+            self.assertEqual((result["text"], result["followers"]), ("Profile", None))
+        self.assertEqual(homepage_bios.follower_count({"statsV2": {}, "stats": {"followerCount": 14}}), 14)
+
+    def test_channel_followers_fall_back_to_same_profile_only(self):
+        accounts = self.source["items"]
+        url = "https://www.tiktok.com/@demo"
+        accounts[0]["account_link"] = url
+        accounts.append({"account_id": "11", "account_link": "https://www.tiktok.com/@other"})
+        with patch.object(homepage_bios, "snapshot", return_value={url: {"followers": 31}}), \
+                patch("features.tt_promotion.profiles.profiles_for_accounts", return_value={"accounts": {}, "meta": {}}), \
+                patch.object(channels, "handoff", return_value=defaultdict(channels._stats)):
+            for legacy, expected in ((None, 31), (0, 0), (15, 15)):
+                accounts[0].update(fan_count=legacy, has_metric_snapshot=int(legacy is not None))
+                result = channels.channel_data(self.actor, facts=self.source, path=self.path)["items"]
+                self.assertEqual({r["account_id"]: r["followers"] for r in result}, {"10": expected, "11": None})
 
     def test_first_edit_seeds_independent_policy_and_unknown_bulk_is_atomic(self):
         channels.save_settings(
