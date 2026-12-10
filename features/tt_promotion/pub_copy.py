@@ -65,7 +65,8 @@ objects with these five fields. Each prose field is one short, natural line.
   If the synopsis is sparse, a grounded observation is better than invented scenes or dialogue.
 - tags: a JSON array of two or three distinct short hashtag strings (for example ["FamilyDrama",
   "HiddenPast"]), without spaces or punctuation inside a tag. Choose tags for this specific hook.
-Compare the search instruction, opening and story pair separately against the recent examples.
+Do not copy a previous profile or search line verbatim. Give the two alternatives different
+profile invitations as well. Compare the profile, search instruction, opening and story pair separately.
 Keep useful shared words like 'bio' and 'code'; changing only a tag or emoji is not variety.
 The renderer adds the code, pointing finger, line breaks and hashtags. Do not add emoji, Markdown,
 claims about prices, or a resolution. No tools. If facts are insufficient return id, language
@@ -404,7 +405,7 @@ def caption_parts(text):
     lines = text.strip().splitlines()
     if (len(lines) == 6 and lines[0] == "🔍 【{code}】" and lines[1].startswith("👉 ")
             and lines[5].startswith("#") and all(line.strip() for line in lines)):
-        return {"cta": lines[1][2:] + " " + lines[2], "search": lines[2], "opening": lines[3],
+        return {"cta": lines[1][2:] + " " + lines[2], "profile": lines[1][2:], "search": lines[2], "opening": lines[3],
                 "hook": lines[3] + " " + lines[4]}
     # Historical captions and the referral template use blank paragraphs.
     parts = text.strip().split("\n\n")
@@ -439,8 +440,9 @@ def caption_similarity(text, examples):
             overlap = max(overlap, 0.9)
         if cta == normalized(example["cta"]):
             overlap = max(overlap, 0.72)
-        if candidate.get("search") and normalized(candidate["search"]) == normalized(example.get("search", "")):
-            overlap = max(overlap, 0.71)
+        for field in ("profile", "search"):
+            if candidate.get(field) and normalized(candidate[field]) == normalized(example.get(field, "")):
+                overlap = max(overlap, 0.71)
         if candidate.get("opening") and normalized(candidate["opening"]) == normalized(example.get("opening", "")):
             overlap = max(overlap, 0.90)
         highest = max(highest, overlap)

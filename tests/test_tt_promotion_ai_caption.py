@@ -44,7 +44,9 @@ class TikTokCaptionTest(unittest.TestCase):
         history = [caption_parts(self.render())]
         changed = self.render(profile="點開簡介。", opening="男孩認出了陌生人。", turn="他的朋友卻毫不知情。")
         self.assertGreaterEqual(caption_similarity(changed, history), 0.70)
-        self.assertLess(caption_similarity(changed.replace("輸入上方的代碼。","用短碼尋找這部劇。"), history), 0.70)
+        unique = changed.replace("輸入上方的代碼。", "用短碼尋找這部劇。")
+        self.assertLess(caption_similarity(unique, history), 0.70)
+        self.assertGreaterEqual(caption_similarity(unique.replace("點開簡介。", self.row["profile"]), history), 0.70)
 
     def test_generation_limit_counts_utf16_including_formatting(self):
         # A supplementary-plane ideograph consumes two UTF-16 units but one Python character.
