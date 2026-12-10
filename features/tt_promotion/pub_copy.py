@@ -57,7 +57,8 @@ objects with these five fields. Each prose field is one short, natural line.
   gap in knowledge, or pressure that makes this version worth reading.
 - turn: one sentence that adds stakes or a new grounded detail. Don't just restate the first.
   If the synopsis is sparse, a grounded observation is better than invented scenes or dialogue.
-- tags: two or three distinct short relevant tag words, no punctuation. Match this specific hook.
+- tags: a JSON array of two or three distinct short hashtag strings (for example ["FamilyDrama",
+  "HiddenPast"]), without spaces or punctuation inside a tag. Choose tags for this specific hook.
 Compare the search instruction, opening and story pair separately against the recent examples.
 Keep useful shared words like 'bio' and 'code'; changing only a tag or emoji is not variety.
 The renderer adds the code, pointing finger, line breaks and hashtags. Do not add emoji, Markdown,
@@ -109,6 +110,8 @@ def render_ai_caption(item, key, language, script=None, *, mention=False):
         raise ValueError("tt_caption_language_mismatch")
 
     tags = item.get("tags")
+    if not mention and isinstance(tags, str):
+        tags = tags.split()
     if not isinstance(tags, list) or not 2 <= len(tags) <= 3:
         raise ValueError("tt_caption_tags")
     clean = []

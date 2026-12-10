@@ -18,6 +18,7 @@ class TikTokCaptionTest(unittest.TestCase):
         self.assertEqual(published, '🔍 【A7K2】\n👉 打開我的主頁連結。\n輸入上方的代碼。\n'
                          '醫師救回了病人。\n家人卻不相信是她救的。\n#天才醫師 #隱藏身分')
         self.assertEqual(draft.count("{code}"), 1)
+        self.assertEqual(self.render(tags="天才醫師 隱藏身分"), draft)
 
     def test_invalid_draft_never_reaches_macro_expansion(self):
         for changes in [dict(search="搜尋 {code}"), dict(search="搜尋 {code} {code}"),
