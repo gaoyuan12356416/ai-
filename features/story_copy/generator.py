@@ -100,7 +100,7 @@ the reader understands. For X, lead with one sharp observation and land one conc
 Write idiomatically for each language. Do not copy the internal question as a formula.
 Use the supplied focus ref in refs. Use only verified facts for the second beat. Prefer episode
 or clip evidence when present. The angle field briefly names the actual fact and suspense in
-the completed prose. After drafting, reread BOTH lines together: compare their meaning with
+the completed prose in at most 60 characters. After drafting, reread BOTH lines together: compare their meaning with
 the focus, the other same-platform rows in this request and (for X only) x_copy_to_avoid.
 Revise any drift or avoidable repetition before returning. Cosmetic differences do not count.
 Return focus_check as 'on_focus', 'drift', or 'avoidable_repeat'. Reusing a supported angle

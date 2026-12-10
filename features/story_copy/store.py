@@ -15,6 +15,7 @@ from .model import (
     generation_group_key,
     group_key,
     normalized,
+    one_line,
     signature,
     validate,
 )
@@ -523,6 +524,10 @@ def with_x_copy_context(c, tasks):
 
 def accept(c, batch, task, item):
     options = click_options(task, item.get("hooks"))
+    # This is an internal display label. The full verified focus is stored separately.
+    angle = item.get("angle")
+    if item.get("_story_focus") and isinstance(angle, str) and len(angle) > 90:
+        item = dict(item, angle=one_line(angle, None, "angle")[:89].rstrip() + "…")
     clean = validate(task, item, options)
     plot = normalized(clean["opening"] + clean["turn"])
     digest = signature(plot)

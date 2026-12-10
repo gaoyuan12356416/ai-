@@ -961,7 +961,7 @@ class CaptionTests(unittest.TestCase):
             for row in request["tasks"]:
                 task = next(t for t in tasks if t["key"] == row["id"])
                 assigned[row["id"]] = row["story_focus"]
-                receive(dict(self.item(task), focus_check="on_focus"))
+                receive(dict(self.item(task), angle="An internal editorial label " * 5, focus_check="on_focus"))
         with store.connection() as c, patch.object(generator, "run_request", side_effect=provider):
             # Separate requests exercise the persistent source cache and platform history.
             for task in tasks:
