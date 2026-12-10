@@ -67,6 +67,28 @@ class CaptionRecoveryTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT source,attempts FROM ttp_copy ORDER BY slot_key"),
                          [("ai", 1), ("ai", 1), ("manual", 0), ("template", 0)])
 
+    def test_same_drama_rewrites_even_when_only_tags_or_code_change(self):
+        self.add_copy()
+        self.add_copy("2")
+        old = "🔍 【{code}】\n👉 See the bio link.\n\nHer children ask a king to acknowledge them.\n\n#family #king"
+        repeated = old.replace("#family", "#fantasy")
+        fresh = "🔍 【{code}】\n👉 Search via my bio.\n\nSix years ago a mermaid princess met a stranger.\n\n#fantasy #time"
+        provider = Mock(side_effect=[old, repeated, fresh])
+        pub_copy.process_one(self.path, provider)
+        pub_copy.process_one(self.path, provider)
+        self.assertEqual([r[0] for r in self.rows("SELECT caption_body FROM ttp_copy ORDER BY rowid")], [old, fresh])
+        self.assertEqual(provider.call_args_list[1].args[0]["recent_captions"], [pub_copy.caption_parts(old)])
+
+    def test_optional_rewrite_failure_keeps_valid_first_caption(self):
+        self.add_copy()
+        self.add_copy("2")
+        old = "🔍 【{code}】\n👉 Use the bio link.\n\nThe queen threatens the children.\n\n#queen #family"
+        provider = Mock(side_effect=[old, old, pub_copy.RateLimited(retry_after=12)])
+        pub_copy.process_one(self.path, provider)
+        pub_copy.process_one(self.path, provider)
+        self.assertEqual(self.rows("SELECT state,source FROM ttp_copy"), [("final","ai")] * 2)
+        self.assertEqual(provider.call_count, 3)
+
     def test_native_429_honors_retry_after_for_neighbor_then_resumes(self):
         self.add_copy()
         self.add_copy("2")
