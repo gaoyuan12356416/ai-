@@ -8,6 +8,8 @@ facts.  The legacy TT Post database is read through ``legacy_reader.py`` only.
 
 from __future__ import annotations
 
+from features import social_random_schedule as target_random
+
 import contextlib
 import hashlib
 import json
@@ -20,6 +22,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+
+from features.pipeline_dispatch.backlog_contract import SCHEMA as BACKLOG_SCHEMA, disposition_record
 
 
 UTC = timezone.utc
@@ -194,6 +198,8 @@ class RunRecord:
     updated_at: str
     started_at_utc: str
     finished_at_utc: str
+    target_account_id: str = ""
+    schedule_policy: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -214,6 +220,8 @@ class RunRecord:
             "updated_at": self.updated_at,
             "started_at_utc": self.started_at_utc,
             "finished_at_utc": self.finished_at_utc,
+            "target_account_id": self.target_account_id,
+            "schedule_policy": self.schedule_policy,
         }
 
 
@@ -252,6 +260,7 @@ class TaskRecord:
     updated_at: str
     reserved_at_utc: str
     published_at_utc: str
+    schedule_policy: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -264,6 +273,7 @@ class TaskRecord:
             "account_display_name": self.account_display_name,
             "trigger_priority": self.trigger_priority,
             "scheduled_at_utc": self.scheduled_at_utc,
+            "schedule_policy": self.schedule_policy,
             "status": self.status,
             "drama_language": self.drama_language,
             "account_setting_version": self.account_setting_version,
@@ -495,7 +505,8 @@ def ensure_storage(db_path: Any) -> None:
             conn.executescript(
                 """
                 BEGIN IMMEDIATE;
-
+                """ + BACKLOG_SCHEMA + ";" + """
+                CREATE TABLE IF NOT EXISTS pipeline_canonical_hold(source_key TEXT PRIMARY KEY,cutoff TEXT NOT NULL,reason TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS tt_auto_template (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL,
@@ -807,6 +818,17 @@ def ensure_storage(db_path: Any) -> None:
                 conn.rollback()
             raise
 
+        conn.execute("BEGIN IMMEDIATE")
+        for table, columns in {
+            "tt_auto_run": ("target_account_id", "schedule_policy"),
+            "tt_auto_task": ("schedule_policy",),
+        }.items():
+            present = {str(row["name"]) for row in conn.execute("PRAGMA table_info(" + table + ")")}
+            for column in columns:
+                if column not in present:
+                    conn.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")
+        conn.commit()
+
 
 def _template_from_row(row: sqlite3.Row) -> TemplateSnapshot:
     return TemplateSnapshot(
@@ -845,6 +867,8 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         updated_at=str(row["updated_at"]),
         started_at_utc=str(row["started_at_utc"] or ""),
         finished_at_utc=str(row["finished_at_utc"] or ""),
+        target_account_id=str(row["target_account_id"] or ""),
+        schedule_policy=str(row["schedule_policy"] or ""),
     )
 
 
@@ -883,6 +907,7 @@ def _task_from_row(row: sqlite3.Row) -> TaskRecord:
         updated_at=str(row["updated_at"]),
         reserved_at_utc=str(row["reserved_at_utc"] or ""),
         published_at_utc=str(row["published_at_utc"] or ""),
+        schedule_policy=str(row["schedule_policy"] or ""),
     )
 
 
@@ -913,13 +938,20 @@ class TTAutoPostStore:
         db_path: Any,
         *,
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+        execution_not_before_utc: Any = "",
     ):
         path = Path(str(db_path)).expanduser()
         if not path.is_absolute():
             raise TTAutoPostStoreError("tt_auto_db_path_invalid", "database path must be absolute", 500)
         self.db_path = str(path)
         self._now_fn = now_fn
+        self.execution_not_before_utc = (
+            _utc_datetime(execution_not_before_utc).isoformat(timespec="seconds")
+            if execution_not_before_utc else ""
+        )
         ensure_storage(path)
+        with self._transaction() as conn:
+            target_random.ensure_schema(conn, now=self._now())
 
     def _now(self) -> datetime:
         value = self._now_fn()
@@ -1349,6 +1381,21 @@ class TTAutoPostStore:
             )
         return normalized_times
 
+    def target_random_active(self, shanghai_date: str) -> bool:
+        with self._reader() as conn:
+            return target_random.is_active(conn, shanghai_date)
+
+    def target_day_plan(self, template: TemplateSnapshot, shanghai_date: str, time_factory=None):
+        source = "tt_auto:" + str(template.id)
+        with self._transaction() as conn:
+            existing = target_random.get_day_plan(conn, source, shanghai_date)
+            if existing is not None or time_factory is None:
+                return existing
+            return target_random.ensure_day_plan(
+                conn, source, shanghai_date, template.version, template.config,
+                template.config.get("account_ids") or [], time_factory, now=self._now(),
+            )
+
     def get_random_plan(self, template_id: Any, template_version: Any, shanghai_date: Any) -> Optional[List[str]]:
         normalized_id = _positive_int(template_id, "template id")
         normalized_version = _positive_int(template_version, "template version")
@@ -1376,6 +1423,9 @@ class TTAutoPostStore:
         metric_generation_id: Optional[Any] = None,
         blacklist_snapshot: Optional[Mapping[str, Any]] = None,
         actor: AuditActor = AuditActor(),
+        target_account_id: str = "",
+        schedule_policy: str = "",
+        slot_ordinal: int = 0,
     ) -> RunRecord:
         clean_key = _bounded_text(run_key, "run key", 255)
         normalized_template_id = _positive_int(template_id, "template id")
@@ -1391,6 +1441,15 @@ class TTAutoPostStore:
         actor = AuditActor.from_values(actor.user_id, actor.name)
         now = self._now_iso()
         with self._transaction() as conn:
+            target_plan = None
+            if schedule_policy:
+                if schedule_policy != target_random.POLICY or clean_trigger != "auto" or not target_account_id:
+                    raise TTAutoPostStoreError("tt_auto_schedule_invalid", "invalid target schedule policy", 400)
+                target_plan = target_random.get_day_plan(conn, "tt_auto:" + str(normalized_template_id), normalized_date)
+                binding = target_random.slot_binding(conn, "tt_auto:" + str(normalized_template_id), normalized_date, target_account_id, slot_ordinal)
+                if (not target_plan or int(target_plan["config_version"]) != normalized_version
+                        or not binding or _utc_iso(binding["planned_at"], "planned time") != scheduled):
+                    raise TTAutoPostStoreError("tt_auto_schedule_invalid", "target slot does not match frozen plan", 409)
             version_row = conn.execute(
                 """
                 SELECT config_sha256,confirmed
@@ -1420,11 +1479,11 @@ class TTAutoPostStore:
                 if (
                     current_template is None
                     or not bool(current_template["enabled"])
-                    or int(current_template["current_version"])
-                    != normalized_version
+                    or (target_plan is None and int(current_template["current_version"])
+                    != normalized_version)
                     or not enabled_at
-                    or _utc_datetime(scheduled)
-                    < _utc_datetime(enabled_at, "template enabled time")
+                    or (target_plan is None and _utc_datetime(scheduled)
+                    < _utc_datetime(enabled_at, "template enabled time"))
                 ):
                     raise TTAutoPostStoreError(
                         "tt_auto_template_not_enabled_for_slot",
@@ -1462,7 +1521,9 @@ class TTAutoPostStore:
                     int(existing["metric_generation_id"]) if existing["metric_generation_id"] is not None else None,
                     str(existing["blacklist_snapshot_json"]),
                 )
-                if existing_facts != immutable:
+                if (existing_facts != immutable
+                        or str(existing["target_account_id"] or "") != str(target_account_id)
+                        or str(existing["schedule_policy"] or "") != str(schedule_policy)):
                     raise TTAutoPostStoreError("tt_auto_run_idempotency_conflict", "run key belongs to different facts", 409)
                 return _run_from_row(existing)
             cursor = conn.execute(
@@ -1492,6 +1553,9 @@ class TTAutoPostStore:
                 ),
             )
             run_id = int(cursor.lastrowid)
+            if target_plan is not None:
+                conn.execute("UPDATE tt_auto_run SET target_account_id=?,schedule_policy=? WHERE id=?", (str(target_account_id), schedule_policy, run_id))
+                target_random.bind_slot(conn, "tt_auto:" + str(normalized_template_id), normalized_date, target_account_id, slot_ordinal, "tt_auto_run", run_id)
             self._event(
                 conn,
                 run_id=run_id,
@@ -1683,6 +1747,8 @@ class TTAutoPostStore:
                 ),
             )
             task_id = int(cursor.lastrowid)
+            if str(run["schedule_policy"] or ""):
+                conn.execute("UPDATE tt_auto_task SET schedule_policy=? WHERE id=?", (str(run["schedule_policy"]), task_id))
             self._event(
                 conn,
                 run_id=normalized_run_id,
@@ -1894,6 +1960,20 @@ class TTAutoPostStore:
                     "is_aigc": bool(settings.get("is_aigc")),
                     "selection": selection,
                     "unknown_outcome": bool(item.get("unknown_outcome")),
+                    "force_close_allowed": (
+                        str(item.get("status") or "")
+                        in {
+                            "pending",
+                            "selecting",
+                            "reserved",
+                            "preparing",
+                            "retry_wait",
+                            "ready",
+                        }
+                        and not str(item.get("publish_id") or "")
+                        and not bool(item.get("unknown_outcome"))
+                        and str(item.get("claim_phase") or "") != "reconcile"
+                    ),
                 }
             )
             for key in (
@@ -1941,16 +2021,16 @@ class TTAutoPostStore:
         lease_expires = (current_dt + timedelta(seconds=seconds)).isoformat(timespec="seconds")
         placeholders = ",".join("?" for _ in ACTIVE_ACCOUNT_TASK_STATUSES)
         with self._transaction() as conn:
-            row = conn.execute(
+            candidates = conn.execute(
                 """
                 SELECT t.*
                 FROM tt_auto_task t
-                WHERE t.status='pending'
+                WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='tt:auto:'||t.id) AND t.status='pending'
                   AND t.scheduled_at_utc<=?
                   AND NOT EXISTS (
                       SELECT 1 FROM tt_auto_task active
                       WHERE active.account_id=t.account_id
-                        AND active.id<>t.id
+                        AND active.id<>t.id AND NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='tt:auto:'||active.id)
                         AND active.status IN (%s)
                   )
                 ORDER BY
@@ -1958,10 +2038,11 @@ class TTAutoPostStore:
                     t.scheduled_at_utc ASC,
                     t.template_id ASC,
                     t.id ASC
-                LIMIT 1
+                LIMIT 1000
                 """ % placeholders,
                 (current, *sorted(ACTIVE_ACCOUNT_TASK_STATUSES)),
-            ).fetchone()
+            ).fetchall()
+            row = next((item for item in candidates if disposition_record(conn, "tt:auto:" + str(item["id"]), item) not in {"archive", "blocked"}), None)
             if row is None:
                 return None
             token = secrets.token_urlsafe(32)
@@ -2001,6 +2082,11 @@ class TTAutoPostStore:
         worker_id: Any,
         lease_seconds: Any,
         now: Optional[Any] = None,
+        prepare_ahead_seconds: Any = 0,
+        allowed_phases: Optional[Iterable[Any]] = None,
+        task_id: Optional[int] = None,
+        legacy_reconcile_only: bool = False,
+        after_task_id: int = 0,
     ) -> Optional[TaskClaim]:
         """Claim the next safe phase, including expired-crash recovery.
 
@@ -2016,14 +2102,59 @@ class TTAutoPostStore:
             raise TTAutoPostStoreError("tt_auto_lease_invalid", "lease seconds is too large", 400)
         current_dt = self._now() if now is None else _utc_datetime(now)
         current = current_dt.isoformat(timespec="seconds")
+        ahead_seconds = _nonnegative_int(
+            prepare_ahead_seconds, "prepare ahead seconds"
+        )
+        if ahead_seconds > 43200:
+            raise TTAutoPostStoreError(
+                "tt_auto_prepare_ahead_invalid",
+                "prepare ahead seconds is too large",
+                400,
+            )
+        prepare_cutoff = (
+            current_dt + timedelta(seconds=ahead_seconds)
+        ).isoformat(timespec="seconds")
+        local_midnight = current_dt.astimezone(target_random.SHANGHAI).replace(hour=0, minute=0, second=0, microsecond=0)
+        target_prepare_end = (local_midnight + timedelta(days=1)).astimezone(UTC).isoformat(timespec="seconds")
+        phase_filter = None
+        if allowed_phases is not None:
+            if isinstance(allowed_phases, (str, bytes)):
+                raise TTAutoPostStoreError(
+                    "tt_auto_claim_phases_invalid", "claim phases are invalid", 400
+                )
+            phase_filter = {
+                str(value or "").strip() for value in allowed_phases
+            }
+            if not phase_filter or not phase_filter.issubset(
+                {"selection", "prepare", "publish", "reconcile"}
+            ):
+                raise TTAutoPostStoreError(
+                    "tt_auto_claim_phases_invalid", "claim phases are invalid", 400
+                )
         lease_expires = (current_dt + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+        if legacy_reconcile_only and phase_filter != {"reconcile"}:
+            raise TTAutoPostStoreError("tt_auto_claim_phases_invalid", "readback may only claim reconciliation", 400)
         active_placeholders = ",".join("?" for _ in ACTIVE_ACCOUNT_TASK_STATUSES)
         with self._transaction() as conn:
+            # Only exact committed authorizations can cross the historical
+            # date floor. Freeze the small verified ID set in this transaction;
+            # normal account/phase/unknown guards below still apply.
+            resumed_ids = {
+                int(item["id"]) for item in conn.execute(
+                    "SELECT t.* FROM tt_auto_task t JOIN pipeline_backlog_disposition d ON d.source_key='tt:auto:'||t.id WHERE d.action='resume' AND d.state='committed' AND t.status IN ('pending','selecting','reserved','preparing','retry_wait','ready') ORDER BY t.id LIMIT 500").fetchall()
+                if disposition_record(conn, "tt:auto:" + str(item["id"]), item) == "resume"
+            }
+            resumed_values = tuple(sorted(resumed_ids))
+            resumed_sql = ",".join("?" for _ in resumed_values) or "NULL"
+            has_pipeline_claims = legacy_reconcile_only and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_tt_claim'"
+            ).fetchone() is not None
             candidates = conn.execute(
                 """
                 SELECT * FROM tt_auto_task
-                WHERE
-                    (status='pending' AND scheduled_at_utc<=?)
+                WHERE NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='tt:auto:'||tt_auto_task.id) AND (
+                    (status='pending' AND ((schedule_policy<>'target_midnight_v1' AND scheduled_at_utc<=?)
+                        OR (schedule_policy='target_midnight_v1' AND scheduled_at_utc<?)))
                     OR (status='selecting' AND (lease_expires_at_utc='' OR lease_expires_at_utc<=?))
                     OR (
                         status='reserved'
@@ -2035,15 +2166,27 @@ class TTAutoPostStore:
                         AND (next_attempt_at_utc='' OR next_attempt_at_utc<=?)
                         AND (lease_expires_at_utc='' OR lease_expires_at_utc<=?)
                     )
-                    OR (status='ready' AND (lease_expires_at_utc='' OR lease_expires_at_utc<=?))
+                    OR (
+                        status='ready'
+                        AND scheduled_at_utc<=?
+                        AND (lease_expires_at_utc='' OR lease_expires_at_utc<=?)
+                    )
                     OR (
                         status IN ('publishing','reconciling','unknown')
                         AND (lease_expires_at_utc='' OR lease_expires_at_utc<=?)
+                        AND (next_attempt_at_utc='' OR next_attempt_at_utc<=?)
                     )
+                ) AND (
+                    scheduled_at_utc>=?
+                    OR id IN (""" + resumed_sql + """)
+                    OR status IN ('publishing','reconciling','unknown')
+                    OR (status='retry_wait' AND claim_phase='reconcile')
+                )
                 ORDER BY
+                    CASE WHEN ?=1 THEN id ELSE 0 END,
                     CASE
-                        WHEN status IN ('publishing','reconciling','unknown') THEN 0
-                        WHEN status='ready' THEN 1
+                        WHEN status='ready' THEN 0
+                        WHEN status IN ('publishing','reconciling','unknown') THEN 1
                         WHEN status IN ('reserved','preparing','retry_wait') THEN 2
                         ELSE 3
                     END,
@@ -2051,44 +2194,59 @@ class TTAutoPostStore:
                     scheduled_at_utc ASC,
                     template_id ASC,
                     id ASC
-                LIMIT 500
                 """,
-                (current, current, current, current, current, current, current, current),
-            ).fetchall()
+                (prepare_cutoff, target_prepare_end, *([current] * 9), self.execution_not_before_utc, *resumed_values, int(legacy_reconcile_only)),
+            )
             selected: Optional[sqlite3.Row] = None
             for candidate in candidates:
                 candidate_id = int(candidate["id"])
-                candidate_status = str(candidate["status"])
-                others = conn.execute(
-                    """
-                    SELECT id,status,scheduled_at_utc,claim_token,lease_expires_at_utc
-                    FROM tt_auto_task
-                    WHERE account_id=? AND id<>? AND status IN (%s)
-                    ORDER BY scheduled_at_utc,id
-                    """ % active_placeholders,
-                    (
-                        str(candidate["account_id"]),
-                        candidate_id,
-                        *sorted(ACTIVE_ACCOUNT_TASK_STATUSES),
-                    ),
-                ).fetchall()
-                if candidate_status == "pending" and others:
+                if disposition_record(conn, "tt:auto:" + str(candidate_id), candidate) in {"archive", "blocked"}:
                     continue
-                if candidate_status in ACTIVE_ACCOUNT_TASK_STATUSES and others:
-                    if any(
-                        str(other["claim_token"] or "")
-                        and str(other["lease_expires_at_utc"] or "") > current
-                        for other in others
-                    ):
+                if legacy_reconcile_only:
+                    # Check admission atomically with the native lease. This
+                    # path can only query an existing legacy platform receipt.
+                    if (candidate_id <= after_task_id or not str(candidate["publish_id"] or "")
+                            or str(candidate["lease_expires_at_utc"] or "") > current
+                            or str(candidate["claim_worker"] or "").startswith("pipeline:")):
                         continue
-                    ordering = [
-                        (str(candidate["scheduled_at_utc"]), candidate_id)
-                    ] + [
-                        (str(other["scheduled_at_utc"]), int(other["id"]))
-                        for other in others
-                    ]
-                    if min(ordering) != (str(candidate["scheduled_at_utc"]), candidate_id):
+                    if has_pipeline_claims and conn.execute(
+                        "SELECT 1 FROM pipeline_tt_claim WHERE source_key=? LIMIT 1",
+                        ("tt:auto:" + str(candidate_id),),
+                    ).fetchone():
                         continue
+                if task_id is not None and candidate_id != int(task_id):
+                    continue
+                candidate_status = str(candidate["status"])
+                candidate_previous_phase = str(candidate["claim_phase"] or "")
+                if candidate_status in {"pending", "selecting"}:
+                    candidate_phase = "selection"
+                elif candidate_status in {"reserved", "preparing"}:
+                    candidate_phase = "prepare"
+                elif candidate_status == "retry_wait":
+                    candidate_phase = candidate_previous_phase
+                    if candidate_phase not in {
+                        "selection", "prepare", "publish", "reconcile"
+                    }:
+                        candidate_phase = (
+                            "publish"
+                            if str(candidate["prepared_media_url"] or "")
+                            else "prepare"
+                            if str(candidate["material_id"] or "")
+                            else "selection"
+                        )
+                elif candidate_status == "ready":
+                    candidate_phase = "publish"
+                else:
+                    candidate_phase = "reconcile"
+                if (
+                    phase_filter is not None
+                    and candidate_phase not in phase_filter
+                ):
+                    continue
+                if candidate_phase == "publish" and str(candidate["scheduled_at_utc"]) > current:
+                    continue
+                # Admission and leases belong to this task. An older task
+                # on the same account has no ordering or failure dependency.
                 selected = candidate
                 break
             if selected is None:
@@ -2553,6 +2711,7 @@ class TTAutoPostStore:
         updates: Optional[Mapping[str, Any]] = None,
         event_type: Any = "task_status_changed",
         message: Any = "",
+        event_details: Optional[Mapping[str, Any]] = None,
     ) -> TaskRecord:
         normalized_id = _positive_int(task_id, "task id")
         target = str(to_status or "").strip()
@@ -2613,12 +2772,16 @@ class TTAutoPostStore:
                 "source_media_url",
                 "prepared_media_url",
                 "prepared_output_sha256",
+                "caption",
                 "publish_id",
             ):
                 stored_value = str(row[immutable_field] or "")
                 if immutable_field in supplied_updates and stored_value:
                     requested_value = str(supplied_updates[immutable_field] or "")
-                    if not secrets.compare_digest(stored_value, requested_value):
+                    if not secrets.compare_digest(
+                        stored_value.encode("utf-8"),
+                        requested_value.encode("utf-8"),
+                    ):
                         raise TTAutoPostStoreError(
                             "tt_auto_task_identity_immutable",
                             "%s cannot change once recorded" % immutable_field,
@@ -2740,8 +2903,91 @@ class TTAutoPostStore:
                 from_status=current,
                 to_status=target,
                 message=message,
+                details=event_details,
             )
             result = conn.execute("SELECT * FROM tt_auto_task WHERE id=?", (normalized_id,)).fetchone()
+        assert result is not None
+        return _task_from_row(result)
+
+    def force_close_task(self, task_id: Any, *, reason: Any) -> TaskRecord:
+        """Atomically terminalize a task that has not entered TikTok publish.
+
+        This operator path deliberately revokes an active worker claim.  A
+        worker that finishes selection or preparation afterwards will fail its
+        guarded transition instead of reviving the closed task.
+        """
+
+        normalized_id = _positive_int(task_id, "task id")
+        clean_reason = _bounded_text(reason, "force close reason", 500)
+        now = self._now_iso()
+        safe_statuses = {
+            "pending",
+            "selecting",
+            "reserved",
+            "preparing",
+            "retry_wait",
+            "ready",
+        }
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM tt_auto_task WHERE id=?", (normalized_id,)
+            ).fetchone()
+            if row is None:
+                raise TTAutoPostStoreError(
+                    "tt_auto_task_not_found", "task was not found", 404
+                )
+            current = str(row["status"])
+            if current == "canceled":
+                return _task_from_row(row)
+            if current == "published":
+                raise TTAutoPostStoreError(
+                    "tt_auto_task_already_published",
+                    "published task cannot be force closed",
+                    409,
+                )
+            if (
+                current not in safe_statuses
+                or str(row["publish_id"] or "")
+                or bool(row["unknown_outcome"])
+                or str(row["claim_phase"] or "") == "reconcile"
+            ):
+                raise TTAutoPostStoreError(
+                    "tt_auto_publish_reconcile_required",
+                    "task may only be closed before TikTok publishing starts",
+                    409,
+                )
+            conn.execute(
+                """
+                UPDATE tt_auto_task
+                SET status='canceled',updated_at=?,finished_at_utc=?,
+                    next_attempt_at_utc='',claim_phase='',claim_worker='',
+                    claim_token='',lease_expires_at_utc=''
+                WHERE id=?
+                """,
+                (now, now, normalized_id),
+            )
+            if str(row["material_id"] or ""):
+                conn.execute(
+                    """
+                    UPDATE tt_auto_material_ledger
+                    SET last_task_status='canceled',updated_at=?
+                    WHERE task_id=?
+                    """,
+                    (now, normalized_id),
+                )
+            self._event(
+                conn,
+                run_id=int(row["run_id"]),
+                task_id=normalized_id,
+                event_type="task_force_closed",
+                created_at=now,
+                from_status=current,
+                to_status="canceled",
+                message=clean_reason,
+            )
+            result = conn.execute(
+                "SELECT * FROM tt_auto_task WHERE id=?", (normalized_id,)
+            ).fetchone()
         assert result is not None
         return _task_from_row(result)
 
