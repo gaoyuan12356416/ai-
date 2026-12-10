@@ -7,7 +7,7 @@ from features.tt_promotion.pub_copy import render_ai_caption
 class TikTokCaptionTest(unittest.TestCase):
     def setUp(self):
         self.row = dict(id="slot-1", language="zh-tw", profile="點開個人主頁連結看全集。",
-                        search="在頁面搜尋「{code}」，看看誰認出了她。", opening="醫師救回了病人。",
+                        search="輸入上方的代碼，看看誰認出了她。", opening="醫師救回了病人。",
                         turn="病人的家人卻不相信是她救的。", tags=["天才醫師", "隱藏身分"])
 
     def render(self, **changes):
@@ -16,12 +16,12 @@ class TikTokCaptionTest(unittest.TestCase):
     def test_frozen_code_and_local_tags_in_final_caption(self):
         draft = self.render()
         published = render_caption_template(draft, "series123", code="A7K2")
-        self.assertEqual(published, '👉 點開個人主頁連結看全集。\n🔍 在頁面搜尋「A7K2」，看看誰認出了她。\n\n'
+        self.assertEqual(published, '🔍 【A7K2】\n👉 點開個人主頁連結看全集。\n輸入上方的代碼，看看誰認出了她。\n\n'
                          '醫師救回了病人。\n病人的家人卻不相信是她救的。\n\n#天才醫師 #隱藏身分')
         self.assertEqual(draft.count("{code}"), 1)
 
     def test_invalid_draft_never_reaches_macro_expansion(self):
-        for changes in [dict(search="搜尋 A7K2"), dict(search="搜尋 {code} {code}"),
+        for changes in [dict(search="搜尋 {code}"), dict(search="搜尋 {code} {code}"),
                         dict(opening="看這裡 {url}"), dict(turn="秘密是 {code}"),
                         dict(profile="Open my bio!"), dict(tags=["Romance", "#romance"]),
                         dict(tags=["戀愛", "#好 好"]), dict(language="en"), dict(id="other-slot")]:
@@ -34,7 +34,7 @@ class TikTokCaptionTest(unittest.TestCase):
         from features.tt_promotion.main_mention import expand
         final = render_caption_template(expand(caption, {"username": "drama.en"}), "series123", code="A7K2")
         self.assertIn("@drama.en", final)
-        self.assertIn("A7K2", final)
+        self.assertTrue(final.startswith("🔍 【A7K2】\n👉 "))
         self.assertNotIn("{", final)
         for profile in ("更多短劇請看 @guessed", "{main_account} {main_account}"):
             with self.assertRaisesRegex(ValueError, "tt_caption_profile_mention"):

@@ -130,6 +130,28 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(row["caption"], "@public")
         self.assertFalse(row["main_account"]["has_link"])
 
+    def test_named_referral_ai_resolves_target_and_passes_watch_page_to_generator(self):
+        import json
+        self.channels[1]["homepage_bio"] = dict(status="ok", username="main.en",
+                                                link="https://ai.yingliangads.com/tt-code")
+        template = self.call("POST", self.base, dict(self.data, expected_version=1, ai_copy=True,
+                             ai_caption_style="referral", caption_template="{desc}"))
+        self.assertEqual(template["config"]["ai_caption_style"], "referral")
+        self.assertIn("{main_account}", template["config"]["caption_template"])
+        opts = dict(expected_version=2, account_ids=["12"])
+        row = self.call("POST", self.base + "/preview", opts)["items"][0]
+        self.assertTrue(row["main_account"]["watch_link"])
+        self.call("POST", self.base + "/draft", dict(expected_version=2, account_id="12", material_id="51",
+                                                     operation_id="referral-demo"))
+        self.call("POST", self.base + "/run", dict(opts, operation_id="referral-job"))
+        self.p.work(lambda _: self.channels)
+        for table in ("ttp_draft", "ttp_copy"):
+            facts = json.loads(self.rows("select facts from " + table)[0]["facts"])
+            self.assertEqual(pub_copy.caption_style(facts), "referral")
+            self.assertTrue(facts["watch_link"])
+        self.assertEqual(pub_copy.caption_style({"ai_copy": True}), "general")
+        self.assertEqual(pub_copy.caption_style({"caption_template": "go {main_account}"}), "referral")
+
     def test_draft_and_scope_and_version(self):
         data = dict(expected_version=1, operation_id="draft-key", account_id="12", material_id="51")
         draft = self.call("POST", self.base + "/draft", data)

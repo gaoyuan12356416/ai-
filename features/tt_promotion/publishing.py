@@ -133,6 +133,17 @@ def config_for(payload, visible, actor, creator=None):
         or type(payload.get("ai_copy", False)) != bool
     ):
         raise PublicationError("选材、制作或文案设置无效")
+    caption = safe_caption(payload.get("caption_template", "{desc}\n{code}"))
+    style = pub_copy.caption_style(dict(payload, caption_template=caption))
+    if style not in ("general", "referral"):
+        raise PublicationError("AI 文案模板无效")
+    if payload.get("ai_copy") and style == "referral":
+        prefix = []
+        if "{code}" not in caption:
+            prefix.append("🔍 【{code}】")
+        if main_mention.MACRO not in caption:
+            prefix.append("👉 {main_account}")
+        caption = safe_caption("\n".join([*prefix, caption]))
     base = {
         "spend_min": None,
         "spend_max": None,
@@ -151,7 +162,8 @@ def config_for(payload, visible, actor, creator=None):
         drama_launch_window_days=launch,
         material_window_days=number(payload.get("material_window_days", 30), 0, 3650, "素材窗口"),
         cooldown_days=number(payload.get("cooldown_days", 0), 0, 3650, "同剧冷却"),
-        caption_template=safe_caption(payload.get("caption_template", "{desc}\n{code}")),
+        caption_template=caption,
+        ai_caption_style=style,
         platform=0,
         drama_rule=selection_rule(payload.get("drama_rule"), {**base, "resource_type_v2": []}),
         material_rule=selection_rule(
@@ -389,6 +401,15 @@ class Publisher:
             origin_preview_id=load(r["facts"]).get("preview_id"),
         )
 
+    def mention_target(self, t, channel, choice, pool):
+        from .profiles import cached_drama_classification
+
+        tags = cached_drama_classification(choice["content_id"], channel["drama_language"], Path(self.path).parent / "profiles")
+        target = main_mention.choose(self.path, t.config["creator"]["tenant_key"], channel, choice, pool, tags)
+        if not target:
+            raise PublicationError("没有可艾特的其他公开频道，请检查频道目录和公开用户名", 409)
+        return target
+
     def start_draft(self, t, actor, scope, payload):
         account = clean_ids([payload.get("account_id")], "频道")[0]
         mid = clean_ids([payload.get("material_id")], "素材")[0]
@@ -409,7 +430,9 @@ class Publisher:
             choice = self.runtime.preview(t, ch, {"mode": "material", "material_id": mid}, key, ())
             if str(choice["material_id"]) != mid:
                 raise PublicationError("素材与请求不一致", 409)
-            facts = pub_copy.draft_facts(key, ch, choice, t.config["caption_template"])
+            if pub_copy.caption_style(t.config) == "referral":
+                choice = dict(choice, main_account=self.mention_target(t, ch, choice, main_mention.candidates(scope.values())))
+            facts = pub_copy.draft_facts(key, ch, choice, t.config)
             with connection(self.path, write=True) as db:
                 db.execute(
                     "INSERT OR IGNORE INTO ttp_draft(slot_key,template_id,template_version,actor_id,account_id,material_id,created_at,facts) VALUES(?,?,?,?,?,?,?,?)",
@@ -467,7 +490,7 @@ class Publisher:
                     key,
                     snapshot_channels[account],
                     choice,
-                    t.config["caption_template"],
+                    t.config,
                     episode=choice.get("episode"),
                 )
                 facts.update(tenant=actor["tenant_key"], preview_id=snap["id"])
@@ -554,6 +577,7 @@ class Publisher:
                     source="manual" if edited else r["source"],
                     generated_source=r["source"],
                     edited=edited,
+                    needs_watch_link=bool(facts.get("watch_link") and main_mention.MACRO in body),
                     caption=body,
                     actor=actor["user_id"],
                     template_version=t.version,
@@ -790,7 +814,7 @@ class Publisher:
             raise PublicationError("该素材已被占用或频道仍在同剧冷却期", 409)
         fingerprint = pub_copy.facts_key(
             pub_copy.draft_facts(
-                "", channel, choice, t.config["caption_template"], episode=opts.get("episode")
+                "", channel, choice, t.config, episode=opts.get("episode")
             )
         )
         if opts.get("adopted_draft") and opts["adopted_draft"]["copy_facts_key"] != fingerprint:
@@ -802,11 +826,9 @@ class Publisher:
         )
         sample = opts_caption
         if main_mention.MACRO in opts_caption:
-            from .profiles import cached_drama_classification
-            tags = cached_drama_classification(choice["content_id"], channel["drama_language"], Path(self.path).parent / "profiles")
-            target = main_mention.choose(self.path, t.config["creator"]["tenant_key"], channel, choice, mention_pool, tags)
-            if not target:
-                raise PublicationError("没有可艾特的其他公开频道，请检查频道目录和公开用户名", 409)
+            target = self.mention_target(t, channel, choice, mention_pool)
+            if (opts.get("adopted_draft") or {}).get("needs_watch_link") and not opts.get("manual_caption") and not target["watch_link"]:
+                raise PublicationError("主号主页的追剧链接已改变，请重新审稿", 409)
             choice = dict(choice, main_account=target)
             sample = main_mention.expand(sample, target)
         for k, v in {

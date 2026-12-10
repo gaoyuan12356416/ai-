@@ -85,4 +85,4 @@ def choose(path, tenant, channel, choice, pool, classification):
         affinity = "相近题材" if theme else "相近受众" if audience else "频道"
         reason = language_match + affinity
     return dict(account_id=target["account_id"], username=target["username"], reason=reason,
-                has_link=linked)
+                has_link=linked, watch_link=target["watch"])
