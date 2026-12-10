@@ -54,10 +54,13 @@ def replacement_triggers(conn, table, site, kind, key):
             raise ValueError("expression unique index on tracked table: " + table)
         if (cols, clause) not in constraints:
             constraints.append((cols, clause))
-    probes = []
+    probes, update_columns = [], {key}
+    table_columns = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}
     for cols, clause in constraints:
         if key in cols:
             continue
+        update_columns.update(cols)
+        update_columns.update(table_columns.intersection(re.findall(r"\w+", clause)))
         match = " AND ".join('"' + c + '"=NEW."' + c + '"' for c in cols)
         probes.append(f"SELECT CAST({key} AS TEXT) AS victim FROM {table} WHERE {match}{clause} "
                       f"AND {key} IS NOT NULL AND {key}<>'' AND {key} IS NOT NEW.{key}")
@@ -69,7 +72,8 @@ def replacement_triggers(conn, table, site, kind, key):
         name = PREFIX + table + "_replace_" + op.lower()
         body = (f"DELETE FROM social_fb_changes WHERE site='{site}' AND kind='{kind}' AND ref IN ({victims}); "
                 f"INSERT INTO social_fb_changes(site,kind,ref) SELECT '{site}','{kind}',victim FROM ({victims});")
-        result[name] = f"CREATE TRIGGER {name} BEFORE {op} ON {table} BEGIN {body} END"
+        operation = "UPDATE OF " + ",".join(sorted(update_columns)) if op == "UPDATE" else op
+        result[name] = f"CREATE TRIGGER {name} BEFORE {operation} ON {table} BEGIN {body} END"
     return result
 
 
@@ -140,7 +144,11 @@ def position(conn):
         return None
     epoch, signature = conn.execute("SELECT epoch,trigger_hash FROM social_fb_feed").fetchone()
     # A migration that adds a tracked table/column or drops a trigger must rebaseline.
-    if signature != fingerprint(installed_triggers(conn)) or signature != fingerprint(trigger_sql(conn)):
+    try:
+        expected = fingerprint(trigger_sql(conn))
+    except ValueError:
+        return None
+    if signature != fingerprint(installed_triggers(conn)) or signature != expected:
         return None
     head = conn.execute("SELECT COALESCE(MAX(seq),0) FROM social_fb_changes").fetchone()[0]
     return epoch, head
