@@ -9,7 +9,7 @@ from dataclasses import replace
 from copy import copy
 from datetime import datetime, timedelta
 from pathlib import Path
-from . import pub_copy, pub_launch
+from . import main_mention, pub_copy, pub_launch
 
 from .pub_store import connection, iso, load, now
 
@@ -611,7 +611,7 @@ def promotion_executor(native, path):
 
             def render(text):
                 return render_auto_caption(
-                    text,
+                    main_mention.expand(text, choice.get("main_account")),
                     task.content_id,
                     short_url=build_auto_short_url(task.id),
                     m_url=None,

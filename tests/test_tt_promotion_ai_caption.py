@@ -28,6 +28,18 @@ class TikTokCaptionTest(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.render(**changes)
 
+    def test_mention_in_ai_copy_is_generated_only_as_the_requested_placeholder(self):
+        row = dict(self.row, profile="更多短劇請看 {main_account}")
+        caption = render_ai_caption(row, "slot-1", "zh-tw", mention=True)
+        from features.tt_promotion.main_mention import expand
+        final = render_caption_template(expand(caption, {"username": "drama.en"}), "series123", code="A7K2")
+        self.assertIn("@drama.en", final)
+        self.assertIn("A7K2", final)
+        self.assertNotIn("{", final)
+        for profile in ("更多短劇請看 @guessed", "{main_account} {main_account}"):
+            with self.assertRaisesRegex(ValueError, "tt_caption_profile_mention"):
+                render_ai_caption(dict(row, profile=profile), "slot-1", "zh-tw", mention=True)
+
     def test_generation_limit_counts_utf16_including_formatting(self):
         # A supplementary-plane ideograph consumes two UTF-16 units but one Python character.
         opening = self.row['opening']

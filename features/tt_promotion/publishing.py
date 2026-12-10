@@ -13,9 +13,10 @@ from copy import copy
 from decimal import Decimal, InvalidOperation
 from functools import cached_property
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from features.tt_auto_posts.core import AuditActor
-from . import pub_copy, social_effects, pub_launch
+from . import main_mention, pub_copy, social_effects, pub_launch
 from .pub_native import PublicationError, Runtime, number
 from .pub_store import BEIJING, PreviewStore, connection, dump, install, iso, load, now
 
@@ -49,7 +50,7 @@ def safe_caption(raw):
     if not isinstance(raw, str) or not raw.strip() or len(raw.encode("utf-16-le")) // 2 > 2200:
         raise PublicationError("文案不能为空或超过平台上限")
     text = raw.strip()
-    for token in ("{{drama_name}}", "{{content_id}}", "{{contect_id}}", "{desc}", "{url}", "{code}"):
+    for token in ("{{drama_name}}", "{{content_id}}", "{{contect_id}}", "{desc}", "{url}", "{code}", main_mention.MACRO):
         raw = raw.replace(token, "")
     if "{" in raw or "}" in raw:
         raise PublicationError("文案含不支持的推广宏")
@@ -731,7 +732,7 @@ class Publisher:
             if r[0]
         }
 
-    def sample(self, t, channel, opts, at, key, blocked=(), *, inspect=False, gate=None, own="", preview_slots=()):
+    def sample(self, t, channel, opts, at, key, blocked=(), *, inspect=False, gate=None, own="", preview_slots=(), mention_pool=()):
         acct = str(channel["account_id"])
         by_release = opts.get("_by_release", False)
         row = dict(
@@ -800,6 +801,14 @@ class Publisher:
             or t.config["caption_template"]
         )
         sample = opts_caption
+        if main_mention.MACRO in opts_caption:
+            from .profiles import cached_drama_classification
+            tags = cached_drama_classification(choice["content_id"], channel["drama_language"], Path(self.path).parent / "profiles")
+            target = main_mention.choose(self.path, t.config["creator"]["tenant_key"], channel, choice, mention_pool, tags)
+            if not target:
+                raise PublicationError("没有可艾特的其他公开频道，请检查频道目录和公开用户名", 409)
+            choice = dict(choice, main_account=target)
+            sample = main_mention.expand(sample, target)
         for k, v in {
             "{{drama_name}}": choice["drama_name"],
             "{{content_id}}": choice["content_id"],
@@ -871,6 +880,12 @@ class Publisher:
                 "eligibility_reason",
             )
             channels = {acct: {k: scope[acct][k] for k in fields if k in scope[acct]} for acct in ids}
+            version_config = t.config if version == t.version else self.store.get_template(t.id, version=version).config
+            if main_mention.MACRO in (opts.get("manual_caption") or version_config["caption_template"]):
+                inputs["mention_pool"] = main_mention.candidates(scope.values())
+                for acct, channel in channels.items():
+                    channel["homepage_bio"] = {"username": (scope[acct].get("homepage_bio") or {}).get("username")}
+                    channel["backend_username"] = scope[acct].get("backend_username")
             key = uuid.uuid4().hex
             if date and not async_mode:
                 # Preserve the original offset-only day endpoint within a short review interval.
@@ -1026,6 +1041,7 @@ class Publisher:
                             seen,
                             inspect=inspect,
                             preview_slots=previous,
+                            mention_pool=inputs.get("mention_pool", ()),
                             gate=(item.get("reason", ""), item.get("conflicts", [])),
                         )
                         item.pop("options", None)
@@ -1169,6 +1185,7 @@ class Publisher:
                     material_id=r["native_material"] or r["material_id"],
                     drama_name=ch.get("drama_name", ""),
                     decision=ch.get("decision"),
+                    main_account=ch.get("main_account"),
                     social_effects=ch.get("social_effects") or {},
                     preview_comparison=dict(
                         status=comparison,
@@ -1264,7 +1281,7 @@ class Publisher:
                 ch = scopes[row["actor"]].get(row["account_id"])
                 if not ch or not ch.get("enabled") or not ch.get("eligible"):
                     raise PublicationError("频道不在可发布范围或未参与", 409)
-                self._advance(row, ch, current)
+                self._advance(row, ch, current, scopes[row["actor"]].values())
             except Exception as e:
                 retry = is_transient(e) and current < datetime.fromisoformat(row["scheduled_at"]) + timedelta(
                     minutes=20
@@ -1284,10 +1301,12 @@ class Publisher:
                     )
         return self.runtime.step()
 
-    def _advance(self, s, ch, current):
+    def _advance(self, s, ch, current, channels=()):
         t = self.store.get_template(s["template_id"], version=s["version"])
         if s["state"] == "planned":
             options = load(s["opts"])
+            caption = options.get("manual_caption") or (options.get("adopted_draft") or {}).get("caption") or t.config["caption_template"]
+            pool = main_mention.candidates(channels) if main_mention.MACRO in caption else ()
             if s["trigger_type"] == "auto":
                 nominal = datetime.fromisoformat(s["scheduled_at"])
                 expired = (nominal.astimezone(BEIJING).date() < current.astimezone(BEIJING).date()
@@ -1301,6 +1320,7 @@ class Publisher:
                 s["scheduled_at"],
                 selection_seed(t, ch["account_id"], options.get("_requested_at") or s["scheduled_at"]),
                 own=s["slot_key"],
+                mention_pool=pool,
             )
             if item["status"] != "eligible":
                 raise PublicationError(item["reason"], 409)

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from features.tt_auto_posts.core import TTPostAutoStore
-from features.tt_promotion import pub_copy
+from features.tt_promotion import main_mention, pub_copy
 from features.tt_promotion.publishing import Publisher, PublicationError, initialize
 from features.tt_promotion.pub_store import connection, iso, now, TASK_BASE
 
@@ -84,6 +84,51 @@ class PublisherTest(unittest.TestCase):
         self.assertIn("〔正式四位码〕", rows[1]["caption"])
         self.assertFalse(self.rows("select * from ttp_slot"))
         self.assertFalse(self.rows("select * from ttp_copy"))
+
+    def test_main_mention_selects_outside_template_and_freezes_real_username(self):
+        def channel(aid, handle, lang="en", dramas=(), link=True, fans=100):
+            return dict(account_id=aid, enabled=True, drama_language=lang, followers=fans,
+                        username="-opaque-authorization-id", profile={"published_drama_ids": dramas},
+                        homepage_bio=dict(status="ok", username=handle, link="https://example.com/" if link else ""))
+
+        self.channels[0].update(homepage_bio=dict(status="ok", username="poster", link=""))
+        self.channels.extend([channel("14", "same_shows", dramas=["cid"]), channel("15", "english", fans=900),
+                              channel("16", "spanish", "es", fans=10000), channel("17", "poster", dramas=["cid"])])
+        body = "下集见@{main_account}主页 {code}"
+        opts = dict(expected_version=1, account_ids=["12"], manual_caption=body)
+        def preview():
+            return self.call("POST", self.base + "/preview", opts)["items"][0]
+
+        row = preview()
+        self.assertEqual(row["caption"], "下集见 @same_shows 主页 〔正式四位码〕")
+        self.assertEqual(row["main_account"]["reason"], "发布过同剧")
+        with connection(self.path, write=True) as db:
+            db.execute("INSERT INTO ttp_series VALUES(?,?,?,?,?)", ("one","cid",self.t["id"],"16","[]"))
+        self.assertEqual(preview()["main_account"]["username"], "spanish")
+        self.call("POST", self.base + "/run", dict(opts, operation_id="mention-run"))
+        self.p.work(lambda _: self.channels)
+        with connection(self.path) as db:
+            frozen = db.execute("SELECT json_extract(choice,'$.main_account') FROM ttp_slot").fetchone()[0]
+        import json
+        self.assertIn("@spanish", main_mention.expand(body, json.loads(frozen)))
+        self.channels = [ch for ch in self.channels if ch["account_id"] not in ("14", "16")]
+        self.assertEqual(preview()["main_account"]["username"], "english")
+        self.channels[-2]["homepage_bio"]["link"] = ""
+        self.assertEqual(preview()["main_account"]["username"], "english")
+        self.assertIn("@spanish", main_mention.expand(body, json.loads(frozen)))
+
+    def test_mention_uses_only_other_public_verified_channels(self):
+        with self.assertRaises(ValueError):
+            main_mention.expand("{main_account}", {})
+        self.assertEqual(main_mention.expand("ordinary", None), "ordinary")
+        ch = self.channels[0]
+        for bio in [dict(status="private",username="hidden"),dict(status="ok",username="-opaque-")]:
+            self.assertEqual(main_mention.candidates([dict(ch, homepage_bio=bio)]), [])
+        self.channels[1]["homepage_bio"] = dict(status="ok",username="public",link="")
+        row = self.call("POST", self.base + "/preview", dict(expected_version=1, account_ids=["12"],
+                        manual_caption="{main_account}"))["items"][0]
+        self.assertEqual(row["caption"], "@public")
+        self.assertFalse(row["main_account"]["has_link"])
 
     def test_draft_and_scope_and_version(self):
         data = dict(expected_version=1, operation_id="draft-key", account_id="12", material_id="51")

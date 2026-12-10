@@ -345,6 +345,15 @@ def account_followers(root=None):
     return _snapshot(directory, "followers.json") or {}
 
 
+def cached_drama_classification(content_id, drama_language, root):
+    directory = Path(os.environ.get("TT_PROMOTION_PROFILE_ROOT") or root)
+    try:
+        data = _snapshot(directory) or {}
+    except (OSError, ValueError):
+        return {}
+    return data.get("classifications", {}).get(content_id, {}).get(language(drama_language), {})
+
+
 def social_metrics(actor, language_code, *, product="dramawave", snapshot=None, root=None, dates=None):
     """Known cumulative 2250 income in USD cents for the actor's visible TT organic campaigns."""
     if snapshot is None:
@@ -543,7 +552,8 @@ def profiles_for_accounts(account_ids, actor, *, root=None, detail=False):
             else "no_positive_revenue"
         )
         accounts[channel] = dict(
-            account_id=channel, version=meta["version"], status=status, windows=windows
+            account_id=channel, version=meta["version"], status=status, windows=windows,
+            published_drama_ids=sorted({cid for (cid, _), drama in grouped[channel]["all"].items() if drama["posts"]}),
         )
     return dict(meta=meta, accounts=accounts)
 

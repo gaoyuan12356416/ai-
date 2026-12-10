@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from . import copy_notices
+from . import copy_notices, main_mention
 from .pub_store import connection, dump, iso, load, now
 
 
@@ -46,7 +46,7 @@ or promise the link opens a particular episode. If the supplied material cannot 
 return just the supplied id, language and error \"insufficient_evidence\"."""
 
 
-def render_ai_caption(item, key, language, script=None):
+def render_ai_caption(item, key, language, script=None, *, mention=False):
     if item.get("id") != key or item.get("language") != language:
         raise ValueError("tt_caption_task_mismatch")
     if item.get("error"):
@@ -58,6 +58,10 @@ def render_ai_caption(item, key, language, script=None):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("tt_caption_missing_" + field)
         prose = value
+        if field == "profile" and mention:
+            if value.count(main_mention.MACRO) != 1 or "@" in value:
+                raise ValueError("tt_caption_profile_mention")
+            prose = value.replace(main_mention.MACRO, "")
         if field == "search":
             if value.count("{code}") != 1:
                 raise ValueError("tt_caption_search_code")
@@ -191,20 +195,29 @@ def generate(facts):
     )
     script = model.SCRIPTS.get(language.split("-")[0])
     drafts = []
+    mention = main_mention.MACRO in (facts.get("caption_template") or "")
+    instructions = TT_CAPTION_INSTRUCTIONS
+    if mention:
+        instructions = instructions.replace(
+            "to watch the full series through the link in my profile/bio",
+            "to explore more drama on the channel identified by the literal {main_account}. "
+            "Keep that placeholder exactly once in profile; do not write @ or invent a username. "
+            "Do not promise this particular series is posted on the target channel",
+        ).replace("on the page opened from that link", "on the DramaWave watch page")
 
     def accept(item):
-        drafts.append(render_ai_caption(item, facts["key"], language, script))
+        drafts.append(render_ai_caption(item, facts["key"], language, script, mention=mention))
 
     usage = {}
     try:
         try:
-            generator.run_request(TT_CAPTION_INSTRUCTIONS, dump(request), accept, usage)
+            generator.run_request(instructions, dump(request), accept, usage)
         except generator.ProviderError as error:
             fallback_model = getattr(generator, "CAPACITY_FALLBACK_MODEL", None)
             if not getattr(error, "at_capacity", False) or not fallback_model or usage.get("model") == fallback_model:
                 raise
             drafts.clear()
-            generator.run_request(TT_CAPTION_INSTRUCTIONS, dump(request), accept, usage, model=fallback_model)
+            generator.run_request(instructions, dump(request), accept, usage, model=fallback_model)
     except provider_gate.Deferred as error:
         raise RateLimited(until=error.until, quiet=error.reason != "cooldown") from error
     except generator.ProviderError as error:

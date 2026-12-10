@@ -383,8 +383,8 @@
         <label id="random-count" class="field">每频道每日条数<input type="number" min="1" max="24" step="1" required name="count" value="${h(c.schedule?.daily_count??1)}"></label>`)}
       ${panel("发布文案",`<div class="form-grid"><label>文案来源<select name="ai_copy"><option value="no">模板文案</option><option value="yes">AI 优先，失败用模板稿</option></select></label>
         <label class="stretch"><span data-caption-label>模板文案</span><textarea name="caption_template" rows="3" maxlength="2200" required>${h(c.caption_template??"{desc} {code}")}</textarea></label></div>
-        <p class="muted" data-ai-caption-help hidden>AI 按频道语言写主页引导、带 {code} 的页面搜索引导、两句剧情和 2–3 个剧情标签。正式发布时填入四位码。</p>
-        <div class="macro-tools"><span>插入变量</span>${[["{desc}","素材描述"],["{{drama_name}}","剧名"],["{code}","四位码"],["{url}","归因链接"]].map(([v,label])=>`<button class="row-link" type="button" data-macro="${h(v)}">${label}</button>`).join("")}</div>`)}
+        <p class="muted" data-ai-caption-help hidden>AI 按频道语言写主页引导、带 {code} 的页面搜索引导、两句剧情和 2–3 个剧情标签。正式发布时填入四位码。模板含 {main_account} 时，AI 稿也会引导至所选主号。</p>
+        <div class="macro-tools"><span>插入变量</span>${[["{desc}","素材描述"],["{{drama_name}}","剧名"],["{code}","四位码"],["{url}","归因链接"],["{main_account}","艾特主号"]].map(([v,label])=>`<button class="row-link" type="button" data-macro="${h(v)}">${label}</button>`).join("")}</div>`)}
       </div><aside class="panel editor-summary" tabindex="-1" aria-label="保存摘要"><h2>保存摘要</h2><div id="edit-volume"><strong id="edit-summary"></strong><small id="edit-times"></small></div>
       <dl>${[["version","模板版本"],["accounts","已选频道"],["languages","剧语言"],["model","选材方式"],["window","指标统计窗口"],["drama","剧目排序"],["material","素材排序"],["video","视频制作"],["copy","文案来源"]].map(([key,title])=>`<div><dt>${title}</dt><dd data-summary="${key}"></dd></div>`).join("")}</dl>
       <p class="muted">${fresh?"草稿保存后可预演，启用后按排期执行。":t.enabled?"保存后保持启用，新版本用于后续生成的日计划。":"保存后保持停用，可继续预演新版本。"}</p>
@@ -640,11 +640,14 @@
       if(["error","failed"].includes(d.state))return `<small>${h(d.reason)}</small><button class="row-link" data-draft-one="${h(k)}">重试生成</button>`;
       return '<small class="secondary">AI 稿生成中…</small>';
     }
+    function mentionLabel(target){
+      return target ? "@" + target.username + " · " + target.reason + (target.has_link ? "" : " · 暂无主页外链") : "";
+    }
     function displayRow(row){
       const account=channels.find(ch=>byId(ch)===String(row.account_id)),effects=row.social_effects||row.choice?.social_effects;
       const historical=preview.template_version!=null&&preview.template_version!==t.version;
       const dramaRule=historical?null:c.drama_rule||{},materialRule=historical?null:c.material_rule||{};
-      return `<tr><td>${h(account?name(account):row.account_id)}<small class="secondary">#${h(row.account_id)}</small>${effectiveSchedule(row)}</td><td>${statusBadge(row.status)}</td><td>${h(row.drama_name||row.content_id||"—")}<small class="secondary">${h(row.content_id||"")} · 素材 ${h(row.material_id||"—")}</small></td><td>${metricSummary("剧目",row.drama_metrics,dramaRule)}${effectProof(effects?.drama,dramaRule)}<hr>${metricSummary("素材",row.material_metrics,materialRule)}${effectProof(effects?.material,materialRule)}</td><td>${inspect(row)}</td><td class="caption">${h(row.caption||"—")}${draftCell(row)}</td></tr>`;
+      return `<tr><td>${h(account?name(account):row.account_id)}<small class="secondary">#${h(row.account_id)}</small>${effectiveSchedule(row)}</td><td>${statusBadge(row.status)}</td><td>${h(row.drama_name||row.content_id||"—")}<small class="secondary">${h(row.content_id||"")} · 素材 ${h(row.material_id||"—")}</small></td><td>${metricSummary("剧目",row.drama_metrics,dramaRule)}${effectProof(effects?.drama,dramaRule)}<hr>${metricSummary("素材",row.material_metrics,materialRule)}${effectProof(effects?.material,materialRule)}</td><td>${inspect(row)}</td><td class="caption">${h(row.caption||"—")}${row.main_account?`<small class="secondary">${h(mentionLabel(row.main_account))}</small>`:""}${draftCell(row)}</td></tr>`;
     }
     let rawPayload={},shown=[];
     function summary(){
@@ -872,7 +875,7 @@
       const filtered=rows.filter(row=>!bucket||rowBucket(row)===bucket);
       id("task-rows").innerHTML=filtered.map((row,i)=>{
         const account=channels.find(ch=>byId(ch)===String(row.account_id)),url=publicUrl(row.publish_url);
-        const fields=[["目标时间",time(row.scheduled_at_utc)],["预演与执行复核",proofLine(row)],["剧目",row.drama_name||row.content_id],["素材",row.material_id],["错误码",row.error_code],["选材 / 跳过原因",why(row.reason)],["首选受众 / 题材",audienceTheme(row.decision,"preferred")],["命中受众 / 题材",audienceTheme(row.decision,"selected")],["画像版本",row.profile_version],["文案来源",copyLabel(row)],["采用草稿 ID",row.copy_provenance?.draft_id],["文案处理说明",row.copy_reason],["文案下次重试",row.copy_next_at_utc?time(row.copy_next_at_utc):""],["推广四位码",row.code],["平台回执",row.publish_id],["平台作品 ID",(row.public_video_ids||[]).join("、")]];
+        const fields=[["目标时间",time(row.scheduled_at_utc)],["预演与执行复核",proofLine(row)],["剧目",row.drama_name||row.content_id],["素材",row.material_id],["错误码",row.error_code],["选材 / 跳过原因",why(row.reason)],["首选受众 / 题材",audienceTheme(row.decision,"preferred")],["命中受众 / 题材",audienceTheme(row.decision,"selected")],["画像版本",row.profile_version],["文案来源",copyLabel(row)],["采用草稿 ID",row.copy_provenance?.draft_id],["文案处理说明",row.copy_reason],["文案下次重试",row.copy_next_at_utc?time(row.copy_next_at_utc):""],["艾特主号",row.main_account ? "@" + row.main_account.username + " · " + row.main_account.reason : ""],["推广四位码",row.code],["平台回执",row.publish_id],["平台作品 ID",(row.public_video_ids||[]).join("、")]];
         const displayStatus=rowBucket(row)==="review"?"needs_review":row.status;
         return `<details class="branch" ${bucket&&i===0?"open":""}><summary>${h(account?name(account):row.account_id)} · ${h(status(displayStatus))}<span>${row.id?"任务 #"+h(row.id):"等待任务入队"}</span></summary><div class="task-detail"><dl>${fields.filter(([,val])=>val!=null&&val!=="").map(([k,val])=>`<dt class="muted">${h(k)}</dt><dd>${h(val)}</dd>`).join("")}</dl>${row.caption?`<h4>最终文案</h4><p class="caption">${h(row.caption)}</p>`:""}${url?`<a class="row-link" href="${h(url)}" target="_blank" rel="noopener noreferrer">打开 TikTok 作品</a>`:row.publish_id&&rowBucket(row)==="confirmed"?'<p class="muted">公开作品链接待取得</p>':""}</div></details>`;
       }).join("")||'<p class="empty">此分类暂无任务。</p>';

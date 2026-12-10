@@ -75,7 +75,7 @@ def public_fields(detail, handle):
         raise ValueError("profile text missing")
     link = (user.get("bioLink") or {}).get("link")
     followers, followers_source = follower_measurement(info)
-    return {"status": "private" if private else "ok", "text": bio or "",
+    return {"status": "private" if private else "ok", "username": user["uniqueId"], "text": bio or "",
             "link": link if web_url(link) else "", "followers": followers, "followers_source": followers_source}
 
 

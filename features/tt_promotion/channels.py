@@ -603,8 +603,7 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
             legacy_inflight_count=legacy_jobs if stats_available else None,
             legacy_conflict=bool(st["old_templates"] or legacy_jobs) if stats_available else None,
         )
-        if with_handoff:
-            channel["homepage_bio"] = bio
+        channel["homepage_bio"] = bio
         if detail is not None:
             return {
                 "channel": channel,
