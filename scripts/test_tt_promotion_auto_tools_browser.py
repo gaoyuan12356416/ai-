@@ -173,6 +173,7 @@ def run(screens=None):
         expect(loc("#templates")).to_contain_text("收入画像")
         expect(loc("#new-template")).to_be_disabled()
         expect(loc("[data-act=run]")).to_be_disabled()
+        expect(loc("[data-act=run-now]")).to_be_disabled()
         loc("[data-view=runs]").click()
         expect(loc("#history-total")).to_contain_text("1000")
         loc("[data-view=templates]").click()
@@ -384,6 +385,28 @@ def run(screens=None):
         page.goto(BASE + "/tt-promotion-auto.html?editor=new&copy_from=999")
         expect(loc("#notice")).to_contain_text("待复制的模板不存在")
         expect(form).to_have_count(0)
+
+        # A stopped schedule can run once. A lost response and reload keep the same operation.
+        fx.templates[0]["enabled"] = False
+        fx.run_error = True
+        page.goto(BASE + "/tt-promotion-auto.html")
+        row = loc("tr[data-template-id='7']")
+        quick = row.get_by_role("button", name="手动执行")
+        expect(quick).to_be_enabled()
+        start = len(fx.requests)
+        quick.evaluate("(button) => { button.click(); document.querySelector('[data-act=run-now][data-id=\"7\"]').click(); }")
+        expect(loc("#notice")).to_contain_text("提交连接中断")
+        page.reload()
+        quick.click()
+        expect(loc("#dialog-title")).to_have_text("批次 #52")
+        expect(loc("#notice")).to_contain_text("已提交手动批次 #52")
+        writes = [(ep, body) for method, ep, _, body in fx.requests[start:] if method == "POST"]
+        assert [ep for ep, _ in writes] == ["/templates/7/run"] * 2
+        payload = writes[0][1]
+        assert payload["operation_id"] and writes[1][1] == payload
+        assert payload == dict(operation_id=payload["operation_id"], mode="template", expected_version=3)
+        expect(row.locator("[role=switch]")).to_have_attribute("aria-checked", "false")
+
         for ep, code, msg in [("/channels", 403, "没有访问"), ("/templates", 401, "已过期")]:
             fx.denied = {ep: code}
             page.goto(BASE+"/tt-promotion-auto.html")

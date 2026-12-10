@@ -62,6 +62,7 @@
   }
   function anomaly(s,k){if(!k)return true;if(!s?.latest)return false;return k==="anomaly"?["failed","skipped","review"].some(i=>s.latest[i]>0):s.latest[k]>0;}
   const switching=new Set(), unverified=new Set();
+  const manualSubmissions=new Set();
   let templatePage=1, statsRequest=0, toggleRevision=0;
   function listSort(rule={}){
     const key=rule.sort_by||"roas";
@@ -71,6 +72,7 @@
   function templateRow(t,expanded){
     const c=cfg(t),tid=String(t.id),stat=stats.get(tid),busy=switching.has(tid),uncertain=unverified.has(tid);
     const enabled=t.enabled,blocked=!canConfigure();
+    const submitting=manualSubmissions.has(tid);
     const disabled=busy||blocked?" disabled":"";
     const label=uncertain?"状态待核对":enabled?"已启用":"已停用";
     const title=uncertain?"刷新列表以核对状态":enabled?"点击关闭自动发布":"点击开启自动发布";
@@ -90,7 +92,8 @@
       <td class="template-next" data-label="下次执行">${h(time(enabled?stat?.next_at:null))}</td>
       <td class="template-latest" data-label="最近运行">${stat?.latest?`${statusBadge(stat.latest.status)} ${countsHtml(stat.latest,t.id)}<button class="row-link" data-open-run="${h(stat.latest.id)}">#${h(stat.latest.id)}</button>${stat.latest.created_at?`<small class="secondary">${h(time(stat.latest.created_at))}</small>`:""}`:stat?"暂无批次":"—"}</td>
       <td class="template-owner" data-label="操作人">${h(stat?.operator_name||"—")}</td>
-      <td class="template-actions" data-label="操作"><div class="template-row-actions">${button("edit","编辑")}${button("records","记录",false,false)}${button("run","预演与执行",true)}
+      <td class="template-actions" data-label="操作"><div class="template-row-actions">${button("edit","编辑")}${button("records","记录",false,false)}${button("run","预演与执行")}
+        <button type="button" class="button primary" data-act="run-now" data-id="${h(tid)}" title="立即按本模板为 ${h(c.account_ids?.length??0)} 个频道各执行一次" aria-busy="${submitting}"${submitting?" disabled":disabled}>${submitting?"提交中…":"手动执行"}</button>
         <details ${expanded?"open":""}><summary class="button" aria-label="${h(tName(t))} 更多操作">更多操作</summary>
           <div class="template-extra-actions">${button("copy","复制模板")}${button("drama","指定爆款剧")}${button("material","指定素材")}${button("inventory","素材池库存",false,false)}</div>
         </details></div></td></tr>`;
@@ -802,11 +805,34 @@
       submitting=true;review();
       try{
         const body={...payload,preview_id:preview.preview_id,drafts:selectedDrafts};
-        const operation=await operationId(t,JSON.stringify(body));
-        const result=await post(path(t,"/run"),{...body,operation_id:operation.id});
-        sessionStorage.removeItem(operation.storage);dirty=false;allowClose=null;id("dialog").close();await view("runs");await showRun(result.id);notify(`已提交批次 #${result.id}`);
+        const result=await submitRun(t,body);
+        dirty=false;allowClose=null;id("dialog").close();await view("runs");await showRun(result.id);notify(`已提交批次 #${result.id}`);
       }finally{submitting=false;review();}
     });
+  }
+
+  async function submitRun(t,body){
+    const operation=await operationId(t,JSON.stringify(body));
+    const result=await post(path(t,"/run"),{...body,operation_id:operation.id});
+    if(!result?.id)throw new Error("未收到批次编号，可重试核对本次提交。");
+    sessionStorage.removeItem(operation.storage);
+    return result;
+  }
+
+  async function runNow(t){
+    const tid=String(t.id);
+    if(manualSubmissions.has(tid))return;
+    manualSubmissions.add(tid);
+    templateRows();
+    try{
+      const result=await submitRun(t,{expected_version:t.version,mode:"template"});
+      notify(`已提交手动批次 #${result.id}`);
+      void getStats();
+      if(currentView==="templates"&&!id("dialog").open&&!id("confirm").open)await showRun(result.id);
+    }finally{
+      manualSubmissions.delete(tid);
+      templateRows();
+    }
   }
 
   async function operationId(t,parameters){
@@ -927,6 +953,7 @@
     if(b.dataset.act==="edit")location.assign(location.pathname+"?editor="+encodeURIComponent(t.id));
     if(b.dataset.act==="copy")location.assign(location.pathname+"?editor=new&copy_from="+encodeURIComponent(t.id));
     if(b.dataset.act==="run")execution(t);
+    if(b.dataset.act==="run-now")await runNow(t);
     if(["drama","material"].includes(b.dataset.act))execution(t,b.dataset.act);
     if(b.dataset.act==="toggle")await toggle(t);
     if(b.dataset.act==="inventory")inventory(t);
