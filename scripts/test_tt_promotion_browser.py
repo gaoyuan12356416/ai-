@@ -155,6 +155,8 @@ def run(screens=None):
                         route.fulfill(status=503, json={"message": "频道服务暂时不可用"})
                         return
                     data = dict(items=channels, meta=dict(end="2026-11-24"))
+                elif endpoint == "/channels/auth-status":
+                    data = dict(items=[])
                 elif endpoint == "/channels/101":
                     data = dict(
                         channel=channels[0],
@@ -341,12 +343,29 @@ def run(screens=None):
         expect(page.locator("#list-meta")).to_contain_text("等待取得频道清单")
         page.locator("#list-identity-error button").click()
         expect(page.locator("#channels tr")).to_have_count(2)
+        language = page.get_by_role("combobox", name="剧场甲 剧语言", exact=True)
+        expect(language).to_have_value("en")
+        settings_url = BASE + API + "/channels/settings"
+        page.route(settings_url, lambda route: route.fulfill(status=409, json={"message": "保存冲突"}), times=1)
+        language.select_option("pl")
+        expect(page.locator("#notice")).to_contain_text("保存冲突")
+        expect(language).to_have_value("en")
+        language.select_option("pt-br")
+        expect(page.locator("#notice")).to_contain_text("葡萄牙语（巴西）")
+        assert mutations[-1][1] == {"account_ids": ["101"], "settings": {"drama_language": "pt-br"}}
+        page.reload()
+        expect(language).to_have_value("pt-br")
+        expect(page.get_by_role("combobox", name="剧场乙 剧语言", exact=True)).to_have_value("fr")
+        page.locator("#filters [name=language]").select_option("pt-br")
+        expect(page.locator("#channels tr")).to_have_count(1)
+        page.locator("#filters [name=language]").select_option("")
         expect(page.get_by_role("columnheader", name="主页简介")).to_be_visible()
         original = page.locator("#channels tr").filter(has_text="剧场甲").locator(".bio-original")
         assert original.inner_text() == "🎬 <Watch>\n下一集\nhttps://example.com/tt?a=1&b=2"
         expect(original.get_by_role("link")).to_have_attribute("href", channels[0]["homepage_bio"]["link"])
         expect(page.locator(".bio-original").get_by_role("link", name="https://example.com/link-only")).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
+        expect(language).to_be_visible()
         expect(page.locator(".homepage-bio .mobile-only").first).to_be_visible()
         expect(original.get_by_role("link")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -440,6 +459,11 @@ def run(screens=None):
         page.get_by_role("button", name="保存频道设置").click()
         expect(page.locator("#notice")).to_contain_text("已保存 1")
         assert mutations[-1][1] == {"account_ids": ["102"], "settings": {"enabled": False}}
+        page.get_by_role("button", name="批量设置（1）").click()
+        page.locator("#settings [name=language]").fill("pt-pt")
+        page.get_by_role("button", name="保存频道设置").click()
+        expect(page.get_by_role("combobox", name="剧场乙 剧语言", exact=True)).to_have_value("pt-pt")
+        assert mutations[-1][1] == {"account_ids": ["102"], "settings": {"drama_language": "pt-pt"}}
 
         page.goto(BASE + "/tt-promotion-auto.html")
         page.get_by_role("button", name="创建模板").click()

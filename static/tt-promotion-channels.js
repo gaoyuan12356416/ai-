@@ -6,6 +6,21 @@
   let items=[],meta={},displayed=[],detailRequest=0,listRequest=0,canCreate=false,catalogReady=false;
   const sectionRequests={profile:0,handoff:0};
   const detailCache=new Map();
+  const savingLanguages=new Map();
+  const dramaLanguages=new Map([
+    ["en","英语"],["es","西班牙语"],["pt-br","葡萄牙语（巴西）"],["fr","法语"],
+    ["de","德语"],["ru","俄语"],["ja","日语"],["ko","韩语"],["ar","阿拉伯语"],
+    ["th","泰语"],["id","印度尼西亚语"],["vi","越南语"],["zh-tw","繁体中文"],
+    ["tr","土耳其语"],["it","意大利语"],["ms","马来语"],["fil","菲律宾语"],
+    ["cs","捷克语"],["pl","波兰语"]
+  ]);
+  function languageLabel(code){
+    return dramaLanguages.has(code)?`${dramaLanguages.get(code)} (${code})`:code;
+  }
+  function languageOptions(current){
+    const codes=new Set([...dramaLanguages.keys(),...items.map(row=>row.drama_language).filter(Boolean)]);
+    return [...codes].map(code=>`<option value="${h(code)}"${code===current?" selected":""}>${h(languageLabel(code))}</option>`).join("");
+  }
   const filters=id("filters");
   const {channelMetricRanges,channelMetricSort,channelRangeInputs,channelSortOptions,followersText}=window.TTPromotion;
   id("channel-range-fields").innerHTML=channelRangeInputs("name");
@@ -120,7 +135,8 @@
     id("channels").innerHTML=displayed.map(row=>{
       const account=h(byId(row)),state=readiness(row);
       return `<tr><td class="check"><input type="checkbox" data-select="${account}" aria-label="${h("选择 "+name(row))}" ${selected.has(byId(row))?"checked":""}></td>
-      <td class="identity">${channelName(row)}<small class="secondary">#${account} · ${h(row.drama_language||"未配置")}</small><small class="secondary">粉丝 ${h(followersText(row.followers))}</small></td>
+      <td class="identity">${channelName(row)}<small class="secondary">#${account} · 粉丝 ${h(followersText(row.followers))}</small>
+      <label class="field">剧语言<select data-channel-language="${account}" aria-label="${h(name(row))} 剧语言" title="自动发布按此语言选剧和素材" ${savingLanguages.has(byId(row))?"disabled":""}>${languageOptions(savingLanguages.get(byId(row))||row.drama_language||"en")}</select></label></td>
       <td class="homepage-bio">${homepageBio(row.homepage_bio)}</td>
       <td class="progress"><span class="metric-label">今日已发 / 应发</span><strong>${h(row.today_published??"—")} / ${h(row.today_expected??"—")}</strong><small class="secondary">最近 ${h(time(row.last_published_at))}</small></td>
       <td class="income"><span class="mobile-only">28 天收入</span><strong>${h(money(row.revenue_28d))}</strong><small class="secondary">累计 ${h(money(row.revenue_total))}</small></td>
@@ -169,12 +185,15 @@
       moduleRetry(id("list-"+module+"-error"),errors[module]?`${errors[module]}。已加载的${label}仅供参考。`:"",()=>refresh(module));
     }
     for(const selectedId of selected) if(!items.some(r=>byId(r)===selectedId))selected.delete(selectedId);
+    refreshFilters();
+    render();
+  }
+  function refreshFilters(){
     for(const [field,label,values] of [["language","全部语言",items.map(row=>row.drama_language)],["audience","全部受众",items.map(row=>topLabel(row.audience))]]){
       const control=filters.elements[field],previous=control.value;
-      control.innerHTML=`<option value="">${label}</option>`+[...new Set(values.filter(Boolean))].sort().map(x=>`<option>${h(x)}</option>`).join("");
-      control.value=previous;
+      control.innerHTML=`<option value="">${label}</option>`+[...new Set(values.filter(Boolean))].sort().map(x=>`<option value="${h(x)}">${h(field==="language"?languageLabel(x):x)}</option>`).join("");
+      control.value=values.includes(previous)?previous:"";
     }
-    render();
   }
   let authorizationBusy=false;
   async function refreshAuthorization(){
@@ -183,9 +202,11 @@
     try{
       const result=await get("/channels/auth-status"), rows=new Map(result.items.map(row=>[byId(row),row]));
       const changed=items.some(row=>rows.has(byId(row)) && row.backend_authorized!==rows.get(byId(row)).backend_authorized);
-      items=items.map(row=>({...row,...rows.get(byId(row))}));
       moduleRetry(id("list-authorization-error"),result.error||"",refreshAuthorization);
-      render();
+      if(items.some(row=>Object.entries(rows.get(byId(row))||{}).some(([key,val])=>key!=="account_id" && row[key]!==val))){
+        items=items.map(row=>({...row,...rows.get(byId(row))}));
+        render();
+      }
       if(changed)await refresh();
     }catch(error){
       moduleRetry(id("list-authorization-error"),"授权状态暂未刷新，请稍后重试。",refreshAuthorization);
@@ -360,7 +381,7 @@
   }
   function bulk(){
     detailRequest++;
-    modal("批量设置",`<form id="settings">${chosenList}<div class="form-grid"><label>新版参与状态<select name="participation"><option value="">保留当前值</option><option value="yes">参与新版发布</option><option value="no">暂停新版发布</option></select></label><label>剧语言<input name="language" placeholder="留空保留当前值，如 en"></label></div><footer class="modal-foot"><button id="chosen-continue" class="button primary" type="submit">保存频道设置</button></footer></form>`);
+    modal("批量设置",`<form id="settings">${chosenList}<div class="form-grid"><label>新版参与状态<select name="participation"><option value="">保留当前值</option><option value="yes">参与新版发布</option><option value="no">暂停新版发布</option></select></label><label>剧语言<input name="language" list="bulk-languages" placeholder="留空保留当前值，如 en"></label><datalist id="bulk-languages">${languageOptions("")}</datalist></div><footer class="modal-foot"><button id="chosen-continue" class="button primary" type="submit">保存频道设置</button></footer></form>`);
     showSelected();
     action(id("settings"),"submit",async ev=>{
       ev.preventDefault();
@@ -444,7 +465,34 @@
   async function setupFirst(rows){if(await window.TTFirstUse.open(rows))await refresh();}
   action(id("first-for-selected"),"click",()=>setupFirst(items.filter(r=>selected.has(byId(r)))));
   for(const node of [id("select-all"),id("select-mobile")])node.onchange=e=>{for(const row of displayed){if(e.target.checked)selected.add(byId(row));else selected.delete(byId(row));}render();};
-  id("channels").onchange=e=>{if(e.target.dataset.select){if(e.target.checked)selected.add(e.target.dataset.select);else selected.delete(e.target.dataset.select);selectionState();}};
+  action(id("channels"),"change",async e=>{
+    const control=e.target,account=control.dataset.channelLanguage;
+    if(!account){
+      if(control.dataset.select){
+        if(control.checked)selected.add(control.dataset.select);else selected.delete(control.dataset.select);
+        selectionState();
+      }
+      return;
+    }
+    const language=control.value;
+    if(savingLanguages.has(account))return;
+    savingLanguages.set(account,language);
+    control.disabled=true;
+    try{
+      await post("/channels/settings",{account_ids:[account],settings:{drama_language:language}});
+      const row=items.find(item=>byId(item)===account);
+      if(row){
+        row.drama_language=language;
+        refreshFilters();
+        notify(`已将「${name(row)}」的剧语言设为${languageLabel(language)}，后续自动选剧按此语言筛选。`);
+      }
+      detailCache.delete(account);
+      try{await refresh();}catch(error){moduleRetry(id("notice"),"语言已保存，列表刷新失败。"+error.message,async()=>{await refresh();notify("");});}
+    }finally{
+      savingLanguages.delete(account);
+      render();
+    }
+  });
   action(id("channels"),"click",async ev=>{const remove=ev.target.closest("[data-delete]");if(remove){await deleteChannel(remove.dataset.delete);return;}const first=ev.target.closest("[data-first]");if(first){await setupFirst(items.filter(r=>byId(r)===first.dataset.first));return;}const button=ev.target.closest("[data-detail]");if(button)await openDetail(button.dataset.detail,button.dataset.periodOpen||"28d");});
   action(id("add-channel"),"click",addChannels);
   id("bulk").onclick=bulk;
