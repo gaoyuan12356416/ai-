@@ -10,9 +10,8 @@ User=tt-follower-sync
 SupplementaryGroups=tt-post
 WorkingDirectory=/opt/tt-promotion/current
 Environment=PYTHONPATH=/opt/tt-promotion/current
-EnvironmentFile=/etc/tt-post.secrets
 EnvironmentFile=/etc/tt-promotion-channel-followers-db.env
-ExecStart=/usr/bin/python3 -B /opt/tt-promotion-followers/current/follower_sync.py
+ExecStart=/usr/bin/python3 -B /opt/tt-promotion-followers/current/follower_sync.py write
 TimeoutStartSec=100
 PrivateTmp=yes
 NoNewPrivileges=yes

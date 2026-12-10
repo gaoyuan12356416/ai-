@@ -35,6 +35,10 @@ class FollowerSyncTests(unittest.TestCase):
                                                ("A", 3, "New account", "new", 0)])
                 self.assertEqual(result["B"], [("B", 1, "Old", "", 30)])
                 self.assertEqual(result["C"], [])
+                follower_sync.export_snapshot()
+                exported = json.loads((path.parent / follower_sync.FILENAME).read_text(encoding="utf-8"))
+                self.assertEqual(exported["tenants"]["A"], [list(row) for row in result["A"]])
+                self.assertTrue(exported["synced_at_utc"].endswith("+00:00"))
                 bios.clear()
                 self.assertEqual(follower_sync.directory_rows()["A"][0][-1], 9)
 

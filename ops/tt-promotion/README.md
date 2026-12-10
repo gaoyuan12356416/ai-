@@ -8,7 +8,7 @@
 
 所有频道按相同顺序显示粉丝数：先用对应 TikTok 主页的精确值（`userInfo.statsV2.followerCount`），其次用已有的有效账号统计，最后用主页普通统计（`userInfo.stats.followerCount`，可能取整）。主页快照记录数字来源，旧快照中来源未知的数字沿用普通统计的优先级。真实的零显示为 0，所有来源都缺失时显示「待回传」。
 
-主页任务成功后通过 `channel-followers-db.conf` 启动 `tt-promotion-channel-followers-db.service`。它读取本轮主页快照和频道目录，在一个事务内更新 MySQL 表 `ads_ai.tiktok_channel_followers`。当前频道用 `is_active=1` 筛选，按 `tenant_key, channel_id` 定位；`follower_count` 为页面粉丝数，未知为 NULL，`synced_at_utc` 为最近一次同步该频道的 UTC 时间。移出目录的记录保留并标记为 0。部署时在写端单次执行 `channel_followers.sql`；业务查询走 63350 只读端，手动补同步可运行 `systemctl start tt-promotion-channel-followers-db.service`。
+主页任务通过 `channel-followers-db.conf` 将本轮频道粉丝数原子写入 `channel-followers-db.json`，随后启动 `tt-promotion-channel-followers-db.service`。写库服务只读导出文件，在一个事务内更新 MySQL 表 `ads_ai.tiktok_channel_followers`。当前频道用 `is_active=1` 筛选，按 `tenant_key, channel_id` 定位；`follower_count` 为页面粉丝数，未知为 NULL，`synced_at_utc` 为最近一次同步该频道的 UTC 时间。移出目录的记录保留并标记为 0。部署时在写端单次执行 `channel_followers.sql`，业务查询走 63350 只读端。重新采集并写库用 `systemctl start tt-promotion-homepage-bios.service`，只重试最近一份导出用 `systemctl start tt-promotion-channel-followers-db.service`。
 
 使用已推送的 GitHub 提交，在 CPU 数据盘的独立检出中运行 `python3 ops/tt-promotion/deploy.py stage COMMIT`、`init COMMIT`。先以实际 TT 服务账号及现有 TT 环境运行候选目录下的 `verify_runtime.py`。该脚本在临时库中建草稿并调用预演，读取真实账号、画像和素材。发布日报及效果仓分别从新版冻结计划及确认回执读入，统一归入 TT 自动模板。
 

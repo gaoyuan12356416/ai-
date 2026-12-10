@@ -1,6 +1,7 @@
 """Write the channel directory's follower counts after its hourly homepage refresh."""
 from contextlib import closing
 from datetime import datetime, timezone
+import argparse
 import json
 import logging
 import os
@@ -8,6 +9,7 @@ import os
 from features.tt_promotion import channels, homepage_bios, profiles
 
 
+FILENAME = "channel-followers-db.json"
 UPSERT = """INSERT INTO ads_ai.tiktok_channel_followers
     (tenant_key, channel_id, channel_name, username, follower_count, is_active, synced_at_utc)
     VALUES (%s, %s, %s, %s, %s, 1, %s)
@@ -59,11 +61,19 @@ def write_snapshot(db, directory, stamp):
     db.commit()
 
 
-def main():
+def export_snapshot():
+    directory = directory_rows()
+    profiles._write_snapshot(channels.promotion_db().parent, FILENAME, {
+        "synced_at_utc": datetime.now(timezone.utc).isoformat(), "tenants": directory,
+    })
+
+
+def sync_database():
     import pymysql
 
-    directory = directory_rows()
-    stamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    snapshot = json.loads((channels.promotion_db().parent / FILENAME).read_text(encoding="utf-8"))
+    directory = snapshot["tenants"]
+    stamp = datetime.fromisoformat(snapshot["synced_at_utc"]).astimezone(timezone.utc).replace(tzinfo=None)
     with closing(pymysql.connect(
         host="101.32.56.53", port=63353, database="ads_ai", charset="utf8mb4",
         user=os.environ["TT_FOLLOWERS_MYSQL_USER"], password=os.environ["TT_FOLLOWERS_MYSQL_PASSWORD"],
@@ -75,4 +85,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("export", "write"))
+    if parser.parse_args().action == "export":
+        export_snapshot()
+    else:
+        sync_database()
