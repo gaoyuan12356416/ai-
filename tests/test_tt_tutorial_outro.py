@@ -36,15 +36,14 @@ class TutorialOutroTests(unittest.TestCase):
         self.assertEqual(route.source_selection_maximum(1800, 600), 600)
 
     def test_prepare_transport(self):
-        gpu = GPUClient.__new__(GPUClient)
-        gpu._post = Mock(return_value={})
+        gpu = SimpleNamespace(_post=Mock(return_value={}))
         args = dict(job_id="test-tutorial-request", material={"content_id": "abcd", "media_url": "https://example.org/sample.mp4"},
                     source_trim_tail_seconds=0, expected_profile="fixed")
         for cap in (180, 599):
-            gpu.prepare(**args, source_max_seconds=cap)
+            GPUClient.prepare(gpu, **args, source_max_seconds=cap)
             path, body = gpu._post.call_args[0]
             self.assertEqual(path, "/internal/tt-post/prepare")
             self.assertEqual(body["source_max_seconds"], cap)
-        gpu.prepare(**args)
+        GPUClient.prepare(gpu, **args)
         self.assertNotIn("source_max_seconds", gpu._post.call_args[0][1])
 
