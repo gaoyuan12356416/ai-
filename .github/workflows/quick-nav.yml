@@ -1,0 +1,19 @@
+name: Quick navigation
+on:
+  push:
+    paths: &nav_paths
+      - 'static/quick-nav.js'
+      - 'static/navigation.json'
+      - 'static/ui-topbar.css'
+      - 'tests/quick-nav-tt-retirement.cjs'
+      - '.github/workflows/quick-nav.yml'
+  pull_request:
+    paths: *nav_paths
+permissions:
+  contents: read
+jobs:
+  sidebar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --test tests/quick-nav-tt-retirement.cjs

@@ -14,11 +14,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE_PATH = ROOT / "static" / "tt-post-pool.html"
-QUICK_NAV_PATH = ROOT / "static" / "quick-nav.js"
 NAVIGATION_PATH = ROOT / "static" / "navigation.json"
 
 PAGE = PAGE_PATH.read_text(encoding="utf-8")
-QUICK_NAV = QUICK_NAV_PATH.read_text(encoding="utf-8")
 NAVIGATION = json.loads(NAVIGATION_PATH.read_text(encoding="utf-8"))
 
 
@@ -65,8 +63,6 @@ class TtPostPoolUiTest(unittest.TestCase):
         self.assertEqual(item["href"], "/tt-post-pool.html")
         self.assertEqual(item["module"], "tt_posts")
         self.assertTrue(item["enabled"])
-        self.assertIn('ttPostPool: "/tt-post-pool.html"', QUICK_NAV)
-        self.assertIn('key: "ttPostPool"', QUICK_NAV)
 
     def test_page_does_not_embed_credentials_or_use_unsafe_html_sinks(self):
         for secret_fragment in ("AKIDvgCX", "KTN3WwHT", "secret-key", "secret-id"):

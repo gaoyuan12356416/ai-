@@ -26,7 +26,6 @@ SCRIPT_PATHS = {
 }
 PAGES = {name: path.read_text(encoding="utf-8") for name, path in PAGE_PATHS.items()}
 SCRIPTS = {name: path.read_text(encoding="utf-8") for name, path in SCRIPT_PATHS.items()}
-QUICK_NAV = (STATIC / "quick-nav.js").read_text(encoding="utf-8")
 NAVIGATION = json.loads((STATIC / "navigation.json").read_text(encoding="utf-8"))
 
 
@@ -96,7 +95,7 @@ class TtAutoPublishUiTest(unittest.TestCase):
         self.assertIn("window.UiTopbar.render", SCRIPTS["common"])
         self.assertIn("window.UiTopbar.handleAuthAction", SCRIPTS["common"])
 
-    def test_navigation_registers_both_independent_pages(self):
+    def test_legacy_api_access_records_remain_enabled(self):
         group = next(item for item in NAVIGATION if item.get("key") == "tiktok_platform")
         items = {item["key"]: item for item in group["items"]}
         expected = {
@@ -108,10 +107,6 @@ class TtAutoPublishUiTest(unittest.TestCase):
                 self.assertEqual(items[key]["href"], href)
                 self.assertEqual(items[key]["module"], "tt_posts")
                 self.assertTrue(items[key]["enabled"])
-                self.assertIn(f'key: "{key}"', QUICK_NAV)
-                self.assertIn(f'{key}: "{href}"', QUICK_NAV)
-        self.assertIn("ttAutoPublishTemplatesExists", QUICK_NAV)
-        self.assertIn("ttAutoPublishRunsExists", QUICK_NAV)
 
     def test_new_pages_use_only_the_new_api_namespace(self):
         combined = "\n".join(SCRIPTS.values())

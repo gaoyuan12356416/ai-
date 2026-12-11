@@ -18,7 +18,6 @@ class TTPublishLogsUiTests(unittest.TestCase):
         cls.html = (STATIC / "tt-publish-logs.html").read_text(encoding="utf-8")
         cls.js = (STATIC / "tt-publish-logs.js").read_text(encoding="utf-8")
         cls.pool = (STATIC / "tt-post-pool.html").read_text(encoding="utf-8")
-        cls.quick_nav = (STATIC / "quick-nav.js").read_text(encoding="utf-8")
         cls.navigation = json.loads((STATIC / "navigation.json").read_text(encoding="utf-8"))
 
     def test_page_exposes_source_trigger_filters_and_task_columns(self):
@@ -59,7 +58,6 @@ class TTPublishLogsUiTests(unittest.TestCase):
         )
         self.assertEqual(item["label"], "TT 发布日志")
         self.assertEqual(item["href"], "/tt-publish-logs.html")
-        self.assertIn('ttAutoPublishRuns: "/tt-publish-logs.html"', self.quick_nav)
 
     def test_dom_writes_are_text_only(self):
         self.assertNotIn("innerHTML", self.js)
