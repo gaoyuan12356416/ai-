@@ -14,9 +14,11 @@ AI backend.  It never writes to the source MySQL databases.
 
 from __future__ import annotations
 
+from features.publishing_products import current_app_id, source_app_scope, source_app_sql
 import contextlib
 import hashlib
 import http.client
+import inspect
 import json
 import math
 import os
@@ -62,6 +64,7 @@ from .core import (
     beijing_to_utc,
     caption_uses_desc_macro,
     caption_uses_code_macro,
+    caption_uses_drama_name_macro,
     caption_uses_url_macro,
     normalize_drama_language,
     redact_text,
@@ -107,7 +110,6 @@ DEFAULT_PREPARATION_MAX_ATTEMPTS = 5
 MAX_ACCOUNT_ROWS = 1000
 MAX_HTTP_BODY_BYTES = 256 * 1024
 MAX_HTTP_RESPONSE_BYTES = 1024 * 1024
-TOKEN_MIN_VALIDITY_SECONDS = 300
 CAPTION_DRAMA_LINE_RE = re.compile(r"(?m)^[ \t]*Drama ID:[ \t]*(\S+)[ \t]*$")
 SAFE_INTERNAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 ACCOUNT_SETTINGS_VALUE_FIELDS = frozenset(
@@ -180,7 +182,6 @@ WHERE is_active = 1
   AND account_status = 2
   AND token_status = 2
   AND disable_publish = 0
-  AND token_expires_time > %s
 ORDER BY source_account_id
 LIMIT 1001
 """
@@ -210,7 +211,25 @@ WHERE source_account_id = %s
   AND account_status = 2
   AND token_status = 2
   AND disable_publish = 0
-  AND token_expires_time > %s
+LIMIT 2
+"""
+
+
+# Exact metadata-only diagnostic used only when the normal eligibility query
+# returns no row.  It distinguishes an explicit token-status failure from real
+# account disablement without ever selecting the credential.
+ACCOUNT_STATUS_SQL = """
+SELECT
+  source_account_id,
+  token_status,
+  account_status,
+  token_expires_time,
+  disable_publish,
+  is_active,
+  last_seen_at,
+  updated_at
+FROM `ads_ai`.`tiktok_personal_account_snapshot`
+WHERE source_account_id = %s
 LIMIT 2
 """
 
@@ -225,7 +244,6 @@ WHERE source_account_id = %s
   AND account_status = 2
   AND token_status = 2
   AND disable_publish = 0
-  AND token_expires_time > %s
   AND access_token IS NOT NULL
   AND OCTET_LENGTH(access_token) > 0
 LIMIT 2
@@ -279,6 +297,69 @@ class GPUClientError(TTPostServiceError):
             "GPUClientError(code=%r, status=%r, unknown_outcome=%r)"
             % (self.code, self.status, self.unknown_outcome)
         )
+
+
+def _classify_gpu_token_failure(
+    code: str,
+    details: Mapping[str, Any],
+) -> Optional[Tuple[str, str, int]]:
+    """Map unambiguous TikTok rejection details for the new CPU consumer."""
+    if str(code or "") != "tt_upstream_rejected":
+        return None
+    upstream_code = str(details.get("upstream_code") or "").strip().lower()
+    try:
+        http_status = int(details.get("upstream_http_status") or 0)
+    except (TypeError, ValueError, OverflowError):
+        http_status = 0
+    scope_error = upstream_code in {
+        "scope_not_authorized",
+        "insufficient_scope",
+        "scope_permission_missing",
+    } or (
+        "scope" in upstream_code
+        and any(
+            marker in upstream_code
+            for marker in ("denied", "missing", "unauthorized")
+        )
+    )
+    token_error = http_status == 401 or upstream_code in {
+        "access_token_expired",
+        "access_token_invalid",
+        "invalid_access_token",
+        "oauth_token_invalid",
+        "token_expired",
+        "token_invalid",
+        "token_revoked",
+    } or (
+        "token" in upstream_code
+        and any(
+            marker in upstream_code
+            for marker in ("expired", "invalid", "revoked", "unauthorized")
+        )
+    )
+    log_id = str(details.get("log_id") or "")
+    reference = ", ".join(
+        value
+        for value in (
+            "code=%s" % upstream_code if upstream_code else "",
+            "log_id=%s" % log_id if log_id else "",
+        )
+        if value
+    )
+    suffix = "（TikTok %s）" % reference if reference else ""
+    if scope_error:
+        return (
+            "tt_access_token_scope_missing",
+            "TikTok账号Token权限不足，请重新登录授权并确认Content Posting权限" + suffix,
+            403,
+        )
+    if token_error:
+        return (
+            "tt_access_token_invalid",
+            "TikTok账号Token已失效，请重新登录授权" + suffix,
+            401,
+        )
+    return None
 
 
 def _exact_bool(value: Any, label: str) -> bool:
@@ -499,15 +580,6 @@ def _now_utc(now_fn: Callable[[], datetime]) -> datetime:
     if current.tzinfo is None:
         current = current.replace(tzinfo=UTC)
     return current.astimezone(UTC)
-
-
-def _minimum_token_expiry_ns(
-    now_fn: Callable[[], datetime],
-    *,
-    minimum_seconds: int = TOKEN_MIN_VALIDITY_SECONDS,
-) -> int:
-    current = _now_utc(now_fn)
-    return int((current + timedelta(seconds=int(minimum_seconds))).timestamp() * 1_000_000_000)
 
 
 @dataclass(frozen=True)
@@ -753,8 +825,7 @@ class MySQLSnapshotAccountRepository:
         }
 
     def list_public_accounts(self) -> List[Dict[str, Any]]:
-        minimum = _minimum_token_expiry_ns(self._now_fn)
-        rows = self._rows(ACCOUNT_LIST_SQL, (minimum,))
+        rows = self._rows(ACCOUNT_LIST_SQL, ())
         if len(rows) > MAX_ACCOUNT_ROWS:
             raise AccountSourceError(
                 "tt_account_source_too_large",
@@ -773,9 +844,61 @@ class MySQLSnapshotAccountRepository:
 
     def get_public_account(self, source_account_id: Any) -> Dict[str, Any]:
         normalized = _positive_decimal(source_account_id, "TikTok账号ID")
-        minimum = _minimum_token_expiry_ns(self._now_fn)
-        rows = self._rows(ACCOUNT_METADATA_SQL, (normalized, minimum))
-        if len(rows) != 1:
+        rows = self._rows(ACCOUNT_METADATA_SQL, (normalized,))
+        if len(rows) > 1:
+            raise AccountSourceError(
+                "tt_account_metadata_ambiguous",
+                "TikTok账号候选存在重复身份",
+                503,
+            )
+        if not rows:
+            status_rows = self._rows(ACCOUNT_STATUS_SQL, (normalized,))
+            if len(status_rows) > 1:
+                raise AccountSourceError(
+                    "tt_account_metadata_ambiguous",
+                    "TikTok账号候选存在重复身份",
+                    503,
+                )
+            if status_rows:
+                status_row = status_rows[0]
+                diagnostic_id = _positive_decimal(
+                    status_row.get("source_account_id"),
+                    "TikTok账号ID",
+                )
+                if not secrets.compare_digest(diagnostic_id, normalized):
+                    raise AccountSourceError(
+                        "tt_account_metadata_mismatch",
+                        "TikTok账号资料与请求账号不一致",
+                        409,
+                    )
+                try:
+                    is_active = int(status_row.get("is_active") or 0)
+                    account_status = int(status_row.get("account_status") or 0)
+                    token_status = int(status_row.get("token_status") or 0)
+                    disable_publish = int(status_row.get("disable_publish") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    raise AccountSourceError(
+                        "tt_account_metadata_invalid",
+                        "TikTok账号候选数据无效",
+                        503,
+                    ) from None
+                if (
+                    is_active == 1
+                    and account_status == 2
+                    and disable_publish == 0
+                    and token_status != 2
+                ):
+                    if token_status == 3:
+                        raise AccountSourceError(
+                            "tt_access_token_expired",
+                            "TikTok账号Token状态为已过期，请重新登录授权后等待每小时账号同步",
+                            409,
+                        )
+                    raise AccountSourceError(
+                        "tt_access_token_status_invalid",
+                        "TikTok账号Token状态异常，请重新登录授权后等待每小时账号同步",
+                        409,
+                    )
             raise AccountSourceError(
                 "tt_account_not_found",
                 "TikTok账号不存在或不满足候选条件",
@@ -792,8 +915,7 @@ class MySQLSnapshotAccountRepository:
 
     def _load_token(self, source_account_id: str) -> Optional[Mapping[str, Any]]:
         normalized = _positive_decimal(source_account_id, "TikTok账号ID")
-        minimum = _minimum_token_expiry_ns(self._now_fn)
-        rows = self._rows(ACCOUNT_TOKEN_SQL, (normalized, minimum))
+        rows = self._rows(ACCOUNT_TOKEN_SQL, (normalized,))
         if len(rows) != 1:
             return None
         row = rows[0]
@@ -821,6 +943,32 @@ class MySQLSnapshotAccountRepository:
 
 class _TTDramawaveCandidateSelector(DramawaveCandidateSelector):
     """Keep shared safety checks while applying TikTok's duration ceiling."""
+
+    def _pool_candidate(self, material_id, source_date, **_x_options):
+        # X manual-pool policy has evolved independently. Its relaxed image,
+        # deletion/product/language options do not change TT eligibility.
+        shared = super()._pool_candidate
+        if tuple(inspect.signature(shared).parameters) == ("material_id", "source_date"):
+            # Isolated TT releases retain the original strict two-argument X
+            # validator. TT's own row loader still enforces video/nondeleted/
+            # duration <= 3600 before its product/language/violation checks.
+            return shared(material_id, source_date)
+        return shared(material_id, source_date,
+            max_duration_seconds=TT_MAX_MATERIAL_DURATION_SECONDS,
+            allow_images=False, allow_deleted_materials=False,
+            require_dramawave_product=True, use_drama_language=False)
+
+    def _violation_counts(self, material_id):
+        from features.x_posts.selector import _cursor_row
+        sql = """SELECT
+            (SELECT COUNT(*) FROM `{schema}`.ads_facebook_violations f WHERE f.source_id=%s) AS facebook_count,
+            (SELECT COUNT(*) FROM `{schema}`.ads_tiktok_violations t WHERE t.source_id=%s OR t.original_source_id=%s) AS tiktok_count,
+            (SELECT COUNT(*) FROM `{schema}`.ads_twitter_violations x WHERE x.source_id=%s OR x.original_source_id=%s) AS twitter_count,
+            (SELECT COUNT(*) FROM `{schema}`.ads_resource_audit a WHERE a.resource_id=%s) AS resource_audit_count
+        """.format(schema=self.schema)
+        if tuple(inspect.signature(_cursor_row).parameters) == ("connection", "sql", "params"):
+            return _cursor_row(self.connection, sql, (material_id,) * 6)
+        return _cursor_row(self.connection, sql, (material_id,) * 6, query_stage="material")
 
     def _pool_drama_rows(
         self,
@@ -851,11 +999,12 @@ class _TTDramawaveCandidateSelector(DramawaveCandidateSelector):
             normalized_rows.append(item)
         return normalized_rows
 
-    def _pool_material_rows(self, material_id: str) -> List[Dict[str, Any]]:
+    def _pool_material_rows(self, material_id: str, *, allow_long_duration=False, max_duration_seconds=None) -> List[Dict[str, Any]]:
         sql = """
             SELECT
                 CAST(cs.id AS CHAR) AS material_id,
                 cs.product AS product,
+                {source_app_sql} AS source_app_id,
                 cs.type AS material_type,
                 cs.is_delete AS is_delete,
                 cs.url AS material_url,
@@ -867,7 +1016,7 @@ class _TTDramawaveCandidateSelector(DramawaveCandidateSelector):
              FROM `{schema}`.ads_custom_source cs
              WHERE cs.id = %s
              LIMIT 2
-        """.format(schema=self.schema)
+        """.format(schema=self.schema, source_app_sql=source_app_sql("cs", self.schema))
         cursor = None
         try:
             cursor = self.connection.cursor()
@@ -928,6 +1077,26 @@ class _TTDramawaveCandidateSelector(DramawaveCandidateSelector):
                 "TT素材时长必须大于0秒且不超过%d秒"
                 % TT_MAX_MATERIAL_DURATION_SECONDS,
             )
+        from features.x_posts.selector import _integer, contains_dangerous_tag
+        counts = self._violation_counts(material_id)
+        try:
+            normalized = [_integer(counts.get(key), key) for key in
+                          ("facebook_count", "tiktok_count", "twitter_count", "resource_audit_count")]
+        except CandidateSelectionError:
+            raise PoolCandidateRejection("violation_check_invalid", "素材违规记录返回无效数据") from None
+        if any(normalized):
+            raise PoolCandidateRejection("material_has_violation", "素材存在违规记录")
+        for label, values in (("source_tag", [row.get("source_tag_name")]), ("tag", self._material_tags(material_id))):
+            for value in values:
+                if value in (None, ""):
+                    continue
+                try:
+                    unsafe = contains_dangerous_tag(value)
+                except CandidateSelectionError:
+                    raise PoolCandidateRejection("material_%s_invalid" % label, "素材标签无法核对") from None
+                if unsafe:
+                    raise PoolCandidateRejection("material_%s_unsafe" % label, "素材标签不符合发布条件")
+        row["material_is_deleted"] = is_delete
         return rows
 
 
@@ -1081,6 +1250,7 @@ class GPUClient:
 
     __slots__ = (
         "base_url",
+        "_port",
         "_internal_token",
         "_seal_key",
         "timeout",
@@ -1097,7 +1267,28 @@ class GPUClient:
         timeout: int = 120,
         prepare_timeout: Optional[int] = None,
         connection_factory: Optional[Callable[[str, int, int], Any]] = None,
+        allowed_loopback_ports: Optional[Iterable[int]] = None,
     ):
+        raw_allowed_ports = (
+            (18830,)
+            if allowed_loopback_ports is None
+            else tuple(allowed_loopback_ports)
+        )
+        try:
+            allowed_ports = frozenset(int(value) for value in raw_allowed_ports)
+        except (TypeError, ValueError, OverflowError):
+            allowed_ports = frozenset()
+        if (
+            not allowed_ports
+            or len(allowed_ports) != 1
+            or not allowed_ports.issubset({18830, 18834})
+            or any(isinstance(value, bool) for value in raw_allowed_ports)
+        ):
+            raise TTPostServiceError(
+                "tt_gpu_url_invalid",
+                "TT GPU服务允许的loopback端口配置无效",
+                500,
+            )
         parsed = urllib.parse.urlsplit(str(base_url or "").rstrip("/"))
         try:
             port = parsed.port
@@ -1106,7 +1297,7 @@ class GPUClient:
         if (
             parsed.scheme != "http"
             or parsed.hostname != "127.0.0.1"
-            or port != 18830
+            or port not in allowed_ports
             or parsed.username is not None
             or parsed.password is not None
             or parsed.path not in ("", "/")
@@ -1115,7 +1306,7 @@ class GPUClient:
         ):
             raise TTPostServiceError(
                 "tt_gpu_url_invalid",
-                "TT GPU服务必须使用127.0.0.1:18830",
+                "TT GPU服务必须使用指定的127.0.0.1 loopback端口",
                 500,
             )
         token = str(internal_token or "")
@@ -1147,7 +1338,8 @@ class GPUClient:
                 "TT GPU prepare timeout is invalid",
                 500,
             )
-        self.base_url = "http://127.0.0.1:18830"
+        self.base_url = "http://127.0.0.1:%d" % port
+        self._port = int(port)
         self._internal_token = token
         self._seal_key = seal_key
         self.timeout = timeout
@@ -1163,8 +1355,10 @@ class GPUClient:
 
     def _connection(self, timeout: int) -> Any:
         if self._connection_factory is not None:
-            return self._connection_factory("127.0.0.1", 18830, timeout)
-        return http.client.HTTPConnection("127.0.0.1", 18830, timeout=timeout)
+            return self._connection_factory("127.0.0.1", self._port, timeout)
+        return http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=timeout
+        )
 
     def _post(
         self,
@@ -1258,6 +1452,14 @@ class GPUClient:
                     if isinstance(decoded.get("details"), Mapping)
                     else {}
                 )
+                message = str(
+                    decoded.get("message")
+                    or decoded.get("error_message")
+                    or "TT GPU请求失败"
+                )[:500]
+                token_failure = _classify_gpu_token_failure(code, details)
+                if token_failure is not None:
+                    code, message, status = token_failure
                 known_not_created_codes = {
                     "invalid_request",
                     "prepared_artifact_not_found",
@@ -1269,6 +1471,8 @@ class GPUClient:
                     "tt_manual_canary_target_mismatch",
                     "tt_manual_canary_artifact_mismatch",
                     "tt_upstream_rejected",
+                    "tt_access_token_invalid",
+                    "tt_access_token_scope_missing",
                     "credential_envelope_invalid",
                     "credential_envelope_expired",
                     "credential_binding_mismatch",
@@ -1291,11 +1495,7 @@ class GPUClient:
                     unknown = False
                 raise GPUClientError(
                     code,
-                    str(
-                        decoded.get("message")
-                        or decoded.get("error_message")
-                        or "TT GPU请求失败"
-                    )[:500],
+                    message,
                     status,
                     unknown_outcome=unknown,
                     publish_was_not_created=not_created,
@@ -1777,7 +1977,9 @@ def _caption_from_submission(
     content_id: Any,
     *,
     description: Any = None,
+    drama_name: Any = None,
     defer_description: bool = False,
+    defer_drama_name: bool = False,
 ) -> Tuple[str, str]:
     """Normalize editable templates while preserving legacy callers."""
 
@@ -1793,14 +1995,20 @@ def _caption_from_submission(
             template,
             content_id,
             description=description,
+            drama_name=drama_name,
             defer_url=True,
             defer_description=defer_description,
             defer_code=True,
+            defer_drama_name=defer_drama_name,
         )
         if raw_caption not in (None, ""):
             submitted = _bounded_text(raw_caption, "发布描述", 2200)
             if not (
-                defer_description and caption_uses_desc_macro(template)
+                (defer_description and caption_uses_desc_macro(template))
+                or (
+                    defer_drama_name
+                    and caption_uses_drama_name_macro(template)
+                )
             ):
                 if not secrets.compare_digest(
                     submitted.encode("utf-8"),
@@ -1822,9 +2030,11 @@ def _caption_from_submission(
         template,
         content_id,
         description=description,
+        drama_name=drama_name,
         defer_url=True,
         defer_description=defer_description,
         defer_code=True,
+        defer_drama_name=defer_drama_name,
     )
     if not secrets.compare_digest(
         rendered.encode("utf-8"),
@@ -1987,6 +2197,21 @@ class TTPostService:
             "TT媒体制作版本",
             128,
         )
+        if (
+            self.media_profile_version
+            in {
+                "tt-post-source-direct-v1",
+                "tt-post-random-overlay-hevc-720x1280-v3",
+                "tt-post-random-overlay-h264-720x1280-v3",
+            }
+            and self.source_trim_tail_seconds != 0
+        ):
+            raise TTPostServiceError(
+                "tt_media_profile_trim_forbidden",
+                "%s requires zero source trim"
+                % self.media_profile_version,
+                500,
+            )
         self.short_link_root = str(short_link_root or "").strip()
         self.code_resolver = code_resolver or TTCodeRouteResolver(
             self.store.db_path,
@@ -2398,16 +2623,17 @@ class TTPostService:
             defer_url=True,
             defer_description=True,
             defer_code=True,
+            defer_drama_name=True,
         )
         # A pure stop must not require the operator to create a new consent
         # record. The UI still submits an explicit accepted=false placeholder
         # when disabling; ignore it and let the core preserve prior consent.
         consent = self._consent_from_payload(payload) if enabled else None
 
-        # Configuration membership is metadata-only. TikTok Creator Info is a
-        # volatile publish-time capability and must not block saving a draft
-        # or enabling a configuration. New/active members still have to exist
-        # in the trusted snapshot and have local publication settings.
+        # Configuration membership is metadata-only. Volatile account state
+        # and TikTok Creator Info are publish-time capabilities and must not
+        # block saving edited configuration. Persisted local settings remain
+        # the trust record for newly added account IDs.
         current_config = self.store.get_auto_publish_config()
         if expected_version != int(current_config.get("version") or 0):
             raise TTPostServiceError(
@@ -2419,30 +2645,13 @@ class TTPostService:
             str(value)
             for value in current_config.get("account_ids") or []
         }
-        ids_to_validate = account_ids if enabled else [
+        ids_to_validate = [
             account_id
             for account_id in account_ids
             if account_id not in existing_ids
         ]
-        if ids_to_validate:
-            trusted_ids = {
-                str(item.get("source_account_id") or "")
-                for item in self.account_repository.list_public_accounts()
-                if isinstance(item, Mapping)
-            }
-            missing_ids = [
-                account_id
-                for account_id in ids_to_validate
-                if account_id not in trusted_ids
-            ]
-            if missing_ids:
-                raise TTPostServiceError(
-                    "tt_post_auto_account_not_found",
-                    "Automatic publish account is not in the trusted account snapshot",
-                    409,
-                )
-            for account_id in ids_to_validate:
-                self.store.get_account_settings(account_id, required=True)
+        for account_id in ids_to_validate:
+            self.store.get_account_settings(account_id, required=True)
 
         if enabled:
             for account_id in account_ids:
@@ -2726,20 +2935,26 @@ class TTPostService:
         )
         return result
 
+    def _resolve_material(self, material_id, caption_template=""):
+        from features.x_posts.moboreels import contains_macro, source_policy
+        with source_policy(contains_macro(caption_template)):
+            return self.material_resolver.resolve(material_id)
+
     def _resolve_and_prepare(
         self,
         material_id: Any,
         *,
         gpu_job_id: str = "",
+        caption_template: str = "",
     ) -> Dict[str, Any]:
         return self._prepare_resolved(
-            self.material_resolver.resolve(material_id),
+            self._resolve_material(material_id, caption_template),
             gpu_job_id=gpu_job_id,
         )
 
     def material_preview(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
         material_id = _positive_decimal(payload.get("material_id"), "素材ID", 19)
-        resolved = dict(self.material_resolver.resolve(material_id))
+        resolved = dict(self._resolve_material(material_id, payload.get("caption_template") or self.store.get_auto_publish_config().get("caption_template")))
         publication = self.store.get_material_publication_state(material_id)
         resolved.update(
             {
@@ -2792,6 +3007,12 @@ class TTPostService:
         self,
         payload: Mapping[str, Any],
     ) -> Dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            raise TTPostServiceError("invalid_request", "立即测试发布字段无效", 400)
+        payload = dict(payload)
+        actor = payload.pop("_internal_actor", {})
+        if not isinstance(actor, Mapping) or set(actor) - {"user_id", "name", "tenant_key"}:
+            raise TTPostServiceError("invalid_request", "内部操作人身份无效", 400)
         required = {
             "source_account_id",
             "material_id",
@@ -2901,7 +3122,7 @@ class TTPostService:
             {"source_account_id": account_id}
         )["item"]
         self._assert_creator_settings(creator, settings)
-        resolved = dict(self.material_resolver.resolve(material_id))
+        resolved = dict(self._resolve_material(material_id, config.get("caption_template")))
 
         # A same-key retry is allowed. A different active or unknown attempt
         # for the same material is fail-closed until it reaches a clear result.
@@ -2955,6 +3176,7 @@ class TTPostService:
             resolved["content_id"],
             url=short_url or None,
             description=resolved.get("description"),
+            drama_name=resolved.get("drama_name"),
         )
         synced_at = _now_utc(self._now_fn).replace(
             microsecond=0
@@ -2997,6 +3219,8 @@ class TTPostService:
             creator_username_snapshot=creator.get("creator_username"),
             creator_info_hash=_creator_info_hash(creator),
             creator_info_synced_at=synced_at,
+            actor_user_id=actor.get("user_id", ""),
+            actor_name=actor.get("name", ""),
         )
         kicked = self._kick_preparation_runner()
         return {
@@ -3629,6 +3853,8 @@ class TTPostService:
     ) -> Dict[str, Any]:
         if not isinstance(payload, Mapping):
             raise TTPostServiceError("invalid_request", "请求体必须是对象", 400)
+        payload = dict(payload)
+        moboreels_actor = payload.pop("_internal_actor", {})
         allowed = {
             "idempotency_key",
             "source_account_id",
@@ -3722,7 +3948,7 @@ class TTPostService:
                 )
             }
         )
-        resolved = dict(self.material_resolver.resolve(material_id))
+        resolved = dict(self._resolve_material(material_id, (auto_config or {}).get("caption_template") or payload.get("caption_template")))
         if resolved["content_id"] != requested_content_id:
             raise TTPostServiceError(
                 "tt_content_id_mismatch",
@@ -3737,6 +3963,7 @@ class TTPostService:
                 payload,
                 resolved["content_id"],
                 description=resolved.get("description"),
+                drama_name=resolved.get("drama_name"),
             )
         else:
             caption_template = str(auto_config.get("caption_template") or "")
@@ -3744,6 +3971,7 @@ class TTPostService:
                 caption_template,
                 resolved["content_id"],
                 description=resolved.get("description"),
+                drama_name=resolved.get("drama_name"),
                 defer_url=True,
                 defer_code=True,
             )
@@ -3786,6 +4014,8 @@ class TTPostService:
             material_language=resolved.get("material_language"),
             material_tag=resolved.get("material_tag"),
             description=resolved.get("description"),
+            actor_user_id=str(moboreels_actor.get("user_id") or ""),
+            actor_name=str(moboreels_actor.get("name") or ""),
         )
         result = self._material_intake_api_item(item)
         result["account_name_snapshot"] = str(
@@ -5316,6 +5546,7 @@ class TTPostService:
                 url=existing.get("short_url"),
                 description=existing.get("description"),
                 code=existing.get("code"),
+                drama_name=existing.get("drama_name"),
             )
         if not secrets.compare_digest(
             str(existing.get("caption") or "").encode("utf-8"),
@@ -5329,6 +5560,8 @@ class TTPostService:
         return existing
 
     def queue_create(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        payload = dict(payload)
+        moboreels_actor = payload.pop("_internal_actor", {})
         if not isinstance(payload, Mapping):
             raise TTPostServiceError("invalid_request", "请求体必须是对象", 400)
         idempotency_key = _bounded_text(
@@ -5359,6 +5592,7 @@ class TTPostService:
                 payload,
                 requested_content_id,
                 defer_description=True,
+                defer_drama_name=True,
             )
         elif submitted_caption not in (None, ""):
             candidate_template = None
@@ -5386,6 +5620,7 @@ class TTPostService:
         )
         existing = self._existing_queue(
             idempotency_key=idempotency_key,
+            moboreels_actor=moboreels_actor,
             account_id=account_id,
             material_id=material_id,
             content_id=requested_content_id,
@@ -5445,7 +5680,7 @@ class TTPostService:
         creator_synced_at = _now_utc(self._now_fn).replace(
             microsecond=0
         ).isoformat().replace("+00:00", "Z")
-        prepared = self._resolve_and_prepare(material_id)
+        prepared = self._resolve_and_prepare(material_id, caption_template=candidate_template)
         gpu_job_id = prepared["gpu_job_id"]
         if prepared["content_id"] != requested_content_id:
             raise TTPostServiceError(
@@ -5457,6 +5692,7 @@ class TTPostService:
             payload,
             requested_content_id,
             description=prepared.get("description"),
+            drama_name=prepared.get("drama_name"),
         )
         maximum_duration = int(
             creator.get("max_video_post_duration_sec") or 0
@@ -5721,6 +5957,8 @@ class TTPostService:
         """Persist and materialize the immutable redirect before Direct Post."""
 
         current = dict(queue)
+        from .moboreels import prepare_caption
+        current = prepare_caption(self.store, current, claim_token, direct=False)
         short_url = str(current.get("short_url") or "")
         if not short_url:
             if int(current.get("short_link_id") or 0) or str(
@@ -5885,6 +6123,8 @@ class TTPostService:
         claim_token: str,
     ) -> Dict[str, Any]:
         current = dict(item)
+        from .moboreels import prepare_caption
+        current = prepare_caption(self.store, current, claim_token, direct=True)
         short_url = str(current.get("short_url") or "")
         if not short_url:
             return current
@@ -6105,6 +6345,7 @@ class TTPostService:
         rows = self.store.list_direct_tests(
             status="reconciling",
             limit=_positive_int(limit, "立即测试核对数量", 100),
+            exclude_pipeline_owned=True,
         )
         return {
             "items": [self._direct_test_api_item(row) for row in rows],
@@ -6724,7 +6965,7 @@ class TTPostRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _body(self) -> Dict[str, Any]:
+    def _body(self, *, pipeline=False) -> Dict[str, Any]:
         raw_length = str(self.headers.get("Content-Length") or "0")
         try:
             length = int(raw_length)
@@ -6741,7 +6982,7 @@ class TTPostRequestHandler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeError, ValueError):
             raise TTPostServiceError("invalid_request", "请求体不是有效JSON", 400) from None
-        if not isinstance(payload, dict) or _contains_sensitive_key(payload):
+        if not isinstance(payload, dict) or (not pipeline and _contains_sensitive_key(payload)):
             raise TTPostServiceError("invalid_request", "请求体包含无效字段", 400)
         return payload
 
@@ -6753,6 +6994,20 @@ class TTPostRequestHandler(BaseHTTPRequestHandler):
             return {"ok": True, "gates": service.gates.as_dict()}
         if not self._authorized():
             raise PermissionError
+        if self.command == "POST":
+            from features.pipeline_dispatch.legacy_admission import handoff
+            result = handoff("tt", path)
+            if result is not None:
+                return result
+        if self.command == "POST" and path.startswith("/internal/pipeline-dispatch/tt/"):
+            if os.environ.get("PIPELINE_TT_CANONICAL_BRIDGE_ENABLED") != "1":
+                raise TTPostServiceError("pipeline_bridge_disabled", "任务分配接口尚未启用", 503)
+            from features.pipeline_dispatch.tt_native import handle_tt_dispatch
+            from features.pipeline_dispatch.adapters import AdapterError
+            try:
+                return handle_tt_dispatch(service, path.rsplit("/", 1)[-1], self._body(pipeline=True))
+            except AdapterError as exc:
+                raise TTPostServiceError(exc.code, exc.code, 409) from None
         if self.command == "GET" and path == "/internal/tt-posts/code-resolve":
             query_params = urllib.parse.parse_qs(
                 parsed.query,
