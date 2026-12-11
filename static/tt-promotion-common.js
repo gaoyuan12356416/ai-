@@ -126,7 +126,7 @@
   function byId(row) {return String(row.account_id);}
   function name(row) {return row.nickname || row.account_display_name || row.account_username || byId(row);}
   function status(raw) {
-    const states={needs_review:"待核对",enqueued:"已进入执行队列",missed:"已错过时段",selecting:"选材中",draft:"草稿",enabled:"已启用",disabled:"已停用",queued:"已入队",scheduled:"已预约",reserved:"已预约",ready:"就绪",eligible:"可选",selected:"已选材",matched:"已匹配",skipped:"已跳过",conflict:"时间冲突",blocked:"受限",preparing:"制作中",running:"执行中",pending:"待执行",waiting:"等待中",publishing:"提交中",reconciling:"回执核对中",unknown:"回执待核对",published:"已确认发布",confirmed:"已确认发布",failed:"失败",completed:"已完成",completed_with_errors:"部分失败",partial:"部分完成",cancelled:"已取消",canceled:"已取消",retry_wait:"等待重试",no_candidate:"无候选",manual:"手动",auto:"自动",scheduler:"排期",fixed:"固定",random:"随机",clear:"无冲突",preview:"预演",planned:"已计划",sent:"已提交"};
+    const states={repost_scheduled:"已安排补发",needs_review:"待核对",enqueued:"已进入执行队列",missed:"已错过时段",selecting:"选材中",draft:"草稿",enabled:"已启用",disabled:"已停用",queued:"已入队",scheduled:"已预约",reserved:"已预约",ready:"就绪",eligible:"可选",selected:"已选材",matched:"已匹配",skipped:"已跳过",conflict:"时间冲突",blocked:"受限",preparing:"制作中",running:"执行中",pending:"待执行",waiting:"等待中",publishing:"提交中",reconciling:"回执核对中",unknown:"回执待核对",published:"已确认发布",confirmed:"已确认发布",failed:"失败",completed:"已完成",completed_with_errors:"部分失败",partial:"部分完成",cancelled:"已取消",canceled:"已取消",retry_wait:"等待重试",no_candidate:"无候选",manual:"手动",auto:"自动",scheduler:"排期",fixed:"固定",random:"随机",clear:"无冲突",preview:"预演",planned:"已计划",sent:"已提交"};
     return states[raw] || raw || "—";
   }
   function statusBadge(raw) {

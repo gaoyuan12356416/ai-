@@ -22,7 +22,7 @@ from .pub_native import MaterialDurationMismatch, PublicationError, Runtime, num
 from .pub_store import BEIJING, PreviewStore, connection, dump, install, iso, load, now
 
 DEFAULT_DB = "/mnt/data-disk/tt-promotion/promotion.sqlite3"
-TERMINAL = {"published", "failed", "no_candidate", "canceled", "cancelled", "skipped", "missed"}
+TERMINAL = {"published", "failed", "no_candidate", "canceled", "cancelled", "skipped", "missed", "repost_scheduled"}
 _PREVIEW_WORKERS = threading.BoundedSemaphore(3)
 _PREVIEW_LOCK = threading.Lock()
 _PREVIEW_ACTIVE = set()
@@ -249,6 +249,8 @@ def summarize(items):
         return "needs_review"
     if items and all(i["result_bucket"] == "confirmed" for i in items):
         return "published"
+    if states and all(s == "repost_scheduled" for s in states):
+        return "repost_scheduled"
     if states and all(s in TERMINAL for s in states):
         return "completed_with_errors"
     return "running" if any(s not in ("planned", "enqueued") for s in states) else "planned"
@@ -1169,6 +1171,7 @@ class Publisher:
             opts = load(r["opts"])
             expected = opts.get("expected") or {}
             state = r["native_status"] or r["state"]
+            repost_scheduled = r["state"] == "repost_scheduled" and r["result_bucket"] == "skipped"
             actual_mid = r["native_material"] or r["material_id"] or ch.get("material_id")
             actual_cid = r["content_id"] or ch.get("content_id", "")
             comparison = "not_previewed"
@@ -1195,17 +1198,17 @@ class Publisher:
                 dict(
                     id=r["task_id"],
                     account_id=r["account_id"],
-                    status=r["native_status"] or r["state"],
+                    status="repost_scheduled" if repost_scheduled else state,
                     unknown_outcome=bool(r["unknown_outcome"]),
                     result_bucket=r["result_bucket"],
                     scheduled_at_utc=r["scheduled_at"],
                     planned_at_utc=ch.get("planned_at_utc") or opts.get("_requested_at") or r["scheduled_at"],
                     release_at_utc=ch.get("release_at_utc") or expected.get("release_at_utc"),
                     deploy_time=ch.get("deploy_time"),
-                    reason=r["error_message"] or r["reason"] or ch.get("reason", ""),
+                    reason=r["reason"] if repost_scheduled else r["error_message"] or r["reason"] or ch.get("reason", ""),
                     error_code=r["error_code"],
                     content_id=r["content_id"] or ch.get("content_id", ""),
-                    material_id=r["native_material"] or r["material_id"],
+                    material_id=actual_mid,
                     drama_name=ch.get("drama_name", ""),
                     decision=ch.get("decision"),
                     main_account=ch.get("main_account"),

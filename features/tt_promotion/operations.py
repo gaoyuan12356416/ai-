@@ -19,7 +19,7 @@ RESULT = """CASE
      OR (t.status='published' AND COALESCE(t.publish_id,'')='') THEN 'review'
  WHEN t.status='published' AND COALESCE(t.publish_id,'')<>'' THEN 'confirmed'
  WHEN COALESCE(t.status,s.state)='failed' THEN 'failed'
- WHEN COALESCE(t.status,s.state) IN ('skipped','missed','no_candidate','canceled','cancelled') THEN 'skipped'
+ WHEN COALESCE(t.status,s.state) IN ('skipped','missed','no_candidate','canceled','cancelled','repost_scheduled') THEN 'skipped'
  ELSE 'pending' END"""
 
 
@@ -83,14 +83,15 @@ def runs_query(actor, scope, filters):
     counts = ", ".join(f"SUM(bucket='{bucket}') AS {bucket}" for bucket in BUCKETS)
     sql = f"""WITH slots AS (
       SELECT j.id,j.template_id,j.template_name,j.version,j.trigger_type,j.created_at,
-             s.account_id,s.scheduled_at,COALESCE(t.status,s.state) AS state,{RESULT} AS bucket
+             s.account_id,s.scheduled_at,s.state AS slot_state,COALESCE(t.status,s.state) AS state,{RESULT} AS bucket
       FROM ttp_job j JOIN ttp_slot s ON s.job_id=j.id
       LEFT JOIN tt_auto_task t ON t.run_id=s.native_run_id AND t.account_id=s.account_id
       WHERE {" AND ".join(where)}
     ), grouped AS (
       SELECT id,template_id,template_name,version,trigger_type,created_at,
              MIN(scheduled_at) AS scheduled_at_utc,COUNT(*) AS expected,
-             SUM(state IN ('planned','enqueued')) AS unstarted,{counts}
+             SUM(state IN ('planned','enqueued')) AS unstarted,
+             SUM(slot_state='repost_scheduled' AND bucket='skipped') AS reposts,{counts}
       FROM slots GROUP BY id{having}
     ) """
     return sql, params
@@ -100,8 +101,11 @@ def summary_row(row):
     item = dict(row)
     counts = {key: item.pop(key) for key in ("expected", *BUCKETS)}
     unstarted = item.pop("unstarted")
+    reposts = item.pop("reposts")
     if counts["review"]:
         status = "needs_review"
+    elif reposts == counts["expected"]:
+        status = "repost_scheduled"
     elif unstarted == counts["expected"]:
         status = "planned"
     elif counts["pending"]:

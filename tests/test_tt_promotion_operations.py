@@ -4,6 +4,7 @@ import unittest
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from features.tt_auto_posts.legacy_reader import LEGACY_MATERIAL_TABLES
@@ -75,6 +76,26 @@ class PromotionOperationsTest(unittest.TestCase):
         self.assertEqual(read(end="2026-11-25")["total"], 0)
         with self.assertRaises(ChannelError):
             read(status="invalid")
+
+    def test_scheduled_repost_preserves_the_original_skip(self):
+        from features.tt_promotion.publishing import Publisher
+
+        at = "2026-12-11T01:00:00+00:00"
+        with connection(self.path, write=True) as db:
+            old = self.job(db, "original", at, state="repost_scheduled")
+            self.job(db, f"repost:{old}:12", at, state="reserved")
+            db.execute(
+                "UPDATE ttp_slot SET choice=?,reason=? WHERE job_id=?",
+                (dump({"material_id": "501"}), "已安排补发", old),
+            )
+        rows = operations.read("/history", {"status": "skipped"}, self.actor, self.scope, self.path)
+        self.assertEqual([(r["id"], r["status"]) for r in rows["items"]], [(old, "repost_scheduled")])
+        self.assertEqual(rows["items"][0]["counts"]["confirmed"], 0)
+        publisher = Publisher(self.path, runtime=SimpleNamespace(store=None))
+        detail = publisher.run_detail(old, self.actor, self.scope)
+        self.assertEqual(detail["status"], "repost_scheduled")
+        self.assertEqual(detail["items"][0]["material_id"], "501")
+        self.assertEqual(detail["items"][0]["result_bucket"], "skipped")
 
     def test_stats_dates_frozen_and_projection(self):
         stamp = "2026-11-25T05:00:00+00:00"  # after noon in Beijing
