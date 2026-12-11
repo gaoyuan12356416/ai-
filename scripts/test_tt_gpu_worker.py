@@ -2904,7 +2904,7 @@ class TTGPUWorkerTests(unittest.TestCase):
 
     def test_direct_outro_checks_exact_output_limit_before_storage(self):
         config = make_direct_outro_config(self.root)
-        runner = FakeRunner([input_probe(1100), input_probe(11.766667), prepared_probe(600.0001)])
+        runner = FakeRunner([input_probe(595), input_probe(11.766667), prepared_probe(600.0001)])
         processor = self.processor(config=config, runner=runner, downloader=make_downloader([]))
         with self.assertRaises(worker.TTGPUError) as caught:
             processor.prepare(make_prepare(expected_profile=worker.DIRECT_OUTRO_PROFILE,
