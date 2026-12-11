@@ -9,9 +9,10 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import store
+from . import fb_label_setting, store
 
 NAV = {
+    fb_label_setting.ENDPOINT: {"fbPageManagement"},
     "fb": {
         "fbAutoPublishTemplates",
         "fbPageManagement",
@@ -114,13 +115,13 @@ class Handler(BaseHTTPRequestHandler):
                     or type(data["enabled"]) is not bool
                 ):
                     return self.reply(400, error="开关值无效")
-                enabled = store.change_setting(
-                    endpoint,
-                    data["enabled"],
-                    str(user["tenant_key"]) + "/" + str(user["user_id"]),
-                )
+                actor = str(user["tenant_key"]) + "/" + str(user["user_id"])
+                if endpoint == fb_label_setting.ENDPOINT:
+                    enabled = fb_label_setting.change_setting(data["enabled"], actor)
+                else:
+                    enabled = store.change_setting(endpoint, data["enabled"], actor)
             else:
-                enabled = store.setting(endpoint)
+                enabled = fb_label_setting.setting() if endpoint == fb_label_setting.ENDPOINT else store.setting(endpoint)
             return self.reply(
                 200, endpoint=endpoint, enabled=enabled, editable=editable
             )
