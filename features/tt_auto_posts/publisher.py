@@ -45,7 +45,7 @@ from .selector import (
     SelectionRules,
     TwoStageSelector,
 )
-from .tutorial_outro import OUTRO_NET_SECONDS_CEIL, SOURCE_LIMITS
+from .tutorial_outro import OUTRO_NET_SECONDS_CEIL, OUTPUT_LIMITS, SOURCE_LIMITS
 from .validation import (
     DEFAULT_VIDEO_TEMPLATE,
     VIDEO_TEMPLATE_DIRECT_OUTRO,
@@ -88,6 +88,13 @@ class VideoTemplateRoute:
     media_profile_version: str
     source_trim_tail_seconds: float
     source_max_seconds: Optional[int] = None
+    output_max_seconds: Optional[int] = None
+
+    def check_output_duration(self, duration):
+        if self.output_max_seconds is not None and not (0 < (duration or 0) <= self.output_max_seconds):
+            raise AutoPostExecutionError(
+                "tt_auto_output_duration_limit", "成片总时长超过模板上限或无有效时长", 409
+            )
 
     def source_selection_maximum(self, configured, account_maximum):
         budget = account_maximum
@@ -479,7 +486,8 @@ class AutoPostExecutor:
                 503,
             )
         if source_limit is not None:
-            return replace(route, source_trim_tail_seconds=0.0, source_max_seconds=source_limit)
+            return replace(route, source_trim_tail_seconds=0.0, source_max_seconds=source_limit,
+                           output_max_seconds=OUTPUT_LIMITS.get(template_key))
         return route
 
     def _now(self) -> datetime:
@@ -670,6 +678,8 @@ class AutoPostExecutor:
         cut_options = {}
         if video_route.source_max_seconds is not None:
             cut_options["source_max_seconds"] = video_route.source_max_seconds
+        if video_route.output_max_seconds is not None:
+            cut_options["output_max_seconds"] = video_route.output_max_seconds
         prepared = video_route.gpu_client.prepare(
             job_id=job_id,
             material={
@@ -721,6 +731,7 @@ class AutoPostExecutor:
         except (TypeError, ValueError, OverflowError):
             output_size = 0
             duration = 0
+        video_route.check_output_duration(duration)
         if (
             output_size <= 0
             or not math.isfinite(duration)
@@ -954,6 +965,7 @@ class AutoPostExecutor:
             )
         video_route = self._video_route_for_task(task)
         job_id = _stable_gpu_job_id(task)
+        video_route.check_output_duration(task.prepared_duration_sec)
         with self.account_source.publish_credentials(task.account_id) as credentials:
             creator = self._creator_info(
                 video_route.gpu_client.creator_info(

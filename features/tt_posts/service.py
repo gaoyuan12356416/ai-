@@ -1580,6 +1580,7 @@ class GPUClient:
         source_trim_tail_seconds: float,
         expected_profile: str,
         source_max_seconds: Optional[int] = None,
+        output_max_seconds: Optional[int] = None,
     ) -> Dict[str, Any]:
         payload = {
             "job_id": job_id,
@@ -1590,6 +1591,8 @@ class GPUClient:
         }
         if source_max_seconds is not None:
             payload["source_max_seconds"] = source_max_seconds
+        if output_max_seconds is not None:
+            payload["output_max_seconds"] = output_max_seconds
         return self._post("/internal/tt-post/prepare", payload)
 
     def publish(
