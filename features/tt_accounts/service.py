@@ -127,6 +127,8 @@ class AccountsApp:
         self.channels = ChannelBridge(self)
         from .direct_post import DirectPost
         self.direct_post = DirectPost(self, env)
+        from .manual import ManualPublishing
+        self.manual = ManualPublishing(self)
 
     @contextmanager
     def db(self):
@@ -154,13 +156,14 @@ class AccountsApp:
                 "callback_url": self.redirect_uri, "scopes": self.scopes, "version": self.version,
                 "direct_post_configured": self.direct_post.configured}
 
-    def authorize(self, actor, binding, *, direct_post=False):
+    def authorize(self, actor, binding, *, direct_post=False, from_manual=False):
         if direct_post:
             self.direct_post.require_config()
         tenant, user = actor_identity(actor)
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}", str(binding)):
             raise AccountsError("invalid_request", "授权会话无效，请刷新页面。")
-        state = ("tta_dp." if direct_post else "tta_") + secrets.token_urlsafe(32)
+        prefix = "tta_dp." if direct_post else "tta_m." if from_manual else "tta_"
+        state = prefix + secrets.token_urlsafe(32)
         with self.db() as db:
             db.execute("DELETE FROM oauth_states WHERE expires < ?", (time.time(),))
             db.execute("INSERT INTO oauth_states VALUES(?,?,?,?,?,?)",
@@ -389,7 +392,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             query = {"oauth": "error", "reason": "service_unavailable"}
         self.send_response(303)
-        self.send_header("Location", PAGE + "?" + urlencode(query))
+        state = parse_qs(parsed.query).get("state", [""])[0]
+        destination = "/tt-manual-publish.html" if state.startswith("tta_m.") else PAGE
+        self.send_header("Location", destination + "?" + urlencode(query))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", "0")
@@ -413,14 +418,17 @@ class Handler(BaseHTTPRequestHandler):
             actor = body.get("actor", {})
             actor_identity(actor)
             path = urlsplit(self.path).path
-            if path == "/internal/config":
+            if path.startswith("/internal/manual/"):
+                result = self.server.app.manual.dispatch(path.rsplit("/", 1)[-1], actor, body)
+            elif path == "/internal/config":
                 result = self.server.app.config()
             elif path == "/internal/accounts":
                 result = self.server.app.accounts(actor)
                 result["direct_post_items"] = self.server.app.direct_post.list_accounts(actor)
             elif path in ("/internal/authorize", "/internal/direct-post-authorize"):
                 result = self.server.app.authorize(actor, body.get("binding", ""),
-                                                   direct_post=path == "/internal/direct-post-authorize")
+                                                   direct_post=path == "/internal/direct-post-authorize",
+                                                   from_manual=body.get("from_manual") is True)
             elif path in ("/internal/direct-post-verify", "/internal/direct-post-disconnect"):
                 method = self.server.app.direct_post.verify if path.endswith("-verify") else self.server.app.direct_post.disconnect
                 result = method(actor, body.get("account_id", ""))
@@ -442,6 +450,7 @@ def main():
     os.umask(0o077)
     server = ThreadingHTTPServer(("127.0.0.1", 18981), Handler)
     server.app = AccountsApp()
+    server.app.manual.start_worker()
     server.serve_forever()
 
 

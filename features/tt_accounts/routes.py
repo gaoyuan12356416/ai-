@@ -51,6 +51,11 @@ def dispatch(handler, parsed, app):
     if not session.get("user_id") or not session.get("tenant_key") or session.get("auth_type") == "api_token":
         return respond(handler, 403, {"error": "cookie_auth_required"}, no_store=True)
     actor = {key: str(session.get(key) or "") for key in ("user_id", "tenant_key", "name")}
+    if parsed.path.startswith("/api/tt-accounts/manual/") and not handler._require_cookie_navigation_item("ttManualPublish"):
+        return
+    if parsed.path.startswith("/api/tt-accounts/manual/") and parsed.path != "/api/tt-accounts/manual/authorize":
+        from .manual_web import dispatch as manual_dispatch
+        return manual_dispatch(handler, parsed, app, session, actor)
     headers = {}
     payload = {"actor": actor}
     action = ""
@@ -60,8 +65,10 @@ def dispatch(handler, parsed, app):
         if not handler._require_same_origin_json():
             return
         # Do not accept actor/owner identity from client-supplied JSON.
-        if parsed.path in ("/api/tt-accounts/authorize", "/api/tt-accounts/direct-post/authorize"):
+        if parsed.path in ("/api/tt-accounts/authorize", "/api/tt-accounts/direct-post/authorize", "/api/tt-accounts/manual/authorize"):
             action = "direct-post-authorize" if "/direct-post/" in parsed.path else "authorize"
+            if parsed.path == "/api/tt-accounts/manual/authorize":
+                payload["from_manual"] = True
             cookie = SimpleCookie(handler.headers.get("Cookie", ""))
             binding = cookie[COOKIE].value if COOKIE in cookie else ""
             if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}", binding):

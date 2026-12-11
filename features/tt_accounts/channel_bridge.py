@@ -129,6 +129,10 @@ class ChannelBridge:
                 raise AccountsError("publish_scope_missing", "请通过新后台重新授权视频发布权限。", 409)
             data = self.app.client.call("business/video/settings/", token=grant["access_token"],
                                        params={"business_id": row["open_id"]})
+        if body.get("require_duration"):
+            duration = data.get("max_video_post_duration_sec")
+            if type(duration) not in (int, float) or duration <= 0:
+                raise AccountsError("duration_unavailable", "TikTok 未返回有效的账号时长上限，请稍后重试。", 502)
         return {"creator_username": row["username"], "creator_nickname": row["display_name"],
                 "creator_avatar_url": "", "privacy_level_options": ["PUBLIC_TO_EVERYONE"],
                 "comment_disabled": data.get("comment_disabled", True),

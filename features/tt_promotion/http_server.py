@@ -144,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and path.path == "/health":
             return self.reply(200, {"ok": True, "service": "tt-promotion"})
         try:
+            if self.command == "POST" and path.path == "/internal/tt-manual-account-check":
+                from .personal_check import check
+                return self.reply(200, check(self))
             if self.command == "POST" and path.path == "/internal/tt-authorization-refresh":
                 from . import backend_auth
                 token = os.environ.get("TT_ACCOUNTS_PUBLISHER_TOKEN", "")

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>TikTok 手动发布 · AI 自动后台</title>
+    <link rel="stylesheet" href="/ui-topbar.css" />
+    <link rel="stylesheet" href="/tt-manual-publish.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand"><b>AI</b><span>AI自动后台</span></div>
+        <nav id="quickNav" class="nav"></nav>
+      </aside>
+      <main>
+        <header>
+          <div>
+            <h1>TikTok 手动发布</h1>
+            <p>选择本人授权的账号，预览视频后确认公开发布。</p>
+          </div>
+          <div class="top-actions">
+            <div id="userCard" class="user-card"></div>
+            <button id="refreshPage">刷新</button
+            ><button id="authButton">登录</button>
+          </div>
+        </header>
+        <div id="notice" role="status" aria-live="polite">
+          正在读取登录状态…
+        </div>
+        <div id="workspace" hidden>
+          <div class="columns">
+            <div>
+              <section>
+                <div class="section-head">
+                  <h2>发布账号</h2>
+                  <button id="authorize" type="button">＋ 授权账号</button>
+                </div>
+                <div id="accounts" class="accounts"></div>
+              </section>
+              <section>
+                <h2>视频素材</h2>
+                <div class="tools">
+                  <label class="file"
+                    >导入本地 MP4<input
+                      type="file"
+                      id="file"
+                      accept="video/mp4,.mp4" /></label
+                  ><button id="catalogButton" type="button" hidden>
+                    选择我的模板素材
+                  </button>
+                </div>
+                <div id="catalogBox" hidden>
+                  <form id="search">
+                    <input
+                      id="query"
+                      placeholder="按素材 ID 或名称搜索"
+                      aria-label="素材关键词"
+                    /><button>搜索</button>
+                  </form>
+                  <div id="catalog"></div>
+                </div>
+                <label class="field"
+                  >个人素材库<select id="media">
+                    <option value="">请选择素材</option>
+                  </select></label
+                >
+                <p id="duration"></p>
+              </section>
+              <section>
+                <h2>发布设置</h2>
+                <label class="field"
+                  >视频文案<textarea
+                    id="caption"
+                    maxlength="2200"
+                    rows="4"
+                    placeholder="输入发布到所选账号的文案"
+                  ></textarea>
+                </label>
+                <div class="section-head">
+                  <span class="helper">TikTok for Business · 公开发布</span
+                  ><span id="count" class="helper">0 / 2200</span>
+                </div>
+                <fieldset>
+                  <legend>互动</legend>
+                  <label
+                    ><input type="checkbox" id="allow_comment" />允许评论</label
+                  ><label
+                    ><input type="checkbox" id="allow_duet" />允许合拍</label
+                  ><label
+                    ><input type="checkbox" id="allow_stitch" />允许拼接</label
+                  >
+                </fieldset>
+                <fieldset>
+                  <legend>内容声明</legend>
+                  <label
+                    ><input
+                      type="checkbox"
+                      id="brand_organic_toggle"
+                    />推广自己的品牌</label
+                  ><label
+                    ><input
+                      type="checkbox"
+                      id="brand_content_toggle"
+                    />品牌合作</label
+                  ><label
+                    ><input type="checkbox" id="is_aigc" />AI 生成内容</label
+                  >
+                </fieldset>
+              </section>
+            </div>
+            <div>
+              <section class="preview">
+                <h2>发布预览</h2>
+                <video
+                  id="video"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  hidden
+                ></video>
+                <div id="emptyVideo" class="empty">选择视频后可在此预览</div>
+                <div id="checks" aria-live="polite"></div>
+                <div class="tools">
+                  <button id="check">检查所选账号</button
+                  ><button id="review" class="primary" disabled>
+                    核对并发布
+                  </button>
+                </div>
+              </section>
+            </div>
+          </div>
+          <section>
+            <div class="section-head">
+              <h2>个人发布记录</h2>
+              <button id="loadHistory">刷新记录</button>
+            </div>
+            <div id="history"></div>
+          </section>
+        </div>
+        <dialog id="confirmBox">
+          <h2>确认公开发布</h2>
+          <div id="summary"></div>
+          <label class="agreement"
+            ><input
+              id="consent"
+              type="checkbox"
+            />我已核对以上账号、视频、文案及发布设置，并确认有权使用其中的内容和音乐。</label
+          >
+          <div class="tools">
+            <button id="cancel">返回编辑</button
+            ><button id="send" class="primary" disabled>确认发布</button>
+          </div>
+        </dialog>
+      </main>
+    </div>
+    <script src="/ui-topbar.js"></script>
+    <script src="/quick-nav.js?v=tt-manual-1"></script>
+    <script src="/tt-manual-publish.js"></script>
+  </body>
+</html>

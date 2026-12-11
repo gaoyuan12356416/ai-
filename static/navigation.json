@@ -204,6 +204,17 @@
         "adminOnly": false
       },
       {
+        "key": "ttManualPublish",
+        "label": "TikTok 手动发布",
+        "description": "为本人授权的账号选择素材并手动发布",
+        "kind": "page",
+        "href": "/tt-manual-publish.html",
+        "enabled": true,
+        "order": 2,
+        "module": "tt_accounts",
+        "adminOnly": false
+      },
+      {
         "key": "ttPromotionChannels",
         "label": "频道管理（新版）",
         "description": "查看 DramaWave TT 频道收入画像和排期，独立管理频道设置",
