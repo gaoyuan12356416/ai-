@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>盈量创作者工作台 · TikTok 手动发布</title><link rel="icon" href="{{base}}static/app-icon.png"><link rel="stylesheet" href="{{base}}static/site.css"><script src="{{base}}static/studio.js" defer></script></head>
+<body data-base="{{base}}"><header><a class="logo" href="{{base}}"><img width="30" height="30" alt="" src="{{base}}static/app-icon.png"> 盈量 <span>Creator Studio</span></a><nav><a href="#compose">素材与文案</a><a href="#accounts">我的账号</a><a href="#records">发布记录</a></nav></header>
+<main><section class="intro"><div><h1>创作者工作台</h1><p>选择你创作的视频和文案，预览后为自己的每个 TikTok 账号单独设置观看范围。</p></div><span id="env">{% if staging %}TikTok 沙箱 · 测试账号{% endif %}</span></section>
+<div id="notice" role="status" aria-live="polite"></div>
+<section id="identity"><div class="title"><h2>工作台账号</h2><button id="logout" hidden>退出登录</button></div><p id="identityText">无需员工账号。首次使用请注册自己的工作台。</p>
+<form id="auth"><label>用户名<input required id="name" autocomplete="username" placeholder="3–48 个字母、数字或 . _ -"></label><label>密码<input type="password" id="password" required minlength="10" maxlength="160" autocomplete="current-password"></label>
+<div class="actions"><button class="primary" value="login">登录</button><button value="register">注册</button></div><label class="check"><input type="checkbox" id="terms">注册时我同意<a href="{{base}}terms" target="_blank" rel="noopener">服务条款</a>并已阅读<a href="{{base}}privacy" target="_blank" rel="noopener">隐私政策</a>。</label></form></section>
+<section id="compose"><h2>素材与文案</h2><div class="grid"><div><label>从设备选视频<input id="files" type="file" multiple accept="video/mp4,video/webm,video/quicktime,.mov"></label><label>本次发布的素材<select id="material"><option value="">请选择视频</option></select></label>
+<video id="preview" controls preload="metadata" hidden></video><p id="mediaInfo">选好的视频可以在本机预览。</p></div>
+<div><label>从我的文案库选择<select id="library"><option value="">自行填写文案</option></select></label>
+<label>发布文案<textarea id="caption" rows="6" maxlength="2200" placeholder="为这条视频写点什么…"></textarea></label><button id="saveCaption">保存到我的文案库</button></div></div></section>
+<section id="accounts"><div class="title"><h2>我的 TikTok 账号</h2><button id="connect">授权一个账号</button></div><p id="connection"></p><div id="accountList"></div></section>
+<section id="publish"><h2>发布确认</h2><label class="check"><input id="consent" type="checkbox">我确认选中的素材、账号、文案和每个账号的观看范围，并授权将此视频发送至 TikTok。</label>
+<p>发布即表示你同意 TikTok 的<a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener">音乐使用确认</a><span id="brandPolicy" hidden>和<a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noopener">品牌内容政策</a></span>。</p>
+<button class="primary" disabled id="send">发布到所选账号</button><p id="progress" role="status"></p></section>
+<section id="records"><div class="title"><h2>发布记录</h2><button id="refresh">刷新记录</button></div><div id="history"></div></section></main>
+<footer>北京盈量科技有限公司 <a href="{{base}}privacy">隐私政策</a><a href="{{base}}terms">服务条款</a><a href="mailto:gaoyuan@yingliangads.com">联系我们</a></footer></body></html>
