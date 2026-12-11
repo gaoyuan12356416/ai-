@@ -2541,6 +2541,9 @@ def build_phone_match_command(
         [
             "-pix_fmt",
             "yuv420p",
+            # The concat filter can otherwise select 25 fps from the fixed outro.
+            "-r",
+            "30",
             "-fps_mode",
             "cfr",
             "-g",
