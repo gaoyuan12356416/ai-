@@ -79,13 +79,14 @@ def adapt_arguments(arguments: list[str]) -> list[str]:
         return arguments
     if "-filter_complex" not in arguments:
         return arguments
-    # Frozen single-output layout from build_phone_match_command, 9425b39.
-    # Additional outputs, aliases, duplicate options, explicit -r or altered
-    # encoder parameters are ambiguous here and must fail closed.
-    if len(arguments) != 12 + len(OUTPUT_OPTIONS):
-        raise ValueError("ambiguous direct-outro argument count")
-    if (arguments[:6] != PREFIX or arguments[7] != "-i" or arguments[9] != "-filter_complex"
-            or arguments[11:-1] != OUTPUT_OPTIONS):
+    # Both producer versions use the same single-output layout. The newer
+    # producer specifies its output rate immediately before -fps_mode.
+    rate_index = OUTPUT_OPTIONS.index("-fps_mode")
+    explicit_options = OUTPUT_OPTIONS[:rate_index] + ["-r", "30"] + OUTPUT_OPTIONS[rate_index:]
+    has_output_rate = arguments[11:-1] == explicit_options
+    if not has_output_rate and arguments[11:-1] != OUTPUT_OPTIONS:
+        raise ValueError("direct-outro output options differ from the frozen contract")
+    if arguments[:6] != PREFIX or arguments[7] != "-i" or arguments[9] != "-filter_complex":
         raise ValueError("direct-outro command differs from the frozen contract")
     source, outro, output = (PurePosixPath(arguments[i]) for i in (6, 8, -1))
     if (not all(is_direct_job_path(str(path)) for path in (source, outro, output))
@@ -102,7 +103,7 @@ def adapt_arguments(arguments: list[str]) -> list[str]:
             or abs(values["fade_start"] - max(0, values["transition"] - 0.25)) > 0.000002
             or abs(values["delay"] - round(values["start"] * 1000)) > 1):
         raise ValueError("direct-outro graph timing is inconsistent")
-    return [*arguments[:-1], "-r", "30", arguments[-1]]
+    return arguments if has_output_rate else [*arguments[:-1], "-r", "30", arguments[-1]]
 
 
 def main() -> int:

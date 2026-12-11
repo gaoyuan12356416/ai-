@@ -99,6 +99,18 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertEqual(result, original[:-1] + ["-r", "30", original[-1]])
         self.assertNotIn("-r", original)
 
+    def test_explicit_cfr_from_tutorial_worker(self):
+        old = self.captured_arguments()
+        index = old.index("-fps_mode")
+        current = old[:index] + ["-r", "30"] + old[index:]
+        self.assertEqual(ffmpeg_adapter.adapt_arguments(current), current)
+        for invalid in (
+            old[:index] + ["-r", "25"] + old[index:],
+            current[:-1] + ["-r", "30", current[-1]],
+        ):
+            with self.assertRaises(ValueError):
+                ffmpeg_adapter.adapt_arguments(invalid)
+
     def test_other_lane_normalization_and_opaque_args_are_unchanged(self):
         direct = self.captured_arguments()
         cases = [["-version"], ["-i", "bytes-\udcff-$HOME file.mp4", "-vf", "fps=30", "out.mp4"],
