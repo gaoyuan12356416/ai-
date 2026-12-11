@@ -26,6 +26,7 @@ UNIT = 'moboreels-library.service'
 CODE = ['features/moboreels_library/'+name+'.py' for name in ('service','short_links','clicks')]
 STATIC = ['static/moboreels-report.'+ext for ext in ('js','css','html')]
 PROFILES = {
+    'catalog-resource-search': ['features/moboreels_library/db.py', 'static/moboreels-library.html'],
     'report-prewarm': ['features/moboreels_library/' + name + '.py' for name in ('service', 'effects', 'prewarm')]
                       + ['static/moboreels-report.html', 'static/moboreels-effects.js'],
     'order-events': ['features/moboreels_library/orders.py'],

@@ -146,6 +146,46 @@ class DatabaseBoundaryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.db.list_dramas({"page_size": 101})
 
+    def test_catalog_resource_search_counts_and_pages_scoped_stories(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.create_function("LOCATE", 2, lambda needle, value: value.find(needle) + 1)
+        conn.executescript("""
+            ATTACH ':memory:' AS ads_ai;
+            ATTACH ':memory:' AS kunlunads_dev;
+            CREATE TABLE ads_ai.cdreader_koc_drama
+                (institution_user_id, project_type, story_id, story_name, is_show, lang_id, source_publish_time);
+            CREATE TABLE kunlunads_dev.ads_drama_info (app_id, content_id, series_code);
+            INSERT INTO ads_ai.cdreader_koc_drama VALUES
+                ('institution',2,'1001','Alpha',1,3,'2026-12-02'),
+                ('institution',2,'1002','Beta',1,4,'2026-12-01'),
+                ('institution',2,'1003','Hidden',0,3,'2026-12-01'),
+                ('institution',2,'1004','Other app',1,3,'2026-12-01'),
+                ('other',2,'1005','Other institution',1,3,'2026-12-01');
+            INSERT INTO kunlunads_dev.ads_drama_info VALUES
+                (2373,'1001','XEY001'),(2373,'1001','XEY001'),(2373,'1002','XEY001'),
+                (2373,'1003','XEY001'),(1479,'1004','XEY001'),(2373,'1005','XEY001');
+        """)
+
+        def read(sql):
+            return [json.loads(row[0]) for statement in sql.split(";") if statement.strip()
+                    for row in conn.execute(statement)]
+
+        def search(term, **filters):
+            result = self.db.list_dramas(dict(search=term, **filters))
+            return result["total"], [row["story_id"] for row in result["list"]]
+
+        with patch("features.moboreels_library.db._literal", lambda v: conn.execute("SELECT quote(?)", (v,)).fetchone()[0]), \
+                patch("features.moboreels_library.db.LIST_COLUMNS", ("story_id",)), \
+                patch.object(self.db, "_read", side_effect=read):
+            self.assertEqual(search(" XEY001 "), (2, ["1001", "1002"]))
+            self.assertEqual(search("XEY001", page_size=1, page_index=2), (2, ["1002"]))
+            self.assertEqual(search("XEY001", lang_id=4), (1, ["1002"]))
+            self.assertEqual(search("XEY001", is_show=0), (1, ["1003"]))
+            self.assertEqual(search("XEY00"), (0, []))
+            self.assertEqual(search("lph"), (1, ["1001"]))
+            self.assertEqual(search("002"), (1, ["1002"]))
+
     def test_recent_ids_follow_listed_source_time_and_only_unique_mobo_resources(self):
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)

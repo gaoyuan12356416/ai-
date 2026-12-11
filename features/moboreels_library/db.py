@@ -221,7 +221,11 @@ class Database:
         if len(query) > 200:
             raise ValueError("搜索内容过长")
         if query:
-            where.append("(LOCATE(%s,story_name)>0 OR LOCATE(%s,story_id)>0)" % (_literal(query), _literal(query)))
+            term = _literal(query)
+            where.append(
+                f"(LOCATE({term},story_name)>0 OR LOCATE({term},story_id)>0 OR story_id IN "
+                f"(SELECT content_id FROM kunlunads_dev.ads_drama_info WHERE app_id=2373 AND series_code={term}))"
+            )
         condition = " AND ".join(where)
         sql = "SELECT JSON_OBJECT('_kind','count','total',COUNT(*)) FROM %s WHERE %s;\n" % (CATALOG_TABLE, condition)
         sql += "SELECT %s FROM %s WHERE %s ORDER BY source_publish_time DESC,story_id DESC LIMIT %d OFFSET %d;\n" % (
