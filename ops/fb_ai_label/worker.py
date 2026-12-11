@@ -6,6 +6,7 @@ import re
 import sqlite3
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -172,6 +173,7 @@ def process(db, rows, directory):
                        ("no_eligible_authorization", row["page"], row["video"]))
             continue
         selected.append((row, cred))
+    db.commit()
     writes = []
     reads = []
     for row, cred in selected:
@@ -203,6 +205,25 @@ def process(db, rows, directory):
     db.commit()
 
 
+def defer(db, rows, exc):
+    db.rollback()
+    reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+    print("retry", reason, flush=True)
+    with db:
+        db.executemany("""UPDATE labels SET due=?,reason=?,attempts=attempts+1
+                          WHERE page=? AND video=? AND state='pending'""",
+                       [(int(time.time()) + min(900, 30 * 2 ** min(r["attempts"], 5)),
+                         reason, r["page"], r["video"]) for r in rows])
+
+
+def process_group(group, directory):
+    with closing(sqlite3.connect(ROOT / "labels.sqlite3", timeout=20)) as db:
+        try:
+            process(db, group, directory)
+        except (requests.RequestException, ValueError, RuntimeError) as exc:
+            defer(db, group, exc)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--init-end", type=int)
@@ -223,21 +244,20 @@ def main():
             if now - (config(db, "scan_to") or 0) >= 60:
                 discover(db, now)
             rows = list(db.execute("""SELECT * FROM labels WHERE state='pending' AND due<=?
-                                      ORDER BY historical, due, rowid LIMIT 40""", (now,)))
+                                      ORDER BY historical, due, rowid LIMIT 240""", (now,)))
             if not rows:
                 time.sleep(5)
                 continue
             try:
-                process(db, rows, credentials(rows))
-            except (requests.RequestException, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                db.rollback()
-                code = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-                print("retry", code, flush=True)
-                with db:
-                    db.executemany("""UPDATE labels SET due=?,reason=?,attempts=attempts+1
-                                      WHERE page=? AND video=? AND state='pending'""",
-                                   [(now + min(900, 30 * 2 ** min(r["attempts"], 5)), code, r["page"], r["video"]) for r in rows])
+                directory = credentials(rows)
+            except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                defer(db, rows, exc)
                 time.sleep(3)
+                continue
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                futures = [pool.submit(process_group, rows[i:i+40], directory) for i in range(0, len(rows), 40)]
+                for job in futures:
+                    job.result()
 
 
 if __name__ == "__main__":
