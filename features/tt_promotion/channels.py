@@ -50,6 +50,8 @@ def initialize(path):
         db.execute("""CREATE TABLE IF NOT EXISTS promotion_channel_directory(
             tenant TEXT PRIMARY KEY, account_ids_json TEXT NOT NULL,
             updated_by TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS promotion_channel_default_policy(
+            tenant TEXT PRIMARY KEY, policy_json TEXT NOT NULL)""")
         columns = {row[1] for row in db.execute("PRAGMA table_info(promotion_channel_setting)")}
         if "policy_json" not in columns:
             db.execute("ALTER TABLE promotion_channel_setting ADD COLUMN policy_json TEXT")
@@ -359,6 +361,19 @@ def _setting_rows(path, tenant):
         }
 
 
+def seed_new_channel_policies(db, tenant, account_ids, actor_id, stamp):
+    """Copy this tenant's default into new channels in the membership transaction."""
+    default = db.execute(
+        "SELECT policy_json FROM promotion_channel_default_policy WHERE tenant=?", (tenant,)
+    ).fetchone()
+    if default:
+        db.executemany(
+            """INSERT INTO promotion_channel_setting(tenant,account_id,policy_json,updated_by,updated_at)
+            VALUES(?,?,?,?,?) ON CONFLICT(tenant,account_id) DO NOTHING""",
+            ((tenant, aid, default[0], actor_id, stamp) for aid in account_ids),
+        )
+
+
 def directory_ids(actor, facts, path):
     """Grandfather the existing directory once; later syncs become add candidates."""
     tenant = actor["tenant_key"]
@@ -374,10 +389,13 @@ def directory_ids(actor, facts, path):
     ids.update(_setting_rows(path, tenant))
     with closing(sqlite3.connect(path, timeout=10)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        db.execute(
+        stamp = datetime.now(timezone.utc).isoformat()
+        inserted = db.execute(
             "INSERT OR IGNORE INTO promotion_channel_directory VALUES(?,?,?,?)",
-            (tenant, json.dumps(sorted(ids)), actor["user_id"], datetime.now(timezone.utc).isoformat()),
+            (tenant, json.dumps(sorted(ids)), actor["user_id"], stamp),
         )
+        if inserted.rowcount:
+            seed_new_channel_policies(db, tenant, ids, actor["user_id"], stamp)
         return set(json.loads(db.execute(
             "SELECT account_ids_json FROM promotion_channel_directory WHERE tenant=?", (tenant,)
         ).fetchone()[0]))
@@ -445,6 +463,8 @@ def change_membership(actor, payload, *, remove=False, facts=None, path=None):
         else:
             changed = ids - members
             members |= ids
+            if changed:
+                seed_new_channel_policies(db, tenant, changed, actor["user_id"], stamp)
         if changed:
             db.execute(
                 """UPDATE promotion_channel_directory SET account_ids_json=?,updated_by=?,updated_at=?

@@ -1,5 +1,6 @@
 import json
 from collections import defaultdict
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -127,6 +128,45 @@ class ChannelTests(unittest.TestCase):
                     accounts[0].update(fan_count=legacy, has_metric_snapshot=int(legacy is not None))
                     result = channels.channel_data(self.actor, facts=self.source, path=self.path)["items"]
                     self.assertEqual({r["account_id"]: r["followers"] for r in result}, {"10": expected, "11": None})
+
+    def test_new_channel_default_on_manual_and_oauth_admission(self):
+        from features.tt_promotion import backend_auth
+        default = (Path(__file__).resolve().parents[1] / "ops/tt-promotion/new-channel-policy.json").read_text()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO promotion_channel_default_policy VALUES(?,?)", ("A", default))
+        channels.directory_ids(self.actor, {"items": []}, self.path)
+        facts = {"items": [{"account_id": aid, "publish_eligible": True} for aid in ("10", "11")]}
+        channels.change_membership(self.actor, {"account_ids": ["10"]}, facts=facts, path=self.path)
+        grant = {"channel_id": "11", "last_authorized_at": 10, "backend_authorized": True}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            backend_auth.add_authorized_members(db, "A", [grant])
+        rows = channels.channel_data(self.actor, facts=facts, path=self.path, with_handoff=False)["items"]
+        self.assertEqual({r["account_id"] for r in rows}, {"10", "11"})
+        for row in rows:
+            self.assertTrue(row["eligible"])
+            self.assertEqual(set(row["publish_policy"]), set(channels.POLICY_FIELDS))
+            for policy in (row["publish_policy"], row["account_settings"]):
+                self.assertEqual(policy["privacy_level"], "PUBLIC_TO_EVERYONE")
+                self.assertIs(policy["allow_comment"], True)
+                self.assertIs(policy["is_aigc"], True)
+                self.assertFalse(any(policy[k] for k in ("allow_duet", "allow_stitch", "brand_content_toggle", "brand_organic_toggle")))
+
+        live = dict(privacy_level_options=["PUBLIC_TO_EVERYONE"], comment_disabled=False,
+                    duet_disabled=False, stitch_disabled=False)
+        with patch.object(channels, "creator_info", return_value=live):
+            channels.save_settings(self.actor, {"account_ids": ["11"], "settings": {"publish_policy": self.policy}},
+                                   facts, self.path)
+        channels.change_membership(self.actor, {"account_ids": ["11"]}, remove=True, facts=facts, path=self.path)
+        grant["last_authorized_at"] = 10**10
+        with closing(sqlite3.connect(self.path)) as db, db:
+            backend_auth.add_authorized_members(db, "A", [grant])
+            backend_auth.add_authorized_members(db, "A", [grant])
+        saved = channels._setting_rows(self.path, "A")["11"]
+        self.assertEqual((json.loads(saved["policy_json"]), saved["enabled"]), (self.policy, 0))
+        other = dict(self.actor, tenant_key="B")
+        channels.directory_ids(other, {"items": []}, self.path)
+        channels.change_membership(other, {"account_ids": ["10"]}, facts=facts, path=self.path)
+        self.assertEqual(channels._setting_rows(self.path, "B"), {})
 
     def test_first_edit_seeds_independent_policy_and_unknown_bulk_is_atomic(self):
         channels.save_settings(

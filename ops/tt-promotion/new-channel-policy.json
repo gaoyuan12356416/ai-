@@ -1,0 +1,9 @@
+{
+  "privacy_level": "PUBLIC_TO_EVERYONE",
+  "allow_comment": true,
+  "allow_duet": false,
+  "allow_stitch": false,
+  "brand_content_toggle": false,
+  "brand_organic_toggle": false,
+  "is_aigc": true
+}
