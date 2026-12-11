@@ -140,6 +140,11 @@ def graph_batch(ops):
     if not isinstance(value, list) or len(value) != len(ops):
         error = value.get("error", {}) if isinstance(value, dict) else {}
         # No per-item result. A header/outer credential is not evidence about the other Pages.
+        if str(error.get("code")) in {"10", "190", "200"}:
+            if len(ops) == 1:
+                return [(response.status_code, value)]
+            middle = len(ops) // 2
+            return graph_batch(ops[:middle]) + graph_batch(ops[middle:])
         raise RuntimeError("batch_error_" + str(error.get("code", response.status_code)))
     result = []
     for entry in value:
@@ -206,8 +211,9 @@ def process(db, rows, directory):
         invalid_tokens = {token for key, _, token in scopes if key in rejected}
         cred = next((c for c in scopes if c[0] not in rejected and c[2] not in invalid_tokens), None)
         if not cred:
-            db.execute("UPDATE labels SET state='unavailable',reason=CASE WHEN reason='' THEN ? ELSE reason END WHERE page=? AND video=?",
-                       ("no_eligible_authorization", row["page"], row["video"]))
+            reason = row["reason"] if scopes and rejected else "no_eligible_authorization"
+            db.execute("UPDATE labels SET state='unavailable',reason=? WHERE page=? AND video=?",
+                       (reason, row["page"], row["video"]))
             continue
         selected.append((row, cred))
     db.commit()
