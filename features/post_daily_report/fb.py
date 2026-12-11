@@ -6,6 +6,8 @@ Legacy MySQL publishers are deliberately outside this adapter's scope.
 from collections import Counter, defaultdict
 import hashlib
 import json
+import logging
+import sqlite3
 from pathlib import Path
 
 from .common import BEIJING, in_window, json_value, parse_time, read_db
@@ -162,6 +164,35 @@ def _rows(conn, table):
     return [dict(row) for row in conn.execute("SELECT * FROM " + table)]
 
 
+def _matched_rows(conn, table, key, ids, columns='*'):
+    # Bound the parameter count for older SQLite builds on the report host.
+    ids = list(ids)
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        marks = ','.join('?' for _ in batch)
+        for row in conn.execute(f'SELECT {columns} FROM {table} WHERE {key} IN ({marks})', batch):
+            yield dict(row)
+
+
+def _report_tasks(conn, run_ids, window):
+    # Full task detail is needed only for the day's runs. Keep historical
+    # completion, Page blocker and orphan evidence with its original identity.
+    tasks = {t['id']: t for t in _matched_rows(conn, 'fb_auto_task', 'run_id', run_ids)}
+    query = """
+        SELECT id, run_id, page_id, status, graph_post_id, unknown_outcome,
+               completed_at_utc, planned_publish_at_utc
+        FROM fb_auto_task
+        WHERE status = 'unknown' OR unknown_outcome != 0
+           OR (status = 'published' AND datetime(completed_at_utc)
+               BETWEEN datetime(?, '-1 second') AND datetime(?, '+1 second'))
+           OR run_id IS NULL OR run_id NOT IN (SELECT id FROM fb_auto_run)
+    """
+    for row in conn.execute(query, (window.start.isoformat(), window.end.isoformat())):
+        if row['id'] not in tasks:
+            tasks[row['id']] = dict(row)
+    return [tasks[key] for key in sorted(tasks)]
+
+
 def _confirmed(task, ledger):
     return bool(ledger and task.get("status") == ledger.get("status") == "published"
                 and str(task.get("graph_post_id") or "").strip()
@@ -202,6 +233,16 @@ def _unattempted_run(run, tasks, ledgers, attempted, planned, cutoff):
 
 def collect(paths, window):
     """Count planned Page posts, requiring task AND ledger success evidence."""
+    try:
+        return _collect_once(paths, window)
+    except sqlite3.OperationalError as exc:
+        if str(exc) not in {'interrupted', 'database is locked', 'database table is locked'}:
+            raise
+        logging.getLogger(__name__).warning('FB report snapshot retry: %s', exc)
+        return _collect_once(paths, window)
+
+
+def _collect_once(paths, window):
     context = paths.get('_accounting') or load_dispatch(paths, window.cutoff)
     groups = {key: _new_row(key) for key in ("auto_template", "manual_template")}
     reasons = {key: Counter() for key in groups}
@@ -216,24 +257,32 @@ def collect(paths, window):
         if missing:
             raise ValueError("FB 报表缺少必要数据表: " + ",".join(sorted(missing)))
         runs = {row["id"]: row for row in _rows(conn, "fb_auto_run")}
-        tasks = _rows(conn, "fb_auto_task")
-        ledgers = {row["task_id"]: row for row in _rows(conn, "fb_auto_publish_ledger")}
+        day_runs = [r['id'] for r in runs.values()
+                    if in_window(r.get('planned_publish_at_utc'), window.start, window.end)]
+        tasks = _report_tasks(conn, day_runs, window)
+        task_ids = [t['id'] for t in tasks]
+        ledgers = {r['task_id']: r for r in _matched_rows(conn, 'fb_auto_publish_ledger', 'task_id', task_ids)}
         due_slots = _rows(conn, "fb_auto_due_slot")
         snapshots = ({row["due_slot_id"]: row for row in _rows(conn, "fb_auto_due_target_snapshot")}
                      if "fb_auto_due_target_snapshot" in tables else {})
-        schedule_plans = (_rows(conn, "fb_auto_schedule_plan")
+        schedule_plans = (list(_matched_rows(conn, 'fb_auto_schedule_plan', 'local_date', [window.date]))
                           if "fb_auto_schedule_plan" in tables else [])
-        run_pages = _rows(conn, "fb_auto_run_page") if "fb_auto_run_page" in tables else []
+        has_run_pages = ("fb_auto_run_page" in tables and
+                         conn.execute('SELECT 1 FROM fb_auto_run_page LIMIT 1').fetchone() is not None)
+        run_pages = (list(_matched_rows(conn, 'fb_auto_run_page', 'run_id', day_runs, 'run_id,page_id'))
+                     if has_run_pages else tasks)
         version_rows = (_rows(conn, "fb_auto_template_version")
                         if "fb_auto_template_version" in tables else [])
         versions = {(v["template_id"], v["version"]): v["config_json"] for v in version_rows}
         version_times = {(v["template_id"], v["version"]): parse_time(v.get("created_at_utc"))
                          for v in version_rows}
-        attempted = ({r[0] for r in conn.execute("SELECT DISTINCT task_id FROM fb_auto_publish_attempt")}
-                     if "fb_auto_publish_attempt" in tables else None)
-        fetch_failures = ({r[0] for r in conn.execute(
-            "SELECT DISTINCT task_id FROM fb_auto_publish_attempt WHERE error_code='fb_graph_389'")}
-            if "fb_auto_publish_attempt" in tables else set())
+        attempted, fetch_failures = None, set()
+        if "fb_auto_publish_attempt" in tables:
+            attempted = set()
+            for attempt in _matched_rows(conn, 'fb_auto_publish_attempt', 'task_id', task_ids, 'task_id,error_code'):
+                attempted.add(attempt['task_id'])
+                if attempt['error_code'] == 'fb_graph_389':
+                    fetch_failures.add(attempt['task_id'])
 
     def exclude(kind, item, planned, changed):
         groups["auto_template"]["superseded_slots"] += 1
@@ -269,7 +318,7 @@ def collect(paths, window):
                         f"模板 {plan['template_id']} 已冻结的 {slot_time} 计划缺少时隙及运行记录，预期条数未知")
 
     page_scope = {}
-    for item in run_pages or tasks:
+    for item in run_pages:
         page_scope.setdefault(item.get("run_id"), set()).add(str(item.get("page_id")))
     unknown_by_page = {}
     for task in tasks:

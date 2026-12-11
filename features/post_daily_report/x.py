@@ -461,6 +461,30 @@ def _auto_plans(db, window, runs, versions, row, tasks_by_run=None):
             plans[('target', template, slot['due'], slot['account_id'])] = ({}, [slot['account_id']])
     for run in runs.values():
         if run.get("shanghai_date") == window.date:
+            # Grouped midnight runs share one run ID across the accounts in
+            # an ordinal. Each account keeps its own time in both snapshots.
+            snapshot = json_value(run.get('blacklist_snapshot_json'), {}) or {}
+            batch = snapshot.get('target_random') if isinstance(snapshot, dict) else None
+            if (run.get('trigger_type') == 'auto' and run.get('schedule_policy') == POLICY
+                    and isinstance(batch, dict) and 'account_times' in batch):
+                template = run['template_id']
+                target_templates.add(template)
+                day_plan = frozen.get((template, window.date), {})
+                times = batch['account_times']
+                slots = {s['account_id']: s['due'] for s in day_plan.get('slots', [])
+                         if s['ordinal'] == batch.get('ordinal')}
+                keys = [('target', template, due, account) for account, due in slots.items()]
+                if (slots and isinstance(times, dict) and day_plan['version'] == run['template_version']
+                        and slots == {k: parse_time(v) for k, v in times.items()}
+                        and all(key in plans and not plans[key][0] for key in keys)):
+                    for key in keys:
+                        del plans[key]
+                    plans[('batch', run['id'])] = (run, list(slots))
+                else:
+                    row['expected'] = None
+                    row['warnings'].append('账号随机批次与冻结日计划不一致，原计划总数待核对。')
+                    plans[('unknown-target', run['id'])] = (run, [])
+                continue
             target = _target_account(run, tasks_by_run.get(run['id'], []))
             if target is not None:
                 target_templates.add(run['template_id'])

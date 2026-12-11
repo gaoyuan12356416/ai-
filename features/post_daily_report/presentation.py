@@ -254,7 +254,7 @@ def build_card(report, *, compact=False):
     explanations.insert(0, md('**统计口径**\n后台全部自动、手动帖子；统计日为 %s，补发截至 %s（北京时间）。\n未完成包含失败、受阻、处理中和结果待确认；结果待确认不计成功或失败。按规则跳过单列。往期计划当天完成单列；全零来源隐藏。' % (report['date'], cutoff_label)))
     explanations.extend(backlog_elements(report.get('backlog')))
     elements.append(panel('费用与统计说明', explanations))
-    return {'config': {'wide_screen_mode': True},
+    return {'config': {'wide_screen_mode': True, 'update_multi': True},
             'header': {'template': 'orange' if incomplete else 'blue',
                        'title': {'tag': 'plain_text', 'content': '发布日报  |  ' + report['date'][5:].replace('-', '.')},
                        'subtitle': {'tag': 'plain_text', 'content': '统计至 %s · 北京时间' % cutoff_label}}, 'elements': elements}

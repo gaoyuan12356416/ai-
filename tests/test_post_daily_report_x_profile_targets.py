@@ -71,6 +71,31 @@ class ProfileTargetTests(unittest.TestCase):
         gaps = collect_plan_gaps(self.paths, self.window.cutoff, ('x',))
         self.assertEqual(len(gaps['items']), 2)
 
+    def grouped_run(self):
+        self.target_plan()
+        self.auto.execute('ALTER TABLE x_auto_run ADD COLUMN blacklist_snapshot_json TEXT')
+        self.auto.execute('DELETE FROM x_auto_run WHERE id=2')
+        self.auto.execute('UPDATE x_auto_task SET run_id=1')
+        times = {a: '2026-11-12T01:00:00Z' for a in ('1', '2')}
+        snapshot = {'target_random': {'ordinal': 0, 'account_times': times}}
+        self.auto.execute('UPDATE x_auto_run SET run_key=?,blacklist_snapshot_json=?',
+                          ('x-auto:auto:target_midnight_v1:1:2026-11-12:0', json.dumps(snapshot)))
+
+    def test_grouped_midnight_run_consumes_each_frozen_slot_once(self):
+        self.grouped_run()
+        _, rows = self.result()
+        row = rows['auto_template']
+        self.assertEqual((row['expected'], row['failed'], row['pending'], row['unqueued']), (2, 2, 0, 0))
+        self.auto.execute('DELETE FROM x_auto_task WHERE id=2')
+        _, rows = self.result()
+        self.assertEqual((rows['auto_template']['expected'], rows['auto_template']['blocked']), (2, 1))
+
+    def test_grouped_run_with_conflicting_version_stays_unresolved(self):
+        self.grouped_run()
+        self.auto.execute('UPDATE x_auto_run SET template_version=2')
+        _, rows = self.result()
+        self.assertIsNone(rows['auto_template']['expected'])
+
     def test_frozen_targets_without_runs_not_lost(self):
         self.target_plan(runs=False, tasks=False)
         _, rows = self.result()

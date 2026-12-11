@@ -52,6 +52,19 @@ class FBReportTests(unittest.TestCase):
     def row(self, source="auto_template"):
         return next(r for r in self.result()["rows"] if r["source"] == source)
 
+    def test_transient_read_reopens_snapshot_and_keeps_same_cutoff(self):
+        from unittest.mock import patch
+        result = {'rows': []}
+        with patch('features.post_daily_report.fb._collect_once',
+                   side_effect=[sqlite3.OperationalError('interrupted'), result]) as snapshot:
+            self.assertIs(self.result(), result)
+        self.assertEqual(snapshot.call_args_list[0], snapshot.call_args_list[1])
+        with patch('features.post_daily_report.fb._collect_once',
+                   side_effect=sqlite3.OperationalError('no such table')) as snapshot:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.result()
+        snapshot.assert_called_once()
+
     def test_no_authorization_skip_requires_zero_work_evidence(self):
         self.run_row(pages=3)
         self.db.execute('CREATE TABLE fb_auto_publish_attempt(task_id INTEGER,error_code TEXT)')
