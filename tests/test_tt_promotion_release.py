@@ -9,7 +9,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from features.tt_auto_posts.publisher import AutoPostExecutor, AutoPostExecutionError
+from features.tt_auto_posts.publisher import AutoPostExecutor, AutoPostExecutionError, VideoTemplateRoute
 from features.tt_auto_posts.selector import ResolverMaterialValidator
 from features.tt_promotion import pub_launch
 from features.tt_promotion.operations import next_time
@@ -134,6 +134,8 @@ class ReleaseTest(unittest.TestCase):
         validator = ResolverMaterialValidator(Resolver())
         rt = Runtime.__new__(Runtime)
         rt.store = self.pub.store
+        rt._creator_duration_limit = lambda template, channel: 600
+        rt.executor = SimpleNamespace(video_route_for_config=lambda config: VideoTemplateRoute(None, "test", 0))
         rt.native = SimpleNamespace(
             store=rt.store,
             selector=fixtures.selector(src, metrics, validator=validator),

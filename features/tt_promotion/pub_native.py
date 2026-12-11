@@ -10,6 +10,7 @@ from copy import copy
 from datetime import datetime, timedelta
 from pathlib import Path
 from . import main_mention, pub_copy, pub_launch
+from features.tt_auto_posts.selector import NoEligibleMaterial
 
 from .pub_store import connection, iso, load, now
 
@@ -18,6 +19,17 @@ class PublicationError(ValueError):
     def __init__(self, message, status=400, code="tt_promotion_invalid"):
         super().__init__(message)
         self.status, self.code = status, code
+
+
+class MaterialDurationMismatch(NoEligibleMaterial):
+    def __init__(self, material, duration_range):
+        super().__init__({"material_duration_out_of_range": 1})
+        self.detail = (f"素材 {material.material_id} 时长 {material.video_duration} 秒，"
+                       f"当前频道和模板可选范围为 {duration_range.minimum or 0}–"
+                       f"{duration_range.maximum} 秒")
+
+    def __str__(self):
+        return self.detail
 
 
 def number(value, minimum, maximum, label):
@@ -194,6 +206,10 @@ def make_selector(native, store, spec, channel, seed, blocked=(), slot_key="", e
         def _eligible_materials(self, request, drama, rows, *args):
             if allowed:
                 rows = [r for r in rows if r.material_id in allowed]
+            if spec.get("material_id") and len(rows) == 1:
+                duration_range = request.rules.material.duration_seconds
+                if not duration_range.contains(rows[0].video_duration):
+                    raise MaterialDurationMismatch(rows[0], duration_range)
             if spec.get("material_window_days") and rows:
                 sql = f"""SELECT CAST(id AS CHAR) AS material_id FROM `{source.schema}`.ads_custom_source
                          WHERE data_source=%s AND data_source_id=%s AND created_at>=FROM_UNIXTIME(%s)"""
@@ -282,6 +298,7 @@ class Runtime:
     def preview_session(self):
         runtime = copy(self)
         runtime._preview_effects = {}
+        runtime._preview_duration_limits = {}
         runtime.native = copy(self.native)
         s = runtime.native.selector = copy(self.native.selector)
         s.source = SnapshotReads(
@@ -319,6 +336,9 @@ class Runtime:
 
         config = template.config
         scoped = {**config, **opts}
+        account_limit = self._creator_duration_limit(template, channel)
+        route = self.executor.video_route_for_config(config)
+        rules = route.selection_rules_for_creator(selector_rules(pub_launch.native_config(config)), account_limit)
         from .social_effects import SocialRules
         from features.social_material_effects.window import bounds
         selected_at = datetime.fromisoformat(opts['_catalog_at']) if opts.get('_catalog_at') else now()
@@ -332,7 +352,6 @@ class Runtime:
         selector = make_selector(
             self.native, _PreviewStore(self.store), scoped, channel, seed, blocked, effects=effects
         )
-        rules = selector_rules(pub_launch.native_config(config))
         # Promotion reserves each account's drama cooldown atomically in its own slot ledger.
         rules = replace(rules, drama=replace(rules.drama, cooldown_days=0))
         req = SelectionRequest(
@@ -361,6 +380,8 @@ class Runtime:
         return dict(
             content_id=drama["content_id"],
             material_id=str(m["material_id"]),
+            source_duration_seconds=m["video_duration"],
+            account_duration_limit_seconds=account_limit,
             drama_name=m.get("drama_name") or drama.get("name", ""),
             description=m.get("description", ""),
             material_name=m.get("material_name", ""),
@@ -375,6 +396,30 @@ class Runtime:
             if ranking
             else "模板规则排序",
         )
+
+    def _creator_duration_limit(self, template, channel):
+        from .channels import ChannelError, creator_info
+        from features.tt_auto_posts.publisher import AutoPostExecutor
+        from features.tt_posts.service import GPUClientError
+
+        actor = template.config["creator"]
+        aid = str(channel["account_id"])
+        key = (actor["tenant_key"], aid)
+        cache = getattr(self, "_preview_duration_limits", None)
+        if cache is not None and key in cache:
+            return cache[key]
+        try:
+            raw = creator_info(aid, actor=actor, path=self.store.db_path)
+        except (ChannelError, GPUClientError) as exc:
+            status = exc.status
+            if status == 429:
+                status = 503
+            raise PublicationError("无法核验该频道的视频时长上限：" + str(exc), status,
+                                   "tt_promotion_creator_limit_unavailable") from exc
+        limit = AutoPostExecutor._creator_info(raw)["max_video_post_duration_sec"]
+        if cache is not None:
+            cache[key] = limit
+        return limit
 
     def step(self):
         report = self.executor.execute_next("tt-promotion-worker")

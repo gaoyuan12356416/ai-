@@ -99,6 +99,13 @@ class VideoTemplateRoute:
                 return configured
         return budget if configured is None else min(configured, budget)
 
+    def selection_rules_for_creator(self, rules, account_maximum):
+        duration = rules.material.duration_seconds
+        maximum = self.source_selection_maximum(duration.maximum, Decimal(account_maximum))
+        if duration.minimum is not None and maximum is not None and duration.minimum > maximum:
+            raise NoEligibleMaterial({"material_account_duration_limit": 1})
+        return replace(rules, material=replace(rules.material, duration_seconds=replace(duration, maximum=maximum)))
+
     def public_dict(self, key: str) -> Dict[str, Any]:
         return {
             "key": key,
@@ -448,12 +455,15 @@ class AutoPostExecutor:
         template = self.store.get_template(
             task.template_id, version=task.template_version
         )
-        template_key = template.config.get("video_template")
+        return self.video_route_for_config(template.config)
+
+    def video_route_for_config(self, config) -> VideoTemplateRoute:
+        template_key = config.get("video_template")
         source_limit = SOURCE_LIMITS.get(template_key) if isinstance(template_key, str) else None
         try:
             key = normalize_video_template(
                 VIDEO_TEMPLATE_DIRECT_OUTRO if source_limit is not None else template_key,
-                missing="video_template" not in template.config,
+                missing="video_template" not in config,
             )
         except ValidationError:
             raise AutoPostExecutionError(
@@ -563,6 +573,9 @@ class AutoPostExecutor:
                 message=message,
             )
         target = "no_candidate" if isinstance(exc, NoEligibleMaterial) else "failed"
+        rejections = exc.rejection_counts if isinstance(exc, NoEligibleMaterial) else {}
+        if rejections.get("material_account_duration_limit"):
+            message = "模板要求的素材时长超出频道允许范围"
         return self.store.transition_task(
             task.id,
             target,
@@ -578,6 +591,7 @@ class AutoPostExecutor:
             },
             event_type="task_selection_empty" if target == "no_candidate" else "task_failed",
             message=message,
+            event_details={"rejection_counts": rejections} if rejections else None,
         )
 
     def _select(self, task: TaskRecord, claim_token: str) -> TaskRecord:
@@ -598,30 +612,7 @@ class AutoPostExecutor:
         # Duration is checked by the effective selector cap below and again
         # against the prepared output immediately before publishing.
         self._assert_creator_settings(creator, task.account_settings, 0)
-        account_maximum = Decimal(
-            int(creator["max_video_post_duration_sec"])
-        )
-        configured_maximum = rules.material.duration_seconds.maximum
-        effective_maximum = video_route.source_selection_maximum(configured_maximum, account_maximum)
-        configured_minimum = rules.material.duration_seconds.minimum
-        if (
-            configured_minimum is not None
-            and effective_maximum is not None
-            and configured_minimum > effective_maximum
-        ):
-            raise NoEligibleMaterial(
-                {"material_account_duration_limit": 1}
-            )
-        rules = replace(
-            rules,
-            material=replace(
-                rules.material,
-                duration_seconds=replace(
-                    rules.material.duration_seconds,
-                    maximum=effective_maximum,
-                ),
-            ),
-        )
+        rules = video_route.selection_rules_for_creator(rules, creator["max_video_post_duration_sec"])
         request = SelectionRequest(
             run_id=task.run_id,
             task_id=task.id,

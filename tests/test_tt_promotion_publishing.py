@@ -2,7 +2,7 @@ import tempfile
 import unittest
 import time
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -458,6 +458,7 @@ class PublisherTest(unittest.TestCase):
 
     def test_native_rules_and_resource_union_filter_metrics_before_loading(self):
         from scripts import test_tt_auto_post_selector as mocks
+        from features.tt_auto_posts.publisher import VideoTemplateRoute
         from features.tt_promotion.pub_native import Runtime
         from features.tt_promotion.publishing import options
 
@@ -471,6 +472,7 @@ class PublisherTest(unittest.TestCase):
             {f"C{i}": [mocks.material(str(i * 100 + n), f"C{i}") for n in [1, 2]] for i in range(1, 4)},
         )
         source.schema = "catalog"
+        source.materials["C2"].insert(0, mocks.material("200", "C2", duration="747"))
 
         day = mocks.complete_beijing_dates(mocks.NOW, 7)[-1]
         metrics = mocks.FakeMetricStore(
@@ -478,10 +480,17 @@ class PublisherTest(unittest.TestCase):
                 mocks.metric_row(day, f"C{i}", 100 * i + n, i * 20 + n, i * 10)
                 for i in range(1, 4)
                 for n in [1, 2]
-            ]
+            ] + [mocks.metric_row(day, "C2", 200, 1, 10)]
         )
         rt = Runtime.__new__(Runtime)
         rt.store = self.runtime.store
+        rt.executor = Mock()
+        rt.executor.video_route_for_config.return_value = VideoTemplateRoute(None, "test", 0)
+        capability_mock = patch("features.tt_promotion.channels.creator_info",
+                                return_value={"max_video_post_duration_sec": 600,
+                                              "privacy_level_options": ["PUBLIC_TO_EVERYONE"]})
+        capability = capability_mock.start()
+        self.addCleanup(capability_mock.stop)
         rt.native = SimpleNamespace(
             selector=mocks.selector(source, metrics), legacy_reader=mocks.FakeLegacyReader(), store=rt.store
         )
@@ -505,6 +514,8 @@ class PublisherTest(unittest.TestCase):
             first = session.preview(t, self.channels[0], args, "seed", ())
             second = session.preview(t, self.channels[1], args, "seed", ("201",))
         self.assertEqual((first["material_id"], second["material_id"]), ("201", "202"))
+        self.assertEqual(first["account_duration_limit_seconds"], 600)
+        self.assertEqual(first["source_duration_seconds"], "30")
         self.assertEqual(first["material_metrics"]["spend"], "41")
         self.assertEqual([r[3] for r in metrics.loads if r[0] == "rows"], [("C1", "C2")])
         self.assertEqual(source.material_calls, [("C2", "en")])
@@ -518,6 +529,8 @@ class PublisherTest(unittest.TestCase):
                         "s",
                         (),
                     )
+        self.assertEqual(capability.call_count, 2)
+
         with self.assertRaises(PublicationError):
             options(dict(mode="drama", resource_ids=["00"]))
         with self.assertRaises(PublicationError):

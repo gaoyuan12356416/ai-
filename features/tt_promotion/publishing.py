@@ -18,7 +18,7 @@ from pathlib import Path
 from features.tt_auto_posts.core import AuditActor
 from features.tt_auto_posts.tutorial_outro import SOURCE_LIMITS
 from . import main_mention, pub_copy, social_effects, pub_launch
-from .pub_native import PublicationError, Runtime, number
+from .pub_native import MaterialDurationMismatch, PublicationError, Runtime, number
 from .pub_store import BEIJING, PreviewStore, connection, dump, install, iso, load, now
 
 DEFAULT_DB = "/mnt/data-disk/tt-promotion/promotion.sqlite3"
@@ -1484,6 +1484,10 @@ def is_transient(e):
 
 def error_text(e):
     counts = getattr(e, "rejection_counts", {})
+    if isinstance(e, MaterialDurationMismatch):
+        return str(e)
+    if counts.get("material_account_duration_limit"):
+        return "模板要求的素材时长超出频道允许范围"
     exclusions = [
         (("剧目" if k.startswith("drama") else "素材"), n) for k, n in counts.items() if "_social_" in k
     ]
