@@ -340,13 +340,16 @@ def discover_family(c, family):
     with store.connection(path, readonly=True) as src:
         if family == "fa":
             filters["fa"] += " AND NOT EXISTS (SELECT 1 FROM story_copy_receipt WHERE task_key='fb:auto:'||fb_auto_task.id)"
-        for row in src.execute(
-            "SELECT rowid AS _ord,* FROM "
-            + table
-            + " WHERE rowid>? AND "
-            + filters[family],
-            (mark,),
-        ):
+        candidates = " FROM " + table + " WHERE rowid>? AND " + filters[family]
+        if family == "fa":
+            # Sort lightweight keys, then read each frozen plan only when publishing it to the worker.
+            ids = src.execute("SELECT id" + candidates +
+                              " ORDER BY planned_publish_at_utc IS NULL,planned_publish_at_utc,id", (mark,))
+            rows = (src.execute("SELECT id AS _ord,* FROM fb_auto_task WHERE id=?", (key[0],)).fetchone()
+                    for key in ids)
+        else:
+            rows = src.execute("SELECT rowid AS _ord,*" + candidates, (mark,))
+        for position, row in enumerate(rows):
             row = dict(row)
             if not store.eligible(c, family, row["_ord"]):
                 continue
@@ -361,4 +364,6 @@ def discover_family(c, family):
             )
             if task and task["family"] == family:
                 store.enqueue(c, task)
+            if family == "fa" and position % 64 == 0:
+                c.commit()
     c.commit()

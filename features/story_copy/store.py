@@ -328,7 +328,9 @@ def claim(c, *, lane="shared", publish_order=None):
             WHERE j.endpoint='fb' AND j.final IS NULL AND
               (j.state='pending' OR (j.state='retry_wait' AND r.state='pending' AND r.retry_after<=?))
             ORDER BY q.key LIMIT ?
-        """, (order, now, FB_LOOKAHEAD)).fetchall()
+        """, (order, now, FB_LOOKAHEAD + 100 if lane == "bulk" and not gate else FB_LOOKAHEAD)).fetchall()
+    dispatched_tail = ordered[FB_LOOKAHEAD:]
+    ordered = ordered[:FB_LOOKAHEAD]
     if ordered:
         # Keep the next model request in dispatch order and within one language/drama.
         # Small lookahead batches let a worker recheck newly claimed videos promptly.
@@ -340,6 +342,16 @@ def claim(c, *, lane="shared", publish_order=None):
     if ordered and (lane != "bulk" or gate):
         rows = prefix[:1] if gate or lane == "priority" else prefix
         imminent = True
+    elif dispatched_tail and not c.execute("""
+            SELECT 1 FROM jobs WHERE endpoint!='fb' AND state IN ('pending','retry_wait')
+              AND (json_extract(payload,'$.urgent')=1 OR json_extract(payload,'$.publish_at')<=?) LIMIT 1
+            """, (now + NEAR_PUBLISH_SECONDS,)).fetchone():
+        # The first eight pending videos belong to the two fast workers. Use the
+        # remaining dispatch order before considering lower-priority background work.
+        first = dispatched_tail[0]
+        rows = [r for r in dispatched_tail
+                if all(r[k] == first[k] for k in ("product", "content", "lang"))]
+        imminent = True
     elif lane == "priority" and not gate:
         # Reserve this worker for a real deadline. Bulk workers (or the shared
         # worker in a single-worker deployment) own ordinary work.
@@ -349,10 +361,10 @@ def claim(c, *, lane="shared", publish_order=None):
                FROM jobs j LEFT JOIN retries r ON r.key=j.key
                WHERE (j.state='pending' OR (j.state='retry_wait' AND r.state='pending' AND r.retry_after<=?))
                  AND (due<=? OR json_extract(j.payload,'$.urgent')=1)
-                 AND (? OR j.endpoint!='fb' OR due IS NULL OR due>?)
+                 AND j.final IS NULL
                ORDER BY coalesce(json_extract(j.payload,'$.publish_priority'),0) DESC,
                         coalesce(due,j.created),j.created,j.key LIMIT 1""",
-            (now, near, publish_order is None, near),
+            (now, near),
         ).fetchall()
         imminent = bool(rows)
     else:

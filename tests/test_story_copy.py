@@ -449,6 +449,8 @@ class CaptionTests(unittest.TestCase):
             c.commit()
             with store.connection(self.fb) as publisher:
                 publisher.execute("INSERT INTO story_copy_receipt VALUES('fb:auto:5','fb','legacy','','final','',NULL,1)")
+            native.execute("ALTER TABLE fb_auto_task ADD COLUMN planned_publish_at_utc")
+            native.commit()
             sources.discover_family(c,"fa")
             repaired = c.execute("SELECT state,payload FROM jobs WHERE key=?",(task["key"],)).fetchone()
             payload = json.loads(repaired["payload"])
@@ -482,8 +484,50 @@ class CaptionTests(unittest.TestCase):
             self.assertTrue(other)
             self.assertFalse(set(order).intersection(t["key"] for t in other))
             self.assertEqual([t["key"] for t in store.claim(c,lane="priority",publish_order=order)[1]], [order[1]])
-            self.assertFalse(store.claim(c, lane="priority", publish_order=[])[1])
+            # Once dispatch has no more ready videos, prewrite the next due FB job.
+            self.assertTrue(store.claim(c, lane="priority", publish_order=[])[1])
             self.assertTrue(store.claim(c, lane="bulk", publish_order=[])[1])
+
+    def test_fb_discovery_exposes_earliest_frozen_plan_before_scan_finishes(self):
+        with store.connection(self.fb) as native:
+            for column in ("status", "planned_publish_at_utc", "selection_json", "content_id", "material_id"):
+                native.execute("ALTER TABLE fb_auto_task ADD COLUMN " + column)
+            facts = store.dump({"story_copy": {"language": "en", "title": "T", "product": "dramawave",
+                                               "description": "Frozen story"}})
+            for key in range(1, 72):
+                due = "2026-12-11T18:00:00Z" if key < 71 else "2026-12-10T17:31:00Z"
+                native.execute("INSERT INTO fb_auto_task VALUES(?, 'planned', ?, ?, 'c', 'm')", (key, due, facts))
+        visible = []
+        enqueue = store.enqueue
+        def observe(c, task):
+            if len(visible) < 2:
+                with store.connection(readonly=True) as other:
+                    visible.append([r[0] for r in other.execute("SELECT key FROM jobs")])
+            return enqueue(c, task)
+        with store.connection() as c, patch.object(store, "enqueue", side_effect=observe):
+            sources.discover_family(c, "fa")
+            self.assertEqual(visible, [[], ["fb:auto:71"]])
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs").fetchone()[0], 71)
+
+    def test_fb_alert_summarizes_generation_at_take_and_confirmed_posts(self):
+        with store.connection(self.fb) as native, store.connection() as c:
+            for field in ("status", "graph_post_id", "unknown_outcome"):
+                native.execute("ALTER TABLE fb_auto_task ADD COLUMN " + field)
+            items = []
+            for i, batch, status, post in [(1, None, "published", "post1"), (2, 33, "failed", None),
+                                           (3, None, "running", None)]:
+                task = dict(self.task(i, "fa"), key=f"fb:auto:{i}")
+                store.enqueue(c, task)
+                native.execute("INSERT INTO fb_auto_task VALUES(?,?,?,0)", (i, status, post))
+                native.execute("INSERT INTO story_copy_receipt VALUES(?,'fb','legacy','not_ready_at_publish',"
+                               "'original','',?,?)", (task["key"], batch, time.time()))
+                items.append(worker.alert_item(task, "not_ready_at_publish", "已采用现行文案"))
+            native.commit()
+            c.commit()
+            current = alerts.current_alert(c, {"body":store.dump(items), "event":"test", "created":time.time()})
+            message = alerts.message_for([current])
+            self.assertIn("未开始生成 2 条，已开始但未就绪 1 条", message)
+            self.assertIn("已确认发布 1 条，明确失败 1 条，待确认 1 条", message)
 
     def test_long_fb_dispatch_queue_batches_tail_without_taking_reserved_head(self):
         now = time.time()
@@ -496,7 +540,7 @@ class CaptionTests(unittest.TestCase):
             # A bulk claim must prepare the dispatch tail even when every
             # pending video is runnable. Only the imminent head is reserved.
             bulk = store.claim(c, lane="bulk", publish_order=order)[1]
-            self.assertEqual(len(bulk), 100)
+            self.assertEqual([t["key"] for t in bulk], order[store.FB_LOOKAHEAD:store.FB_LOOKAHEAD + 100])
             self.assertFalse(set(order[:store.FB_LOOKAHEAD]) & {t["key"] for t in bulk})
             priority = store.claim(c, lane="priority", publish_order=order)[1]
             self.assertEqual([t["key"] for t in priority], order[:1])
