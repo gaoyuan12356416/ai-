@@ -17,6 +17,7 @@ import requests
 ROOT = Path("/mnt/data-disk/fb-ai-label")
 SOURCE = Path("/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3")
 SETTINGS = Path("/mnt/data-disk/story-copy/captions.sqlite3")
+OBSERVATIONS = Path("/mnt/data-disk/social-material-effects/facebook-observations.sqlite3")
 BASE = "https://graph.facebook.com/v27.0/"
 AUTO = """
 SELECT t.page_id,t.graph_post_id video,t.completed_at_utc published,'' owner,
@@ -94,9 +95,13 @@ def credentials(rows):
     if not all(re.fullmatch(r"[1-9]\d+", p) for p in pages):
         raise ValueError("invalid page")
     ids = ",".join("'" + p + "'" for p in sorted(pages))
+    owner_field, join = "''", ""
+    if any(r["owner"] for r in rows):
+        owner_field = "COALESCE(f.user_id,'')"
+        join = "LEFT JOIN ads_facebook_info f ON CAST(f.facebookUserID AS BINARY)=CAST(p.fb_user_id AS BINARY)"
     sql = f"""SELECT @@read_only;
-    SELECT p.page_id,p.id,COALESCE(f.user_id,''),p.page_access_token
-    FROM ads_facebook_page_post p LEFT JOIN ads_facebook_info f ON f.facebookUserID=p.fb_user_id
+    SELECT p.page_id,p.id,{owner_field},p.page_access_token
+    FROM ads_facebook_page_post p {join}
     WHERE p.page_id IN ({ids}) AND p.status<>1 AND TRIM(p.page_access_token)<>''
     AND TRIM(p.fb_user_id)<>'' ORDER BY p.page_id,p.id;"""
     e = os.environ
@@ -159,9 +164,29 @@ def save_error(db, row, stage, status, body, credential):
                (int(time.time()) + delay, f"{stage}:{code}:{sub}", json.dumps(rejected), row["page"], row["video"]))
 
 
+def known_posts(rows):
+    """Reuse the native Page post ID already correlated to this video by the metrics collector."""
+    keys = {r["page"] + "_" + r["video"]:r["page"] for r in rows if r["video"].isdigit() and not r["native"]}
+    if not keys or not OBSERVATIONS.is_file():
+        return {}
+    try:
+        with closing(readonly(OBSERVATIONS)) as db:
+            placeholders = ",".join("?" for _ in keys)
+            records = db.execute("SELECT id,native FROM observation WHERE id IN (" + placeholders + ")", tuple(keys))
+            return {key:native for key, native in records if re.fullmatch(keys[key] + r"_\d+", native or "")}
+    except sqlite3.Error:
+        return {}
+
+
 def process(db, rows, directory):
+    known = known_posts(rows)
     selected = []
     for row in rows:
+        cached = known.get(row["page"] + "_" + row["video"])
+        if cached and row["reason"].startswith("resolve:"):
+            row = dict(row, native=cached, rejected="[]", reason="")
+            db.execute("UPDATE labels SET native=?,rejected='[]',reason='' WHERE page=? AND video=?",
+                       (cached, row["page"], row["video"]))
         owner = row["owner"]
         scopes = [c for c in directory.get(row["page"], []) if owner == "" or (owner and owner.isdigit() and owner == c[1])]
         scopes.sort(key=lambda c: c[0] != row["preferred"])
@@ -177,7 +202,7 @@ def process(db, rows, directory):
     writes = []
     reads = []
     for row, cred in selected:
-        native = row["native"] or (row["video"] if "_" in row["video"] else "")
+        native = row["native"] or known.get(row["page"] + "_" + row["video"]) or (row["video"] if "_" in row["video"] else "")
         if native:
             writes.append((row, cred, native))
         else:
@@ -196,10 +221,10 @@ def process(db, rows, directory):
     db.commit()
     if writes:
         data = graph_batch([("POST", n, {"is_ai_generated":"true"}, c[2]) for _, c, n in writes])
-        for (r, c, _), (status, body) in zip(writes, data):
+        for (r, c, native), (status, body) in zip(writes, data):
             if status == 200 and body.get("success") is True:
-                db.execute("""UPDATE labels SET state='accepted',receipt_at=?,reason='',attempts=attempts+1
-                            WHERE page=? AND video=?""", (int(time.time()), r["page"], r["video"]))
+                db.execute("""UPDATE labels SET state='accepted',native=?,receipt_at=?,reason='',attempts=attempts+1
+                            WHERE page=? AND video=?""", (native, int(time.time()), r["page"], r["video"]))
             else:
                 save_error(db, r, "update", status, body, c[0])
     db.commit()
