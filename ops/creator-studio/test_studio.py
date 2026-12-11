@@ -157,8 +157,44 @@ class StudioTest(unittest.TestCase):
         payload = post_settings(INFO, dict(BODY, size=13 * 1024 * 1024), True)
         self.assertEqual(payload["source_info"]["total_chunk_count"], 2)
         self.assertTrue(payload["post_info"]["disable_duet"])
-        with self.assertRaises(Problem):
-            validate_upload_url("https://unrelated.example/video/")
+        for url in (
+            "https://unrelated.example/video/?token=x",
+            "https://open.tiktokapis.com/video/?token=x",
+            "https://open-upload.tiktokapis.com.example.org/upload/?token=x",
+        ):
+            with self.assertRaises(Problem):
+                validate_upload_url(url)
+        for url in (
+            "https://open-upload.tiktokapis.com/upload/?upload_token=example",
+            "https://upload.us.tiktokapis.com/video/?upload_id=example",
+        ):
+            self.assertEqual(validate_upload_url(url), url)
+
+    def test_blocked_upload_keeps_receipt_but_never_transfers(self):
+        self.register("receipt.test")
+        self.authorize()
+        aid = self.request("api/accounts").json[0]["id"]
+        with (
+            patch("tiktok.TikTok.creator", return_value=dict(INFO)),
+            patch("tiktok.TikTok.call") as invoke,
+        ):
+            invoke.return_value = {
+                "publish_id": "fixture-blocked",
+                "upload_url": "https://unrelated.example/upload/?fixture",
+            }
+            self.assertEqual(
+                self.request("api/accounts/" + aid + "/posts", BODY).status_code, 502
+            )
+            job = self.request("api/posts").json[0]
+            self.assertEqual(job["status"], "UPLOAD_BLOCKED")
+            invoke.return_value = {"status": "FAILED", "fail_reason": "upload_expired"}
+            self.assertEqual(
+                self.request("api/posts/" + job["id"] + "/status").json["status"],
+                "FAILED",
+            )
+            self.assertEqual(
+                invoke.call_args.kwargs["body"], {"publish_id": "fixture-blocked"}
+            )
 
     def test_revalidate_before_init_and_no_duplicate_on_replay(self):
         self.register("alice.kol")

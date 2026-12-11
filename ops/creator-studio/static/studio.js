@@ -10,6 +10,8 @@ const visibility = {
 const states = {
   INITIALIZING: "正在初始化",
   INIT_UNCONFIRMED: "初始化结果待核对",
+  INIT_REJECTED: "TikTok 已拒绝初始化",
+  UPLOAD_BLOCKED: "已初始化，上传未开始",
   UPLOADING: "上传中",
   PROCESSING: "TikTok 处理中",
   PROCESSING_UPLOAD: "TikTok 正在接收",
@@ -438,6 +440,7 @@ async function historyRows(track) {
         "PUBLISH_COMPLETE",
         "FAILED",
         "INIT_UNCONFIRMED",
+        "INIT_REJECTED",
         "INITIALIZING",
       ].includes(r.status)
     ) {

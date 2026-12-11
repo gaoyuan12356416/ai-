@@ -13,6 +13,10 @@ class Problem(Exception):
         self.status = status
 
 
+class InitRejected(Problem):
+    """TikTok explicitly rejected the initialization before any upload."""
+
+
 class TikTok:
     def __init__(self, key, secret, callback):
         self.key = key
@@ -59,6 +63,12 @@ class TikTok:
             label = re.sub(r"[^a-zA-Z0-9_-]", "", str(code or response.status_code))[
                 :80
             ]
+            if (
+                path == "post/publish/video/init/"
+                and 400 <= response.status_code < 500
+                and code
+            ):
+                raise InitRejected("TikTok 拒绝初始化：" + label, response.status_code)
             raise Problem(
                 "TikTok 返回 " + label, 429 if response.status_code == 429 else 502
             )
@@ -162,13 +172,21 @@ def post_settings(info, body, private_only):
 
 def validate_upload_url(url):
     parts = urlsplit(url)
+    host = parts.hostname or ""
+    upload_host = re.fullmatch(
+        r"(?:open-upload|upload)(?:[-.][a-z0-9-]+)*\.tiktokapis\.com", host
+    )
+    # TikTok supplies the complete signed path. Only send bytes to its upload hosts.
     if (
         parts.scheme != "https"
-        or not (parts.hostname or "").endswith(".tiktokapis.com")
-        or parts.username
-        or parts.password
+        or not upload_host
+        or parts.username is not None
+        or parts.password is not None
         or parts.port not in (443, None)
-        or parts.path != "/video/"
+        or parts.fragment
+        or not parts.path.startswith("/")
+        or not parts.query
     ):
-        raise Problem("TikTok 返回了无法验证的上传地址。", 502)
+        safe_host = host if re.fullmatch(r"[a-z0-9.-]{1,160}", host) else "unknown"
+        raise Problem("TikTok 返回了无法验证的上传地址（" + safe_host + "）。", 502)
     return url

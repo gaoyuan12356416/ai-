@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import requests
 from cryptography.fernet import Fernet
 from flask import Flask, g, jsonify, redirect, render_template, request, session
-from tiktok import Problem, TikTok, post_settings, validate_upload_url
+from tiktok import InitRejected, Problem, TikTok, post_settings, validate_upload_url
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -417,18 +417,25 @@ def make_app(config=None):
             )
             try:
                 data = api.call("post/publish/video/init/", token=token, body=payload)
-                upload = validate_upload_url(data["upload_url"])
                 if not isinstance(data["publish_id"], str) or not data["publish_id"]:
                     raise ValueError()
-                write(
-                    "UPDATE job SET publish_id=?,upload_url=?,status='UPLOADING' WHERE id=?",
-                    data["publish_id"],
-                    cipher.encrypt(upload.encode()),
-                    jobid,
-                )
+            except InitRejected:
+                write("UPDATE job SET status='INIT_REJECTED' WHERE id=?", jobid)
+                raise
             except Exception:
                 write("UPDATE job SET status='INIT_UNCONFIRMED' WHERE id=?", jobid)
                 raise
+            write(
+                "UPDATE job SET publish_id=?,status='UPLOAD_BLOCKED' WHERE id=?",
+                data["publish_id"],
+                jobid,
+            )
+            upload = validate_upload_url(data["upload_url"])
+            write(
+                "UPDATE job SET upload_url=?,status='UPLOADING' WHERE id=?",
+                cipher.encrypt(upload.encode()),
+                jobid,
+            )
             return jsonify(id=jobid, chunk=payload["source_info"]["chunk_size"])
 
     def job(jid):
