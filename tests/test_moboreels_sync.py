@@ -284,6 +284,53 @@ class SyncBehaviorTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed", result)
         self.assertEqual(db.apply_calls + db.touch_calls, 0)
 
+    def test_growth_repairs_stale_pages_and_fetches_new_tail(self):
+        original = [source_row(i) for i in range(300)]
+        current = [source_row("new")] + original
+        provider = FakeProvider(current)
+        real_page = provider.get_page
+        stale = {1, 2}
+
+        def moving_page(number, page_size=100):
+            fresh = real_page(number, page_size)
+            if number in stale:
+                stale.remove(number)
+                start = (number - 1) * page_size
+                return {"total": len(original), "list": original[start:start + page_size]}
+            return fresh
+
+        provider.get_page = moving_page
+        db = FakeDatabase()
+        manager = SyncManager(self.settings, db, provider)
+        job = self.complete(manager)
+        self.assertEqual(job["status"], "succeeded", job)
+        self.assertEqual((job["total_pages"], job["verified"]), (4, 301))
+        self.assertCountEqual(provider.calls, [1, 1, 2, 2, 3, 4])
+        self.assertEqual(set(db.rows), {r["story_id"] for r in current})
+
+        # The reconciled pages, including the extra page, must replay offline.
+        provider.calls.clear()
+        rows = manager._collect(job["run_id"], manager.snapshots / job["run_id"])
+        self.assertEqual(rows, current)
+        self.assertEqual(provider.calls, [])
+
+    def test_shrinking_total_discards_obsolete_tail(self):
+        rows = [source_row(i) for i in range(200)]
+        provider = FakeProvider(rows)
+        real_page = provider.get_page
+
+        def shrinking_page(number, page_size=100):
+            result = real_page(number, page_size)
+            if number == 1 and provider.calls.count(1) == 1:
+                result["total"] += 1
+            return result
+
+        provider.get_page = shrinking_page
+        job = self.complete(SyncManager(self.settings, FakeDatabase(), provider))
+        self.assertEqual(job["status"], "succeeded", job)
+        self.assertEqual((job["total_pages"], job["verified"]), (2, 200))
+        self.assertCountEqual(provider.calls, [1, 2, 3, 1])
+
     def test_parallel_manual_and_scheduled_start_reuse_active_job(self):
         provider = FakeProvider([source_row("1")], blocked=True)
         manager = SyncManager(self.settings, FakeDatabase(), provider)

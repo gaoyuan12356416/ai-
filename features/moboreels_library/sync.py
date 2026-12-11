@@ -253,10 +253,14 @@ class SyncManager:
         self._update(run_id, stage="fetching")
         complete_path = directory / "source-complete.json"
 
-        def page(number):
+        frozen = complete_path.exists()
+
+        def page(number, refresh=False):
             path = directory / ("page-%05d.json" % number)
-            if path.exists():
+            if path.exists() and not refresh:
                 data = json.loads(path.read_text(encoding="utf-8"))
+            elif frozen:
+                raise SyncError("同步快照缺少分页，未更新剧库")
             else:
                 data = self.provider.get_page(number, page_size=100)
                 self._valid_page(data)
@@ -267,26 +271,31 @@ class SyncManager:
         total = self._valid_page(first)
         page_count = max(1, (total + 99) // 100)
         results = {1: first}
-        self._update(run_id, total=total, total_pages=page_count, fetched_pages=1)
-        # A complete frozen snapshot is always reused; never silently re-fetch it during recovery.
-        if complete_path.exists():
-            for number in range(2, page_count + 1):
-                path = directory / ("page-%05d.json" % number)
-                if not path.exists():
-                    raise SyncError("同步快照缺少分页，未更新剧库")
-                results[number] = json.loads(path.read_text(encoding="utf-8"))
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-                futures = [executor.submit(page, number) for number in range(2, page_count + 1)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            pending = list(range(2, page_count + 1))
+            # A moving offset catalog can span several totals in one pass. Retain pages
+            # already at the refreshed total and replace only stale or newly needed pages.
+            for attempt in range(4):
+                ready = page_count - len(pending)
+                self._update(run_id, total=total, total_pages=page_count, fetched_pages=ready)
+                futures = [executor.submit(page, number, attempt > 0) for number in pending]
                 for future in concurrent.futures.as_completed(futures):
                     number, data = future.result()
                     results[number] = data
-                    self._update(run_id, fetched_pages=len(results))
+                    ready += 1
+                    self._update(run_id, fetched_pages=ready)
+                if all(self._valid_page(results[n]) == total for n in range(1, page_count + 1)):
+                    break
+                if frozen or attempt == 3:
+                    raise SyncError("来源目录持续变化，补读后分页仍不一致，本轮未更新剧库")
+                _, results[1] = page(1, refresh=True)
+                total = self._valid_page(results[1])
+                page_count = max(1, (total + 99) // 100)
+                pending = [n for n in range(2, page_count + 1)
+                           if n not in results or self._valid_page(results[n]) != total]
         source = []
         for number in range(1, page_count + 1):
             data = results[number]
-            if self._valid_page(data) != total:
-                raise SyncError("来源目录在取数期间发生变化，本轮未更新剧库，请重新同步")
             expected = min(100, max(0, total - (number - 1) * 100))
             if len(data["list"]) != expected:
                 raise SyncError("来源分页记录不完整，本轮未更新剧库")
