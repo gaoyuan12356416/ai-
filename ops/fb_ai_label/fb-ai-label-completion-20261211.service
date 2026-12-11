@@ -1,0 +1,18 @@
+[Unit]
+Description=Notify Gao Yuan once the December 11 Facebook disclosure backfill is complete
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/fb-ai-label
+ConditionPathExists=!/mnt/data-disk/fb-ai-label/notification-1796980814.json
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /mnt/data-disk/fb-ai-label-release-20261211/source/ops/fb_ai_label/notify_completion.py ou_62fed22c4918524e48ded4eab8b82b1e 1796980814
+Restart=on-failure
+RestartSec=45
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/fb-ai-label
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
