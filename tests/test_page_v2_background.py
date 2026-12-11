@@ -32,6 +32,36 @@ class BackgroundCatalogTests(unittest.TestCase):
             connect.return_value.request.assert_called_once_with("GET", "/healthz")
             connect.return_value.close.assert_called_once()
 
+    def test_original_queue_followup_is_delayed_and_receipts_frozen(self):
+        from features.fb_page_assignment_v2.alerts import AlertHub, text_for
+        clock = [10000]
+        original = dict(id="timeout-" + "a"*32, kind="timeout", action="fault", detail="response_deadline",
+                        external_task_id="3446196", page_group_id=24, at=clock[0])
+        recovered = dict(original, id="recovered-1", action="recovered", external_task_id="3446197",
+                         receipt_task_id="v2_" + "b"*32)
+        with tempfile.TemporaryDirectory() as directory:
+            hub = AlertHub(directory, clock=lambda: clock[0])
+            hub.accept({"events": [original, recovered]})
+            for _ in range(2):
+                msg = hub.claim()
+                self.assertNotEqual(msg["payload"]["mode"], "publication")
+                hub.finish(msg, "sent")
+            self.assertIsNone(hub.claim())
+            clock[0] += 600
+            msg = hub.claim()
+            self.assertEqual(msg["payload"]["mode"], "publication")
+            result = {"available": True, "rows": [{"parent":3446196, "pool":24, "queues":24,
+                                                   "confirmed_queues":24, "ads":84}]}
+            with patch("features.fb_page_assignment_v2.publication_receipts.snapshot", return_value=result) as lookup:
+                hub.prepare_publication(msg)
+                self.assertIn("84 个不同广告 ID", text_for(msg["payload"]))
+                hub.finish(msg, "pending")
+                clock[0] += 10
+                retried = hub.claim()
+                hub.prepare_publication(retried)
+                self.assertEqual(msg["payload"], retried["payload"])
+                self.assertEqual(lookup.call_count, 1)
+
     def test_reader_keeps_its_generation_and_new_cold_cache_starts_empty(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -15,6 +15,7 @@ from urllib import request as http
 from urllib.error import HTTPError
 
 from .ledger import encoded, safe_code
+from . import publication_receipts
 
 ROUTE = "/api/integrations/v2/drama-page-alerts"
 
@@ -196,6 +197,11 @@ class AlertHub:
             note["successful_response"] = {k: recovery[k] for k in ("external_task_id", "page_group_id", "receipt_task_id")}
         db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
                    (uuid.uuid4().hex, eid, mode, encoded(note), now))
+        if (row["kind"] == "timeout" and mode in ("recovered", "late_recovered")
+                and any(publication_receipts.eligible(e) for e in note["examples"])):
+            followup = dict(note, mode="publication")
+            db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
+                       (uuid.uuid4().hex, eid, "publication", encoded(followup), now + 600))
         db.execute("UPDATE episode SET announced=affected,announced_occurrences=occurrences,due=? WHERE id=?",
                    (now + 300, eid))
 
@@ -278,6 +284,15 @@ class AlertHub:
             db.execute("UPDATE message SET state='sending',tries=tries+1 WHERE id=?", (row["id"],))
             return dict(id=row["id"], payload=json.loads(row["payload"]), tries=row["tries"] + 1)
 
+    def prepare_publication(self, msg):
+        payload = msg["payload"]
+        if payload["mode"] == "publication" and "business" not in payload:
+            payload = dict(payload, at=self.clock(), business=publication_receipts.snapshot(payload))
+            with self.db(True) as db:
+                db.execute("UPDATE message SET payload=? WHERE id=? AND state='sending'",
+                           (encoded(payload), msg["id"]))
+            msg["payload"] = payload
+
     def finish(self, msg, state, receipt="", error=""):
         delay = min(300, 2 ** min(msg["tries"], 8))
         with self.db(True) as db:
@@ -292,6 +307,7 @@ class AlertHub:
 def text_for(payload):
     bj = datetime.fromtimestamp(payload["at"], timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
     phase = {"first": "异常", "summary": "异常汇总", "recovered": "已恢复",
+             "publication": "原超时子批发布回执核对",
              "late_recovered": "已恢复（延迟到达的异常）"}[payload["mode"]]
     if payload['kind']=='timeout' and payload['mode'] in ('recovered','late_recovered'):
         phase='后续调用已恢复' + ('（历史异常延迟到达）' if payload['mode']=='late_recovered' else '')
@@ -318,8 +334,25 @@ def text_for(payload):
         lines.append("子批 %s，Page 池 %s，原因：%s" % (
             external, example["page_group_id"] or "未知",
             chinese_code(example["detail"], REASON_ZH, "未识别的异常，请核查服务日志")))
+        if payload["kind"] == "timeout" and publication_receipts.eligible(example):
+            if payload["mode"] == "publication":
+                business = payload.get("business", {})
+                record = next((r for r in business.get("rows", [])
+                               if str(r["parent"]) == external and str(r["pool"]) == str(example["page_group_id"])), None)
+                if record:
+                    lines.append("原子批已建 %d 个发布子队列，其中 %d 个查到广告 ID，共 %d 个不同广告 ID" %
+                                 (record["queues"], record["confirmed_queues"], record["ads"]))
+                elif business.get("available"):
+                    lines.append("截至核对时，尚未查到原子批在该 Page 池的 FB 发布子队列")
+                else:
+                    lines.append("本次读取发布回执未完成，原子批发布结果待确认")
+            else:
+                lines.append("原请求选页超时，原子批的广告发布结果待核对")
         if example.get("request_id"):
             lines.append("原请求编号 " + example["request_id"])
+    if payload["kind"] == "timeout" and payload["mode"] == "publication" and payload["affected"] > len(payload["examples"]):
+        lines.append("本次列出 %d 个样例，累计受影响 %d 个子批或调用" %
+                     (len(payload["examples"]), payload["affected"]))
     if payload["reason"] in ("idempotency_conflict", "queue_drama_pool_conflict") and payload["mode"] in ("first", "summary"):
         lines.append("处理说明：当前接口已取消任务查重，每次请求都会重新筛选 Page；此类历史冲突保留供核对，后续以实际执行结果判断恢复。")
     return "\n".join(lines)

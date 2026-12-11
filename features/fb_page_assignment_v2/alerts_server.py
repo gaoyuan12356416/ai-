@@ -70,6 +70,12 @@ def deliver(hub, sender):
     msg = hub.claim()
     if not msg:
         return False
+    if msg["payload"]["mode"] == "publication":
+        try:
+            hub.prepare_publication(msg)
+        except Exception as exc:
+            hub.finish(msg, "pending", error="receipt_snapshot_" + type(exc).__name__)
+            return True
     try:
         receipt = sender.send(msg)
     except Exception as exc:
