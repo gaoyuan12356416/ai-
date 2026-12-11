@@ -151,8 +151,11 @@ def add_authorized_members(db, tenant, rows):
         if aid in additions and datetime.fromisoformat(removed).timestamp() >= additions[aid]:
             del additions[aid]
     if additions:
+        from .channels import seed_new_channel_policies
+        stamp = datetime.now(timezone.utc).isoformat()
+        seed_new_channel_policies(db, tenant, additions, "tt-accounts", stamp)
         db.execute("UPDATE promotion_channel_directory SET account_ids_json=?,updated_by=?,updated_at=? WHERE tenant=?",
-                   (json.dumps(sorted(members.union(additions))), "tt-accounts", datetime.now(timezone.utc).isoformat(), tenant))
+                   (json.dumps(sorted(members.union(additions))), "tt-accounts", stamp, tenant))
 
 
 def snapshot(tenant, path, facts=None, *, sync=True, notified=False):
