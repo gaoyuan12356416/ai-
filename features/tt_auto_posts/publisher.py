@@ -45,6 +45,7 @@ from .selector import (
     SelectionRules,
     TwoStageSelector,
 )
+from .tutorial_outro import OUTRO_NET_SECONDS_CEIL, SOURCE_LIMITS
 from .validation import (
     DEFAULT_VIDEO_TEMPLATE,
     VIDEO_TEMPLATE_DIRECT_OUTRO,
@@ -86,6 +87,17 @@ class VideoTemplateRoute:
     gpu_client: Any
     media_profile_version: str
     source_trim_tail_seconds: float
+    source_max_seconds: Optional[int] = None
+
+    def source_selection_maximum(self, configured, account_maximum):
+        budget = account_maximum
+        if self.source_max_seconds is not None:
+            budget -= OUTRO_NET_SECONDS_CEIL
+            if budget < 1:
+                raise NoEligibleMaterial({"material_account_duration_limit": 1})
+            if self.source_max_seconds <= budget:
+                return configured
+        return budget if configured is None else min(configured, budget)
 
     def public_dict(self, key: str) -> Dict[str, Any]:
         return {
@@ -436,9 +448,11 @@ class AutoPostExecutor:
         template = self.store.get_template(
             task.template_id, version=task.template_version
         )
+        template_key = template.config.get("video_template")
+        source_limit = SOURCE_LIMITS.get(template_key) if isinstance(template_key, str) else None
         try:
             key = normalize_video_template(
-                template.config.get("video_template"),
+                VIDEO_TEMPLATE_DIRECT_OUTRO if source_limit is not None else template_key,
                 missing="video_template" not in template.config,
             )
         except ValidationError:
@@ -454,6 +468,8 @@ class AutoPostExecutor:
                 "所选视频制作模板当前不可用",
                 503,
             )
+        if source_limit is not None:
+            return replace(route, source_trim_tail_seconds=0.0, source_max_seconds=source_limit)
         return route
 
     def _now(self) -> datetime:
@@ -586,14 +602,11 @@ class AutoPostExecutor:
             int(creator["max_video_post_duration_sec"])
         )
         configured_maximum = rules.material.duration_seconds.maximum
-        effective_maximum = (
-            account_maximum
-            if configured_maximum is None
-            else min(configured_maximum, account_maximum)
-        )
+        effective_maximum = video_route.source_selection_maximum(configured_maximum, account_maximum)
         configured_minimum = rules.material.duration_seconds.minimum
         if (
             configured_minimum is not None
+            and effective_maximum is not None
             and configured_minimum > effective_maximum
         ):
             raise NoEligibleMaterial(
@@ -663,6 +676,9 @@ class AutoPostExecutor:
                 },
                 event_type="task_preparation_recovered",
             )
+        cut_options = {}
+        if video_route.source_max_seconds is not None:
+            cut_options["source_max_seconds"] = video_route.source_max_seconds
         prepared = video_route.gpu_client.prepare(
             job_id=job_id,
             material={
@@ -671,11 +687,14 @@ class AutoPostExecutor:
             },
             source_trim_tail_seconds=video_route.source_trim_tail_seconds,
             expected_profile=video_route.media_profile_version,
+            **cut_options,
         )
         if not isinstance(prepared, Mapping):
             raise AutoPostExecutionError(
                 "tt_auto_prepared_response_invalid", "GPU成片响应无效", 502
             )
+        if video_route.source_max_seconds is not None and prepared.get("source_max_seconds") != video_route.source_max_seconds:
+            raise AutoPostExecutionError("tt_auto_prepared_cut_mismatch", "GPU 成片的原片截断时长与模板不符", 409)
         if str(prepared.get("job_id") or "") != job_id or str(
             prepared.get("content_id") or ""
         ) != task.content_id:

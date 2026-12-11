@@ -369,7 +369,7 @@
       ${panel("基础信息",`<div class="form-grid basic-fields">
         <label class="stretch">模板名称<input name="name" value="${h(initialName)}" required maxlength="120" placeholder="例如：英语频道晚间推广"></label>
         <label>选材方式<select name="model"><option value="income">频道收入画像</option><option value="rules">模板规则</option></select></label>
-        <label>视频制作<select name="video_template"><option value="random_overlay">随机模板</option><option value="direct_outro">固定教程片尾</option></select></label></div>`)}
+        <label>视频制作<select name="video_template"><option value="random_overlay">随机模板</option><option value="direct_outro">固定教程片尾</option><option value="tutorial_outro_600s">600s教程片尾</option><option value="tutorial_outro_180s">180s教程片尾</option></select></label></div>`)}
       ${panel("选择 TT 频道",picker(true))}
       ${panel("两层筛选与排序",`<div class="window-fields form-grid">
         ${numberField("metric_window_days","指标统计窗口（完整天，投放及社媒）",c.metric_window_days??7,1,30)}

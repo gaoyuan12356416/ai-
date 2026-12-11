@@ -1579,18 +1579,18 @@ class GPUClient:
         material: Mapping[str, Any],
         source_trim_tail_seconds: float,
         expected_profile: str,
+        source_max_seconds: Optional[int] = None,
     ) -> Dict[str, Any]:
-        return self._post(
-            "/internal/tt-post/prepare",
-            {
-                "job_id": job_id,
-                "content_id": material.get("content_id"),
-                "expected_profile": expected_profile,
-                "source_url": material.get("source_media_url")
-                or material.get("media_url"),
-                "source_trim_tail_seconds": source_trim_tail_seconds,
-            },
-        )
+        payload = {
+            "job_id": job_id,
+            "content_id": material.get("content_id"),
+            "expected_profile": expected_profile,
+            "source_url": material.get("source_media_url") or material.get("media_url"),
+            "source_trim_tail_seconds": source_trim_tail_seconds,
+        }
+        if source_max_seconds is not None:
+            payload["source_max_seconds"] = source_max_seconds
+        return self._post("/internal/tt-post/prepare", payload)
 
     def publish(
         self,

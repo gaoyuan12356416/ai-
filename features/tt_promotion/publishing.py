@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from features.tt_auto_posts.core import AuditActor
+from features.tt_auto_posts.tutorial_outro import SOURCE_LIMITS
 from . import main_mention, pub_copy, social_effects, pub_launch
 from .pub_native import PublicationError, Runtime, number
 from .pub_store import BEIJING, PreviewStore, connection, dump, install, iso, load, now
@@ -129,7 +130,7 @@ def config_for(payload, visible, actor, creator=None):
     video = payload.get("video_template", "random_overlay")
     if (
         model not in ("income", "rules")
-        or video not in ("random_overlay", "direct_outro")
+        or video not in ("random_overlay", "direct_outro", *SOURCE_LIMITS)
         or type(payload.get("ai_copy", False)) != bool
     ):
         raise PublicationError("选材、制作或文案设置无效")
