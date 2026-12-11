@@ -172,7 +172,7 @@ PREPARE_REQUIRED_FIELDS = frozenset(
     {"job_id", "content_id", "source_url", "expected_profile"}
 )
 PREPARE_OPTIONAL_FIELDS = frozenset(
-    {"source_sha256", "source_size", "source_trim_tail_seconds"}
+    {"source_sha256", "source_size", "source_trim_tail_seconds", "source_max_seconds"}
 )
 CREATOR_INFO_FIELDS = frozenset(
     {"job_id", "source_account_id", "credential_envelope"}
@@ -3598,6 +3598,12 @@ def validate_prepare_request(payload, config):
             "source_trim_tail_seconds is outside the contract",
         )
     result["source_trim_tail_seconds"] = round(trim_seconds, 6)
+    if "source_max_seconds" in payload:
+        limit = payload["source_max_seconds"]
+        if (config.media_mode != DIRECT_OUTRO_MEDIA_MODE or trim_seconds != 0
+                or type(limit) is not int or not 1 <= limit <= config.max_duration_seconds):
+            raise TTGPUError("invalid_request", "invalid source limit for fixed outro")
+        result["source_max_seconds"] = limit
     if (
         config.media_mode == SOURCE_DIRECT_MEDIA_MODE
         and result["source_trim_tail_seconds"] != 0
@@ -4034,6 +4040,8 @@ def _prepare_response(manifest, reused, config, expected_job_id):
         "status": "ready",
         "transition": config.preparation_transition(),
     }
+    if config.media_mode == DIRECT_OUTRO_MEDIA_MODE and stored_request.get("source_max_seconds") is not None:
+        response["source_max_seconds"] = stored_request["source_max_seconds"]
     raw_timings = result.get("stage_timings_ms")
     if isinstance(raw_timings, dict):
         allowed_timing_keys = {
@@ -4374,6 +4382,9 @@ class TTPostGPUProcessor:
                 request["source_url"].encode("utf-8")
             ).hexdigest(),
         }
+        if self.config.media_mode == DIRECT_OUTRO_MEDIA_MODE:
+            # An absent key in a pre-existing uncapped manifest compares equal to None.
+            reuse_contract["source_max_seconds"] = request.get("source_max_seconds")
         if self.config.media_mode != BRANDED_PREVIEW_MEDIA_MODE:
             reuse_contract["media_mode"] = self.config.media_mode
         if self.config.media_mode == RANDOM_OVERLAY_MEDIA_MODE:
@@ -4656,6 +4667,8 @@ class TTPostGPUProcessor:
                 source_info["duration"]
                 - request["source_trim_tail_seconds"]
             )
+            if request.get("source_max_seconds") is not None:
+                effective_source_duration = min(effective_source_duration, request["source_max_seconds"])
             if effective_source_duration < 1.0:
                 raise TTGPUError(
                     "source_trim_invalid",
