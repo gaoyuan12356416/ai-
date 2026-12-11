@@ -436,25 +436,34 @@ class XAutoPostService:
         item = self._template_item(self.store.get_template(template_id))
         return {"ok": True, "template": item, "item": item}
 
-    def _validate_accounts(self, config: Mapping[str, Any]) -> None:
+    def _validate_accounts(self, config: Mapping[str, Any], *, previous_ids: Sequence[Any] = ()) -> List[str]:
         account_ids = config.get("account_ids") or []
         if not account_ids:
-            return
+            return []
         # account_snapshot reloads the whole projected list. Read it once per
         # request so a large template does not make N full sidecar requests.
         accounts_by_id: Dict[str, List[Mapping[str, Any]]] = {}
         for account in self.account_bridge.accounts():
             accounts_by_id.setdefault(str(account.get("id") or ""), []).append(account)
+        previous = {str(value) for value in previous_ids}
+        validated = []
         for account_id in account_ids:
             matches = accounts_by_id.get(str(account_id), [])
+            if not matches and str(account_id) in previous:
+                # A deleted account can still be selected in an older editor.
+                continue
             if len(matches) != 1:
                 raise AutoPostServiceError(
-                    "x_auto_account_not_found", "X account was not found", 404
+                    "x_auto_account_not_found", f"无法匹配 X 账号 {account_id}，请重新选择账号", 404
                 )
             account = matches[0]
             # Saving keeps the operator's scope, including restricted accounts.
             # Current publication eligibility is checked when the run is built.
             self._account_language(account)
+            validated.append(str(account_id))
+        if not validated:
+            raise AutoPostServiceError("invalid_request", "所选账号均已移除，请至少选择一个现有 X 账号", 400)
+        return validated
 
     @staticmethod
     def _account_language(account: Mapping[str, Any]) -> str:
@@ -493,12 +502,13 @@ class XAutoPostService:
         payload = dict(raw)
         actor = _actor(payload)
         version = expected_version(payload.pop("expected_version", None))
-        if "batch_material_account_limit" not in payload:
-            saved = self.store.get_template(template_id).config
-            payload["batch_material_account_limit"] = saved.get("batch_material_account_limit", 1)
+        current = self.store.get_template(template_id)
+        if current.version != version:
+            raise AutoPostServiceError("x_auto_template_version_conflict", "模板版本已更新，请重新打开后保存", 409)
+        payload.setdefault("batch_material_account_limit", current.config.get("batch_material_account_limit", 1))
         normalized = normalize_template_payload(payload)
         name = normalized.pop("name")
-        self._validate_accounts(normalized)
+        normalized["account_ids"] = self._validate_accounts(normalized, previous_ids=current.config["account_ids"])
         item = self.store.update_template(
             template_id,
             expected_version=version,

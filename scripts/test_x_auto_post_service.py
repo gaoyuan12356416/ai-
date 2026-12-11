@@ -152,6 +152,32 @@ class XAutoPostServiceTests(unittest.TestCase):
         self.assertEqual(original.config["material_rule"]["duration_max_seconds"], 600)
         self.assertEqual(self.bridge.verify_calls, [])
 
+    def test_update_removes_only_missing_saved_accounts_and_preserves_history(self):
+        service = self.service()
+        payload = valid_payload()
+        template_id = service.create_template(self.actor(payload))["template"]["id"]
+        del self.bridge.accounts_by_id["101"]
+        self.bridge.accounts_by_id["102"].update(publish_approved=False, publish_eligible=False)
+        self.bridge.accounts_by_id["103"] = {"id": 103, "drama_language": "ja"}
+        update = self.actor(dict(payload, expected_version=1, account_ids=["103", "101", "102"]))
+        updated = service.update_template(template_id, update)["template"]
+        self.assertEqual(updated["config"]["account_ids"], ["103", "102"])
+        self.assertEqual(self.store.get_template(template_id, version=1).config["account_ids"], ["101", "102"])
+        with self.assertRaises(AutoPostServiceError) as conflict:
+            service.update_template(template_id, update)
+        self.assertEqual(conflict.exception.status, 409)
+
+    def test_update_rejects_new_unknown_or_empty_result_without_writing(self):
+        service = self.service()
+        payload = valid_payload()
+        template_id = service.create_template(self.actor(payload))["template"]["id"]
+        del self.bridge.accounts_by_id["101"]
+        for ids, expected_status in [(["101"], 400), (["102", "999"], 404)]:
+            with self.subTest(ids=ids), self.assertRaises(AutoPostServiceError) as error:
+                service.update_template(template_id, self.actor(dict(payload, expected_version=1, account_ids=ids)))
+            self.assertEqual(error.exception.status, expected_status)
+        self.assertEqual(self.store.get_template(template_id).version, 1)
+
     def test_account_list_is_read_only_and_explicit_refresh_uses_all_three_guards(self):
         service = self.service()
         accounts = service.accounts()
@@ -433,6 +459,7 @@ class XAutoPostServiceTests(unittest.TestCase):
                         "only_refresh_required": False,
                         "preserve_transient_status": True,
                         "require_publish_approved": True,
+                        "schedule_preflight": True,
                     },
                 ),
                 (
@@ -441,6 +468,7 @@ class XAutoPostServiceTests(unittest.TestCase):
                         "only_refresh_required": False,
                         "preserve_transient_status": True,
                         "require_publish_approved": True,
+                        "schedule_preflight": True,
                     },
                 ),
             ],

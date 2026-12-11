@@ -169,6 +169,13 @@
     }
   }
 
+  function selectedListedIds() {
+    const ids = Array.from(state.selectedAccountIds);
+    if (!state.accountsLoaded) return ids;
+    const listed = new Set(state.accounts.map(accountId));
+    return ids.filter(id => listed.has(id));
+  }
+
   function renderAccounts() {
     const list = ui.byId("accountList");
     ui.clear(list);
@@ -207,7 +214,7 @@
     });
     const visibleSelected = visible.filter(item => state.selectedAccountIds.has(accountId(item))).length;
     ui.setText(ui.byId("accountResultCount"), invalidRange ? "最低值不能大于最高值，请调整筛选范围。"
-      : `显示 ${visible.length} / ${state.accounts.length} 个账号，当前结果已选 ${visibleSelected} 个；共已选 ${state.selectedAccountIds.size} 个（含筛选外账号）。`, "");
+      : `显示 ${visible.length} / ${state.accounts.length} 个账号，当前结果已选 ${visibleSelected} 个；共已选 ${selectedListedIds().length} 个（含筛选外账号）。`, "");
     if (!visible.length) {
       list.appendChild(ui.element("div", { className: "empty", text: invalidRange ? "请调整筛选范围。" : "没有匹配的账号。" }));
       updateSummary();
@@ -418,7 +425,8 @@
 
   function updateSummary() {
     ui.setText(ui.byId("summaryProfileModel"), ui.byId("profileModel").selectedOptions[0]?.textContent || "收入画像");
-    const count = state.selectedAccountIds.size;
+    const count = selectedListedIds().length;
+    const removed = state.selectedAccountIds.size - count;
     ui.setText(ui.byId("selectedAccountCount"), `已选 ${count} 个`, "");
     ui.setText(ui.byId("summaryVersion"), state.version ? `v${state.version}` : "新模板", "");
     const languages = Array.from(new Set(state.accounts
@@ -426,7 +434,8 @@
       .map(accountLanguage))).sort();
     ui.setText(ui.byId("summaryLanguage"), !state.accountsLoaded ? "正在读取所选账号语言" : languages.length
       ? `账户设置：${languages.join("、")}` : "读取 X 账户设置", "");
-    ui.setText(ui.byId("summaryAccounts"), `${count} 个`, "");
+    ui.setText(ui.byId("summaryAccounts"), removed
+      ? `${count} 个（另有 ${removed} 个账号已移除，保存时将从模板清理）` : `${count} 个`, "");
     ui.setText(ui.byId("summaryMetric"), `platform=${ui.byId("platform").value || "0"} / ${ui.byId("metricWindowDays").value || "7"} 天`, "");
     ui.setText(ui.byId("summaryDramaSort"), sortSummary("drama"), "");
     ui.setText(ui.byId("summaryMaterialSort"), sortSummary("material"), "");
@@ -467,7 +476,8 @@
   function buildPayload() {
     const name = ui.byId("templateName").value.trim();
     if (!name) throw new Error("请填写模板名称。");
-    if (!state.selectedAccountIds.size) throw new Error("请至少选择一个 X 账号。");
+    const accountIds = selectedListedIds();
+    if (!accountIds.length) throw new Error("请至少选择一个现有 X 账号。");
     const bodyTemplate = ui.byId("bodyTemplate").value.replace(/\r\n?/g, "\n").trim();
     if (!bodyTemplate) throw new Error("请填写 X Post 正文模板。");
     if (bodyTemplate.length > 2000) throw new Error("X Post 正文模板不能超过 2000 个字符。");
@@ -525,7 +535,7 @@
 
     const payload = {
       name,
-      account_ids: Array.from(state.selectedAccountIds),
+      account_ids: accountIds,
       material_products: window.MaterialProductPicker.read(),
       body_template: bodyTemplate,
       profile_model: ui.byId("profileModel").value,
