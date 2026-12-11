@@ -173,7 +173,7 @@ def post_settings(info, body, private_only):
 def validate_upload_url(url):
     parts = urlsplit(url)
     host = parts.hostname or ""
-    upload_host = re.fullmatch(
+    upload_host = host == "open-upload.tiktokapis.us" or re.fullmatch(
         r"(?:open-upload|upload)(?:[-.][a-z0-9-]+)*\.tiktokapis\.com", host
     )
     # TikTok supplies the complete signed path. Only send bytes to its upload hosts.
@@ -185,7 +185,7 @@ def validate_upload_url(url):
         or parts.port not in (443, None)
         or parts.fragment
         or not parts.path.startswith("/")
-        or not parts.query
+        or parts.path == "/"
     ):
         safe_host = host if re.fullmatch(r"[a-z0-9.-]{1,160}", host) else "unknown"
         raise Problem("TikTok 返回了无法验证的上传地址（" + safe_host + "）。", 502)

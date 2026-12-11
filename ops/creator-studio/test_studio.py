@@ -167,6 +167,7 @@ class StudioTest(unittest.TestCase):
         for url in (
             "https://open-upload.tiktokapis.com/upload/?upload_token=example",
             "https://upload.us.tiktokapis.com/video/?upload_id=example",
+            "https://open-upload.tiktokapis.us/video/?upload_token=example",
         ):
             self.assertEqual(validate_upload_url(url), url)
 
