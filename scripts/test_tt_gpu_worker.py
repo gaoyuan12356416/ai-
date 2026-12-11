@@ -2902,6 +2902,21 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertTrue(reused["reused"])
         self.assertEqual(len(calls), 1)
 
+    def test_direct_outro_checks_exact_output_limit_before_storage(self):
+        config = make_direct_outro_config(self.root)
+        runner = FakeRunner([input_probe(1100), input_probe(11.766667), prepared_probe(600.0001)])
+        processor = self.processor(config=config, runner=runner, downloader=make_downloader([]))
+        with self.assertRaises(worker.TTGPUError) as caught:
+            processor.prepare(make_prepare(expected_profile=worker.DIRECT_OUTRO_PROFILE,
+                              source_trim_tail_seconds=0, source_max_seconds=580, output_max_seconds=600))
+        self.assertEqual(caught.exception.code, "prepared_duration_exceeded")
+        self.assertFalse(processor._prepare_manifest_path(JOB_ID).exists())
+        worker.check_output_duration_limit(prepared_probe(600), 600)
+        overlong_audio = prepared_probe(600)
+        overlong_audio["streams"][-1]["duration"] = "600.0001"
+        with self.assertRaises(worker.TTGPUError):
+            worker.check_output_duration_limit(overlong_audio, 600)
+
     def test_direct_outro_reuse_ignores_logo_but_rejects_outro_or_mode(self):
         config = make_direct_outro_config(self.root)
         calls = []

@@ -172,7 +172,7 @@ PREPARE_REQUIRED_FIELDS = frozenset(
     {"job_id", "content_id", "source_url", "expected_profile"}
 )
 PREPARE_OPTIONAL_FIELDS = frozenset(
-    {"source_sha256", "source_size", "source_trim_tail_seconds", "source_max_seconds"}
+    {"source_sha256", "source_size", "source_trim_tail_seconds", "source_max_seconds", "output_max_seconds"}
 )
 CREATOR_INFO_FIELDS = frozenset(
     {"job_id", "source_account_id", "credential_envelope"}
@@ -1951,6 +1951,15 @@ def _video_matches_delivery_contract(
     )
 
 
+def check_output_duration_limit(probe, maximum):
+    """Use original ffprobe precision, before rounding duration for the receipt."""
+    duration = _positive_float(probe.get("format", {}).get("duration"))
+    if not duration or duration > maximum or any(
+        _positive_float(stream.get("duration")) > maximum for stream in probe.get("streams", [])
+    ):
+        raise TTGPUError("prepared_duration_exceeded", "finished media exceeds the template duration limit", 409)
+
+
 def validate_prepared_output(config, payload, path, max_size, expected_duration):
     video_contract = _delivery_video_contract(config)
     videos = _stream_items(payload, "video")
@@ -3607,6 +3616,12 @@ def validate_prepare_request(payload, config):
                 or type(limit) is not int or not 1 <= limit <= config.max_duration_seconds):
             raise TTGPUError("invalid_request", "invalid source limit for fixed outro")
         result["source_max_seconds"] = limit
+    if "output_max_seconds" in payload:
+        maximum = payload["output_max_seconds"]
+        if ("source_max_seconds" not in result or type(maximum) is not int
+                or not 1 <= maximum <= config.max_duration_seconds):
+            raise TTGPUError("invalid_request", "invalid output duration limit")
+        result["output_max_seconds"] = maximum
     if (
         config.media_mode == SOURCE_DIRECT_MEDIA_MODE
         and result["source_trim_tail_seconds"] != 0
@@ -4388,6 +4403,7 @@ class TTPostGPUProcessor:
         if self.config.media_mode == DIRECT_OUTRO_MEDIA_MODE:
             # An absent key in a pre-existing uncapped manifest compares equal to None.
             reuse_contract["source_max_seconds"] = request.get("source_max_seconds")
+            reuse_contract["output_max_seconds"] = request.get("output_max_seconds")
         if self.config.media_mode != BRANDED_PREVIEW_MEDIA_MODE:
             reuse_contract["media_mode"] = self.config.media_mode
         if self.config.media_mode == RANDOM_OVERLAY_MEDIA_MODE:
@@ -4698,7 +4714,8 @@ class TTPostGPUProcessor:
                     - DEFAULT_TRANSITION_SECONDS
                 )
             record_stage("source_probe", source_probe_started)
-            if expected_duration > float(self.config.max_duration_seconds):
+            output_limit = request.get("output_max_seconds", self.config.max_duration_seconds)
+            if expected_duration > output_limit:
                 raise TTGPUError(
                     "prepared_duration_exceeded",
                     "prepared media exceeds the configured duration",
@@ -4826,6 +4843,8 @@ class TTPostGPUProcessor:
                     deadline=deadline,
                 )
             )
+            if "output_max_seconds" in request:
+                check_output_duration_limit(output_probe, output_limit)
             safe_probe = validate_prepared_output(
                 self.config,
                 output_probe,
