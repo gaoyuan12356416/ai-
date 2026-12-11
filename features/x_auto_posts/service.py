@@ -1016,11 +1016,12 @@ class XAutoPostService:
             values = [run for run in values if run.scheduled_at_utc < upper]
         open_runs = [r for r in values if r.status in run_outcomes.OPEN]
         now = self._now().isoformat(timespec="seconds")
-        outcomes, _ = run_outcomes.read(self.store, open_runs, now)
+        review_runs = [r for r in values if r.status not in run_outcomes.OPEN and r.error_code == "x_auto_run_outcome_review"]
+        outcomes, _ = run_outcomes.read(self.store, open_runs + review_runs, now)
         if status == "unfinished":
             values = open_runs
         elif status in run_outcomes.DISPLAY_FILTERS | {"running","queued"}:
-            values = [r for r in open_runs if outcomes[r.id]["display_status"] == status]
+            values = [r for r in open_runs + review_runs if outcomes[r.id]["display_status"] == status]
         total = len(values)
         page = values[offset : offset + limit]
         page_states, _ = run_outcomes.read(self.store, [r for r in page if r.id not in outcomes], now)
