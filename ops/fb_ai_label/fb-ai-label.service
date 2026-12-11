@@ -4,7 +4,8 @@ After=network-online.target
 RequiresMountsFor=/mnt/data-disk/fb-ai-label /mnt/data-disk/story-copy /mnt/data-disk/fb-auto-post-publisher
 
 [Service]
-User=fb-auto-post
+# The existing SQL admission socket accepts UID 0. Limit filesystem writes to the label ledger.
+User=root
 Group=fb-auto-post
 EnvironmentFile=/etc/fb-auto-post.env
 ExecStart=/usr/bin/python3 -B /opt/fb-ai-label/worker.py
@@ -12,6 +13,10 @@ Restart=on-failure
 RestartSec=15
 UMask=0077
 NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/mnt/data-disk/fb-ai-label
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
