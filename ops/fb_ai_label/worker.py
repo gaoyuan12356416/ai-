@@ -178,6 +178,18 @@ def known_posts(rows):
         return {}
 
 
+def timeline_post(row, body):
+    matches = set()
+    for post in body.get("data", []):
+        native = str(post.get("id", ""))
+        if not re.fullmatch(row["page"] + r"_\d+", native):
+            continue
+        for media in post.get("attachments", {}).get("data", []):
+            if media.get("media_type") == "video" and str((media.get("target") or {}).get("id")) == row["video"]:
+                matches.add(native)
+    return matches.pop() if len(matches) == 1 else ""
+
+
 def process(db, rows, directory):
     known = known_posts(rows)
     selected = []
@@ -209,6 +221,7 @@ def process(db, rows, directory):
             reads.append((row, cred))
     if reads:
         data = graph_batch([("GET", r["video"], {"fields":"id,post_id"}, c[2]) for r, c in reads])
+        missing = []
         for (r, c), (status, body) in zip(reads, data):
             native = str(body.get("post_id") or "")
             if native.isdigit():
@@ -216,8 +229,22 @@ def process(db, rows, directory):
             if status == 200 and body.get("id") == r["video"] and re.fullmatch(r["page"] + r"_\d+", native):
                 writes.append((r, c, native))
                 db.execute("UPDATE labels SET native=? WHERE page=? AND video=?", (native, r["page"], r["video"]))
+            elif (status == 200 and body.get("id") == r["video"] and not native) or (body.get("error") or {}).get("error_subcode") == 33:
+                missing.append((r, c))
             else:
                 save_error(db, r, "resolve", status if status != 200 else 100, body, c[0])
+        db.commit()
+        if missing:
+            data = graph_batch([("GET", r["page"] + "/published_posts", {
+                "fields":"id,attachments{target,media_type}", "since":r["published"]-7200,
+                "until":r["published"]+3600, "limit":100}, c[2]) for r, c in missing])
+            for (r, c), (status, body) in zip(missing, data):
+                native = timeline_post(r, body) if status == 200 else ""
+                if native:
+                    writes.append((r, c, native))
+                    db.execute("UPDATE labels SET native=? WHERE page=? AND video=?", (native, r["page"], r["video"]))
+                else:
+                    save_error(db, r, "page_lookup", status if status != 200 else 100, body, c[0])
     db.commit()
     if writes:
         data = graph_batch([("POST", n, {"is_ai_generated":"true"}, c[2]) for _, c, n in writes])

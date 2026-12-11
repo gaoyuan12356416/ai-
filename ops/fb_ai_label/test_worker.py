@@ -45,6 +45,14 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(api.call_count, 1)
         self.assertEqual(row["native"], "1234_9012")
 
+    def test_timeline_fallback_requires_exact_video_attachment(self):
+        posts = [{"id":"1234_111","attachments":{"data":[{"media_type":"video","target":{"id":"7777"}}]}},
+                 {"id":"1234_9012","attachments":{"data":[{"media_type":"video","target":{"id":"5678"}}]}}]
+        _, row = self.process([[(400, {"error":{"code":100,"error_subcode":33}})],
+                               [(200, {"data":posts})], [(200, {"success":True})]])
+        self.assertEqual(row["native"], "1234_9012")
+        self.assertEqual(row["state"], "accepted")
+
     def test_backfill_boundary_and_toggle_at_publish_time(self):
         cutoff = 1760000000
         self.db.execute("INSERT INTO config VALUES('history_end',?)", (cutoff,))
