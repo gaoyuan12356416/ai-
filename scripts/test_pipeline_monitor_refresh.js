@@ -40,6 +40,9 @@ const context = {
       meta: { offload_cache_stale: staleCache },
       channels: [{ channel: "fb", stage: "prepare", completed: count, executing: 45, waiting: 29, throughput_per_hour: 22 }], sources: [] };
     if (view === "workers") data.items = [{ host_id: "cpu-main", last_seen_at: generated,
+      root_disk_used_bytes: 2 ** 30, root_disk_total_bytes: 4 * 2 ** 30, root_disk_percent: 26,
+      data_disk_used_bytes: 0, data_disk_total_bytes: 100 * 2 ** 30, data_disk_percent: 0,
+      network_rx_bps: 12500000, network_tx_bps: 0,
       stages: [{ stage: "prepare", completed_today: count }] }];
     return { ok: true, headers: { get: name => name === "X-AI-Stale" && staleHeader ? "true" : null }, json: async () => data };
   },
@@ -52,6 +55,10 @@ vm.runInNewContext(fs.readFileSync(path.join(root, "static/pipeline-monitor.js")
   assert.match(el("pmUpdated").textContent, /14:34:00/);
   assert.match(el("pmWorkerWindowLabel").textContent, /全站渠道.*14:34:00/);
   assert.match(el("pmWorkers").innerHTML, /完成数来自任务回执/);
+  assert.match(el("pmWorkers").innerHTML, /系统盘.*1 \/ 4 GiB · 26%/);
+  assert.match(el("pmWorkers").innerHTML, /任务数据盘.*0 \/ 100 GiB · 0%/);
+  assert.match(el("pmWorkers").innerHTML, /下行带宽<\/span><b>12.5 Mbps/);
+  assert.match(el("pmWorkers").innerHTML, /上行带宽<\/span><b>0 Mbps/);
   assert.match(el("pmChannelRows").innerHTML, /data-column="executing">45/);
   failed = "summary"; count = 900; generated = "2026-12-02T06:40:00Z";
   await el("pmRefresh").onclick();
@@ -92,6 +99,7 @@ vm.runInNewContext(fs.readFileSync(path.join(root, "static/pipeline-monitor.js")
   now = Date.parse(generated) + 61000;
   await el("pmRefresh").onclick();
   assert.match(el("pmSummaryStale").textContent, /超过 60 秒未更新/);
+  assert.match(el("pmWorkers").innerHTML, /下行带宽<\/span><b>—/);
   generated = new Date(now).toISOString();
   await el("pmRefresh").onclick();
   assert.equal(el("pmSummaryStale").hidden, true);

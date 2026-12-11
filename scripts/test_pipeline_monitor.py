@@ -215,10 +215,15 @@ class ViewTests(unittest.TestCase):
     def test_dynamic_third_node_and_offline_worker(self):
         enrollment = self.store.create_enrollment("GPU Third", self.admin)
         self.store.consume_enrollment(enrollment["token"], "third-gpu")
-        self.store.register_node("third-gpu", ["prepare"], {"cpu_count": 12, "gpu_count": 1, "cpu_percent": 25})
+        self.store.register_node("third-gpu", ["prepare"], {"cpu_count": 12, "gpu_count": 1, "cpu_percent": 25,
+                                                           "root_disk_percent": 41, "network_rx_bps": 0})
         self.store.worker_heartbeat("third-gpu", "prepare-1", "prepare", pid=123)
         data = views.query(self.store, "workers", self.admin, {})
-        self.assertIn("third-gpu", [row["host_id"] for row in data["items"]])
+        host = next(row for row in data["items"] if row["host_id"] == "third-gpu")
+        self.assertEqual(host["root_disk_percent"], 41)
+        self.assertEqual(host["network_rx_bps"], 0)
+        self.assertIsNone(host["network_tx_bps"])
+        self.assertIsNone(host["data_disk_total_bytes"])
         self.assertEqual(data["processes"][0]["pid"], 123)
         self.assertEqual(data["processes"][0]["status"], "idle")
         self.now += dt.timedelta(minutes=2)

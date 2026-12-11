@@ -141,13 +141,47 @@
     if (process.status === "busy" && process.draining) return IDLE_REASONS.draining_busy;
     return IDLE_REASONS[process.idle_reason] || process.idle_reason || (process.status === "busy" ? "正在处理任务" : "未上报等待原因");
   }
+  function diskMeter(label, used, total, percent) {
+    const text = used != null && total > 0 && percent != null
+      ? `${number(used / 2 ** 30)} / ${number(total / 2 ** 30)} GiB · ${number(percent)}%` : "—";
+    return meter(label, percent, text);
+  }
+  function bandwidth(bps) {
+    if (!Number.isFinite(bps) || bps < 0) return "—";
+    if (bps === 0) return "0 Mbps";
+    if (bps < 1000) return `${number(bps)} bps`;
+    if (bps < 1e6) return `${number(bps / 1000)} Kbps`;
+    return `${number(bps / 1e6)} Mbps`;
+  }
+  function workerResources(host, assist, staleCache) {
+    const ram = memory(host.memory_used_bytes, host.memory_total_bytes);
+    const cells = [meter(assist ? "所在服务器 CPU 使用率" : "CPU 使用率", host.cpu_percent),
+      meter(assist ? "所在服务器内存" : "内存", ram.percent, ram.text)];
+    if (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) {
+      const vram = memory(host.gpu_memory_used_bytes, host.gpu_memory_total_bytes);
+      cells.push(meter("GPU 运算使用率", host.gpu_percent), meter("显存", vram.percent, vram.text),
+        meter("视频编码器使用率", host.encoder_percent),
+        '<div class="pm-hint">GPU 运算与视频编码器分别统计；判断制作负载需同时查看这两项和 CPU。</div>');
+    }
+    const fresh = !host.stale && !staleCache && Date.now() - Date.parse(host.last_seen_at) <= 45000;
+    const io = fresh ? host : {};
+    cells.push(diskMeter("系统盘", io.root_disk_used_bytes, io.root_disk_total_bytes, io.root_disk_percent));
+    if (host.data_disk_total_bytes != null) {
+      cells.push(diskMeter("任务数据盘", io.data_disk_used_bytes, io.data_disk_total_bytes, io.data_disk_percent));
+    }
+    const rates = [["下行带宽", io.network_rx_bps], ["上行带宽", io.network_tx_bps]].map(
+      ([label, rate]) => `<div class="pm-resource-head" title="默认网卡在相邻两次心跳之间的平均传输速率"><span>${label}</span><b>${bandwidth(rate)}</b></div>`);
+    if (host.data_disk_total_bytes != null) cells.push(...rates);
+    else cells.push(`<div>${rates.join("")}</div>`);
+    return cells.join("");
+  }
   function renderWorkers(data) {
     snapshotLabel("workers", `全站渠道 · 今日完成截至 ${time(data.generated_at)}（北京时间）`);
     const selectedHost = $("pmHost").value;
     (data.items || []).forEach(host => { HOSTS[host.host_id] = host.host_id === "hk-cpu-assist" ? "香港 CPU 辅助制作" : host.label || HOSTS[host.host_id] || host.host_id; });
     $("pmHost").innerHTML = '<option value="">全部服务器</option>' + (data.items || []).map(host => `<option value="${e(host.host_id)}">${e(HOSTS[host.host_id])}</option>`).join("");
     $("pmHost").value = (data.items || []).some(h => h.host_id === selectedHost) ? selectedHost : "";
-    $("pmWorkers").innerHTML = (data.items || []).map(host => { const assist = host.host_id === "hk-cpu-assist"; const ram = memory(host.memory_used_bytes, host.memory_total_bytes), vram = memory(host.gpu_memory_used_bytes, host.gpu_memory_total_bytes); return `<article class="pm-worker" data-worker-host="${e(host.host_id)}"><div class="pm-worker-head"><div class="pm-worker-title"><span class="pm-server-icon">${host.host_id === "cos-cloud" ? "COS" : (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) ? "GPU" : "CPU"}</span><h2>${e(HOSTS[host.host_id] || host.label || host.host_id)}</h2></div>${badge(host.stale ? "stale" : "healthy")}</div><div class="pm-worker-resources" ${host.host_id === "cos-cloud" ? "hidden" : ""}>${meter(assist ? "所在服务器 CPU 使用率" : "CPU 使用率", host.cpu_percent)}${meter(assist ? "所在服务器内存" : "内存", ram.percent, ram.text)}${(!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) ? meter("GPU 运算使用率", host.gpu_percent) + meter("显存", vram.percent, vram.text) + meter("视频编码器使用率", host.encoder_percent) + '<div class="pm-hint">GPU 运算与视频编码器分别统计；判断制作负载需同时查看这两项和 CPU。</div>' : ""}</div>${assist ? '<div class="pm-worker-foot">与“香港 GPU”共用一台服务器；上方为整机负载。此进程仅用 CPU 制作，最多占用 6 核，不承担发布。</div>' : ""}${(host.stages || []).map(renderWorkerStage).join("")}<div class="pm-worker-foot">最近心跳 ${e(time(host.last_seen_at))} · ${host.stale ? "心跳延迟，进程数可能不是当前值" : "进程状态来自心跳；完成数来自任务回执"}</div></article>`; }).join("") || '<div class="pm-panel pm-empty">尚未收到服务器心跳；不会将缺失数据视为零进程。</div>';
+    $("pmWorkers").innerHTML = (data.items || []).map(host => { const assist = host.host_id === "hk-cpu-assist"; return `<article class="pm-worker" data-worker-host="${e(host.host_id)}"><div class="pm-worker-head"><div class="pm-worker-title"><span class="pm-server-icon">${host.host_id === "cos-cloud" ? "COS" : (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) ? "GPU" : "CPU"}</span><h2>${e(HOSTS[host.host_id] || host.label || host.host_id)}</h2></div>${badge(host.stale ? "stale" : "healthy")}</div><div class="pm-worker-resources" ${host.host_id === "cos-cloud" ? "hidden" : ""}>${host.host_id === "cos-cloud" ? "" : workerResources(host, assist, data.meta?.offload_cache_stale)}</div>${assist ? '<div class="pm-worker-foot">与“香港 GPU”共用一台服务器；上方为整机负载。此进程仅用 CPU 制作，最多占用 6 核，不承担发布。</div>' : ""}${(host.stages || []).map(renderWorkerStage).join("")}<div class="pm-worker-foot">最近心跳 ${e(time(host.last_seen_at))} · ${host.stale ? "心跳延迟，进程数可能不是当前值" : "进程状态来自心跳；完成数来自任务回执"}</div></article>`; }).join("") || '<div class="pm-panel pm-empty">尚未收到服务器心跳；不会将缺失数据视为零进程。</div>';
     const currentProcesses = (data.processes || []).filter(process => process.status !== "offline" || process.current_task_id != null || process.current_source_key);
     $("pmProcessRows").innerHTML = currentProcesses.map(process => `<tr><td><strong>${e(HOSTS[process.host_id] || process.host_id)}</strong><small>${e(process.worker_id)}${process.pid == null ? "" : ` · PID ${e(process.pid)}`}</small></td><td>${e(STAGES[process.stage] || process.stage)}<small>${badge(process.status)}${process.status === "busy" && process.draining ? ' <span class="pm-badge draining">停止新领取</span>' : ""}</small></td><td>${e(process.current_source_key || process.current_task_id || "—")}${process.channel ? `<small>${e(CHANNELS[process.channel] || process.channel)}</small>` : ""}</td><td>${e(PHASES[process.phase] || process.phase || "—")}</td><td>${duration(process.elapsed_seconds)}</td><td>${e(time(process.last_seen_at))}</td><td>${e(processReason(process))}</td></tr>`).join("") || `<tr><td colspan="7" class="pm-empty">${e(data.visibility_message || "暂无有新鲜心跳或未结束任务的进程")}</td></tr>`;
     if (auth?.user?.is_admin && data.capacity) renderCapacity(data.capacity);

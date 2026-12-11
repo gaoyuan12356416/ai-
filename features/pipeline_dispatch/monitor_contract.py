@@ -31,6 +31,8 @@ TOTAL_KEYS = (
 # oldest_wait_seconds}], sources [{channel,family,state,collected_at,error_code}].
 # workers: items [{host_id,label,last_seen_at,stale,cpu_percent,memory_used_bytes,
 # memory_total_bytes,gpu_percent,gpu_memory_used_bytes,gpu_memory_total_bytes,
+# root_disk_{used_bytes,total_bytes,percent},data_disk_{used_bytes,total_bytes,percent},
+# network_rx_bps,network_tx_bps (average bits/second over the last two samples),
 # stages:[{stage,max_workers,alive_workers,busy_workers,completed_today,
 # throughput_per_hour,avg_duration_seconds}]}], capacity {version,hosts:
 # [{host_id,stage,max_workers,ceiling}],global_publish_limit,channel_limits}.

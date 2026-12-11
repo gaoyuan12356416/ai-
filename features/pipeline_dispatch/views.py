@@ -392,7 +392,12 @@ def _workers(conn, store, actor, common, now):
     for row in conn.execute("SELECT node_id,stage,COUNT(DISTINCT CASE WHEN finished_at>=? THEN source_key END) today,COUNT(DISTINCT CASE WHEN finished_at>=? THEN source_key END) hour,AVG(CASE WHEN started_at<>'' AND finished_at>=? THEN MAX(0,(julianday(finished_at)-julianday(started_at))*86400) END) avg_seconds FROM pipeline_job WHERE stage='prepare' AND status='completed' AND hold_reason<>'metadata_only' AND finished_at>=? AND finished_at<=? GROUP BY node_id,stage UNION ALL SELECT p.node_id,'publish' stage,COUNT(CASE WHEN p.published_at>=? THEN p.source_key END) today,COUNT(CASE WHEN p.published_at>=? THEN p.source_key END) hour,AVG(CASE WHEN j.started_at<>'' AND p.published_at>=? THEN MAX(0,(julianday(p.published_at)-julianday(j.started_at))*86400) END) avg_seconds FROM pipeline_publication p LEFT JOIN pipeline_job j ON j.id=p.job_id WHERE p.published_at>=? AND p.published_at<=? GROUP BY p.node_id", (today, hour, today, min(today, hour), stamp(now)) * 2):
         stats[(row["node_id"], row["stage"])] = dict(row)
     items = []
-    metric_names = ("cpu_percent", "cpu_count", "memory_used_bytes", "memory_total_bytes", "gpu_percent", "gpu_memory_used_bytes", "gpu_memory_total_bytes", "encoder_percent", "gpu_count")
+    metric_names = (
+        "cpu_percent", "cpu_count", "memory_used_bytes", "memory_total_bytes",
+        "gpu_percent", "gpu_memory_used_bytes", "gpu_memory_total_bytes", "encoder_percent", "gpu_count",
+        "root_disk_used_bytes", "root_disk_total_bytes", "root_disk_percent",
+        "data_disk_used_bytes", "data_disk_total_bytes", "data_disk_percent", "network_rx_bps", "network_tx_bps",
+    )
     for host in sorted(set(nodes) | set(config["hosts"])):
         node = nodes.get(host, {})
         metrics = _json(node.get("metrics_json", "{}"))

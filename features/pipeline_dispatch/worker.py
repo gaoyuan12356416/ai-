@@ -17,6 +17,7 @@ import uuid
 from .client import CoordinatorClient, CoordinatorError
 from .credentials import open_credentials
 from .diagnostics import exception_failure_fields
+from .node_io import NodeIOSampler
 from .receipt_outbox import ReceiptOutbox
 
 CLAIM_FIELDS = ("job_id", "generation", "claim_token", "node_id", "worker_id")
@@ -261,11 +262,12 @@ def hardware_inventory():
 
 
 class ResourceSampler:
-    def __init__(self):
+    def __init__(self, state_root):
         self.previous_cpu = None
+        self.io = NodeIOSampler(state_root)
 
     def sample(self):
-        result = {}
+        result = self.io.sample()
         try:
             values = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
             total, idle = sum(values[:8]), values[3] + values[4]
@@ -322,7 +324,7 @@ def run_node(config=None):
     from .executors import NodeExecutors
     executor = NodeExecutors(config)
     inventory = {**hardware_inventory(), "backend": config["backend"], "hostname": os.uname().nodename if hasattr(os, "uname") else config["node_id"]}
-    sampler = ResourceSampler()
+    sampler = ResourceSampler(config["state_root"])
     registration = {"node_id": config["node_id"], "inventory": inventory, "prepare_initial": config["prepare_initial"], "prepare_max": config["prepare_max"], "publish_initial": config["publish_initial"], "publish_max": config["publish_max"], "capabilities": executor.capabilities()}
     admitted = client.post("nodes/register", {**registration, "metrics": {**inventory, **sampler.sample()}})
     desired = {stage: min(64, max(0, int(admitted.get("capacity", {}).get(stage, {}).get("target", 0)))) for stage in ("prepare", "publish")}
