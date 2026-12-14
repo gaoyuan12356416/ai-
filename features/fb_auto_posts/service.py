@@ -305,7 +305,12 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == FB_AUTO_ADMIN_PREFIX + "/templates":
                 limit, offset = self.runtime.pagination(query); result = self.runtime.store.list_templates(actor, status=(query.get("status") or [""])[0], query=(query.get("q") or [""])[0], limit=limit, offset=offset)
             elif parsed.path == FB_AUTO_ADMIN_PREFIX + "/runs":
-                limit, offset = self.runtime.pagination(query); result = self.runtime.store.list_runs(actor, limit=limit, offset=offset)
+                if "view" in query:
+                    from .history import history_page
+                    result = history_page(self.runtime.store, actor, query, StoreError)
+                else:
+                    limit, offset = self.runtime.pagination(query)
+                    result = self.runtime.store.list_runs(actor, limit=limit, offset=offset)
             else:
                 match = re.fullmatch(re.escape(FB_AUTO_ADMIN_PREFIX) + r"/(templates|runs)/([1-9][0-9]*)", parsed.path)
                 if not match: raise ServiceError("not_found", "接口不存在", 404)

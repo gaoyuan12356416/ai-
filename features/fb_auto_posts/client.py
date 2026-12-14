@@ -50,7 +50,10 @@ def safe_message(value: Any) -> str:
 GET_ROUTES = {
     f"{FB_AUTO_ADMIN_PREFIX}/groups": set(),
     f"{FB_AUTO_ADMIN_PREFIX}/templates": {"status", "q", "limit", "offset"},
-    f"{FB_AUTO_ADMIN_PREFIX}/runs": {"limit", "offset"},
+    f"{FB_AUTO_ADMIN_PREFIX}/runs": {
+        "limit", "offset", "view", "page", "from", "to", "template_id", "trigger_type",
+        "status", "result", "run_id", "task_id", "page_id", "plan_id",
+    },
 }
 
 
@@ -70,6 +73,10 @@ def parse_admin_query(path: str, raw_query: Any) -> Dict[str, str]:
     parsed = parse_qs(str(raw_query or ""), keep_blank_values=True)
     if set(parsed) - allowed or any(len(values) != 1 for values in parsed.values()):
         raise FBAutoPostAdminClientError("invalid_request", "查询参数无效", 400)
+    if path.endswith("/runs") and parsed:
+        if ("view" in parsed and ("limit" in parsed or "offset" in parsed)) or (
+                "view" not in parsed and set(parsed) - {"limit", "offset"}):
+            raise FBAutoPostAdminClientError("invalid_request", "查询参数无效", 400)
     return {key: str(values[0]).strip() for key, values in parsed.items()}
 
 
