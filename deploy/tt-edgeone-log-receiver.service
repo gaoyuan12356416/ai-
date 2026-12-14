@@ -1,0 +1,19 @@
+[Unit]
+Description=Authenticated TT EdgeOne access log receiver
+After=network.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+WorkingDirectory=/mnt/data-disk/tt-landing-analytics/current
+ExecStart=/usr/bin/python3 -B -m features.tt_landing.edgeone
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/mnt/data-disk/tt-landing-analytics
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

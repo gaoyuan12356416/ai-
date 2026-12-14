@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily trusted EdgeOne origin IP refresh
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

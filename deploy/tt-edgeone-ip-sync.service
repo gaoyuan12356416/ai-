@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh trusted EdgeOne origin IP ranges
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /mnt/data-disk/tt-landing-analytics/current/ops/tt-edgeone/manage.py sync
+UMask=0077
+NoNewPrivileges=true

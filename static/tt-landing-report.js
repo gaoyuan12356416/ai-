@@ -44,12 +44,14 @@
     el('period').textContent=base.get('start')+' 至 '+base.get('end')+' · UTC · '+through;
     const notes=['历史访问和查找从 '+date(data.first)+' 起可用','浏览器互动从 '+date(data.tracking_since)+' 起采集'];
     if (!data.site_visible) notes.push('当前账号仅查看自己能归属到帖的记录');
+    if (data.edge_delivery?.last_received) notes.push('CDN 访问日志最近接收于 '+date(data.edge_delivery.last_received)+'，近期数据可能随日志补齐');
     el('coverage').textContent=notes.join('。')+'。';
     const status=[];
     if (data.total.history!=='full') status.push(data.total.history==='none'?'所选期间没有可用日志':'所选期间日志仅覆盖部分时段，合计为已观测数量');
     if (data.total.telemetry!=='full') status.push(data.total.telemetry==='none'?'所选期间尚无页面互动采集':'页面互动仅覆盖部分时段');
     if (data.scoped) status.push('当前范围展示可唯一归属的记录');
     if (data.through && Date.now()-Date.parse(data.through)>20*60*1000) status.push('采集更新延迟');
+    if (data.edge_delivery?.last_received && Date.now()-Date.parse(data.edge_delivery.last_received)>20*60*1000) status.push('CDN 访问日志接收延迟，近期访问量暂不完整');
     el('state').textContent=status.join('。');
     el('cuts').replaceChildren(...Array.from(cuts,([key,cut]) => {
       const button=node('button',data.dimensions[key]+' · '+cut.label+' ×'); button.type='button';
