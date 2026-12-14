@@ -45,7 +45,10 @@ from .selector import (
     SelectionRules,
     TwoStageSelector,
 )
-from .tutorial_outro import OUTRO_NET_SECONDS_CEIL, OUTPUT_LIMITS, SOURCE_LIMITS
+from .tutorial_outro import (
+    CODE_GUIDE, CODE_GUIDE_NET_SECONDS_CEIL, OUTRO_NET_SECONDS_CEIL,
+    OUTPUT_LIMITS, SOURCE_LIMITS, guide_fields,
+)
 from .validation import (
     DEFAULT_VIDEO_TEMPLATE,
     VIDEO_TEMPLATE_DIRECT_OUTRO,
@@ -89,6 +92,7 @@ class VideoTemplateRoute:
     source_trim_tail_seconds: float
     source_max_seconds: Optional[int] = None
     output_max_seconds: Optional[int] = None
+    code_guide: bool = False
 
     def check_output_duration(self, duration):
         if self.output_max_seconds is not None and not (0 < (duration or 0) <= self.output_max_seconds):
@@ -99,7 +103,7 @@ class VideoTemplateRoute:
     def source_selection_maximum(self, configured, account_maximum):
         budget = account_maximum
         if self.source_max_seconds is not None:
-            budget -= OUTRO_NET_SECONDS_CEIL
+            budget -= CODE_GUIDE_NET_SECONDS_CEIL if self.code_guide else OUTRO_NET_SECONDS_CEIL
             if budget < 1:
                 raise NoEligibleMaterial({"material_account_duration_limit": 1})
             if self.source_max_seconds <= budget:
@@ -487,7 +491,7 @@ class AutoPostExecutor:
             )
         if source_limit is not None:
             return replace(route, source_trim_tail_seconds=0.0, source_max_seconds=source_limit,
-                           output_max_seconds=OUTPUT_LIMITS.get(template_key))
+                           output_max_seconds=OUTPUT_LIMITS.get(template_key), code_guide=template_key == CODE_GUIDE)
         return route
 
     def _now(self) -> datetime:
@@ -636,6 +640,9 @@ class AutoPostExecutor:
             self._phase_selector(claim_token).select_and_reserve(request)
         return self.store.get_task(task.id)
 
+    def _guide_username(self, task):
+        return task.account_username
+
     def _prepare(
         self, task: TaskRecord, claim_token: Optional[str] = None
     ) -> TaskRecord:
@@ -680,6 +687,11 @@ class AutoPostExecutor:
             cut_options["source_max_seconds"] = video_route.source_max_seconds
         if video_route.output_max_seconds is not None:
             cut_options["output_max_seconds"] = video_route.output_max_seconds
+        if video_route.code_guide:
+            try:
+                cut_options["code_guide"] = guide_fields(caption, self._guide_username(task))
+            except ValueError as exc:
+                raise AutoPostExecutionError("tt_auto_missing_guide_code", str(exc), 409) from exc
         prepared = video_route.gpu_client.prepare(
             job_id=job_id,
             material={
@@ -694,6 +706,8 @@ class AutoPostExecutor:
             raise AutoPostExecutionError(
                 "tt_auto_prepared_response_invalid", "GPU成片响应无效", 502
             )
+        if prepared.get("code_guide") != cut_options.get("code_guide"):
+            raise AutoPostExecutionError("tt_auto_guide_mismatch", "GPU 成片的剧码或引导账号与任务不符", 409)
         if video_route.source_max_seconds is not None and prepared.get("source_max_seconds") != video_route.source_max_seconds:
             raise AutoPostExecutionError("tt_auto_prepared_cut_mismatch", "GPU 成片的原片截断时长与模板不符", 409)
         if str(prepared.get("job_id") or "") != job_id or str(

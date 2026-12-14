@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from features.tt_auto_posts.publisher import AutoPostExecutionError, AutoPostExecutor, VideoTemplateRoute
-from features.tt_auto_posts.tutorial_outro import SOURCE_LIMITS
+from features.tt_auto_posts.tutorial_outro import CODE_GUIDE, SOURCE_LIMITS, guide_caption_template, guide_fields
 from features.tt_posts.service import GPUClient
 from features.tt_promotion.publishing import config_for
 
@@ -30,18 +30,31 @@ class TutorialOutroTests(unittest.TestCase):
                 executor.store.get_template.assert_called_with(17, version=3)
                 self.assertIs(selected.gpu_client, gpu)
                 self.assertEqual((selected.source_trim_tail_seconds, selected.source_max_seconds), (0, limit))
-                if key == "tutorial_outro_600s":
+                self.assertEqual(selected.code_guide, key == CODE_GUIDE)
+                reserve = 18 if selected.code_guide else 11
+                if key in ("tutorial_outro_600s", CODE_GUIDE):
                     self.assertEqual(selected.output_max_seconds, 600)
                     selected.check_output_duration(600)
                     with self.assertRaises(AutoPostExecutionError):
                         selected.check_output_duration(600.001)
                 else:
                     self.assertIsNone(selected.output_max_seconds)
-                self.assertEqual(selected.source_selection_maximum(1800, limit + 11), 1800)
-                self.assertEqual(selected.source_selection_maximum(1800, limit), limit - 11)
+                self.assertEqual(selected.source_selection_maximum(1800, limit + reserve), 1800)
+                self.assertEqual(selected.source_selection_maximum(1800, limit), limit - reserve)
         executor.store.get_template.return_value = SimpleNamespace(config={"video_template": "direct_outro"})
         self.assertIs(executor._video_route_for_task(task), route)
         self.assertEqual(route.source_selection_maximum(1800, 600), 600)
+
+    def test_guide_caption(self):
+        for original in ("Story", "🔍 【{code}】\nStory", "Story\n{code}", "【{code}】\nStory"):
+            template = guide_caption_template(original)
+            self.assertEqual(template, "🔍 【{code}】\nStory")
+            for code in ("K7P2", "09AZ"):
+                self.assertEqual(guide_fields(template.format(code=code), "@demo.1"),
+                                 {"code": code, "handle": "demo.1"})
+        with self.assertRaises(ValueError):
+            guide_fields("Story\n🔍 【A123】", "")
+        self.assertEqual(guide_fields("🔍 【Z222】", "Display Name")["handle"], "")
 
     def test_prepare_transport(self):
         gpu = SimpleNamespace(_post=Mock(return_value={}))
@@ -56,4 +69,8 @@ class TutorialOutroTests(unittest.TestCase):
             self.assertEqual(body.get("output_max_seconds"), options.get("output_max_seconds"))
         GPUClient.prepare(gpu, **args)
         self.assertNotIn("source_max_seconds", gpu._post.call_args[0][1])
+        self.assertNotIn("code_guide", gpu._post.call_args[0][1])
+        guide = {"code": "K7P2", "handle": "demo.1"}
+        GPUClient.prepare(gpu, **args, source_max_seconds=580, output_max_seconds=600, code_guide=guide)
+        self.assertEqual(gpu._post.call_args[0][1]["code_guide"], guide)
 

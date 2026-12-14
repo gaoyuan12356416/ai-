@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from . import main_mention, pub_copy, pub_launch
 from features.tt_auto_posts.selector import NoEligibleMaterial
+from features.tt_auto_posts.tutorial_outro import CODE_GUIDE, guide_caption_template
 
 from .pub_store import connection, iso, load, now
 
@@ -628,6 +629,12 @@ def promotion_executor(native, path):
 
             return FrozenSelector()
 
+        def _guide_username(self, task):
+            row = self.frozen(task)
+            if main_mention.MACRO in row["caption_body"]:
+                return (load(row["choice"]).get("main_account") or {}).get("username")
+            return super()._guide_username(task)
+
         def _caption_and_link(self, task):
             row = self.frozen(task)
             choice = load(row["choice"])
@@ -653,6 +660,8 @@ def promotion_executor(native, path):
                 task.id, content_id=task.content_id, long_url=url, created_at=str(stamp)
             )
             tmpl = row["caption_body"]
+            if load(row["config_json"]).get("video_template") == CODE_GUIDE:
+                tmpl = guide_caption_template(tmpl)
 
             def render(text):
                 return render_auto_caption(
