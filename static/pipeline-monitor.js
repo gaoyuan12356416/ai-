@@ -4,6 +4,8 @@
   const CHANNELS = { x: "X", fb: "Facebook", tt: "TikTok", youtube: "YouTube" };
   const STAGES = { prepare: "制作", publish: "发布" };
   const HOSTS = { "cpu-main": "CPU 服务器", "hk-gpu": "香港 GPU", "cos-cloud": "COS 云端" };
+  // Symmetric public limits verified for these nodes on 2026-12-13. Do not infer a new node's limit.
+  const BANDWIDTH_LIMIT_MBPS = new Map([["cpu-main", 200], ["hk-gpu", 200], ["hk-gpu-02", 200]]);
   const STATES = { queued: "排队中", pending: "排队中", running: "执行中", preparing: "制作中", publishing: "发布中", ready: "已就绪", completed: "制作完成", published: "发布成功", failed: "失败", unknown: "结果待核对", backlog_paused: "历史积压暂停", available: "正常", healthy: "正常", unavailable: "采集失败", offline: "离线", stale: "数据延迟", idle: "空闲", busy: "执行中", draining: "排空中", legacy_running: "原流程执行中" };
   const PHASES = { download: "下载素材", probe: "校验素材", render: "制作渲染", upload_artifact: "保存成片", prepare: "制作", upload: "上传平台", media_uploading: "上传平台", processing: "平台处理", post_creating: "创建帖子", publish: "发布", reconcile: "核对回执", complete: "完成" };
   Object.assign(STATES, { waiting: "待执行", executing: "执行中", scheduled: "预约中", blocked: "受阻", paused: "历史暂停", closed: "已取消/策略关闭" });
@@ -114,7 +116,12 @@
       + (data.available ? `<p>${(data.services || []).map(service => `${e(service.name)}：${service.ok ? "正常" : "异常"}`).join(" · ")}</p><p>到期待短链 ${count("due_pending")} · 持续超过 5 分钟 ${count("overdue_pending")} · 最长观察等待 ${duration(progress.oldest_pending_seconds)}</p><p>未来预约 ${count("future_scheduled")} · 平台处理中 ${count("platform_processing")} · 发布执行中 ${count("executing")} · 结果待核对 ${count("outcome_unknown")} · 暂停核对 ${count("held")}</p>` : "")
       + '<p class="pm-muted">积压提示仅统计已到期、素材就绪且持续等待短链的任务。未来预约、平台处理中和结果待核对分别显示。</p></div>';
   }
-  function meter(label, value, text) { const valid = value != null && Number.isFinite(Number(value)); return `<div><div class="pm-resource-head"><span>${e(label)}</span><b>${e(text == null ? (valid ? `${number(value)}%` : "—") : text)}</b></div><div class="pm-meter"><span style="width:${valid ? Math.max(0, Math.min(100, Number(value))) : 0}%"></span></div></div>`; }
+  function meter(label, value, text, title) {
+    const valid = value != null && Number.isFinite(Number(value));
+    const display = text ?? (valid ? `${number(value)}%` : "—");
+    const width = valid ? Math.max(0, Math.min(100, Number(value))) : 0;
+    return `<div${title ? ` title="${e(title)}"` : ""}><div class="pm-resource-head"><span>${e(label)}</span><b>${e(display)}</b></div><div class="pm-meter"><span style="width:${width}%"></span></div></div>`;
+  }
   function memory(used, total) { return { percent: used != null && total > 0 ? used / total * 100 : null, text: used != null && total > 0 ? `${(used / 1073741824).toFixed(1)} / ${(total / 1073741824).toFixed(1)} GB` : "—" }; }
   function renderWorkerStage(stage) {
     const busy = stage.busy_workers, alive = stage.alive_workers;
@@ -155,15 +162,23 @@
     if (bps < 1e6) return `${number(bps / 1000)} Kbps`;
     return `${number(bps / 1e6)} Mbps`;
   }
+  function bandwidthMeter(label, bps, limitMbps) {
+    if (!Number.isFinite(bps) || bps < 0) return meter(label, null, "—", "暂无有效的网卡速率");
+    const speed = bandwidth(bps);
+    if (!(limitMbps > 0)) return meter(label, null, speed, "带宽上限未知，仅显示网卡平均速率");
+    const percent = bps / (limitMbps * 1e6) * 100;
+    const text = percent > 0 && percent < 0.1 ? "<0.1%" : null;
+    return meter(label, percent, text, `网卡平均速率 ${speed} / 公网上限 ${limitMbps} Mbps。网卡可能包含内网流量，占比为估算值。`);
+  }
   function workerResources(host, assist, staleCache) {
     const ram = memory(host.memory_used_bytes, host.memory_total_bytes);
     const cells = [meter(assist ? "所在服务器 CPU 使用率" : "CPU 使用率", host.cpu_percent),
       meter(assist ? "所在服务器内存" : "内存", ram.percent, ram.text)];
-    if (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) {
+    const showGpu = !assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0);
+    if (showGpu) {
       const vram = memory(host.gpu_memory_used_bytes, host.gpu_memory_total_bytes);
       cells.push(meter("GPU 运算使用率", host.gpu_percent), meter("显存", vram.percent, vram.text),
-        meter("视频编码器使用率", host.encoder_percent),
-        '<div class="pm-hint">GPU 运算与视频编码器分别统计；判断制作负载需同时查看这两项和 CPU。</div>');
+        meter("视频编码器使用率", host.encoder_percent));
     }
     const fresh = !host.stale && !staleCache && Date.now() - Date.parse(host.last_seen_at) <= 45000;
     const io = fresh ? host : {};
@@ -171,10 +186,11 @@
     if (host.data_disk_total_bytes != null) {
       cells.push(diskMeter("任务数据盘", io.data_disk_used_bytes, io.data_disk_total_bytes, io.data_disk_percent));
     }
-    const rates = [["下行带宽", io.network_rx_bps], ["上行带宽", io.network_tx_bps]].map(
-      ([label, rate]) => `<div class="pm-resource-head" title="默认网卡在相邻两次心跳之间的平均传输速率"><span>${label}</span><b>${bandwidth(rate)}</b></div>`);
-    if (host.data_disk_total_bytes != null) cells.push(...rates);
-    else cells.push(`<div>${rates.join("")}</div>`);
+    const limit = BANDWIDTH_LIMIT_MBPS.get(host.host_id);
+    const rx = bandwidthMeter("下行带宽", io.network_rx_bps, limit);
+    const tx = bandwidthMeter("上行带宽", io.network_tx_bps, limit);
+    cells.push(`<div style="grid-column:1/-1;display:grid;grid-template-columns:inherit;column-gap:inherit">${rx}${tx}</div>`);
+    if (showGpu) cells.push('<div class="pm-hint pm-muted" style="grid-column:1/-1">GPU 运算与视频编码器分别统计；判断制作负载需同时查看这两项和 CPU。</div>');
     return cells.join("");
   }
   function renderWorkers(data) {

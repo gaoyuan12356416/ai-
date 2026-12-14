@@ -60,7 +60,13 @@ async page => {
     }
     if (p.endsWith("/workers")) {
       if (workers) await workers.promise;
-      return ok({items:[],processes:[],capacity:{version,hosts:[{host_id:"fixture",stage:"prepare",ceiling:4,max_workers:4}],
+      const seen = new Date().toISOString();
+      return ok({items:[
+        {host_id:"cpu-main",last_seen_at:seen,network_rx_bps:38100000,network_tx_bps:0,data_disk_total_bytes:2**30},
+        {host_id:"hk-gpu",last_seen_at:seen,gpu_count:1,network_rx_bps:30400,network_tx_bps:201000000},
+        {host_id:"hk-gpu-02",last_seen_at:seen,stale:true,network_rx_bps:50000000},
+        {host_id:"fixture",last_seen_at:seen,network_tx_bps:12500000}
+      ],processes:[],capacity:{version,hosts:[{host_id:"fixture",stage:"prepare",ceiling:4,max_workers:4}],
         global_publish_limit:7,channel_limits:{x:2,fb:3,tt:4,youtube:4}}});
     }
     if (p.endsWith("/social-analytics/report")) return ok({
@@ -140,6 +146,15 @@ async page => {
 
     await go("pipeline-monitor.html");
     await visible("#pmCap0"); await waitText("#pmTaskRows","TESTROW");
+    const network = id => page.locator('[data-worker-host="'+id+'"] .pm-resource-head').filter({hasText:/[上下]行带宽/});
+    const rates = id => network(id).locator("b").allTextContents();
+    assert((await rates("cpu-main")).join() === "19.1%,0%", "带宽按 200 Mbps 换算，保留实际零值");
+    assert((await network("cpu-main").first().locator("..").getAttribute("title")).includes("38.1 Mbps / 公网上限 200 Mbps"), "悬停显示网卡速率和公网上限");
+    assert((await rates("hk-gpu")).join() === "<0.1%,100.5%", "低速非零和超出参考上限的网卡读数");
+    const bars = network("hk-gpu").locator("..").locator(".pm-meter > span");
+    const bounds = await bars.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().top));
+    assert(bounds.length===2 && bounds[0]===bounds[1] && await bars.last().evaluate(n=>n.style.width==="100%"), "两条 GPU 带宽进度条同行且宽度不越界");
+    assert((await rates("hk-gpu-02")).join() === "—,—" && (await rates("fixture")).join() === "—,12.5 Mbps", "过期不显示比率，未知上限保留网卡速率");
     await loc("#pmCap0").fill("9"); await loc("h1").click();
     await loc("#pmChannel").selectOption("fb"); await loc("#pmStage").selectOption("prepare");
     fail=503;
