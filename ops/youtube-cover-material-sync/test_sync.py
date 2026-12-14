@@ -17,6 +17,28 @@ def source():
                 width=1664, height=936, category="16:9")
 
 
+class MigrationTests(unittest.TestCase):
+    def test_only_matched_destinations(self):
+        for bucket in ("advertising-1306474899", "ads-ai-1306474899"):
+            env = dict(COS_BUCKET=bucket, COS_DOMAIN=bucket+".cos.ap-hongkong.myqcloud.com", COS_REGION="ap-hongkong")
+            sync.require_destination(env)
+            for key in env:
+                with self.assertRaises(ValueError):
+                    sync.require_destination(dict(env, **{key: "bad"}))
+
+    def test_frozen_identity_not_retargeted(self):
+        current = "ads-ai-1306474899.cos.ap-hongkong.myqcloud.com"
+        old = "advertising-1306474899.cos.ap-hongkong.myqcloud.com"
+        row = dict(state="pending", source=sync.encoded(source()), attempts=0, request="")
+        self.assertTrue(sync.current_request(row, current))
+        row["attempts"] = 1
+        self.assertFalse(sync.current_request(row, current))
+        request, key = sync.payload(source(), {"username": ""}, old)
+        row["request"] = sync.encoded(dict(payload=request, cos_key=key, api_version="material-source-v1"))
+        self.assertFalse(sync.current_request(row, current))
+        self.assertTrue(sync.current_request(row, old))
+
+
 class FakeCatalog:
     def __init__(self):
         self.intakes, self.finals = [], []

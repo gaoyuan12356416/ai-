@@ -307,14 +307,32 @@ def reconcile(store, catalog, rows):
             store.change(row["key"], "accepted", intake_id=int(intake["id"]), next_check=time.time() + 60, error="")
 
 
+def require_destination(env):
+    bucket = env.get("COS_BUCKET")
+    if (bucket not in {"advertising-1306474899", "ads-ai-1306474899"}
+            or env.get("COS_DOMAIN") != bucket + ".cos.ap-hongkong.myqcloud.com"
+            or env.get("COS_REGION") != "ap-hongkong"):
+        raise ValueError("unexpected_cos_destination")
+
+
+def current_request(row, domain):
+    # A frozen URL is part of the material identity. Never redirect or resubmit old outboxes.
+    if not row["request"]:
+        return row["state"] == "pending" and row["attempts"] == 0
+    frozen = json.loads(row["request"])
+    if frozen.get("api_version") != "material-source-v1":
+        return False
+    _, key = payload(json.loads(row["source"]), {"username": ""}, domain)
+    return frozen["cos_key"] == key and frozen["payload"]["url"] == "https://" + domain + "/" + key
+
+
 class Publisher:
     def __init__(self, env):
         import requests
         from qcloud_cos import CosConfig, CosS3Client
         self.env = env
         self.session = requests.Session()
-        if env.get("COS_BUCKET") != "advertising-1306474899" or env.get("COS_DOMAIN") != "advertising-1306474899.cos.ap-hongkong.myqcloud.com":
-            raise ValueError("unexpected_cos_destination")
+        require_destination(env)
         self.cos = CosS3Client(CosConfig(Region=env["COS_REGION"], SecretId=env["COS_SECRET_ID"],
                                        SecretKey=env["COS_SECRET_KEY"], Timeout=30, KeepAlive=True), retry=0)
 
@@ -396,13 +414,17 @@ def tick(store, catalog, publisher, env, limit=50):
                      error="" if receipt["accepted"] else "callback_outcome_requires_reconciliation", next_check=time.time() + 60)
 
 
-def custom_tick(store, catalog, publisher, env, limit=50):
+def custom_tick(store, catalog, publisher, env, limit=50, eligible=None):
     """Retain old outstanding receipts; every new outbound uses the shared client."""
     from features import cover_material_source as custom
     waiting = store.rows(("accepted", "unknown"), limit=100)
     for index in range(0, len(waiting), 50):
         reconcile(store, catalog, waiting[index:index + 50])
-    todo = store.rows(("pending", "ready", "custom_pending"), limit=limit)
+    # Keep legacy in-flight requests frozen, outside the budget for current uploads.
+    fresh = store.rows(("pending", "ready"), limit=limit)
+    pending = store.rows(("custom_pending",), limit=100)
+    todo = [row for row in pending + fresh if current_request(row, env["COS_DOMAIN"])
+            and (eligible is None or row["key"] in eligible)][:limit]
     ledger = custom.Ledger(env.get("AI_COVER_SOURCE_ROOT", custom.ROOT))
     try:
         new_catalog, client = custom.Catalog(env), custom.Client(env)
@@ -427,6 +449,8 @@ def custom_tick(store, catalog, publisher, env, limit=50):
                           legacy_final_ids=[], cover_source=old_source.get("cover_source", ""))
             try:
                 previous = ledger.get(custom.identity(source))
+                if row["attempts"] and not previous:
+                    raise ValueError("custom_receipt_ledger_missing")
                 if not previous or (not previous["attempts"] and previous["state"] != "confirmed"):
                     publisher.upload(old_source, request, cos_key)
                 result = custom.submit(source, ledger, new_catalog, client)
@@ -495,7 +519,8 @@ def main(argv=None):
                 items, excluded = candidates(db, asset_root, "published")
                 store.add(items)
                 atomic_json(root / "discovery-issues.json", {"checked_at": utcnow(), "excluded": excluded})
-                custom_tick(store, Catalog(env), Publisher(env), env, min(50, max(1, args.max_new)))
+                custom_tick(store, Catalog(env), Publisher(env), env, min(50, max(1, args.max_new)),
+                            eligible={identity(item)[0] for item in items})
                 summary = dict(store.summary(), checked_at=utcnow(), discovery_exclusions=excluded)
                 atomic_json(root / "status.json", summary)
                 print(encoded(summary))
