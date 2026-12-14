@@ -121,10 +121,15 @@ class ResolverAppContractTests(unittest.TestCase):
             (primary_nginx + "\n" + code_nginx).count("location = /tt {"),
             1,
         )
-        self.assertIn(
-            "alias /usr/share/nginx/html/tt-drama-code-search.html;",
-            primary_block,
-        )
+        for entry in (primary_block,code_nginx.split("location = /tt-code {",1)[1].split("location =",1)[0]):
+            self.assertIn("root /mnt/data-disk/tt-resource-discovery/current/html;",entry)
+            self.assertIn("try_files /$"+"{tt_page_arm}-$tt_discovery_lang.html /$"+"{tt_page_arm}-other.html =503;",entry)
+            self.assertIn("sub_filter '__TT_VISIT__' '$request_id';",entry)
+            self.assertIn("access_log /var/log/nginx/access.log tt_page;",entry)
+        experiment = (ROOT / "deploy/nginx/tt-landing-experiment.conf").read_text(encoding="utf-8")
+        self.assertIn("map $request_id $tt_page_arm",experiment)
+        self.assertIn("~^[0-7] a;",experiment)
+        self.assertIn("default b;",experiment)
         self.assertNotIn(
             "alias /usr/share/nginx/html/tt-drama-search.html;",
             primary_block,

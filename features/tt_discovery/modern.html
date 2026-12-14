@@ -1,0 +1,101 @@
+<!doctype html>
+<html data-arm="b" data-visit="__TT_VISIT__" lang="$html_lang" dir="$dir" data-initial-locale="$ui" data-lang="$lang" data-version="$version" data-bridge="$bridge" data-more="$more">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#100e13">
+<meta name="format-detection" content="telephone=no">
+<title>DramaWave · $search</title>
+<link rel="icon" href="data:image/webp;base64,$logo">
+<style>$css</style>
+<script defer src="$js"></script></head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="ic-search" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="7.5"/><path d="m16.5 16.4 4.7 4.7"/></symbol>
+<symbol id="ic-save" viewBox="0 0 24 24"><path d="M6 3h12q1.5 0 1.5 1.5v16.4l-7.5-4.8-7.5 4.8V4.5Q4.5 3 6 3Z"/></symbol>
+<symbol id="ic-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.4"/><ellipse cx="12" cy="12" rx="4" ry="9.4"/><path d="M2.8 12h18.4"/></symbol>
+<symbol id="ic-right" viewBox="0 0 24 24"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></symbol>
+<symbol id="ic-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="ic-back" viewBox="0 0 24 24"><path d="M20.5 12H3.5m7.3-7.4L3.5 12l7.3 7.4"/></symbol>
+<symbol id="ic-close" viewBox="0 0 24 24"><path d="M5.5 5.5 18.5 18.5M18.5 5.5 5.5 18.5"/></symbol>
+<symbol id="ic-check" viewBox="0 0 24 24"><path d="m4 12 5.5 5.5L20 6.5"/></symbol>
+<symbol id="ic-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5.7 4.8q0-3.6 3-1.7L21 10.3q2.7 1.7 0 3.4L8.7 20.9q-3 1.8-3-1.7Z"/></symbol>
+<symbol id="ic-fire" viewBox="0 0 24 24"><path fill="url(#ember)" stroke="none" d="M11.2 1C10.7 7.7 2.7 9 3.9 15.6c.9 4.8 5.3 6.9 8.4 6.9-2.3-1.5-4.3-4.3.1-8.8-.4 3 4.4 4.3 2.3 8.5 8.8-2.7 6.9-11.8 3.4-14.8.1 2-1.1 3.4-2.1 3.9C16.8 7.1 13.6 2.4 11.2 1Z"/></symbol>
+<linearGradient id="ember" x1="0" y1="0" x2=".38" y2="1"><stop stop-color="#ffa467"/><stop offset=".6" stop-color="#ff536b"/><stop offset="1" stop-color="#fe2360"/></linearGradient>
+<symbol id="ic-tt" viewBox="0 0 24 24"><path id="note" stroke="none" d="M14 2h3.4c.1 3 2 5 5 5.1v3.5a9.3 9.3 0 0 1-5-1.6v7.5a6.75 6.75 0 1 1-7.9-6.7v3.6a3.22 3.22 0 1 0 4.5 3V2Z"/><use href="#note" x="-.9" y="-.55" fill="#29ede4"/><use href="#note" x=".9" y=".55" fill="#ff1651"/><use href="#note" fill="white"/></symbol>
+</defs>
+</svg>
+<main id="app">
+ <section id="home">
+  <div class="intro">
+   <div class="banner" aria-hidden="true"><img alt="" src="$hero"></div>
+   <header class="line">
+    <button class="brand" id="homeLogo"><img alt="" src="data:image/webp;base64,$logo">DramaWave</button>
+    <div class="tools">
+     <button id="saves" class="glass round" data-label="saved"><svg class="icon"><use href="#ic-save"/></svg></button>
+     <button id="lang" class="glass" data-label="language" aria-haspopup="dialog"><svg class="icon"><use href="#ic-globe"/></svg><span id="langName">EN</span><svg class="icon"><use href="#ic-down"/></svg></button>
+    </div>
+   </header>
+   <div class="core">
+    <h1 id="headline"><span data-i="find">$find</span>
+     <em><span data-i="drama">$drama</span><svg class="stroke" aria-hidden="true" viewBox="0 0 170 19" preserveAspectRatio="none"><defs><linearGradient id="ink"><stop stop-color="#ff987b"/><stop offset=".55" stop-color="#ff4f74"/><stop offset="1" stop-color="#ff8b92" stop-opacity=".2"/></linearGradient></defs><path fill="url(#ink)" d="M1 14C31 4 112 -5 164 8q5 1-2 .9C113 4 66 6 6 17Q-2 18 1 14Z"/></svg></em>
+    </h1>
+    <form id="form" role="search">
+     <div class="field">
+      <svg class="icon"><use href="#ic-search"/></svg>
+      <input type="search" id="q" data-label="hint" aria-controls="suggest results-section feedback" enterkeyhint="search" placeholder="$hint" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" dir="auto">
+      <button type="button" id="empty" data-label="close" hidden><svg class="icon"><use href="#ic-close"/></svg></button>
+      <button id="submit" type="submit" class="hot" data-i="action">$action</button>
+     </div>
+     <div id="suggest" role="status" hidden></div>
+    </form>
+    <button id="guide" aria-haspopup="dialog"><svg class="icon"><use href="#ic-tt"/></svg><span data-i="guide">$guide</span><svg class="icon"><use href="#ic-right"/></svg></button>
+   </div>
+  </div>
+  <div id="feedback" role="status" hidden></div>
+  <section id="results-section" hidden>
+   <div class="sectionTitle"><h2 id="results-title" tabindex="-1"></h2><button id="reset" class="muted"><span data-i="return"></span><svg class="icon"><use href="#ic-close"/></svg></button></div>
+   <div class="grid" id="results-list"></div><button class="more" id="results-more" hidden data-i="more">$more_text</button>
+  </section>
+  <section id="highlights">
+   <div class="sectionTitle"><h2><svg class="icon"><use href="#ic-fire"/></svg><span data-i="picks">$picks</span></h2><button id="all" class="muted"><span data-i="seeAll">See all</span><svg class="icon"><use href="#ic-right"/></svg></button></div>
+   <div class="grid" id="picks"></div>
+  </section>
+  <section id="browse"><div id="categories" role="group" data-label="tag"></div><div class="grid" id="feed">$cards</div><button class="more" id="next"$next_hidden data-i="more">$more_text</button><p id="ending"$end_hidden data-i="end">$end</p></section>
+ </section>
+ <section id="exact" hidden>
+  <div class="feature">
+   <div id="art" aria-hidden="true"><img id="exact-cover" alt=""></div>
+   <div class="line">
+    <button id="back" class="glass round" data-label="return"><svg class="icon"><use href="#ic-back"/></svg></button>
+    <div class="tools"><button class="glass round" data-label="search" id="goSearch"><svg class="icon"><use href="#ic-search"/></svg></button></div>
+   </div>
+   <div class="film">
+    <div id="codeTag"><b><svg class="icon"><use href="#ic-check"/></svg></b><span id="exact-meta"></span></div>
+    <h1 id="exact-title" dir="auto" tabindex="-1"></h1>
+    <div id="genreLine"></div>
+    <div class="actions" id="actions">
+     <a id="watch" class="hot mainButton goOut" rel="noreferrer"><span data-i="out">$out</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+     <button class="saveButton" id="preview" hidden><svg class="icon"><use href="#ic-play"/></svg><span data-i="preview"></span></button>
+     <button class="saveButton" id="save" aria-pressed="false"><svg class="icon"><use href="#ic-save"/></svg><span></span></button>
+    </div>
+    <p id="exact-description" dir="auto"></p>
+   </div>
+  </div>
+  <section id="related"><div class="sectionTitle"><h2 data-i="also"></h2></div><div class="grid" id="others"></div></section>
+ </section>
+</main>
+<dialog id="sheet" aria-labelledby="sheetTitle">
+ <div class="sheetHead"><h2 id="sheetTitle"></h2><button type="button" data-label="close" class="round glass" id="close"><svg class="icon"><use href="#ic-close"/></svg></button></div>
+ <div id="options" hidden></div>
+ <div id="howto" hidden>
+  <div class="captionSample"><img data-src="$example" alt=""><div class="exampleCopy"><strong><img src="data:image/webp;base64,$logo" alt=""> Dramawave Exclusive</strong><div class="capLine"><svg class="icon"><use href="#ic-search"/></svg>【A09G】</div><small>👉 Open the link in my bio to watch.</small></div><b><svg class="icon"><use href="#ic-tt"/></svg>TikTok</b></div>
+  <ol><li data-i="help"></li><li data-i="out"></li></ol>
+  <button id="try" class="hot mainButton" data-i="try"></button>
+ </div>
+ <div id="movie" hidden><video id="video" playsinline controls preload="none"></video><p id="movieTitle"></p><a id="movieLink" class="goOut" rel="noreferrer"><span data-i="out">$out</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+</dialog>
+<script type="application/json" id="copy">$copy</script>
+</body>
+</html>

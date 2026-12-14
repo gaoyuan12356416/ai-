@@ -74,6 +74,41 @@ class BridgeTest(unittest.TestCase):
         with patch.dict(self.catalog[0],{'frozen':[('12',self.row),('13',self.row)]}):
             self.assertEqual(self.view(author,by=['channel'])['rows'],[])
 
+    def test_independent_visits_and_edge_replay(self):
+        a,b,c,d = ('1'*32,'f'*32,'2'*32,'e'*32)
+        def tagged(data,tag,edge='-'):
+            return data.rstrip()+(' "'+tag+'" "eo='+edge+'"\n').encode()
+        def action(v,k):
+            return line(12,'/api/public/tt-landing/event?event='+k+'&visit='+v+'&source=Search&q=AB12&cid=StoryABCDE&mode=code_exact',204,'POST')
+        with self.log.open('ab') as log:
+            for row in [
+                tagged(line(9,'/tt?visit='+b),'tt=a:'+a,'requestA'),
+                tagged(line(10,'/tt-code'),'tt=b:'+b,'requestB'),
+                tagged(line(10,'/tt'),'tt=a:'+c),
+                tagged(line(10,'/tt'),'tt=b:'+d).replace(b'Mobile Safari',b'Preview'),
+                tagged(line(11,'/api/public/tt-code/resolve?source=Search&query=AB12'),'visit='+a),
+                action(a,'continue'),action(a,'continue'),action(b,'preview'),action(b,'detail'),
+                action('d'*32,'continue'),action(d,'continue')]:
+                log.write(row)
+        with closing(database(self.path)) as db:
+            ingest(db,self.log,self.key,self.routes)
+            ingest(db,self.log,self.key,self.routes)
+            # An edge overwrite of an origin row retains assignment without another PV.
+            with db: db.execute("UPDATE event SET country='US' WHERE file_key='eo:requestA'")
+        result=self.view(by=['variant'])
+        ma,mb=[r['metrics'] for r in result['experiment']]
+        self.assertEqual((ma['pv'],ma['uv'],ma['search'],ma['outbound'],ma['converted'],ma['visit_rate']),(2,1,1,2,1,50))
+        self.assertEqual((mb['pv'],mb['previews'],mb['details'],mb['outbound'],mb['visit_rate']),(1,1,1,0,0))
+        self.assertEqual(len(result['rows']),4)
+        self.assertEqual(self.view(cut=['variant:b'])['total']['metrics']['pv'],1)
+        self.assertIsNone(self.view(cut=['code:AB12'])['experiment'][0]['metrics']['visit_rate'])
+        author=dict(self.admin,role='user',user_id='author')
+        private=self.view(author)['experiment'][0]['metrics']
+        self.assertIsNone(private['pv'])
+        self.assertIsNone(private['converted'])
+        self.assertIsNone(private['visit_rate'])
+        self.assertEqual(private['continued'],2)
+
     def test_rotation_and_resume(self):
         compressed=self.root/'access.log-20261203.gz'
         with self.log.open('rb') as src,gzip.open(compressed,'wb') as dst:

@@ -2,7 +2,11 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const page = document.documentElement.dataset;
-  const copy = JSON.parse($('copy').textContent);
+  const config = JSON.parse($('copy').textContent);
+  const modern = page.arm === 'b';
+  const copy = modern ? {...config.strings[page.initialLocale]} : config;
+  const visit = /^[a-f0-9]{32}$/.test(page.visit) ? page.visit : '';
+  let detail;
   const input = $('q'), suggest = $('suggest'), feedback = $('feedback'), feed = $('feed');
   const api = '/api/public/tt-discovery/';
   const entry = location.pathname;
@@ -14,6 +18,7 @@
   function track(event, fields = {}) {
     if (entry !== '/tt' && entry !== '/tt-code') return;
     const p = new URLSearchParams({event, entry, ui: page.initialLocale, ...fields});
+    if (visit) p.set('visit',visit);
     const account = new URLSearchParams(location.search).get('af_adset_id') || '';
     if (/^@?[A-Za-z0-9_.-]{1,48}$/.test(account)) p.set('account', account);
     const url = '/api/public/tt-landing/event?' + p;
@@ -22,8 +27,8 @@
         fetch(url, {method:'POST', keepalive:true, credentials:'omit'}).catch(() => {});
     } catch (_) {}
   }
-  async function json(url, signal) {
-    const response = await fetch(url, {signal, credentials:'omit', headers:{Accept:'application/json'}});
+  async function json(url, signal, headers={}) {
+    const response = await fetch(url, {signal, credentials:'omit', headers:{Accept:'application/json',...headers}});
     if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), {status:response.status});
     return response.json();
   }
@@ -115,7 +120,7 @@
   }
   async function resolve(q, source, signal, expected) {
     const url='/api/public/tt-code/resolve?'+new URLSearchParams({query:q,source});
-    const [rules,payload]=await Promise.all([bridge(),json(url,signal)]);
+    const [rules,payload]=await Promise.all([bridge(),json(url,signal,visit?{'X-TT-Visit':visit}:{})]);
     const item=rules.normalizeCodeResolvePayload(payload,q,source);
     if (expected && item.content_id!==expected) throw new Error('The selected short code changed');
     return item;
@@ -135,6 +140,7 @@
     return serial;
   }
   function resetExact() {
+    if (modern && selection) detail.back();
     selection=null;
     $('guide').hidden=false;
     $('exact').hidden=true; $('watch').removeAttribute('href');
@@ -155,7 +161,14 @@
       const item=await resolve(q,source,task.controller.signal,expected);
       if (token!==serial || task.controller!==pickRequest) return false;
       const event={...fields,cid:item.content_id,mode:item.route_mode};
-      if (displayResult) {
+      if (modern) {
+        selection=event;
+        status('');
+        $('watch').href=item.target_url;
+        detail.show(item,event);
+        if (source==='Search') track('result',event);
+        track('detail',event);
+      } else if (displayResult) {
         selection=event;
         $('results-section').hidden=true;
         $('exact-title').textContent=item.title;
@@ -179,7 +192,7 @@
   }
   async function choose(q,source,expected,rank,button) {
     const token=++serial;
-    resetExact();
+    if (!modern) resetExact();
     clearTimeout(debounce); closeSuggest(); status('');
     if (searchRequest) searchRequest.abort();
     searchRequest=new AbortController();
@@ -198,6 +211,7 @@
     } finally {if(button){button.disabled=false;button.removeAttribute('aria-busy');}}
   }
   function renderMatches(data,append) {
+    if (modern) detail.results();
     if (!append) $('results-list').replaceChildren();
     for (const match of data.items) $('results-list').append(rankedCard(match.card,'Search',match));
     $('results-section').hidden=!$('results-list').childElementCount;
@@ -235,6 +249,7 @@
     if (code) input.value=q;
     input.blur();
     $('guide').open=false;
+    track('query_submit',{source:'Search'});
     searchRequest=new AbortController();
     const {signal}=searchRequest;
     const cleaned=code && text.trim().toUpperCase()!==q;
@@ -267,6 +282,7 @@
   }
   function schedule() {
     const token=cancel(), q=cleanQuery(input.value);
+    if (modern) detail.results();
     if (!q || composing) return;
     debounce=setTimeout(async()=>{
       searchRequest=new AbortController();
@@ -282,6 +298,7 @@
             if (match.kind==='tag') {input.value=match.value;submit(match.value,'tag');}
             else {
               const identity=match.kind==='code'||match.kind==='id';
+              track('query_submit',{source:'Search'});
               choose(identity?match.value:match.card.cid,'Search',identity?match.matched_id:match.card.cid,0);
             }
           });
@@ -322,12 +339,36 @@
     }
     if (b) choose(b.dataset.query||b.dataset.cid,b.dataset.source,b.dataset.expected||b.dataset.cid,b.dataset.rank,b);
   });
-  $('watch').addEventListener('click',()=>{if(selection)track('continue',selection);});
-  $('guide').addEventListener('toggle',()=>{
+  function outbound() {
+    if (selection) track(selection.source==='Featured'?'featured_open':'continue',selection);
+  }
+  $('watch').addEventListener('click',outbound);
+  if (!modern) $('guide').addEventListener('toggle',()=>{
     if ($('guide').open) {
       track('guide');
     }
   });
+  // Changing the interface language keeps this same page assignment and search index.
+  async function changeLanguage(lang) {
+    if (lang===page.initialLocale || loadingFeed) return false;
+    loadingFeed=true;
+    try {
+      const data=await json(api+'feed/'+page.version+'/'+lang+'/1.json');
+      if (data.version!==page.version || data.page!==1) throw new Error('Invalid locale page');
+      cancel();
+      page.lang=page.initialLocale=lang;
+      Object.assign(copy,config.strings[lang]);
+      feed.replaceChildren();
+      seen.clear();
+      for (const item of data.items) {
+        seen.add(item.series);
+        feed.append(rankedCard(item,'Featured'));
+      }
+      feedPage=1; hasMore=data.more; feedFailed=false;
+      $('next').hidden=!hasMore; $('ending').hidden=hasMore;
+      return true;
+    } finally {loadingFeed=false;}
+  }
   async function nextFeed() {
     if (!hasMore || loadingFeed) return;
     loadingFeed=true;
@@ -346,6 +387,8 @@
     } catch(_) {feedFailed=true;button.textContent=copy.retry;}
     finally {loadingFeed=false;button.disabled=false;}
   }
+  if (modern) detail=createTTDetails({$,page,copy,config,track,node,observePosters,rankedCard,changeLanguage,
+    outbound,closeSuggest,cancel,schedule,submit,status,input,feed});
   $('next').addEventListener('click',nextFeed);
   if (hasMore && 'IntersectionObserver' in window) new IntersectionObserver(entries=>{
     if (entries.some(e=>e.isIntersecting) && !feedFailed) nextFeed();

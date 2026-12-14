@@ -22,7 +22,9 @@ from features.social_analytics.report import ReportError
 ROOT = Path('/mnt/data-disk/tt-landing-analytics')
 DB = ROOT / 'events.sqlite3'
 LOCALES = set('ar cs de el en es fr hi id it ja ko ms pl pt ro ru th tl tr vi zh-hans zh-tw'.split())
-EVENTS = set('page_ready guide invalid attempt result continue featured_open featured_list ui_error'.split())
+EVENTS = set('page_ready guide invalid attempt result continue featured_open featured_list ui_error detail preview save query_submit search_empty'.split())
+ARM = re.compile(rb' "tt=([ab]):([0-9a-f]{32})" "eo=[^"]*"\s*$')
+RESOLVER_VISIT = re.compile(rb' "visit=([0-9a-f]{32})" "eo=[^"]*"\s*$')
 CODE = re.compile(r'[A-Za-z0-9]{4}\Z')
 CONTENT = re.compile(r'[A-Za-z0-9_-]{10,32}\Z')
 RECORD = re.compile(rb'^(\S+) - \S+ \[([^\]]+)\] "(GET|POST) ([^ "\x00-\x1f]+) HTTP/[^"]+" (\d{3}) \S+ "([^"]*)" "([^"]*)"')
@@ -39,6 +41,10 @@ CREATE TABLE IF NOT EXISTS event(
   referrer TEXT, rank TEXT, list_kind TEXT, list_lang TEXT, lang_fallback TEXT,
   route_key TEXT, route_queue TEXT, entry_account TEXT, reason TEXT, PRIMARY KEY(file_key,offset)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS event_time ON event(stamp);
+-- Keep the event schema compatible with the EdgeOne replay and old readers.
+CREATE TABLE IF NOT EXISTS tt_visit(
+  file_key TEXT, offset INTEGER, visit TEXT NOT NULL, arm TEXT NOT NULL, PRIMARY KEY(file_key,offset)) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS tt_assigned ON tt_visit(visit) WHERE arm<>'';
 CREATE TABLE IF NOT EXISTS cursor(file_key TEXT PRIMARY KEY, offset INTEGER NOT NULL,
   first TEXT NOT NULL, last TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS archive(name TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, file_key TEXT);
@@ -185,6 +191,17 @@ def project(line, key, routes):
                    lang_fallback=param('fallback') if param('fallback') in ('true','false') else '')
     else:
         return None
+    # Assignment is only accepted from the origin's log suffix, never a URL override.
+    if row['kind'] == 'page':
+        marker = ARM.search(line)
+        if marker:
+            row.update(arm=marker[1].decode(), visit=marker[2].decode())
+    elif row['kind'] == 'resolve':
+        marker = RESOLVER_VISIT.search(line)
+        if marker:
+            row['visit'] = marker[1].decode()
+    elif re.fullmatch(r'[0-9a-f]{32}', param('visit')):
+        row['visit'] = param('visit')
     if row['source'] not in ('Search', 'Featured'):
         row['source'] = ''
     raw = row.pop('raw', '')
@@ -253,7 +270,7 @@ def ingest(db, path, key, routes):
             pending = not lines[-1].endswith(b'\n')
             if pending:
                 lines.pop()
-            batch = []
+            batch, visits = [], []
             for line in lines:
                 if any(token in line for token in TARGETS):
                     try:
@@ -264,11 +281,14 @@ def ingest(db, path, key, routes):
                         from .edgeone import identity
                         event_key,event_offset = identity(line,file_key,offset)
                         batch.append((event_key,event_offset,*(event[k] for k in FIELDS)))
+                        if event.get('visit'):
+                            visits.append((event_key,event_offset,event['visit'],event.get('arm','')))
                 offset += len(line)
             if lines:
                 last = line_time(lines[-1]) or last
                 with db:
                     db.executemany('INSERT OR IGNORE INTO event VALUES (' + ','.join('?' for _ in range(len(FIELDS)+2))+')', batch)
+                    db.executemany('INSERT OR IGNORE INTO tt_visit VALUES (?,?,?,?)', visits)
                     db.execute('INSERT OR REPLACE INTO cursor VALUES (?,?,?,?)',(file_key,offset,first,last))
             if pending:
                 break

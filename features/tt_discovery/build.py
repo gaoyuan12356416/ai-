@@ -99,9 +99,16 @@ def index_terms(db, resources):
 
 
 def build(resources, days, *, activate=True):
+    modern=Template((STATIC/'modern.html').read_text(encoding='utf8'))
+    modern_css=(STATIC/'modern.css').read_text(encoding='utf8').strip()
+    extra=json.loads((STATIC/'modern.json').read_text(encoding='utf8'))
+    translations={k:dict(v,**extra[k]) for k,v in LOCALES.items()}
+    previews=json.loads((STATIC/'previews.json').read_text(encoding='utf8'))
+    clips={cid:ASSET_URL+'preview.'+v['sha256'][:16]+'.mp4' for cid,v in previews.items()}
     template=Template((STATIC/'page.html').read_text(encoding='utf8'))
     style=(STATIC/'page.css').read_text(encoding='utf8').strip()
     script=(STATIC/'client.js').read_bytes()
+    modern_script=(STATIC/'modern.js').read_bytes()+b'\n'+script
     logo=base64.b64encode((STATIC/'logo.webp').read_bytes()).decode()
     bridge_files=list(GUIDE_ASSETS.glob('tt-drama-code-search.*.js'))
     if len(bridge_files)!=1:
@@ -109,7 +116,8 @@ def build(resources, days, *, activate=True):
     bridge='/tt-drama-code-assets/'+bridge_files[0].name
     langs=set(LOCALES)|{'other'}|{language(v['lang']) for r in resources for v in r['variants']}
     fingerprint=hashlib.sha256(compact([days,resources]).encode())
-    for name in ['build.py','server.py','page.css','page.html','client.js','locales.json','logo.webp','source.py']:
+    for name in ['build.py','server.py','page.css','page.html','client.js','locales.json','logo.webp','source.py',
+                 'modern.html','modern.css','modern.js','modern.json','hero.webp','example.webp','previews.json']:
         fingerprint.update((STATIC/name).read_bytes())
     fingerprint.update(bridge.encode())
     version=fingerprint.hexdigest()[:24]
@@ -117,11 +125,17 @@ def build(resources, days, *, activate=True):
     root.mkdir(parents=True,exist_ok=True)
     assets=BASE/'assets'
     (assets/'covers').mkdir(parents=True,exist_ok=True)
-    asset='discover.'+hashlib.sha256(script).hexdigest()[:16]+'.js'
-    if not (assets/asset).is_file():
-        tmp=assets/(asset+'.tmp')
-        tmp.write_bytes(script)
-        tmp.replace(assets/asset)
+    def publish(name,ext,content):
+        filename=name+'.'+hashlib.sha256(content).hexdigest()[:16]+'.'+ext
+        if not (assets/filename).is_file():
+            tmp=assets/(filename+'.tmp')
+            tmp.write_bytes(content)
+            tmp.replace(assets/filename)
+        return ASSET_URL+filename
+    asset=publish('discover','js',script)
+    detail_asset=publish('modern','js',modern_script)
+    hero=publish('hero','webp',(STATIC/'hero.webp').read_bytes())
+    example=publish('example','webp',(STATIC/'example.webp').read_bytes())
     target=root/version
     stats=dict(version=version,days=days,resources=len(resources),positive=sum(r['revenue']>0 for r in resources),
                codes=sum(len(r['codes']) for r in resources),languages=len(langs))
@@ -155,12 +169,18 @@ def build(resources, days, *, activate=True):
                     copy=LOCALES[ui]
                     texts={k:ESC(v) for k,v in copy.items()}
                     more=len(items)>PAGE_SIZE
-                    texts.update(more_text=texts['more'],more='1' if more else '0',css=style,js=ASSET_URL+asset,
+                    texts.update(more_text=texts['more'],more='1' if more else '0',css=style,js=asset,
                                  logo=logo,lang=lang,ui=ui,html_lang={'zh-hans':'zh-Hans','zh-tw':'zh-Hant'}.get(ui,ui),
                                  dir='rtl' if ui=='ar' else 'ltr',version=version,bridge=bridge,
                                  copy=compact(copy).replace('<',r'\u003c'),next_hidden='' if more else ' hidden',
                                  end_hidden=' hidden' if more else '',cards=''.join(markup(it,i) for i,it in enumerate(items[:PAGE_SIZE])))
-                    (stage/'html'/(lang+'.html')).write_text(template.substitute(texts),encoding='utf8')
+                    plain=stage/'html'/(lang+'.html')
+                    plain.write_text(template.substitute(texts),encoding='utf8')
+                    os.link(plain,stage/'html'/('a-'+lang+'.html'))
+                    variant=dict(texts,css=modern_css,js=detail_asset,hero=hero,example=example)
+                    variant.update({key:ESC(value) for key,value in extra[ui].items()})
+                    variant['copy']=compact(dict(strings=translations,clips=clips)).replace('<',r'\u003c')
+                    (stage/'html'/('b-'+lang+'.html')).write_text(modern.substitute(variant),encoding='utf8')
                 db.execute('CREATE INDEX terms_tag ON terms(kind,norm)')
                 db.commit()
                 if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':

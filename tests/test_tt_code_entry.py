@@ -34,6 +34,10 @@ class CodeEntryTest(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
+        self.events=[]
+        self.headers=[]
+        self.errors=[]
+        self.arm='a'
         self.fail = False
         self.mismatch = False
         self.calls = []
@@ -41,6 +45,7 @@ class CodeEntryTest(unittest.TestCase):
         self.page = self.browser.new_page(viewport={'width': 360, 'height': 540}, is_mobile=True)
         self.addCleanup(self.page.close)
         self.page.set_default_timeout(3000)
+        self.page.on('pageerror',lambda exc:self.errors.append(str(exc)))
         self.page.route('**/*', self.serve)
         self.page.goto('https://test.invalid/tt-code')
         self.box = self.page.locator('#q')
@@ -49,16 +54,24 @@ class CodeEntryTest(unittest.TestCase):
         u = urlsplit(route.request.url)
         params = dict((k, v[0]) for k, v in parse_qs(u.query).items())
         if u.path in ('/tt', '/tt-code'):
-            return route.fulfill(path=self.snap/'html'/(self.locale+'.html'), content_type='text/html; charset=utf-8')
+            markup=(self.snap/'html'/(self.arm+'-'+self.locale+'.html')).read_text('utf8')
+            return route.fulfill(body=markup.replace('__TT_VISIT__',('f' if self.arm=='b' else '0')*32),
+                                 content_type='text/html; charset=utf-8')
+        if u.path.endswith('.webp'):
+            return route.fulfill(path=self.base/'assets'/Path(u.path).name, content_type='image/webp')
+        if '/feed/' in u.path:
+            return route.fulfill(path=self.snap/'feed'/u.path.split('/')[-2]/'1.json',content_type='application/json')
         if u.path.endswith('.js'):
             src = self.base/'assets' if 'discovery' in u.path else build.GUIDE_ASSETS
             return route.fulfill(path=src/Path(u.path).name, content_type='application/javascript')
         if u.path.endswith('/event'):
+            self.events.append(params)
             return route.fulfill(status=204)
         if u.path.endswith('/search'):
             result = search(self.snap/'index.sqlite3', params['q'], 'en', params['mode'], False, 1)
             return route.fulfill(json=result)
         if u.path.endswith('/resolve'):
+            self.headers.append(route.request.headers.get('x-tt-visit'))
             key = params['query']
             self.calls.append(key)
             if self.fail:
@@ -67,7 +80,7 @@ class CodeEntryTest(unittest.TestCase):
                 return route.fulfill(status=404)
             is_code = len(key) == 4
             cid = 'ChangedKey' if self.mismatch else 'MixedCase0'
-            channel = 'TT' if is_code else 'Search'
+            channel = 'TT' if is_code else params['source']
             target = 'https://www.dramawavew2a.com/ads/101/2250/view?af_dp='+cid+'&c=fixture&af_c_id=22&af_channel='+channel
             return route.fulfill(json=dict(found=True, item=dict(content_id=cid, target_url=target,
                 title='A Winter Story', description='A long synopsis. '*60,
@@ -129,3 +142,52 @@ class CodeEntryTest(unittest.TestCase):
             self.page.locator('#guide summary').click()
             self.assertIn(LOCALES[lang]['help'], self.page.locator('#guide').inner_text())
             self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'), lang)
+
+    def test_b_details_keep_visit_and_valid_target(self):
+        self.arm='b'
+        self.page.goto('https://test.invalid/tt?af_adset_id=profile')
+        self.page.locator('#guide').click()
+        self.page.locator('#howto:visible').wait_for()
+        self.page.locator('#close').click()
+        self.submit('🔍【xz42】')
+        self.page.wait_for_selector('#watch:visible')
+        self.assertIn('af_channel=TT',self.page.get_attribute('#watch','href'))
+        self.assertNotIn('visit=',self.page.get_attribute('#watch','href'))
+        self.assertEqual(self.headers[-1],'f'*32)
+        self.assertTrue(self.page.locator('#preview').is_hidden())
+        self.page.locator('#save').click()
+        self.page.locator('#back').click()
+        self.page.locator('#saves').click()
+        self.page.locator('#results-list .card').first.click()
+        self.page.wait_for_selector('#watch:visible')
+        self.assertEqual(self.calls,['XZ42','XZ42'])
+        self.page.locator('#back').click()
+        self.page.locator('#reset').click()
+        self.page.locator('#picks .card').first.click()
+        self.page.wait_for_selector('#watch:visible')
+        self.assertIn('af_channel=Featured',self.page.get_attribute('#watch','href'))
+        self.assertTrue(self.page.url.startswith('https://test.invalid/tt?'))
+        self.assertFalse(any(e['event'] in ('featured_open','continue') for e in self.events))
+        self.page.evaluate("document.addEventListener('click',e=>e.preventDefault(),{once:true})")
+        with self.page.expect_request('**/event?event=featured_open*') as req:
+            self.page.locator('#watch').click()
+        self.assertIn('visit='+'f'*32,req.value.url)
+        self.assertIn('account=profile',req.value.url)
+        self.assertEqual(self.errors,[])
+
+    def test_b_no_horizontal_scroll_and_locale(self):
+        self.arm='b'
+        for lang in LOCALES:
+            self.locale=lang
+            self.page.goto('https://test.invalid/tt')
+            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'),lang)
+            self.assertEqual(self.page.locator('#langName').inner_text(),lang.split('-')[0].upper())
+        self.page.locator('#lang').click()
+        self.page.locator('#options button[lang=en]').click()
+        self.page.wait_for_function("document.documentElement.lang==='en'")
+        self.submit('Family')
+        self.page.locator('#results-list .card').first.click()
+        self.page.wait_for_selector('#watch:visible')
+        self.assertIn('af_channel=Search',self.page.get_attribute('#watch','href'))
+        self.assertEqual(self.headers[-1],'f'*32)
+        self.assertEqual(self.errors,[])

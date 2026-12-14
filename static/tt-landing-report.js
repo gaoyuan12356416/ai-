@@ -5,10 +5,10 @@
   if (!panel) return;
   const metrics = {
     lookup: ['pv','uv','page_error','search','featured','other','search_uv','hit','miss','limited','failed','rate','matched'],
-    actions: ['ready','lists','guide','invalid','attempts','ui_errors','shown','continued','opened','outbound','click_rate']
+    actions: ['ready','lists','guide','invalid','attempts','ui_errors','shown','continued','opened','outbound','click_rate','submitted','empty','details','previews','saved','converted','visit_rate']
   };
   const allowed = new Set(['start','end','owner','platform','drama','channel','link_type','language','publish_template','search']);
-  const fmt = (k,v) => v == null ? '—' : Number(v).toLocaleString('zh-CN') + (['rate','click_rate'].includes(k) ? '%' : '');
+  const fmt = (k,v) => v == null ? '—' : Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate'].includes(k) ? '%' : '');
   const date = s => s ? s.replace('T',' ').replace('Z',' UTC') : '尚无数据';
   const node = (tag, str) => { const item=document.createElement(tag); item.textContent=str; return item; };
   let base, authFailure, ctrl, data, page=0, group='day', term='', firstAnchor=true;
@@ -17,6 +17,7 @@
 
   function clear() {
     ctrl?.abort(); ctrl=null; base=null; data=null; page=0; term=''; cuts.clear();
+    el('experiment')?.remove();
     panel.hidden=true; el('result').hidden=true; el('term').value='';
     for (const key of ['state','body','head','kpis','period','coverage','cuts','page']) el(key).replaceChildren();
   }
@@ -32,7 +33,44 @@
     }
     void refresh();
   }
+  function comparison() {
+    el('experiment')?.remove();
+    if (!data.experiment?.length) return;
+    const box=node('section',''), heading=node('div',''), scroll=node('div',''), grid=node('table','');
+    box.id='tt-experiment';
+    const title=node('strong','中间页 A/B 对比');
+    heading.append(title,node('span','每次打开独立分流 · 原版 50% / 新版 50%'));
+    const columns=['pv','uv','converted','visit_rate','ready','submitted','search','rate','shown','continued','opened','outbound','details','previews','saved','page_error'];
+    const tr=node('tr',''),thead=node('thead',''),tbody=node('tbody','');
+    const names={search:'搜索查找',converted:'有出站的访问',visit_rate:'出站率',shown:'搜索结果展示'};
+    for (const label of ['版本',...columns.map(k=>names[k]||data.columns[k])]) tr.append(node('th',label));
+    thead.append(tr);
+    for (const row of data.experiment) {
+      const line=node('tr',''),first=node('td',''),action=node('button',row.label);
+      action.type='button';action.title='按版本查看每天的明细';
+      action.addEventListener('click',()=>{
+        cuts.set('variant',{value:row.key,label:row.label});group='day';void refresh();
+      });
+      first.append(action);line.append(first);
+      for (const key of columns) {
+        const v=row.key==='a' && ['details','previews','saved'].includes(key)?null:row.metrics[key];
+        line.append(node('td',fmt(key,v)));
+      }
+      tbody.append(line);
+    }
+    const [a,b]=data.experiment.map(r=>r.metrics.visit_rate);
+    if (a!=null && b!=null) {
+      const delta=Number((b-a).toFixed(2));
+      heading.append(node('b','新版出站率较原版 '+(delta>0?'+':'')+delta+' 个百分点'));
+    }
+    grid.append(thead,tbody);scroll.className='tt-scroll';scroll.append(grid);
+    box.append(heading,scroll,
+      node('p','出站率按有出站点击的访问数 ÷ 访问 PV 计算。同一次打开多次点击只算一次，详情和试看不算出站。出站点击无法证明安装或付费。'),
+      node('p','仅比较可关联到版本的访问与操作，剔除已识别的机器人和工具。日访客可能跨组。搜索提交含剧名和题材，命中率按搜索查找接口统计。点击版本看每日明细，选择“中间页版本”分组可导出对比。'));
+    el('kpis').after(box);
+  }
   function summary() {
+    comparison();
     const t=data.total.metrics;
     el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound'].map(k => {
       const card=node('div',''); card.append(node('span',data.columns[k]),node('strong',fmt(k,t[k]))); return card;

@@ -12,7 +12,7 @@ from features.social_analytics.tiktok_scope import site_tenant, unassigned_visib
 from features.social_analytics.warehouse_reader import DEFAULT_ROOT, current, connect
 from .collect import DB, utc_now
 
-DIM = dict(day='日期（UTC）', hour='小时（UTC）', entry='入口路径', entry_account='入口账号标记（af_adset_id）',
+DIM = dict(day='日期（UTC）', variant='中间页版本', hour='小时（UTC）', entry='入口路径', entry_account='入口账号标记（af_adset_id）',
            source='查找来源', input_type='输入类型', reason='页面查找错误原因',
            result='HTTP 结果', status='HTTP 状态码', mode='跳转路由', country='国家 / 地区', device='设备',
            os='操作系统', browser='浏览器 / 应用', traffic='流量类型', referrer='访问来源', ui='页面语言',
@@ -25,17 +25,20 @@ METRICS = dict(pv='访问 PV', uv='日访客 UV 合计', page_error='入口错�
                failed='其他查找失败', rate='搜索命中率', matched='归属到帖的查找', ready='页面加载完成',
                lists='推荐列表展示', guide='打开找码说明', invalid='输入格式错误', attempts='页面发起查找', ui_errors='页面查找失败',
                shown='搜索结果展示', continued='点继续观看', opened='推荐跳转', outbound='出站动作',
-               click_rate='结果访客点击率')
+               click_rate='结果访客点击率', submitted='搜索提交', empty='无匹配结果', details='详情展示',
+               previews='试看播放', saved='加入收藏', converted='出站访问数', visit_rate='访问出站率')
+ARMS = {'a':'A · 原版', 'b':'B · 新版'}
+ARM_LABELS = {**ARMS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具'}
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
-BROWSER = set('ready lists guide invalid attempts ui_errors shown continued opened outbound click_rate'.split())
-SITE = set('pv uv page_error ready lists guide invalid attempts'.split())
+BROWSER = set('converted visit_rate submitted empty details previews saved ready lists guide invalid attempts ui_errors shown continued opened outbound click_rate'.split())
+SITE = set('converted visit_rate submitted empty details previews saved pv uv page_error ready lists guide invalid attempts'.split())
 BUSINESS = set('channel material publish_template owner language link_type publication'.split())
 UNKNOWN = '未提供 / 不适用'
 PAGE = {'pv','uv','page_error'}
 RESOLVE = set('search featured other search_uv hit miss limited failed rate matched'.split())
-LOOKUP_UI = set('attempts ui_errors shown continued opened outbound click_rate'.split())
+LOOKUP_UI = set('submitted empty details previews saved attempts ui_errors shown continued opened outbound click_rate'.split())
 # A populated grouping value is valid only for stages that actually recorded it.
 SUPPORT = {
     'referrer':PAGE, 'entry':PAGE|BROWSER, 'entry_account':PAGE|BROWSER, 'ui':BROWSER,
@@ -135,6 +138,11 @@ class Totals:
 
     def add(self, e):
         k, visitor = e['kind'], e['visitor']
+        if e.get('variant') in ARMS and e.get('visit'):
+            if k == 'page' and e['result'] == '成功':
+                self.people['visits'].add(e['visit'])
+            elif k in ('continue','featured_open'):
+                self.people['exits'].add(e['visit'])
         if k == 'page':
             if e['result'] == '成功':
                 self.count['pv'] += 1
@@ -152,7 +160,8 @@ class Totals:
             if e['attribution'] == '已归属发布任务':
                 self.count['matched'] += 1
         else:
-            metric = {'page_ready':'ready','featured_list':'lists','guide':'guide','invalid':'invalid',
+            metric = {'query_submit':'submitted','search_empty':'empty','detail':'details','preview':'previews','save':'saved',
+                      'page_ready':'ready','featured_list':'lists','guide':'guide','invalid':'invalid',
                       'attempt':'attempts','ui_error':'ui_errors','result':'shown','continue':'continued','featured_open':'opened'}[k]
             self.count[metric] += 1
             if k in ('result','continue'):
@@ -161,6 +170,10 @@ class Totals:
     def finish(self, history, browser, scoped_only, has_page=True, cohort_only=False):
         c = self.count
         result = {k:c[k] for k in METRICS}
+        visits = self.people['visits']
+        converted = len(visits & self.people['exits'])
+        result.update(converted=converted if visits and has_page else None,
+                      visit_rate=round(100*converted/len(visits),2) if visits and has_page else None)
         result.update(uv=len(self.people['uv']), search_uv=len(self.people['search_uv']),
                       outbound=c['continued']+c['opened'],
                       rate=round(100*c['search_hit']/c['search'],1) if c['search'] and not scoped_only and not cohort_only else None,
@@ -214,7 +227,19 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                          if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge_delivery'").fetchone() else {})
         measured = spans([(max(a,c),min(b,d)) for a,b in history for c,d in telemetry if max(a,c)<=min(b,d)])
         grouped, names, total = defaultdict(Totals), {}, Totals()
-        records = db.execute('SELECT * FROM event WHERE stamp>=? AND stamp<=? ORDER BY stamp',(start,end))
+        arms = {k:Totals() for k in ARMS if 'variant' not in cuts or cuts['variant']==k}
+        # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_visit'").fetchone():
+            sql = """SELECT e.*, a.visit, CASE WHEN a.arm IS NULL THEN 'ungrouped'
+                       WHEN e.traffic='机器人或工具' OR p.traffic='机器人或工具' THEN 'tools'
+                       ELSE a.arm END AS variant
+                     FROM event e LEFT JOIN tt_visit v ON v.file_key=e.file_key AND v.offset=e.offset
+                     LEFT JOIN tt_visit a ON a.visit=v.visit AND a.arm<>''
+                     LEFT JOIN event p ON p.file_key=a.file_key AND p.offset=a.offset
+                     WHERE e.stamp>=? AND e.stamp<=? ORDER BY e.stamp"""
+        else:
+            sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=? AND stamp<=? ORDER BY stamp"
+        records = db.execute(sql,(start,end))
         for raw in records:
             visible = scoped(raw, catalog, actor, params)
             if not visible:
@@ -227,6 +252,10 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 continue
             key = e[group] or ''
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
+            if group == 'variant':
+                names[key] = ARM_LABELS[key]
+            if e['variant'] in arms:
+                arms[e['variant']].add(e)
             grouped[key].add(e)
             total.add(e)
     def summary(stat, a, b, extra_scoped=False, page=True, cohort=False, grouped_field=''):
@@ -236,6 +265,11 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         for field in fields & SUPPORT.keys():
             for metric in values.keys() - SUPPORT[field]:
                 values[metric] = None
+        # The denominator must only contain measured experiment page loads.
+        if grouped_field != 'variant' and cuts.get('variant') not in ARMS:
+            values['visit_rate'] = values['converted'] = None
+        if fields & {'attribution','hour'}:
+            values['visit_rate'] = values['converted'] = None
         return dict(metrics=values,history=h,telemetry=t)
     if group == 'day':
         day = datetime.fromisoformat(params['start'])
@@ -260,7 +294,9 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         rows.sort(key=lambda r:r['key'])
     else:
         rows.sort(key=lambda r:-(sum(r['metrics'][k] or 0 for k in ('pv','search','featured','outbound','attempts','ready'))))
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows,
+    comparison = [dict(key=k,label=ARMS[k],**summary(stat,start,end,page=has_page,cohort=cohort,
+                       grouped_field='variant')) for k,stat in arms.items()]
+    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=comparison,
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,
                 tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only,
