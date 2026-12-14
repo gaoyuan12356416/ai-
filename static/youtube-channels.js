@@ -71,7 +71,16 @@
       if (!result.template || result.template.channel_id !== current.channel.channel_id || fields.some(f => typeof result.template[f + '_template'] !== 'string' && !(f === 'cover_requirements' && result.template[f + '_template'] === undefined))) throw new Error('频道身份或模板已变化，请关闭后刷新列表');
       current.template = result.template;
       $('#template-production').value = current.template.production_template || '';
-      $('#template-language').value = current.template.language || '';
+      const language = $('#template-language');
+      language.querySelector('option[data-legacy]')?.remove();
+      const saved = current.template.language || '';
+      if (saved === 'zh' || saved === 'zh-cn') {
+        const previous = new Option(saved === 'zh' ? '中文（原设置）' : '简体中文（原设置）', saved);
+        previous.hidden = true;
+        previous.dataset.legacy = 'true';
+        language.add(previous);
+      }
+      language.value = saved;
       fields.forEach(f => { $('#template-' + f).value = current.template[f + '_template'] || ''; });
       $('#template-fields').disabled = false; $('#save-template').disabled = false;
       editorMessage(''); $('#template-title').focus();
