@@ -1,0 +1,17 @@
+[Unit]
+Description=Prepare scoped social report filters from the verified catalog
+RequiresMountsFor=/mnt/data-disk/social-analytics-warehouse
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/gpu-backend-offload-20261123/social96/current
+ExecStart=/usr/bin/python3 -B -m features.social_analytics.prepared_views /mnt/data-disk/social-analytics-warehouse --options-only
+Nice=10
+CPUQuota=100%
+MemoryMax=2G
+TimeoutStartSec=5min
+NoNewPrivileges=true
+PrivateNetwork=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/social-analytics-warehouse/prepared-web-views/options
+UMask=0027

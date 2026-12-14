@@ -13,7 +13,7 @@ from features.social_analytics import routes, warehouse_reader
 
 
 class LocalReports:
-    paths = frozenset(('/api/social-analytics/report', '/api/social-analytics/export.csv'))
+    paths = frozenset(('/api/social-analytics/options', '/api/social-analytics/report', '/api/social-analytics/export.csv'))
 
     def __init__(self, root, deployment):
         self.root = Path(root)

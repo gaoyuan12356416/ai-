@@ -127,9 +127,9 @@ class Handler(BaseHTTPRequestHandler):
             local = self.server.local_reports
             percentage = min(100, max(0, int(config.get('report_percentage', 0))))
             choose_origin = random.randrange(100) >= percentage if path in PATHS else False
-            # Switch history is held at the publishing origin. Preserve the
-            # existing split for every other report and source.
-            if needs_template_history(self.path):
+            # The verified local snapshot has prepared filters for each scope.
+            # Keep other reads on their configured split, except template history.
+            if (local and path == '/api/social-analytics/options') or needs_template_history(self.path):
                 choose_origin = True
             snapshot = None
             if choose_origin and local and local.compatible():

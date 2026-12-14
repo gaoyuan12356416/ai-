@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new social report catalog independently of long report queries
+
+[Timer]
+OnActiveSec=2s
+OnUnitInactiveSec=30s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

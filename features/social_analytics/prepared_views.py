@@ -36,6 +36,12 @@ def directory_for(root, version, today):
     return Path(root) / 'prepared-web-views' / (today.isoformat() + '-' + identifier + '-' + engine_id())
 
 
+def options_directory(root, version):
+    # Filter membership only depends on the catalog, not the date or cost snapshot.
+    identifier = hashlib.sha256(version.encode()).hexdigest()[:24]
+    return Path(root) / 'prepared-web-views' / 'options' / (identifier + '-' + engine_id())
+
+
 def view_path(directory, actor, start, end, groups):
     tenant, user, role = (actor.get(key) for key in ('tenant_key', 'user_id', 'role'))
     if not tenant or not user or role not in ('admin', 'user') or actor.get('_system_report'):
@@ -46,7 +52,7 @@ def view_path(directory, actor, start, end, groups):
 
 
 def read_options(root, manifest, actor):
-    directory = directory_for(root, manifest['version'], datetime.now(timezone.utc).date())
+    directory = options_directory(root, manifest['version'])
     path = view_path(directory, actor, '', '', ['options'])
     if path is not None:
         try:
@@ -117,12 +123,13 @@ def atomic_write(path, data):
     os.replace(name, path)
 
 
-def prepare(root):
+def prepare(root, *, options_only=False):
     from .warehouse_reader import build_report, catalogs, current
     snapshot = current(root)
     manifest = snapshot[0]
     today = datetime.now(timezone.utc).date()
-    directory = directory_for(root, manifest['version'], today)
+    directory = (options_directory(root, manifest['version']) if options_only
+                 else directory_for(root, manifest['version'], today))
     if (directory / 'complete').is_file():
         return
     directory.mkdir(mode=0o750, parents=True, exist_ok=True)
@@ -134,6 +141,18 @@ def prepare(root):
     actors = admins + [dict(tenant_key=t, user_id=u, role='user') for t, u in owners]
     settings = {'SOCIAL_ANALYTICS_WAREHOUSE_ROOT': str(root), 'SOCIAL_ANALYTICS_FROZEN_SNAPSHOT': snapshot,
                 'SOCIAL_ANALYTICS_BUILDING_VIEWS': True}
+    if options_only:
+        from .routes import build_options
+        for actor in actors:
+            if current(root)[0]['version'] != manifest['version']:
+                return
+            path = view_path(directory, actor, '', '', ['options'])
+            if not path.is_file():
+                result = build_options(settings, actor)
+                atomic_write(path, json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode())
+        finish(directory, r'[0-9a-f]{24}-[0-9a-f]{16}')
+        print('prepared %d filter scopes for %s' % (len(actors), manifest['version']), flush=True)
+        return
     count = 0
     for start, end in ranges(today):
         groups_list = [['date', 'platform']]
@@ -150,16 +169,15 @@ def prepare(root):
                 result = build_report(settings, actor, query, include_titles=True)
                 atomic_write(path, pack_report(result))
                 count += 1
-    from .routes import build_options
-    for actor in actors:
-        path = view_path(directory, actor, '', '', ['options'])
-        if not path.is_file():
-            result = build_options(settings, actor)
-            atomic_write(path, json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode())
+    finish(directory, r'\d{4}-\d{2}-\d{2}-[0-9a-f]{24}-[0-9a-f]{16}')
+    print('prepared %d views for %s' % (count, manifest['version']), flush=True)
+
+
+def finish(directory, pattern):
     atomic_write(directory / 'complete', b'ok\n')
     # Only generated files in our own version directories are eligible for cleanup.
     generations = sorted((p for p in directory.parent.iterdir() if p.is_dir() and not p.is_symlink()
-                          and re.fullmatch(r'\d{4}-\d{2}-\d{2}-[0-9a-f]{24}-[0-9a-f]{16}', p.name)),
+                          and re.fullmatch(pattern, p.name)),
                          key=lambda p: p.stat().st_mtime, reverse=True)
     for old in generations[2:]:
         if old != directory:
@@ -168,10 +186,11 @@ def prepare(root):
                     file.unlink()
             if not any(old.iterdir()):
                 old.rmdir()
-    print('prepared %d views for %s' % (count, manifest['version']), flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('root', type=Path)
-    prepare(parser.parse_args().root)
+    parser.add_argument('--options-only', action='store_true')
+    args = parser.parse_args()
+    prepare(args.root, options_only=args.options_only)
