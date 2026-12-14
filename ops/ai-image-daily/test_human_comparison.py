@@ -73,6 +73,23 @@ class HumanComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'human_ai_overlap'):
             attach_comparison(report(mapped, facts), inv, mapped, facts)
 
+    def test_archive_ranges_are_adjacent_with_no_lower_cutoff(self):
+        from human_comparison import collect_inventory
+        class Catalog:
+            queries = []
+            def query(self, sql):
+                self.queries.append(sql)
+                return []
+        c = Catalog()
+        collect_inventory(c, {}, [], "2026-12-13")
+        self.assertEqual(len(c.queries), 1)
+        parts = c.queries[0].split(';')
+        self.assertNotIn("created_at>=", parts[0])
+        self.assertIn("created_at<'2026-12-14'", parts[-1])
+        for a, b in zip(parts, parts[1:]):
+            self.assertIn("created_at>=" + a.split("created_at<")[-1], b)
+            self.assertIn("data_source IN (0,6)", b)
+
     def test_human_query_uses_formal_ids_and_same_snapshot(self):
         class Catalog:
             queries = []

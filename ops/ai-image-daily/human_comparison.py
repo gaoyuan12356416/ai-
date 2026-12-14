@@ -45,11 +45,21 @@ def classify_inventory(rows, mapped, unresolved):
 
 
 def collect_inventory(catalog, mapped, unresolved, date):
-    until = (dt.date.fromisoformat(date) + dt.timedelta(days=1)).isoformat()
-    rows = catalog.query("SELECT JSON_OBJECT('id',id,'created_at',created_at,'task_id',task_id,"
-                         "'remark',remark,'content_sign',content_sign) FROM ads_custom_source "
-                         "WHERE product=" + literal('Dramawave') +
-                         " AND type=1 AND data_source IN (0,6) AND created_at<" + literal(until))
+    until = dt.date.fromisoformat(date) + dt.timedelta(days=1)
+    # Keep every range in Catalog.query's single read-only consistent snapshot.
+    # Split on product/type/created_at so the statement timeout still bounds each scan.
+    # The open first range also covers the full archive before the rolling windows.
+    cuts = [until - dt.timedelta(days=45*i) for i in range(24, -1, -1)]
+    select = ("SELECT JSON_OBJECT('id',id,'created_at',created_at,'task_id',task_id,"
+              "'remark',remark,'content_sign',content_sign) FROM ads_custom_source FORCE INDEX(ptc) "
+              "WHERE product='Dramawave' AND BINARY product=" + literal('Dramawave') + " AND type=1 AND data_source IN (0,6)")
+    queries = []
+    lower = ''
+    for stop in cuts:
+        bound = "'" + stop.isoformat() + "'"
+        queries.append(select + lower + " AND created_at<" + bound)
+        lower = " AND created_at>=" + bound
+    rows = catalog.query(';'.join(queries))
     return classify_inventory(rows, mapped, unresolved)
 
 
