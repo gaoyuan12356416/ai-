@@ -18,6 +18,30 @@ def source():
 
 
 class MigrationTests(unittest.TestCase):
+    def test_budget_counts_eligible_rows_even_past_a_frozen_prefix(self):
+        store = sync.Store(':memory:')
+        self.addCleanup(store.close)
+        items = [dict(source(), task_id=str(i)) for i in range(130)]
+        store.add(items)
+        store.connection.execute("UPDATE cover_sync SET updated_at=printf('%04d',rowid)")
+        keys = [sync.identity(item)[0] for item in items]
+        def take(states, eligible):
+            return [r["key"] for r in sync.next_batch(store.due_rows(states), [], {"COS_DOMAIN":"demo.invalid"}, 10, eligible)]
+        for offset in (0,5,9,10,100):
+            self.assertEqual(take(("pending",),set(keys[offset:])),keys[offset:offset+10])
+        store.change(keys[110],"pending",request="not-json")
+        store.change(keys[111],"pending",next_check=9999999999)
+        self.assertEqual(take(("pending",),set(keys[110:])),keys[112:122])
+        self.assertEqual(take(("pending",),set()),[])
+
+    def test_no_progress_only_counts_work_that_was_eligible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)/"status.json"
+            sync.atomic_json(p,dict(counts=dict(confirmed=10),stalled_rounds=2))
+            self.assertEqual(sync.stalled_rounds(p,10,5),3)
+            self.assertEqual(sync.stalled_rounds(p,10,0),0)
+            self.assertEqual(sync.stalled_rounds(p,11,5),0)
+
     def test_only_matched_destinations(self):
         for bucket in ("advertising-1306474899", "ads-ai-1306474899"):
             env = dict(COS_BUCKET=bucket, COS_DOMAIN=bucket+".cos.ap-hongkong.myqcloud.com", COS_REGION="ap-hongkong")

@@ -171,6 +171,15 @@ class Store:
         args.append(limit)
         return [dict(r) for r in self.connection.execute(sql, args)]
 
+    def due_rows(self, states):
+        # Stream the sorted queue. Apply the budget to acceptable rows, never the raw prefix.
+        marks = ",".join("?" for _ in states)
+        sql = ("SELECT * FROM cover_sync WHERE state IN (" + marks + ") "
+               "AND next_check<=? ORDER BY updated_at,key")
+        with contextlib.closing(self.connection.execute(sql, (*states, time.time()))) as cursor:
+            for row in cursor:
+                yield dict(row)
+
     def change(self, key, state, detail=None, **fields):
         allowed = {"request", "attempts", "intake_id", "final_id", "final_json", "error", "next_check"}
         if set(fields) - allowed:
@@ -416,8 +425,23 @@ def tick(store, catalog, publisher, env, limit=50):
 
 def next_batch(fresh, pending, env, limit, eligible):
     def select(rows):
-        return [r for r in rows if current_request(r, env["COS_DOMAIN"])
-                and (eligible is None or r["key"] in eligible)]
+        selected = []
+        for row in rows:
+            if eligible is not None and row["key"] not in eligible:
+                continue
+            if row["attempts"] and row["state"] != "custom_pending":
+                continue
+            try:
+                matches = current_request(row, env["COS_DOMAIN"])
+            except (ValueError, KeyError, AttributeError, TypeError):
+                # Corrupt frozen records stay frozen, without blocking unrelated work.
+                print("invalid_frozen_request", row["key"], file=sys.stderr)
+                continue
+            if matches:
+                selected.append(row)
+                if len(selected) == limit:
+                    break
+        return selected
     # Reserve capacity for newly discovered covers even when reconciliations are slow.
     new, checks = select(fresh), select(pending)
     first = min(len(checks), limit // 3) if new else 0
@@ -431,9 +455,10 @@ def custom_tick(store, catalog, publisher, env, limit=50, eligible=None):
     for index in range(0, len(waiting), 50):
         reconcile(store, catalog, waiting[index:index + 50])
     # Keep legacy in-flight requests frozen, outside the budget for current uploads.
-    fresh = store.rows(("pending", "ready"), limit=limit)
-    pending = store.rows(("custom_pending",), limit=100)
-    todo = next_batch(fresh, pending, env, limit, eligible)
+    with contextlib.closing(store.due_rows(("pending", "ready"))) as fresh, \
+            contextlib.closing(store.due_rows(("custom_pending",))) as pending:
+        todo = next_batch(fresh, pending, env, limit, eligible)
+    fresh_count = sum(row["state"] in ("pending", "ready") for row in todo)
     owners = {}
     ledger = custom.Ledger(env.get("AI_COVER_SOURCE_ROOT", custom.ROOT))
     try:
@@ -489,6 +514,19 @@ def custom_tick(store, catalog, publisher, env, limit=50, eligible=None):
                              error="custom_source:" + type(error).__name__, next_check=time.time() + 120)
     finally:
         ledger.close()
+    return fresh_count
+
+
+def stalled_rounds(status_file, confirmed, fresh_count):
+    if not fresh_count:
+        return 0
+    try:
+        previous = json.loads(status_file.read_bytes())
+        if previous["counts"].get("confirmed", 0) == confirmed:
+            return max(0, int(previous.get("stalled_rounds", 0))) + 1
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        pass
+    return 0
 
 
 @contextlib.contextmanager
@@ -542,9 +580,11 @@ def main(argv=None):
                 items, excluded = candidates(db, asset_root, "published")
                 store.add(items)
                 atomic_json(root / "discovery-issues.json", {"checked_at": utcnow(), "excluded": excluded})
-                custom_tick(store, Catalog(env), Publisher(env), env, min(50, max(1, args.max_new)),
+                fresh_count = custom_tick(store, Catalog(env), Publisher(env), env, min(50, max(1, args.max_new)),
                             eligible={identity(item)[0] for item in items})
                 summary = dict(store.summary(), checked_at=utcnow(), discovery_exclusions=excluded)
+                summary["stalled_rounds"] = stalled_rounds(
+                    root / "status.json", summary["counts"].get("confirmed", 0), fresh_count)
                 atomic_json(root / "status.json", summary)
                 print(encoded(summary))
             elif args.command == "export":
