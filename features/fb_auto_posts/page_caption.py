@@ -83,7 +83,8 @@ def candidate_snapshots(config,pages,materials,snapshot):
     if (isinstance(materials, MaterialRepository) and is_range(config.get('drama_launch_window_days',0))
             and not config.get('hit_drama_publish') and handles(config)):
         from .planning_catalog import WindowMetadata
-        config=dict(config,_window_metadata=WindowMetadata(int(materials.now_fn().timestamp())))
+        if '_window_metadata' not in config:
+            config=dict(config,_window_metadata=WindowMetadata(int(materials.now_fn().timestamp())))
     result={}
     for grouped in groups.values():
         by_language=candidate_snapshots_for_pages(source_config(config,grouped,snapshot),grouped,materials)

@@ -18,7 +18,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 from .links import FBPostLinkError, build_short_url, build_w2a_url
 from .strategy import daily_capacity, in_slot, planned_time, cooldown_content_ids, diverse_candidates
 from features import social_random_schedule as target_daily
-from . import target_schedule, upcoming
+from . import target_schedule, upcoming, release_coverage
 from . import page_caption
 from . import mobo_allocation
 from .mobo_paid_metrics import priority as mobo_paid_priority
@@ -687,6 +687,13 @@ class FBAutoPostStore:
         profile_enabled = profile_supported and any(not Decision(p.page_id, profile_identity, profile_snapshot).reason for p in page_rows)
         caption_languages={page.page_id:page_language(page.language) for page in page_rows}
         mobo_plan = upcoming_claim.plan if upcoming_claim else None
+        dw_plan = None
+        if release_coverage.applies(config, trigger_type, hit_drama):
+            dw_plan, lookup = release_coverage.discover(materials, config, self.now_fn(), target_slot, mobo_plan)
+            mobo_plan = None
+            # Bound copies per drama before the repository's global truncation.
+            per_drama = per_drama or 20
+            candidate_limit = min(5000, max(candidate_limit, len(dw_plan['stories'])*per_drama))
         if mobo_plan is None and (not hit_drama or submitted_pool) and upcoming.enabled(config):
             mobo_plan = upcoming.discover(materials,config,self.now_fn())
         if mobo_plan is not None and submitted_pool:
@@ -695,6 +702,8 @@ class FBAutoPostStore:
             mobo_plan = dict(mobo_plan, stories={key: value for key, value in mobo_plan['stories'].items() if key in allowed_stories})
         page_reviews = upcoming.reviews(materials,mobo_plan,[page_language(p.language) for p in source_pages],self.now_fn())
         source_config = dict(config, _mobo_reviews=page_reviews) if mobo_plan is not None else config
+        if dw_plan is not None:
+            source_config = dict(config, _dw_plan=dw_plan, _window_metadata=lookup)
         catalog_seconds = 3300
         if expected_due_lease_expires_at_utc:
             remaining = (datetime.fromisoformat(expected_due_lease_expires_at_utc) - self.now_fn()).total_seconds()
@@ -787,14 +796,17 @@ class FBAutoPostStore:
                 run_id = int(cur.lastrowid)
                 if target_slot:
                     conn.execute("UPDATE fb_auto_run SET schedule_policy=? WHERE id=?", (target_daily.POLICY, run_id))
-                if mobo_plan is not None:
+                if mobo_plan is not None or dw_plan is not None:
                     conn.execute('INSERT INTO fb_auto_mobo_plan(run_id,plan_json) VALUES(?,?)',
-                                 (run_id,json.dumps(mobo_plan,ensure_ascii=False)))
+                                 (run_id,json.dumps(dw_plan or mobo_plan,ensure_ascii=False)))
+            if upcoming_claim and dw_plan is not None:
+                conn.execute('UPDATE fb_auto_mobo_plan SET plan_json=? WHERE run_id=?',
+                             (json.dumps(dw_plan, ensure_ascii=False), run_id))
             def page_context(page):
                 language=page_language(page.language)
                 task_publish_at = target_times[page.page_id] if target_slot else planned_time(config, page.page_id, slot_key, publish_at, manual=trigger_type=="manual")
                 original_due = upcoming_claim.pages[page.page_id]['original_due'] if upcoming_claim else task_publish_at
-                if mobo_plan is not None:
+                if mobo_plan is not None or dw_plan is not None:
                     task_publish_at = max(original_due,now)
                 slot_allowed = True if target_slot else in_slot(config, page.page_id, slot_key, manual=trigger_type=="manual", times=slot_times)
                 pre_reason = (automatic_block(conn, page.page_id) or manual_block(conn, page.page_id)
@@ -809,8 +821,12 @@ class FBAutoPostStore:
             # Final Page guards, run-wide assignments and task inserts share
             # one transaction, including continuations of an upcoming run.
             quota = MaterialQuota(config, conn, run_id if upcoming_claim else None)
-            if paid_priority:
+            coverage = None
+            if paid_priority or dw_plan is not None:
                 contexts = {p.page_id: page_context(p) for p in page_rows}
+            if dw_plan is not None:
+                coverage = release_coverage.Coverage(conn, run_id, dw_plan, page_rows, contexts, now, template_id, config)
+            if paid_priority:
                 publish_times = {p.page_id: contexts[p.page_id][1] for p in page_rows
                                  if p.eligible_token_count > 0 and not contexts[p.page_id][3]}
                 paid_picks = mobo_allocation.allocate(
@@ -818,8 +834,8 @@ class FBAutoPostStore:
                     profile_snapshot, profile_identity, now, quota=quota)
             for page in page_rows:
                 language, task_publish_at, original_due, pre_reason = (
-                    contexts[page.page_id] if paid_priority else page_context(page))
-                material, selection = None, {}
+                    contexts[page.page_id] if paid_priority or coverage else page_context(page))
+                material, selection, dw_wait = None, {}, None
                 if paid_priority:
                     pick = paid_picks.get(page.page_id)
                     if pick is not None:
@@ -828,7 +844,7 @@ class FBAutoPostStore:
                     excluded=self._cooldown_material_ids(conn,page.page_id,int(config['cooldown_days']))
                     if candidate_limit<5000 and len(excluded)>candidate_limit-50:
                         raise StoreError('fb_auto_candidate_reservations_changed','Page素材占用在计划期间变化，请重试',409)
-                    blocked_content = cooldown_content_ids(conn, page.page_id, task_publish_at, int(config.get("drama_cooldown_hours", 0)), now)
+                    blocked_content = set() if coverage else cooldown_content_ids(conn, page.page_id, task_publish_at, int(config.get("drama_cooldown_hours", 0)), now)
                     allowed = set(hit_drama['page_content_ids'].get(page.page_id, [])) if hit_drama and hit_drama.get('match_policy') else (set(target_content_ids(hit_drama, language)) if hit_drama else None)
                     page_snapshot = candidate_snapshots[page.page_id]
                     decision = Decision(page.page_id, profile_identity, profile_snapshot)
@@ -842,13 +858,16 @@ class FBAutoPostStore:
                         scoped_candidates = [item for item in scoped_candidates if allows(submitted_pool, item.content_id, language, hit_drama.get("catalog", "dramawave"), item.material_id)]
                     candidates = [item for item in scoped_candidates if item.content_id not in blocked_content]
                     available = [item for item in candidates if item.material_id not in quota.full] if quota.full else candidates
+                    if coverage:
+                        available, dw_wait, pre_reason = coverage.choose(
+                            page.page_id, language, task_publish_at, available, excluded)
                     if hit_drama and not submitted_pool:
                         material, selection = choose_material(available, excluded, materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
                     else:
                         material, selection = choose_profile_material(available, excluded,
                             decision=decision, snapshot=page_snapshot, candidate_limit=candidate_limit,
                             materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
-                    if material is None and scoped_candidates:
+                    if material is None and scoped_candidates and not pre_reason and not dw_wait:
                         if not candidates:
                             pre_reason = "fb_auto_no_video_after_drama_cooldown"
                         elif all(item.material_id in excluded for item in candidates):
@@ -871,6 +890,10 @@ class FBAutoPostStore:
                                  (snapshot_status,reason,page.eligible_token_count,run_id,page.page_id))
                 else:
                     conn.execute("INSERT INTO fb_auto_run_page(run_id,page_id,group_id,group_ids_json,owner_user_id,timezone,language,eligible_token_count,snapshot_status,skip_reason) VALUES(?,?,?,?,?,?,?,?,?,?)", (run_id, page.page_id, page.group_id, json.dumps(list(page.group_ids)), page.owner_user_id, page.timezone, language, page.eligible_token_count, snapshot_status, reason))
+                if dw_wait:
+                    upcoming.wait(conn,run_id,page.page_id,original_due,dw_wait)
+                    waiting += 1
+                    continue
                 review = page_reviews.get(language)
                 future_alternatives = (review is not None and review.pending and reason in
                                        {'fb_auto_no_video_after_drama_cooldown','fb_auto_no_video_after_material_cooldown',
@@ -931,6 +954,8 @@ class FBAutoPostStore:
                     __import__('logging').getLogger(__name__).warning('story_copy.fallback %s',type(story_error).__name__)
                 conn.execute("UPDATE fb_auto_task SET selection_json=? WHERE id=?", (json.dumps(selection, sort_keys=True), int(task_cursor.lastrowid)))
                 if status == "planned":
+                    if coverage:
+                        coverage.done.add(material.content_id)
                     quota.record(material.material_id)
                     ready_original(conn, task_cursor.lastrowid, config["video_template"], now)
                     queued += 1
@@ -943,7 +968,9 @@ class FBAutoPostStore:
                 run_status = "queued" if queued or waiting else "completed"
                 conn.execute("UPDATE fb_auto_run SET status=?,queued_tasks=?,skipped_tasks=?,completed_at_utc=? WHERE id=?", (run_status, queued, skipped, now if run_status == "completed" else "", run_id))
             conn.commit()
-        return {"ok": True, "run_id": run_id, "idempotent": False, "summary": {"total_pages": total, "publishable_pages": publishable, "missing_token_pages": missing, "overlap_pages": sum(len(page.group_ids) > 1 for page in page_rows), "queued_tasks": queued, "skipped_tasks": skipped, **({"waiting_mobo": waiting} if mobo_plan is not None else {})}}
+        wait_counts = ({"waiting_release": waiting} if dw_plan is not None else
+                       {"waiting_mobo": waiting} if mobo_plan is not None else {})
+        return {"ok": True, "run_id": run_id, "idempotent": False, "summary": {"total_pages": total, "publishable_pages": publishable, "missing_token_pages": missing, "overlap_pages": sum(len(page.group_ids) > 1 for page in page_rows), "queued_tasks": queued, "skipped_tasks": skipped, **wait_counts}}
 
     def _late_cutoff(self, max_late_seconds: int | None = None) -> str:
         seconds = self.max_late_seconds if max_late_seconds is None else int(max_late_seconds)
@@ -1368,7 +1395,11 @@ class FBAutoPostStore:
             result["page_snapshots"].append(item)
         result["attempts"] = [dict(row) for row in attempts]
         if plan:
-            result["mobo_discovery"] = upcoming.discovery_summary(json.loads(plan["plan_json"]))
+            discovered = json.loads(plan["plan_json"])
+            if discovered.get("policy") == release_coverage.POLICY:
+                result["release_coverage"] = release_coverage.summary(discovered, tasks, pages)
+            else:
+                result["mobo_discovery"] = upcoming.discovery_summary(discovered)
         if waiting:
             result["waiting_pages"] = [{"page_id": row["page_id"], "reason": row["skip_reason"],
                 "original_planned_publish_at_utc": row["original_due"],

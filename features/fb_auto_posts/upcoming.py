@@ -119,6 +119,12 @@ def wait(conn, run_id, page_id, original_due, review):
     conn.execute("""INSERT INTO fb_auto_mobo_wait(run_id,page_id,original_due,next_check) VALUES(?,?,?,?)
         ON CONFLICT(run_id,page_id) DO UPDATE SET next_check=excluded.next_check,lease_token=''""",
         (run_id,page_id,original_due,review.retry_at))
+    from .release_coverage import Wait
+    if isinstance(review, Wait):
+        conn.execute("UPDATE fb_auto_run_page SET snapshot_status='waiting_release',skip_reason=? "
+                     "WHERE run_id=? AND page_id=?",
+                     ('等待 DramaWave 原窗口同语种素材 ' + '、'.join(review.ids), run_id, page_id))
+        return
     reason = (WAIT_REASON + ' · ' + review.error) if isinstance(review,PendingRead) else WAIT_REASON
     conn.execute("UPDATE fb_auto_run_page SET snapshot_status='waiting_mobo',skip_reason=? WHERE run_id=? AND page_id=?",
                  (reason,run_id,page_id))
@@ -183,9 +189,10 @@ def defer(store, claim, error_code):
     with store.connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
         now = store.now_fn()
+        reason = '等待 DramaWave 原窗口同语种素材' if claim.plan.get('policy') == 'dw_prelaunch_v1' else WAIT_REASON
         for pid in owned(conn,claim,now):
             conn.execute("UPDATE fb_auto_run_page SET skip_reason=? WHERE run_id=? AND page_id=?",
-                         (WAIT_REASON + ' · ' + str(error_code),claim.run['id'],pid))
+                         (reason + ' · ' + str(error_code),claim.run['id'],pid))
         conn.execute("UPDATE fb_auto_mobo_wait SET next_check=?,lease_token='' WHERE run_id=? AND lease_token=? AND next_check>?",
                      (int(now.timestamp())+300,claim.run['id'],claim.token,int(now.timestamp())))
 

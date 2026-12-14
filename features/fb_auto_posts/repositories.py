@@ -589,7 +589,8 @@ class MaterialRepository:
         uses_description = "{{desc}}" in str(config.get("message_template") or "")
         fetch_description = uses_description or config.get('_page_caption_description')
         from .strategy import diverse_candidates
-        per_drama_limit = config.get('_candidate_per_drama', 20) if int(config.get("drama_cooldown_hours", 0)) else 0
+        per_drama_limit = (config.get('_candidate_per_drama', 20)
+                           if config.get('_dw_plan') or int(config.get("drama_cooldown_hours", 0)) else 0)
         candidates: List[MaterialCandidate] = []
         seen_material_ids: set[str] = set()
         drama_population = set()
@@ -790,7 +791,12 @@ class MaterialRepository:
         if (target or {}).get("candidate_pool"):
             from features.publish_candidate_pool import allowed_content
             scan_content_ids = allowed_content(target["candidate_pool"], language, target.get("catalog", "dramawave"))
-        if complete_content_scan and not target:
+        if config.get('_dw_plan') is not None and not target:
+            complete_content_scan = True
+            scan_content_ids = sorted(cid for cid, row in config['_dw_plan']['stories'].items()
+                                      if row['language'] == language)
+            window_details = window_lookup.load(self.mysql, app_id, deploy_after, selection_end_epoch, allowed_types)
+        elif complete_content_scan and not target:
             eligible = self.mysql.select(f"""
                 SELECT /*+ MAX_EXECUTION_TIME(45000) */ DISTINCT TRIM(d.content_id) content_id
                   FROM `{self.mysql.schema}`.ads_drama_info d
