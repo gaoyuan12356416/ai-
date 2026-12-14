@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -122,38 +123,60 @@ def recent_missing(reader):
     return {str(r['content_id']) for r in rows if r.get('content_id')}
 
 
-def sync(ids, value=None, fetcher=fetch, limit=1000, priorities=None):
+def ordered_work(db, ids, priorities, cutoff):
+    """Read only the candidate IDs. Discard payloads before making HTTP requests."""
+    wanted = sorted(set(ids))
+    work = []
+    for offset in range(0, len(wanted), 500):
+        batch = wanted[offset:offset+500]
+        placeholders = ','.join('?' for _ in batch)
+        cached = {key: json.loads(payload)['fetched_at'] for key, payload in db.execute(
+            'SELECT content_id,payload FROM records WHERE content_id IN ('+placeholders+')', batch)}
+        attempts = dict(db.execute('SELECT content_id,checked_at FROM attempts WHERE content_id IN ('+
+                                   placeholders+')', batch))
+        for cid in batch:
+            if cid not in cached or cached[cid] < cutoff:
+                work.append((-priorities.get(cid, 0), cid in cached, attempts.get(cid, ''), cid))
+    work.sort()
+    return len(wanted), [row[-1] for row in work]
+
+
+def sync(ids, value=None, fetcher=fetch, limit=1000, priorities=None, deadline=None):
     target = path(value)
     initialize(target)
     with closing(sqlite3.connect(target, timeout=10)) as db:
-        cached = records(value=target)
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        pending = [cid for cid in sorted(set(ids)) if cid not in cached or cached[cid]['fetched_at'] < cutoff]
-        # Missing entries first. An individual failed fetch never blocks others.
-        attempts=dict(db.execute('SELECT content_id,checked_at FROM attempts'))
-        priorities=priorities or {}
-        pending.sort(key=lambda cid: (-priorities.get(cid,0),cid in cached,attempts.get(cid,''),cid))
-        counts = {'discovered': len(set(ids)), 'attempted': min(limit, len(pending)), 'matched': 0, 'failed': 0}
+        total, pending = ordered_work(db, ids, priorities or {}, cutoff)
+        counts = {'discovered': total, 'attempted': 0, 'matched': 0, 'failed': 0}
         with ThreadPoolExecutor(max_workers=4) as workers:
-            futures = {workers.submit(fetcher, cid): cid for cid in pending[:limit]}
-            for future in as_completed(futures):
-                cid, error = futures[future], ''
-                try:
-                    record = future.result()
-                    db.execute('INSERT OR REPLACE INTO records VALUES(?,?)', (cid, json.dumps(record, ensure_ascii=False)))
-                    db.execute('DELETE FROM pending WHERE content_id=?',(cid,))
-                    counts['matched'] += record['status'] == 'matched'
-                except Exception as exc:
-                    error = type(exc).__name__
-                    counts['failed'] += 1
-                db.execute('INSERT OR REPLACE INTO attempts VALUES(?,?,?)',
-                           (cid, datetime.now(timezone.utc).isoformat(), error))
-                db.commit()
+            selected = pending[:limit]
+            for offset in range(0, len(selected), 12):
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                # Keep only a bounded number of Futures and exception tracebacks alive.
+                futures = {workers.submit(fetcher, cid): cid for cid in selected[offset:offset+12]}
+                for future in as_completed(futures):
+                    cid, error = futures[future], ''
+                    counts['attempted'] += 1
+                    try:
+                        record = future.result()
+                        db.execute('INSERT OR REPLACE INTO records VALUES(?,?)', (cid, json.dumps(record, ensure_ascii=False)))
+                        db.execute('DELETE FROM pending WHERE content_id=?',(cid,))
+                        counts['matched'] += record['status'] == 'matched'
+                    except Exception as exc:
+                        error = type(exc).__name__
+                        counts['failed'] += 1
+                    db.execute('INSERT OR REPLACE INTO attempts VALUES(?,?,?)',
+                               (cid, datetime.now(timezone.utc).isoformat(), error))
+                    db.commit()
+        counts['deferred'] = len(pending) - counts['attempted']
         counts['stored'] = db.execute('SELECT COUNT(*) FROM records').fetchone()[0]
         return counts
 
 
 def main():
+    # The timer has a 15-minute deadline. Finish current calls and leave unstarted IDs pending.
+    deadline = time.monotonic()+12*60
     parser = argparse.ArgumentParser()
     parser.add_argument('--env', default='/root/drama_material_service/.env')
     parser.add_argument('--db', default=DEFAULT)
@@ -182,7 +205,7 @@ def main():
             try:priorities=discover(reader,target,priority)
             except Exception as exc:
                 print(json.dumps(dict(event='incremental_discovery_deferred',category=type(exc).__name__)),flush=True)
-        print(json.dumps(sync(list(priorities),target,limit=args.limit,priorities=priorities)),flush=True)
+        print(json.dumps(sync(list(priorities),target,limit=args.limit,priorities=priorities,deadline=deadline)),flush=True)
 
 
 if __name__ == '__main__':
