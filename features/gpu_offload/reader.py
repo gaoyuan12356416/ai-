@@ -13,6 +13,7 @@ import uuid
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .snapshot_wire import unpack, sha_file
 from .cache import SingleFlightCache, Response, annotated, cache_key
 from .reports import render, validate_actor, validate_target
 from features.social_analytics.warehouse_reader import current
@@ -21,7 +22,7 @@ from features.social_analytics import publishing_costs
 MAX_SNAPSHOT = 512 * 1024 * 1024
 
 
-def accept_snapshot(root, stream, length, expected_hash):
+def accept_snapshot(root, stream, length, expected_hash, codec='identity'):
     if not 4 < length <= MAX_SNAPSHOT or not re.fullmatch('[a-f0-9]{64}', expected_hash):
         raise ValueError('invalid_snapshot')
     header = stream.read(4)
@@ -43,10 +44,9 @@ def accept_snapshot(root, stream, length, expected_hash):
     digest = hashlib.sha256()
     try:
         with temporary.open('xb') as output:
-            while remaining:
-                data = stream.read(min(1024 * 1024, remaining))
-                if not data: raise ValueError('truncated_snapshot')
-                output.write(data); digest.update(data); remaining -= len(data)
+            for data in unpack(stream, remaining, codec):
+                output.write(data)
+                digest.update(data)
             output.flush(); os.fsync(output.fileno())
         if digest.hexdigest() != expected_hash: raise ValueError('snapshot_checksum_mismatch')
         deadline = time.monotonic() + 30
@@ -58,7 +58,7 @@ def accept_snapshot(root, stream, length, expected_hash):
                 db.execute('SELECT 1 FROM ' + table + ' LIMIT 1').fetchone()
         target = Path(root) / expected_path
         if target.exists():
-            if hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
+            if sha_file(target) != expected_hash:
                 raise ValueError('immutable_version_conflict')
             temporary.unlink()
         else:
@@ -73,7 +73,7 @@ def accept_snapshot(root, stream, length, expected_hash):
         keep = set(versions[:3]) | {target}
         for previous in versions:
             if previous not in keep: previous.unlink()
-        return {'ok': True, 'version': version, 'bytes': length - manifest_size - 4}
+        return {'ok': True, 'version': version, 'bytes': target.stat().st_size}
     finally:
         if temporary.exists(): temporary.unlink()
 
@@ -131,7 +131,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/v1/snapshot':
                 if not self.server.upload.acquire(False): return self.json(409, {'error': 'snapshot_sync_running'})
                 try:
-                    result = accept_snapshot(self.server.root, self.rfile, length, self.headers.get('X-Snapshot-SHA256', ''))
+                    result = accept_snapshot(self.server.root, self.rfile, length,
+                                             self.headers.get('X-Snapshot-SHA256', ''),
+                                             self.headers.get('X-Snapshot-Compression', 'identity'))
                 finally: self.server.upload.release()
                 return self.json(200, result)
             if self.path != '/v1/query': return self.json(404, {'error': 'unsupported_query'})
