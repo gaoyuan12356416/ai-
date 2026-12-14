@@ -142,16 +142,19 @@ class ChannelPool:
         self.workflow = workflow
         with workflow.db() as c:
             c.executescript(SCHEMA)
+        with workflow.db(True) as c:
+            if not any(row[1] == 'production_template' for row in c.execute('PRAGMA table_info(youtube_channel_pool)')):
+                c.execute("ALTER TABLE youtube_channel_pool ADD COLUMN production_template TEXT NOT NULL DEFAULT 'channel'")
 
     @staticmethod
     def empty_summary():
-        return dict(enabled=False, times=[], version=0, pending=0, next_at='', reason='')
+        return dict(enabled=False, production_template='channel', times=[], version=0, pending=0, next_at='', reason='')
 
     @staticmethod
     def summary(row):
         times = json.loads(row['times'])
         slots = upcoming(times, utc()) if row['enabled'] else []
-        return dict(enabled=bool(row['enabled']), times=times, version=row['version'],
+        return dict(enabled=bool(row['enabled']), production_template=row['production_template'], times=times, version=row['version'],
                     pending=row['pending'], next_at=slots[0] if slots else '', reason=row['reason'])
 
     def summaries(self, tenant):
@@ -211,7 +214,7 @@ class ChannelPool:
                                       label=row['reason'] or slot_status.get(row['slot'], '准备任务中')))
         info = self.summary(dict(pool, pending=counts['pending'])) if pool else self.empty_summary()
         return dict(channel_id=key[1], pool=info, counts=counts, items=items, page=page,
-                    language=template['language'], cover_ready=bool(template['cover_requirements_template']))
+                    language=template['language'], channel_production=template['production_template'], cover_ready=bool(template['cover_requirements_template']))
 
     @staticmethod
     def version(c, key, payload):
@@ -353,8 +356,12 @@ class ChannelPool:
                             or not all(isinstance(t, str) and HHMM.fullmatch(t) for t in times)
                             or len(times) != len(set(times))):
                         raise WorkflowError('invalid_times', '请按 HH:mm 填写不重复的北京时间')
-                    c.execute('UPDATE youtube_channel_pool SET times=?,checked_at=? WHERE tenant=? AND channel_id=?',
-                              (json.dumps(sorted(times)), iso(utc()), *key))
+                    from .production import selection
+                    production = data.get('production_template', row['production_template'])
+                    if production != 'channel':
+                        production = selection(production)
+                    c.execute('UPDATE youtube_channel_pool SET times=?,production_template=?,checked_at=? WHERE tenant=? AND channel_id=?',
+                              (json.dumps(sorted(times)), production, iso(utc()), *key))
                 elif action in ('pause', 'enable'):
                     if action == 'enable' and not json.loads(row['times']):
                         raise WorkflowError('times_required', '请先保存发布时间')

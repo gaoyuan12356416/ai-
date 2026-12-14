@@ -62,7 +62,7 @@ class Ordinary(unittest.TestCase):
                            content_id='original', language='en', size_bytes=23, width=1920, height=1080,
                            duration_ms=120000, evidence=[{'description':'They meet at the station','transcript':'Hello'}])
         self.reg = RegularPublication(self.workflow, evidence=lambda mid,cookie:dict(self.editor, material_id=mid,
-                                      url=self.catalog.get(mid)['url']), generate=lambda prompt, root: ['One', 'Two', 'Three'])
+                                      url=self.catalog.get(mid)['url']), generate=lambda prompt, root: {'titles':['One', 'Two', 'Three'], 'translations_zh':[]})
         self.addCleanup(self.reg.pool.shutdown)
         self.cover = self.workflow.upload_cover(self.actor, {'data':base64.b64encode(photo('navy')).decode()})['asset']['id']
         self.base = dict(material_id='140', sha256=self.sha, channel_id='1', title_template='At the station',
@@ -109,6 +109,28 @@ class Ordinary(unittest.TestCase):
             with self.assertLogs(level='WARNING'):
                 retained = self.prepare(cover_source='ai',cover_asset_id='',operation_id='timeout-operation-123')
             self.assertEqual(retained['status'], 'queued_generation')
+
+    def test_production_is_reviewed_and_freezes_input_fingerprint(self):
+        task = self.prepare(production_template='comment_guide')
+        self.assertEqual(task['production_language'],'en')
+        with self.assertRaises(WorkflowError) as conflict:
+            self.reg.prepare(self.actor, self.base)
+        self.assertEqual(conflict.exception.code, 'idempotency_conflict')
+        self.workflow.review(self.actor,task['id'],dict(action='approve',version=1,review_token=task['review_token']))
+        self.workflow.run_once()
+        with self.workflow.db() as db:
+            row = db.execute('SELECT * FROM drama_youtube_publish').fetchone()
+        self.assertEqual(row['production_template'],'comment_guide')
+        self.assertEqual(row['production_input_sha256'], self.sha)
+        self.assertEqual(int(row['production_input_size']),23)
+        self.assertEqual((row['source_sha256'],row['source_size']),('',0))
+
+    def test_original_and_omitted_production_replay(self):
+        task=self.prepare()
+        self.assertEqual(task['id'], self.prepare(production_template='original')['id'])
+        with self.assertRaises(WorkflowError) as exc:
+            self.prepare(production_template='unknown')
+        self.assertEqual(exc.exception.code,'invalid_production_template')
 
     def test_local_preview_title_revision_and_idempotent_final(self):
         task=self.prepare()

@@ -25,6 +25,11 @@
             <div class="yp-row yp-editor">
               <label for="yp-times">每日公开时间<span>北京时间</span></label>
               <input class="input" id="yp-times" placeholder="例如 09:00, 18:00" autocomplete="off">
+              <label for="yp-production">制作模板</label>
+              <select id="yp-production" class="select input">
+                <option value="channel">跟随频道</option><option value="">原片</option>
+                <option value="comment_guide">评论引导水印</option>
+              </select>
               ${button('save','保存设置') + button('toggle','启用计划',true)}
             </div>
             <small>多个时点用逗号分隔。按队列顺序提前准备未来 24 小时的任务，封面审核后预约公开。暂停和改时不影响已生成的任务。</small>
@@ -94,7 +99,12 @@
         c.data = result;
         $('fields').hidden = false;
         if (!result.items.length && c.page > 1) { c.page--; return read(reset,notice); }
-        if (reset) { $('times').value = result.pool.times.join(', '); c.dirty = false; }
+        if (reset) {
+          $('times').value = result.pool.times.join(', ');
+          $('production').options[0].textContent = '跟随频道 · ' + (result.channel_production ? '评论引导水印' : '原片');
+          $('production').value = result.pool.production_template ?? 'channel';
+          c.dirty = false;
+        }
         render();
         updated(result.channel_id,result.pool);
         message(notice);
@@ -148,12 +158,13 @@
       $('page').textContent = page + ' / ' + Math.max(1,Math.ceil(count/50));
     }
     $('times').oninput = () => { context.dirty=true; buttons(); };
+    $('production').onchange = $('times').oninput;
     $('save').onclick = () => {
       const times = $('times').value.split(/[,，\s]+/).filter(Boolean);
       if (!times.length || new Set(times).size !== times.length || times.some(t=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) {
         message('请填写有效且不重复的北京时间，例如 09:00, 18:00。',true); return;
       }
-      void change('settings',{times:times.sort()},'发布时间已保存，已生成的任务保持原安排。');
+      void change('settings',{times:times.sort(),production_template:$('production').value},'发布设置已保存，已生成的任务保持原安排。');
     };
     $('toggle').onclick = () => context.data.pool.enabled ?
       change('pause',{},'已暂停，已生成任务请在任务页单独调整。') :

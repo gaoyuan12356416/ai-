@@ -939,7 +939,23 @@ class NodeExecutors:
                     artifact.update(sha256=digest.hexdigest(), size=media.stat().st_size, duration_ms=int(float(media_info["format"]["duration"]) * 1000))
                     if artifact["duration_ms"] <= 0:
                         raise ExecutionError("youtube_source_duration_invalid")
-                    context.checkpoint("youtube_source", {key: artifact[key] for key in ("url", "sha256", "size", "duration_ms")})
+                    source_receipt = {key: artifact[key] for key in ("url", "sha256", "size", "duration_ms")}
+                    production = request.get("production")
+                    if production:
+                        from .youtube_production import render
+                        if production["template"] != "comment_guide":
+                            raise ExecutionError("youtube_production_template_invalid")
+                        if production.get("sha256") and (artifact["sha256"], artifact["size"]) != (production["sha256"], production["size"]):
+                            raise ExecutionError("youtube_source_identity_changed")
+                        context.phase("render")
+                        try:
+                            media, output = render(media, media_info, production["language"], self.config["backend"], context.check)
+                        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                            raise ExecutionError("youtube_comment_guide_render_failed") from exc
+                        source_receipt["production"] = dict(production, sha256=artifact["sha256"], size=artifact["size"])
+                        source_receipt.update(output)
+                        artifact.update(output)
+                    context.checkpoint("youtube_source", source_receipt)
                 else:
                     media = self._download(artifact, root / "video.mp4", context)
                 if not session_uri:

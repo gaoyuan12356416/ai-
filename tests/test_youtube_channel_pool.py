@@ -175,6 +175,18 @@ class ChannelPools(unittest.TestCase):
         self.assertEqual(self.tasks()[0],tasks[0])
         self.assertEqual(self.listing()['pool']['pending'],1)
 
+    def test_production_override_and_channel_default_freeze_at_claim(self):
+        self.save_template('1',production_template='comment_guide')
+        self.enable(['09:00','18:00'])
+        self.add(['3','2'])
+        item=self.planner.claim(self.key)
+        self.change('settings', times=['09:00','18:00'], production_template='')
+        self.planner.prepare(self.key,item)
+        self.planner.tick()
+        first,second=self.tasks()
+        self.assertEqual((first['production_template'],first['production_language']),('comment_guide','ja'))
+        self.assertFalse(second.get('production_template'))
+
     def test_reserved_crash_recovery_and_template_freeze(self):
         self.enable(['09:00'])
         self.add(['1'])

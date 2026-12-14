@@ -124,6 +124,8 @@ class PoolPlanner:
                 item_id = row['id']
                 request = dict(operation_id='youtube-pool-' + uuid.uuid4().hex, material_id=row['material_id'],
                                channel_id=pool['local_id'], publish_at=slot, title_template=template['title_template'] or '{name}',
+                               production_template=(template['production_template'] if pool['production_template'] == 'channel'
+                                                    else pool['production_template']),
                                description_template=description, comment_template=template['comment_template'],
                                requirements=template['cover_requirements_template'], cover_source='ai')
                 c.execute("""INSERT INTO youtube_channel_pool_slot(tenant,channel_id,at_utc,item_id)
