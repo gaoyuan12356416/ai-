@@ -14,18 +14,19 @@
   const secondary = value => value ? '<div class="secondary">'+esc(value)+'</div>' : "";
   const empty = (cols, text) => '<tr><td class="empty" colspan="'+cols+'">'+esc(text)+'</td></tr>';
   const trigger = t => ({auto:"自动定时",manual:"手动执行"})[t] || t || "—";
+  const batchTrigger = row => ({drama:"爆款剧发布",material:"爆款素材发布"})[row.candidate_kind] || trigger(row.trigger_type);
   const triggerTime = row => row.submitted_at_utc || row.created_at_utc;
   const planReasons = {fb_auto_catalog_refresh_pending:"等待素材目录刷新", fb_social_revenue_window_not_ready:"等待收入数据补齐",
-    fb_auto_metric_window_not_ready:"等待指标数据补齐", fb_auto_manual_template_disabled:"模板已停用", fb_auto_due_slot_template_changed:"模板版本已变更"};
+    fb_auto_metric_window_not_ready:"等待指标数据补齐", fb_auto_template_deleted:"模板已删除", fb_auto_manual_template_disabled:"模板已停用", fb_auto_due_slot_template_changed:"模板版本已变更"};
   const openPlan = row => row.isPlan && ["pending","preparing"].includes(row.status);
   let refreshTimer;
 
   function planRow(plan) {
-    const reason=planReasons[plan.error_code] || plan.error_code;
+    const reason=plan.error_message || planReasons[plan.error_code] || plan.error_code;
     const retry=plan.status==="pending" && plan.available_at_utc;
     const message=plan.status==="preparing" ? "正在匹配 Page 和素材" : reason || (openPlan(plan) ? "计划已接收" : "计划已结束");
     return '<tr><td>'+esc(format(plan.created_at_utc))+secondary("提交时间")+'</td><td><strong>'+esc(plan.name)+'</strong>'+
-      secondary("计划 #"+plan.manual_plan_id+" · v"+plan.template_version)+'</td><td>手动执行</td><td>—</td><td>'+
+      secondary("计划 #"+plan.manual_plan_id+" · v"+plan.template_version)+'</td><td>'+esc(batchTrigger(plan))+'</td><td>—</td><td>'+
       '<span class="badge">'+esc(states[plan.display_status])+'</span></td><td>'+esc(message)+
       secondary(retry ? "可重试时间 "+format(retry) : plan.status==="preparing" && reason ? "上次等待原因 · "+reason : "")+
       '</td><td>'+esc(openPlan(plan) ? "—" : format(plan.updated_at_utc))+'</td><td>—</td></tr>';
@@ -48,7 +49,7 @@
       const c=r.task_counts;
       const planned=r.schedule_policy==="target_midnight_v1" ? "各 Page 独立排期" : "计划 "+format(r.planned_publish_at_utc);
       return '<tr><td>'+esc(format(triggerTime(r)))+secondary(planned)+'</td><td><strong>'+esc(r.name)+'</strong>'+
-        secondary((r.manual_plan_id ? "计划 #"+r.manual_plan_id+" → " : "")+"批次 #"+r.id+" · v"+r.template_version)+'</td><td>'+esc(trigger(r.trigger_type))+'</td><td><strong>'+
+        secondary((r.manual_plan_id ? "计划 #"+r.manual_plan_id+" → " : "")+"批次 #"+r.id+" · v"+r.template_version)+'</td><td>'+esc(batchTrigger(r))+'</td><td><strong>'+
         (c ? "已发布 "+esc(c.published)+" / "+esc(c.total) : "—")+'</strong>'+
         secondary("创建时 "+r.total_pages+" 个 Page，可发 "+r.publishable_pages+"，缺授权 "+r.missing_token_pages)+'</td><td>'+
         summary.status(r)+'</td><td>'+summary.counts(r)+'</td><td>'+esc(format(summary.completed(r)))+

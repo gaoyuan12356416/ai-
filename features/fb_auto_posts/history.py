@@ -16,6 +16,7 @@ RUN_FIELDS = """r.id,r.template_id,r.template_version,t.name,t.status template_s
          r.status,r.trigger_type,r.created_at_utc,r.completed_at_utc,r.planned_publish_at_utc,
          r.total_pages,r.publishable_pages,r.missing_token_pages,r.schedule_policy,
          d.id manual_plan_id,d.created_at_utc submitted_at_utc,
+         json_extract(d.candidate_json,'$.request.candidate_pool.kind') candidate_kind,
          CASE WHEN r.trigger_type='manual' THEN r.config_json END config_json"""
 TASK_FROM = """ FROM fb_auto_task a JOIN fb_auto_run r ON r.id=a.run_id AND r.template_id=a.template_id
                 JOIN fb_auto_template t ON t.id=r.template_id"""
@@ -106,7 +107,8 @@ def _batches(conn, scope, q, now):
     rows = _runs(conn, *_where(scope, q, RUN_TIME, "r"), now)
     where, args = _where(scope, q, "d.created_at_utc", "d")
     sql = """SELECT d.id manual_plan_id,d.template_id,d.template_version,t.name,d.trigger_type,d.status,
-             d.error_code,d.created_at_utc,d.updated_at_utc,d.available_at_utc
+             d.error_code,d.error_message,d.created_at_utc,d.updated_at_utc,d.available_at_utc,
+             json_extract(d.candidate_json,'$.request.candidate_pool.kind') candidate_kind
              FROM fb_auto_due_slot d JOIN fb_auto_template t ON t.id=d.template_id""" + where + """
              AND d.trigger_type='manual' AND d.run_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM fb_auto_run r

@@ -159,6 +159,9 @@ class Runtime:
         if due is None:
             from .upcoming import resume
             return resume(self,lease_seconds)
+        if due.get("candidate_json") is not None:
+            from .candidate_pool import process
+            return process(self, due)
         actor = ActorScope("scheduler", "自动调度", bool(due["scope_is_admin"]), str(due["owner_user_id"]))
         try:
             trigger_type = "manual" if str(due.get("trigger_type") or "auto") == "manual" else "auto"

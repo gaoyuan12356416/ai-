@@ -232,7 +232,11 @@ class FBAutoPostStore:
                 "short_url": "TEXT NOT NULL DEFAULT ''",
                 "long_url": "TEXT NOT NULL DEFAULT ''",
             })
-            self._ensure_columns(conn, "fb_auto_due_slot", {"schedule_policy": "TEXT NOT NULL DEFAULT ''", "available_at_utc": "TEXT NOT NULL DEFAULT ''", "trigger_type": "TEXT NOT NULL DEFAULT 'auto'"})
+            self._ensure_columns(conn, "fb_auto_due_slot", {
+                "schedule_policy": "TEXT NOT NULL DEFAULT ''", "available_at_utc": "TEXT NOT NULL DEFAULT ''",
+                "trigger_type": "TEXT NOT NULL DEFAULT 'auto'", "candidate_json": "TEXT",
+                "error_message": "TEXT NOT NULL DEFAULT ''",
+            })
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DROP INDEX IF EXISTS uq_fb_auto_active_page")
             conn.execute("DROP INDEX IF EXISTS uq_fb_auto_unresolved_page")
@@ -319,6 +323,10 @@ class FBAutoPostStore:
                 raise StoreError("fb_auto_template_version_conflict", "模板版本已变化，请刷新后重试", 409)
             if row["status"] != "deleted":
                 upcoming.cancel(self,conn,template_id,now,'fb_auto_template_deleted')
+                conn.execute("""UPDATE fb_auto_due_slot SET status='cancelled',error_code='fb_auto_template_deleted',
+                    lease_owner='',lease_expires_at_utc='',updated_at_utc=?
+                    WHERE template_id=? AND candidate_json IS NOT NULL AND status IN ('pending','preparing')""",
+                    (now, template_id))
                 conn.execute("UPDATE fb_auto_template SET status='deleted',updated_at_utc=? WHERE id=?", (now, template_id))
             conn.commit()
         return {"ok": True, "template_id": template_id, "deleted": True}
@@ -404,7 +412,7 @@ class FBAutoPostStore:
                     )
                 ]
                 conn.execute(
-                    "UPDATE fb_auto_due_slot SET status='failed',error_code='fb_auto_manual_template_disabled',lease_owner='',lease_expires_at_utc='',available_at_utc='',updated_at_utc=? WHERE template_id=? AND trigger_type='manual' AND status IN ('pending','preparing')",
+                    "UPDATE fb_auto_due_slot SET status='failed',error_code='fb_auto_manual_template_disabled',lease_owner='',lease_expires_at_utc='',available_at_utc='',updated_at_utc=? WHERE template_id=? AND trigger_type='manual' AND candidate_json IS NULL AND status IN ('pending','preparing')",
                     (now, template_id),
                 )
                 conn.execute(
@@ -593,7 +601,7 @@ class FBAutoPostStore:
         with self.connect() as conn:
             template = dict(self._template_row(conn, template_id, actor))
             target_slot = target_schedule.parse_slot(slot_key) if trigger_type == "auto" else None
-            frozen_execution = expected_template_version is not None and (not hit_drama or target_slot or upcoming_claim is not None)
+            frozen_execution = expected_template_version is not None and (not hit_drama or expected_due_id is not None or target_slot or upcoming_claim is not None)
             if frozen_execution:
                 frozen = conn.execute("SELECT config_json FROM fb_auto_template_version WHERE template_id=? AND version=?", (template_id, expected_template_version)).fetchone()
                 if frozen is None:
@@ -607,14 +615,17 @@ class FBAutoPostStore:
                 code = "fb_auto_due_slot_template_disabled" if trigger_type == "auto" else "fb_auto_due_slot_template_changed"
                 raise StoreError(code, "模板已停用，自动计划已暂停；重新启用后可在迟到宽限内继续" if trigger_type == "auto" else "模板已停用，手动执行计划已取消", 409)
             catalog_trigger = None
-            if expected_template_version is not None and not hit_drama and upcoming_claim is None:
+            leased_plan = expected_template_version is not None and (not hit_drama or expected_due_id is not None) and upcoming_claim is None
+            if leased_plan:
                 due_row = self._validate_due_claim(
                     conn, template_id=template_id, slot_key=slot_key, trigger_type=trigger_type,
                     expected_template_version=int(expected_template_version), expected_due_id=expected_due_id,
                     expected_due_lease_owner=expected_due_lease_owner,
                     expected_due_lease_expires_at_utc=expected_due_lease_expires_at_utc,
                 )
-                catalog_trigger = due_row['created_at_utc']
+                # Explicit pools keep their original targeted catalog lookup.
+                if not hit_drama:
+                    catalog_trigger = due_row['created_at_utc']
             if trigger_type == "auto" and (
                 template["status"] != "enabled"
                 or expected_template_version is None
@@ -644,7 +655,7 @@ class FBAutoPostStore:
                 self.snapshot_due_targets(
                     due_slot_id=expected_due_id, template_id=template_id,
                     template_version=int(template["current_version"]), slot_key=slot_key,
-                    trigger_type=trigger_type, planned_publish_at_utc=planned_publish_at_utc,
+                    trigger_type=trigger_type, planned_publish_at_utc=planned_publish_at_utc or utc_iso(self.now_fn()),
                     page_ids=[page.page_id for page in page_rows],
                 )
         legacy = pages.legacy_conflicts(config["group_ids"])
@@ -749,7 +760,7 @@ class FBAutoPostStore:
             if current["status"] != "enabled" and (trigger_type == "auto" or (expected_template_version is not None and not hit_drama)):
                 code = "fb_auto_due_slot_template_disabled" if trigger_type == "auto" else "fb_auto_due_slot_template_changed"
                 raise StoreError(code, "模板已停用，自动计划已暂停；重新启用后可在迟到宽限内继续" if trigger_type == "auto" else "模板已停用，手动执行计划已取消", 409)
-            if expected_template_version is not None and not hit_drama and upcoming_claim is None:
+            if leased_plan:
                 self._validate_due_claim(
                     conn, template_id=template_id, slot_key=slot_key, trigger_type=trigger_type,
                     expected_template_version=int(expected_template_version), expected_due_id=expected_due_id,
@@ -1716,7 +1727,8 @@ class FBAutoPostStore:
             # Freeze earlier selections first, even when their retry or lease is later.
             row = conn.execute("""
                 SELECT d.*,t.owner_user_id,t.scope_is_admin FROM fb_auto_due_slot d
-                JOIN fb_auto_template t ON t.id=d.template_id AND t.status='enabled'
+                JOIN fb_auto_template t ON t.id=d.template_id
+                    AND (t.status='enabled' OR (t.status='disabled' AND d.trigger_type='manual' AND d.candidate_json IS NOT NULL))
                     AND (t.current_version=d.template_version OR d.schedule_policy='target_midnight_v1' OR d.trigger_type='manual' OR d.status='preparing')
                 WHERE ((d.status='pending' AND (d.available_at_utc='' OR d.available_at_utc<=?))
                     OR (d.status='preparing' AND d.lease_expires_at_utc<?))
@@ -1734,13 +1746,15 @@ class FBAutoPostStore:
             """, (now, now, cutoff)).fetchone()
             if row is None:
                 conn.commit(); return None
-            updated = conn.execute("UPDATE fb_auto_due_slot SET status='preparing',lease_owner=?,lease_expires_at_utc=?,updated_at_utc=? WHERE id=? AND EXISTS (SELECT 1 FROM fb_auto_template t WHERE t.id=fb_auto_due_slot.template_id AND t.status='enabled' AND (t.current_version=fb_auto_due_slot.template_version OR fb_auto_due_slot.schedule_policy='target_midnight_v1' OR fb_auto_due_slot.trigger_type='manual' OR fb_auto_due_slot.status='preparing'))", (worker_id, lease, now, int(row["id"]))).rowcount
+            # BEGIN IMMEDIATE keeps the eligibility and version checks above valid until commit.
+            updated = conn.execute("""UPDATE fb_auto_due_slot SET status='preparing',lease_owner=?,
+                lease_expires_at_utc=?,updated_at_utc=? WHERE id=?""", (worker_id, lease, now, int(row["id"]))).rowcount
             if updated != 1:
                 conn.rollback(); return None
             claimed = conn.execute("SELECT d.*,t.owner_user_id,t.scope_is_admin FROM fb_auto_due_slot d JOIN fb_auto_template t ON t.id=d.template_id WHERE d.id=?", (int(row["id"]),)).fetchone()
             conn.commit(); return dict(claimed)
 
-    def complete_due_slot(self, due_id: int, *, run_id: int | None = None, error_code: str = "", expected_lease_owner: str | None = None, expected_lease_expires_at_utc: str | None = None) -> bool:
+    def complete_due_slot(self, due_id: int, *, run_id: int | None = None, error_code: str = "", error_message: str = "", expected_lease_owner: str | None = None, expected_lease_expires_at_utc: str | None = None) -> bool:
         now = utc_iso(self.now_fn())
         with self._lock, self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1754,7 +1768,7 @@ class FBAutoPostStore:
             version_changed = template is None
             status = "missed" if version_changed else ("prepared" if run_id else "failed")
             final_error = "fb_auto_due_slot_template_changed" if version_changed else str(error_code)[:96]
-            updated = conn.execute("UPDATE fb_auto_due_slot SET status=?,run_id=?,error_code=?,lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE id=? AND status='preparing' AND lease_owner=? AND lease_expires_at_utc=?", (status, run_id if not version_changed else None, final_error, now, due_id, str(due["lease_owner"] or ""), str(due["lease_expires_at_utc"] or ""))).rowcount
+            updated = conn.execute("UPDATE fb_auto_due_slot SET status=?,run_id=?,error_code=?,error_message=?,lease_owner='',lease_expires_at_utc='',updated_at_utc=? WHERE id=? AND status='preparing' AND lease_owner=? AND lease_expires_at_utc=?", (status, run_id if not version_changed else None, final_error, str(error_message)[:500], now, due_id, str(due["lease_owner"] or ""), str(due["lease_expires_at_utc"] or ""))).rowcount
             conn.commit()
             return updated == 1
 

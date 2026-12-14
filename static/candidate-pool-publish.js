@@ -46,8 +46,27 @@
       again.onclick = () => { sessionStorage.removeItem(key); dialog.close(); void open(platform, templateId, kind); };
       resultBox.append(again);
     }
-    close.onclick = () => { if (!busy) dialog.close(); };
-    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+    function fbNotice(message, planId, runId, warning = false) {
+      const panel = document.getElementById("planReceipt");
+      if (panel) {
+        const link = el("a", planId ? "查看处理进度" : "查看发布记录", "button small link-button");
+        const params = new URLSearchParams({template_id: templateId, trigger_type: "manual"});
+        if (planId) params.set("plan_id", planId);
+        else if (runId) params.set("run_id", runId);
+        link.href = records + "?" + params;
+        panel.hidden = false;
+        panel.replaceChildren(document.createTextNode(message + "  "), link);
+      }
+      window.FBAutoPublishUI?.showToast(message, warning);
+    }
+    function clearFbDraft() {
+      try {
+        const current = JSON.parse(sessionStorage.getItem(key));
+        if (current?.request?.operation_id === draft.request.operation_id) sessionStorage.removeItem(key);
+      } catch (_) { /* The original operation remains safe to verify. */ }
+    }
+    close.onclick = () => { if (!busy || !isX) dialog.close(); };
+    dialog.addEventListener("cancel", event => { if (busy && isX) event.preventDefault(); });
     dialog.addEventListener("close", () => dialog.remove());
     try {
       const [auth, data] = await Promise.all([json("/api/auth/status"), json(`${base}/templates/${templateId}`)]);
@@ -70,7 +89,8 @@
           const link = el("a", "查看发布记录", "button"); link.href = records; resultBox.append(link); done = true;
           const clear = el("button", "已核对记录，开始新的一轮", "button"); clear.type = "button";
           clear.onclick = () => { sessionStorage.removeItem(legacyKey); dialog.close(); void open(platform, templateId, kind); }; resultBox.append(clear);
-        } else status.textContent = "确认后只创建一轮任务；实际选择数量由符合模板条件的频道数决定。";
+        } else status.textContent = isX ? "确认后只创建一轮任务；实际选择数量由符合模板条件的频道数决定。"
+          : "提交后由后台筛选并创建一轮任务，可在发布记录查看进度。";
       }
       submit.disabled = done; input.focus();
     } catch (error) { status.textContent = error.message; }
@@ -85,11 +105,12 @@
           ...(isX ? {idempotency_key: operation, confirmed: true} : {operation_id: operation})}};
         try { save(); } catch (_) { draft = null; status.textContent = "浏览器无法保存本次提交，请允许本站存储后重试。"; return; }
       }
-      busy = true; frozen(true); submit.disabled = close.disabled = true;
-      status.textContent = isX ? "正在提交候选池…" : "正在核对候选池并创建一轮模板任务…";
+      busy = true; frozen(true); submit.disabled = true; close.disabled = isX;
+      status.textContent = isX ? "正在提交候选池…" : "正在提交，等待后台接收。可关闭此窗口。";
       try {
         const action = isX ? "submissions" : "run-now";
-        const result = await json(`${base}/templates/${templateId}/${action}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft.request)});
+        const result = await json(`${base}/templates/${templateId}/${action}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft.request),
+          ...(!isX ? {signal: AbortSignal.timeout(15000)} : {})});
         if (isX) {
           if (result.ok !== true || !result.submission_id) throw Error("未取得提交回执");
           done = true;
@@ -106,12 +127,33 @@
           window.XAutoPublish?.showToast("已提交后台处理，可继续操作");
           return;
         }
-        if (result.ok !== true || !result.run_id) throw Error("未取得有效运行回执");
-        draft.result = result; try { save(); } catch (_) { /* The original operation key remains replayable. */ } show(result);
+        const planId = Number(result.due_slot_id), runId = Number(result.run_id);
+        const hasPlan = Number.isSafeInteger(planId) && planId > 0;
+        const hasRun = Number.isSafeInteger(runId) && runId > 0;
+        // A legacy run receipt may be returned when recovering a pre-upgrade draft.
+        if (result.ok !== true || (!hasPlan && !hasRun) ||
+            ((hasPlan || result.operation_id) && result.operation_id !== draft.request.operation_id)) {
+          throw Error("未取得本次提交回执");
+        }
+        done = true;
+        clearFbDraft();
+        dialog.close();
+        const failed = ["failed", "cancelled", "missed"].includes(result.status);
+        const message = failed ? label + "计划 #" + planId + " 未完成，请查看记录。"
+          : hasRun ? label + "批次 #" + runId + " 已创建。"
+          : label + "计划 #" + planId + " 已提交后台处理，可继续操作。";
+        fbNotice(message, hasPlan ? planId : null, hasRun ? runId : null, failed);
       } catch (error) {
         const rejected = new Set(["invalid_request", "candidate_pool_invalid", "hit_drama_not_found", "candidate_pool_operation_conflict", "x_auto_template_version_conflict", "fb_auto_version_conflict", "x_auto_live_gates_closed", "fb_auto_live_gate_closed", "fb_auto_prebuild_gate_closed"]);
-        if (rejected.has(error.code)) { draft = null; sessionStorage.removeItem(key); frozen(false); submit.textContent = "确认发布"; status.textContent = error.message; }
-        else { submit.textContent = "重试确认"; status.textContent = error.message + "。结果尚未确认，请重试核对同一轮任务。"; }
+        if (rejected.has(error.code) || (!isX && error.code === "hit_drama_operation_conflict")) {
+          if (isX) sessionStorage.removeItem(key);
+          else clearFbDraft();
+          draft = null; frozen(false); submit.textContent = "确认发布"; status.textContent = error.message;
+        } else {
+          submit.textContent = "重试确认";
+          status.textContent = (error.name === "TimeoutError" ? "等待回执超时" : error.message) + "。结果尚未确认，请重试核对同一轮任务。";
+        }
+        if (!isX && !dialog.open) fbNotice(label + " · " + status.textContent, null, null, true);
       } finally { busy = false; submit.disabled = done; close.disabled = false; }
     };
   }
