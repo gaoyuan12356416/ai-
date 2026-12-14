@@ -145,11 +145,14 @@
     return [...all.values()];
   }
   function picker(editor=false){
-    return `<fieldset class="group" data-picker>${editor?"":"<legend>目标频道</legend>"}<div class="picker-filters"><label>搜索频道<input type="search" data-search placeholder="昵称或频道 ID"></label>${editor?'<details class="picker-more"><summary>更多筛选</summary><div class="extra-filters">':""}<label>剧语言<select data-pick="language"></select></label><label>主要受众<select data-pick="audience"></select></label><label>发布资格<select data-pick="eligible"><option value="">全部资格</option><option value="yes">可发布</option><option value="no">受限</option></select></label><label>旧排期<select data-pick="conflict"><option value="">全部排期</option><option value="yes">有旧排期或在途任务</option><option value="no">未见旧排期或在途任务</option><option value="unknown">待核验</option></select></label>${channelRangeInputs("data-pick")}<label>排序<select data-pick="order"><option value="default">频道顺序</option>${channelSortOptions()}</select></label>${editor?"</div></details>":""}</div>
+    return `<fieldset class="group" data-picker>${editor?"":"<legend>目标频道</legend>"}<div class="picker-filters"><label>搜索频道<input type="search" form="channelLookup" data-search placeholder="昵称或频道 ID"></label>${editor?'<details class="picker-more"><summary>更多筛选</summary><div class="extra-filters">':""}<label>剧语言<select data-pick="language"></select></label><label>主要受众<select data-pick="audience"></select></label><label>发布资格<select data-pick="eligible"><option value="">全部资格</option><option value="yes">可发布</option><option value="no">受限</option></select></label><label>旧排期<select data-pick="conflict"><option value="">全部排期</option><option value="yes">有旧排期或在途任务</option><option value="no">未见旧排期或在途任务</option><option value="unknown">待核验</option></select></label>${channelRangeInputs("data-pick")}<label>排序<select data-pick="order"><option value="default">频道顺序</option>${channelSortOptions()}</select></label>${editor?"</div></details>":""}</div>
       <div class="inline"><button type="button" class="row-link" data-add>选当前结果</button><button type="button" class="row-link" data-clear>清空已选</button>${editor?'<label class="only-selected"><input type="checkbox" data-selected-only> 只看已选</label>':""}<span class="muted" data-count></span><button type="button" class="row-link" data-first-use hidden>确认所选新频道观看范围</button></div><div class="check-list" data-accounts></div></fieldset>`;
   }
   function setupPicker(form,rows,initial,onChange=()=>{}){
     const wrapper=form.querySelector("[data-picker]"),list=wrapper.querySelector("[data-accounts]"),selected=new Set(initial.map(String));
+    wrapper.addEventListener("keydown",ev=>{
+      if(ev.key==="Enter"&&!ev.isComposing&&ev.target.matches("input[type=search]"))ev.preventDefault();
+    });
     const getControl=k=>wrapper.querySelector(`[data-pick="${k}"]`),search=wrapper.querySelector("[data-search]");
     const audience=c=>typeof c.audience==="object"?c.audience?.name:c.audience;
     const facets=(k,values,label)=>options(getControl(k),[...new Set(values.filter(Boolean))].sort().map(v=>[v,v]),label);
@@ -457,6 +460,7 @@
       window.scrollTo(0,0);
     }
     async function cancelEdit(){
+      if(area.inert)return;
       if(editorDirty&&!await confirmAction("舍弃未保存的更改？","本次更改尚未保存。","舍弃更改"))return;
       leave();
       notify("");
@@ -470,6 +474,8 @@
       const button=form.querySelector("button[type=submit]");
       if(button.disabled)return;
       button.disabled=true;
+      area.inert=true;
+      area.setAttribute("aria-busy","true");
       try {
         const account_ids=getIds(Boolean(copyFrom));
         if(!account_ids.length)throw new Error("至少选择一个目标频道。");
@@ -485,7 +491,11 @@
         leave();
         await updateTemplates();
         notify(fresh?"草稿已保存，可预演频道分配。":"模板新版本已保存。");
-      }finally{button.disabled=false;}
+      }finally{
+        area.inert=false;
+        area.removeAttribute("aria-busy");
+        button.disabled=false;
+      }
     });
   }
   async function toggle(t){

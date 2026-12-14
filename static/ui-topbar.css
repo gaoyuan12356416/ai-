@@ -88,3 +88,11 @@
     width: 100%;
   }
 }
+
+/* Older cached sidebar scripts also use these stable keys. */
+.quick-nav-root [data-quick-nav-key="ttAccountSettings"],
+.quick-nav-root [data-quick-nav-key="ttPostPool"],
+.quick-nav-root [data-quick-nav-key="ttAutoPublishTemplates"],
+.quick-nav-root [data-quick-nav-key="ttAutoPublishRuns"] {
+  display: none !important;
+}

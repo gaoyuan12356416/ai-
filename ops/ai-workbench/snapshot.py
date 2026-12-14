@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -66,14 +67,20 @@ def fb(conn, dates):
     quotas = Counter()
     daily = Counter()
     # Uses fb_log_auto_day. Count a Page once across templates. No names, users or tokens.
-    for page, template, state, reason, stamp in conn.execute(
-            f"SELECT page_id,template_id,status,skip_reason,{POLICY} FROM fb_auto_task "
+    unknown = checking = today_review = 0
+    for page, template, state, reason, stamp, flagged in conn.execute(
+            f"SELECT page_id,template_id,status,skip_reason,{POLICY},unknown_outcome FROM fb_auto_task "
             f"WHERE {POLICY}>=? AND {POLICY}<?", (week,tomorrow)):
         if stamp >= today:
             daily[state] += 1
+            today_review += int(state == 'unknown' or flagged == 1)
             continue
-        if state == 'unknown':
+        if state == 'unknown' or flagged == 1:
             review[str(template)] += 1
+            if state == 'unknown':
+                unknown += 1
+            else:
+                checking += 1
         seen[str(page)] += 1
         if reason == MISSING:
             missing[str(page)] += 1
@@ -99,8 +106,9 @@ def fb(conn, dates):
                                      limit=json.loads(config).get('max_pages_per_material')))
     pages = [[k, n] for k, n in missing.most_common() if k.isdigit() and seen[k] == n]
     return dict(week=dict(total=sum(seen.values()), pages=len(missing), onlyMissing=len(pages),
-                         review=sum(review.values()), reviewByTemplate=review, exhausted=sum(quotas.values()),
-                         quotaByTemplate=quotas), today=dict(total=sum(daily.values()), review=daily['unknown']),
+                         review=unknown+checking, unknown=unknown, checking=checking,
+                         reviewByTemplate=review, exhausted=sum(quotas.values()),
+                         quotaByTemplate=quotas), today=dict(total=sum(daily.values()), review=today_review),
                 samples=samples), pages
 
 
@@ -130,6 +138,29 @@ def cover_totals(conn):
     states = dict(conn.execute("SELECT state,count(*) FROM cover_sync GROUP BY state"))
     states['ownerHeld'] = conn.execute("""SELECT count(*) FROM cover_sync
         WHERE state='custom_pending' AND attempts=0 AND error='person_mapping_not_unique'""").fetchone()[0]
+    # Export only the identifiers required to look up a hold, never the raw source or request.
+    holds = []
+    for raw, held in conn.execute("""SELECT source,
+            state='custom_pending' AND attempts=0 AND error='person_mapping_not_unique'
+            FROM cover_sync WHERE state IN ('custom_pending','unknown','accepted')
+            ORDER BY 2,updated_at,key LIMIT 200"""):
+        try:
+            item = json.loads(raw)
+            if not isinstance(item, dict):
+                continue
+        except (ValueError, TypeError):
+            continue
+        task, video = str(item.get('task_id', '')), str(item.get('video_id', ''))
+        holds.append(dict(task=task if re.fullmatch(r'[A-Za-z0-9_-]{1,96}', task) else '',
+                          video=video if re.fullmatch(r'[A-Za-z0-9_-]{11}', video) else '',
+                          owner=bool(held)))
+    states['holds'] = holds
+    try:
+        status = json.loads((DATA/'youtube-cover-material-sync/status.json').read_text())
+        if isinstance(status, dict):
+            states['stalled'] = max(0, int(status.get('stalled_rounds', 0)))
+    except (OSError, TypeError, ValueError, OverflowError):
+        pass
     return states
 
 

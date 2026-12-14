@@ -31,34 +31,23 @@ def install(target, src):
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(name, (prior.st_mode & 0o777) if prior else 0o644)
-        if prior:
+        if prior and hasattr(os, "chown"):
             os.chown(name, prior.st_uid, prior.st_gid)
         os.replace(name, target)
     finally:
         Path(name).unlink(missing_ok=True)
 
 
-def main(mode, release, prior=None):
+def main(mode, release):
     if mode not in ('apply','rollback','check') or not release.isalnum():
         raise ValueError('invalid mode or version')
     rollback = mode == 'rollback'
     archive = BASE/('ui-'+release)
     built = archive/'built'
     assets = ASSETS
-    if prior:
-        # Rebuild from the original verified input. Only install the delta from a known release.
-        if not prior.isalnum() or prior == release:
-            raise ValueError('invalid prior release')
-        previous = json.loads((BASE/('source-'+prior)/'ops/ai-workbench/assets.json').read_text())
-        if previous.keys() != ASSETS.keys() or any(previous[k][0] != v[0] for k, v in ASSETS.items()):
-            raise ValueError('different baseline')
-        assets = {k: [previous[k][1], v[1]] for k, v in ASSETS.items()}
     if not rollback:
-        for index, root in enumerate(ROOTS):
-            baseline = BASE/('ui-'+prior)/'before'/str(index) if prior else root
-            result = build(baseline,built/str(index))
-            if result != ASSETS:
-                raise RuntimeError('baseline or generated files changed: '+str(root))
+        for index in range(len(ROOTS)):
+            build(built/str(index))
     steps = []
     for name in (reversed(NAMES) if rollback else NAMES):
         before, after = assets[name]

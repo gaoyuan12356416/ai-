@@ -209,7 +209,11 @@
         state.loading = true; state.selected.clear(); selectionChanged();
         setEmpty("正在加载…");
         try {
-          const result = await api(`/api/admin/x-posts/logs?${queryString()}`);
+          const query = queryString();
+          const filters = new URLSearchParams(query);
+          filters.delete("page"); filters.delete("page_size");
+          history.replaceState(null,"", location.pathname + (filters.size ? "?" + filters : ""));
+          const result = await api(`/api/admin/x-posts/logs?${query}`);
           if (requestId !== state.loadId) return;
           const items = Array.isArray(result.items) ? result.items : [];
           const pagination = result.pagination && typeof result.pagination === "object" ? result.pagination : result;
@@ -283,12 +287,17 @@
         if (!(state.auth && state.auth.authenticated && user)) { byId("loginGate").classList.remove("hidden"); return; }
         if (!user.is_admin) { byId("adminGate").classList.remove("hidden"); return; }
         byId("pageRoot").classList.remove("hidden");
+        const params = new URLSearchParams(location.search);
+        for (const [key,id] of [["unknown_outcome","unknownOutcome"],["task_source","taskSource"],["run_date","runDate"],["status","status"],["account_id","accountId"],["material_id","materialId"]]) {
+          const field = byId(id), value = params.get(key);
+          if (value && (field.tagName === "INPUT" || Array.from(field.options).some(o=>o.value===value))) field.value = value;
+        }
         try { state.pending = JSON.parse(sessionStorage.getItem("x-log-pending-action") || "null"); } catch (_) {}
         if (state.pending) showActionResult("上次操作结果尚未确认，请点击“重试上次操作”核对同一操作的结果。");
         await loadLogs();
       }
       byId("filters").addEventListener("submit", event => { event.preventDefault(); state.page = 1; loadLogs(); });
-      byId("resetFilters").addEventListener("click", () => { byId("filters").reset(); state.page = 1; loadLogs(); });
+      byId("resetFilters").addEventListener("click", () => { byId("filters").reset(); history.replaceState(null,"",location.pathname); state.page = 1; loadLogs(); });
       byId("prevPage").addEventListener("click", () => { if (state.page > 1) { state.page -= 1; loadLogs(); } });
       byId("nextPage").addEventListener("click", () => { if (state.page * state.pageSize < state.total) { state.page += 1; loadLogs(); } });
       init();

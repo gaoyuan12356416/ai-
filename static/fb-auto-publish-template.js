@@ -71,12 +71,25 @@
     };
   }
 
+  function updateSave() {
+    const missing = !ui.byId("poolNotice").hidden && !ui.byId("allowRemovedPools").checked;
+    ui.byId("saveTemplate").disabled = state.busy || !state.groupsLoaded || !state.templateReady || missing;
+  }
+
   function renderGroups() {
     if (!state.groupsLoaded) return;
     const selected = new Set(((state.template && state.template.config || {}).group_ids || []).map(String));
+    const visible = new Set(state.groups.map(g => String(g.group_id)));
+    const missing = [...selected].filter(id => !visible.has(id));
+    ui.byId("poolNotice").hidden = !missing.length;
+    ui.byId("allowRemovedPools").checked = false;
+    ui.byId("poolNoticeText").textContent = missing.length
+      ? "原模板中有 " + missing.length + " 个 Page 池暂不可见。请重新读取，或确认移除后再保存。"
+      : "";
+    const choices = state.choices || selected;
     ui.byId("poolList").innerHTML = state.groups.map(group => [
       '<label class="pool">',
-      '<input type="checkbox" name="group" value="', ui.escapeHtml(group.group_id), '"', selected.has(String(group.group_id)) ? " checked" : "", " />",
+      '<input type="checkbox" name="group" value="', ui.escapeHtml(group.group_id), '"', choices.has(String(group.group_id)) ? " checked" : "", " />",
       "<span><strong>", ui.escapeHtml(group.name || ("池 " + group.group_id)), "</strong><br><small>",
       ui.escapeHtml(group.group_label), " · ", ui.escapeHtml(group.product), " (app ", ui.escapeHtml(group.app_id), ")</small></span>",
       "<small>总 ", Number(group.total_pages || 0), " / 可发 ", Number(group.publishable_pages || 0), " / 缺 ", Number(group.missing_token_pages || 0), "</small>",
@@ -86,7 +99,8 @@
 
   async function loadGroups() {
     const data = await ui.api(ui.API_BASE + "/groups");
-    state.groups = Array.isArray(data.items) ? data.items : [];
+    if (!Array.isArray(data.items)) throw new Error("Page 池清单不完整，请重新读取。");
+    state.groups = data.items;
     state.groupsLoaded = true;
     const summary = data.summary || {};
     ui.byId("groupCount").textContent = summary.total_groups ?? 0;
@@ -98,7 +112,16 @@
   }
 
   async function loadGroupOptions() {
-    if (state.groupsLoading) return;
+    if (state.groupsLoading || state.busy) return;
+    if (state.groupsLoaded) {
+      const choices = new Set((state.template?.config?.group_ids || []).map(String));
+      for (const box of ui.byId("poolList").querySelectorAll("input[name=group]")) {
+        if (box.checked) choices.add(box.value); else choices.delete(box.value);
+      }
+      state.choices = choices;
+    }
+    state.groupsLoaded = false;
+    updateSave();
     state.groupsLoading = true;
     ui.byId("poolList").textContent = "正在加载 Page 池…";
     try {
@@ -113,7 +136,7 @@
       ui.byId("poolList").appendChild(retry);
     } finally {
       state.groupsLoading = false;
-      ui.byId("saveTemplate").disabled = !state.templateReady || !state.groupsLoaded || state.busy;
+      updateSave();
     }
   }
 
@@ -208,7 +231,7 @@
         + '<span class="target-plan-count">' + targets.length + ' 个 Page · ' + total + ' 次发布</span>'
         + '<span class="target-plan-toggle" aria-hidden="true"></span></summary>'
         + '<div class="target-plan-body"><label for="targetPlanSearch' + index + '">查找 Page ID</label>'
-        + '<input id="targetPlanSearch' + index + '" type="search" placeholder="输入完整或部分 Page ID" autocomplete="off" />'
+        + '<input id="targetPlanSearch' + index + '" type="search" form="pageLookup" placeholder="输入完整或部分 Page ID" autocomplete="off" />'
         + '<p class="helper target-plan-matches" role="status" aria-live="polite"></p>'
         + '<div class="target-plan-scroll" tabindex="0" role="region" aria-label="' + ui.escapeHtml(day.local_date) + ' Page 发布时间">'
         + '<table><thead><tr><th scope="col">Page ID</th><th scope="col">发布时间（北京）</th></tr></thead><tbody></tbody></table></div></div>';
@@ -250,7 +273,10 @@
 
   async function saveTemplate(event) {
     event.preventDefault();
-    if (!state.templateReady || !state.groupsLoaded || state.busy) return;
+    if (!state.templateReady || !state.groupsLoaded || state.busy || ui.byId("saveTemplate").disabled) return;
+    const editor = ui.byId("editorContent");
+    editor.inert = true;
+    editor.setAttribute("aria-busy","true");
     state.busy = true;
     ui.byId("saveTemplate").disabled = true;
     ui.byId("formMessage").textContent = "正在保存…";
@@ -276,7 +302,9 @@
       ui.showToast(error.message || "模板保存失败", true);
     } finally {
       state.busy = false;
-      ui.byId("saveTemplate").disabled = false;
+      editor.inert = false;
+      editor.removeAttribute("aria-busy");
+      updateSave();
     }
   }
 
@@ -284,8 +312,13 @@
   function bindEvents() {
     const form = ui.byId("templateForm");
     for (const event of ["input","change"]) form.addEventListener(event, e => {
-      if (state.templateReady && !e.target.closest(".ao-preview")) unsaved = true;
+      if (state.templateReady && !e.target.closest(".ao-preview, #targetDayPlan")) unsaved = true;
     });
+    form.addEventListener("keydown", event => {
+      if (event.target.matches('input[type=search]') && event.key === "Enter" && !event.isComposing) event.preventDefault();
+    });
+    ui.byId("retryPools").onclick = loadGroupOptions;
+    ui.byId("allowRemovedPools").onchange = updateSave;
     window.addEventListener("beforeunload", event => {
       if (unsaved) { event.preventDefault(); event.returnValue = ""; }
     });
@@ -295,6 +328,7 @@
     ui.byId("randomCount").addEventListener("input", estimate);
     ui.byId("poolList").addEventListener("change", estimate);
     ui.byId("resetForm").addEventListener("click", () => {
+      if (state.busy) return;
       if (unsaved && !window.confirm("放弃这次未保存的编辑，恢复已保存的模板？")) return;
       unsaved = false;
       window.location.reload();
@@ -321,7 +355,7 @@
         state.templateReady = true;
         ui.byId("editorLoading").classList.add("hidden");
         ui.byId("editorContent").classList.remove("hidden");
-        ui.byId("saveTemplate").disabled = !state.groupsLoaded;
+        updateSave();
       } catch (error) {
         ui.byId("editorLoadingMessage").textContent = error.message || "模板配置读取失败，请重试。";
         ui.byId("retryEditorLoad").classList.remove("hidden");

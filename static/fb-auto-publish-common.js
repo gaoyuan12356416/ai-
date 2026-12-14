@@ -15,7 +15,7 @@
       },
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.message || data.error || "请求失败");
+    if (!response.ok) throw Object.assign(new Error(data.message || data.error || "请求失败"), { status:response.status });
     return data;
   }
 

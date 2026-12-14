@@ -17,7 +17,7 @@
   const badge = state => `<span class="pm-badge ${e(String(state || "").replace(/[^a-z_]/g, ""))}">${e(STATES[state] || state || "—")}</span>`;
   function detailUrl(value) { try { const url = new URL(value, location.origin); return value && url.origin === location.origin && /^\/[a-z0-9][a-z0-9_./-]*\.html$/i.test(url.pathname) ? url.pathname + url.search + url.hash : ""; } catch (_) { return ""; } }
   function notice(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
-  let auth = null, cursor = "", nextCursor = "", history = [], loading = false, queuedRefresh = false, requestGeneration = 0, capacity = null, capacityBusy = false, timer = null, enrollmentText = "", enrollmentTimer = null;
+  let auth = null, cursor = "", nextCursor = "", history = [], latestCapacity = null, capacity = null, capacityBusy = false, timer = null, enrollmentText = "", enrollmentTimer = null;
   const SUMMARY_MAX_AGE_MS = 60000;
   const LIVE_SUMMARY_KEYS = ["waiting", "executing", "scheduled", "abnormal", "backlog_paused", "throughput_per_hour", "oldest_pending_seconds", "waiting_selection"];
   let summarySnapshot = null, summaryFailed = false, summaryFreshness = "";
@@ -29,7 +29,9 @@
   }
   async function api(path, options) {
     const response = await fetch(path, Object.assign({ credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" } }, options || {}));
-    let data; try { data = await response.json(); } catch (_) { throw new Error("服务返回异常，请稍后刷新；上次数据保留。"); }
+    if (response.status === 401) endSession();
+    if ([401, 403].includes(response.status)) throw Object.assign(new Error(response.status === 401 ? "登录已过期，请重新登录。" : "暂无访问权限，请刷新确认。"), { status: response.status });
+    let data; try { data = await response.json(); } catch (_) { throw new Error("服务返回异常，请稍后刷新。"); }
     if (!response.ok) { const error = new Error(data.message || (response.status === 401 ? "登录已过期，请重新登录。" : "数据暂不可用，请稍后刷新。")); error.status = response.status; throw error; }
     if (response.headers?.get("X-AI-Stale") === "true") data.meta = { ...data.meta, offload_cache_stale: true };
     return data;
@@ -184,14 +186,62 @@
     $("pmWorkers").innerHTML = (data.items || []).map(host => { const assist = host.host_id === "hk-cpu-assist"; return `<article class="pm-worker" data-worker-host="${e(host.host_id)}"><div class="pm-worker-head"><div class="pm-worker-title"><span class="pm-server-icon">${host.host_id === "cos-cloud" ? "COS" : (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) ? "GPU" : "CPU"}</span><h2>${e(HOSTS[host.host_id] || host.label || host.host_id)}</h2></div>${badge(host.stale ? "stale" : "healthy")}</div><div class="pm-worker-resources" ${host.host_id === "cos-cloud" ? "hidden" : ""}>${host.host_id === "cos-cloud" ? "" : workerResources(host, assist, data.meta?.offload_cache_stale)}</div>${assist ? '<div class="pm-worker-foot">与“香港 GPU”共用一台服务器；上方为整机负载。此进程仅用 CPU 制作，最多占用 6 核，不承担发布。</div>' : ""}${(host.stages || []).map(renderWorkerStage).join("")}<div class="pm-worker-foot">最近心跳 ${e(time(host.last_seen_at))} · ${host.stale ? "心跳延迟，进程数可能不是当前值" : "进程状态来自心跳；完成数来自任务回执"}</div></article>`; }).join("") || '<div class="pm-panel pm-empty">尚未收到服务器心跳；不会将缺失数据视为零进程。</div>';
     const currentProcesses = (data.processes || []).filter(process => process.status !== "offline" || process.current_task_id != null || process.current_source_key);
     $("pmProcessRows").innerHTML = currentProcesses.map(process => `<tr><td><strong>${e(HOSTS[process.host_id] || process.host_id)}</strong><small>${e(process.worker_id)}${process.pid == null ? "" : ` · PID ${e(process.pid)}`}</small></td><td>${e(STAGES[process.stage] || process.stage)}<small>${badge(process.status)}${process.status === "busy" && process.draining ? ' <span class="pm-badge draining">停止新领取</span>' : ""}</small></td><td>${e(process.current_source_key || process.current_task_id || "—")}${process.channel ? `<small>${e(CHANNELS[process.channel] || process.channel)}</small>` : ""}</td><td>${e(PHASES[process.phase] || process.phase || "—")}</td><td>${duration(process.elapsed_seconds)}</td><td>${e(time(process.last_seen_at))}</td><td>${e(processReason(process))}</td></tr>`).join("") || `<tr><td colspan="7" class="pm-empty">${e(data.visibility_message || "暂无有新鲜心跳或未结束任务的进程")}</td></tr>`;
-    if (auth?.user?.is_admin && data.capacity) renderCapacity(data.capacity);
+    if (auth?.user?.is_admin && data.capacity && !denied.has("capacity")) renderCapacity(data.capacity);
+    else if (!data.capacity) clearCapacity();
   }
-  function renderCapacity(value, force) {
-    if (!force && (capacityBusy || $("pmCapacityForms").contains(document.activeElement))) return;
+  function clearCapacity() {
+    capacity = latestCapacity = null;
+    $("pmCapacityForms").replaceChildren();
+    $("pmCapacitySection").hidden = true;
+    $("pmEnrollOpen").hidden = $("pmEnrollSection").hidden = true;
+    clearEnrollment();
+  }
+  const rowKey = form => form.id || JSON.stringify([form.dataset.host, form.dataset.stage]);
+  function renderCapacity(value, savedForm) {
+    if (denied.has("capacity") || !auth?.authenticated) return;
+    if (!savedForm && capacityBusy) return;
+    if (latestCapacity && Number(value.version) < Number(latestCapacity.version)) return;
+    latestCapacity = value;
+    const root = $("pmCapacityForms");
+    if (!savedForm && capacity?.version === value.version && root.contains(document.activeElement)) return;
+    const drafts = new Map();
+    for (const form of root.querySelectorAll("form[data-edited]")) {
+      if (form !== savedForm) drafts.set(rowKey(form), form);
+    }
     capacity = value;
     $("pmCapacitySection").hidden = false;
+    $("pmEnrollOpen").hidden = false;
     $("pmCapacityVersion").textContent = `配置版本 ${number(value.version)}`;
     $("pmCapacityForms").innerHTML = `<div class="pm-capacity-grid">${(value.hosts || []).map((row, i) => `<form class="pm-capacity-row" data-host="${e(row.host_id)}" data-stage="${e(row.stage)}"><label for="pmCap${i}">${e(HOSTS[row.host_id] || row.host_id)} · ${e(STAGES[row.stage] || row.stage)}<small class="pm-muted"> ${row.scaling_mode === "manual" ? "手动" : "自动"} · 当前目标 ${number(row.max_workers)}，${row.scaling_mode === "manual" ? "保存后按此并发接单" : "并发上限"}</small></label><input id="pmCap${i}" name="max_workers" type="number" min="0" ${row.host_id === "cos-cloud" && row.stage === "prepare" ? "" : 'max="64"'} step="1" value="${e(row.ceiling)}" required aria-label="${e(HOSTS[row.host_id] || row.host_id)}${e(STAGES[row.stage])}并发上限">${row.host_id === "cos-cloud" ? `<label>并发模式<select name="scaling_mode"><option value="manual" ${row.scaling_mode === "manual" ? "selected" : ""}>手动</option><option value="auto" ${row.scaling_mode === "auto" ? "selected" : ""}>自动</option></select></label><label>最低待制作数<input name="min_pending" type="number" min="0" step="1" value="${e(row.min_pending)}" required></label>` : ""}<button class="pm-button" type="submit">保存</button><button class="pm-button" type="submit" data-drain="true">停止接单</button></form>`).join("")}</div><form id="pmGlobalCapacity" class="pm-capacity-platforms"><label>发布总并发<input name="global_publish_limit" type="number" min="1" step="1" value="${e(value.global_publish_limit)}" required></label>${Object.keys(CHANNELS).map(c => `<label>${CHANNELS[c]} 发布上限<input name="channel_${c}" type="number" min="1" max="64" step="1" value="${e(value.channel_limits?.[c])}" required></label>`).join("")}<button class="pm-button primary" type="submit">保存发布限制</button></form>`;
+    for (const form of root.querySelectorAll("form")) {
+      form.dataset.version = String(value.version);
+      const draft = drafts.get(rowKey(form));
+      if (!draft) continue;
+      drafts.delete(rowKey(form));
+      form.replaceWith(draft);
+      updateEdit(draft);
+    }
+    for (const draft of drafts.values()) {
+      root.append(draft);
+      updateEdit(draft, true);
+    }
+  }
+  function updateEdit(form, removed = false) {
+    form.dataset.edited = "yes";
+    const conflict = removed || form.dataset.version !== String(capacity.version);
+    let note = form.querySelector("[data-draft]");
+    if (!note) {
+      note = document.createElement("span");
+      note.dataset.draft = "";
+      note.setAttribute("role", "status");
+      form.append(note);
+    }
+    note.textContent = removed ? "配置行已移除，草稿仅供核对。" : conflict ? "版本已变更，草稿保留。请核对后重新编辑。" : "尚未保存 ";
+    const reset = document.createElement("button");
+    reset.type = "button"; reset.className = "pm-button"; reset.textContent = "丢弃本行修改";
+    reset.onclick = () => { if (!capacityBusy && latestCapacity) renderCapacity(latestCapacity, form); };
+    note.append(reset);
+    form.querySelectorAll("button[type=submit]").forEach(b => b.disabled = conflict);
   }
   function renderTasks(data) {
     nextCursor = data.next_cursor || "";
@@ -199,41 +249,116 @@
     $("pmTaskCount").textContent = `共 ${number(data.total)} 条 · 每页最多 50 条`;
     $("pmTaskRows").innerHTML = (data.items || []).map(row => { const url = detailUrl(row.detail_url), title = row.source_id || row.id || row.source_key || "—"; return `<tr><td>${url ? `<a class="pm-id" href="${e(url)}">${e(title)}</a>` : `<strong class="pm-id">${e(title)}</strong>`}<small>${e(CHANNELS[row.channel] || row.channel)} · ${e(row.source_family || "")}</small></td><td>${e(row.account_label || "—")}<small>${e(row.owner_name || "归属未确认")}</small></td><td>${e(STAGES[row.stage] || row.stage)}<small>${badge(row.effective_state || row.status)}<span class="pm-muted"> · 原状态 ${e(row.status)}</span></small></td><td>${e(HOSTS[row.host_id] || row.host_id || "尚未分配")}<small>${e(row.worker_id || "")}</small></td><td>${e(time(row.created_at))}<small>开始 ${e(time(row.started_at))}</small></td><td>${duration(row.wait_seconds)} / ${duration(row.duration_seconds)}</td><td>${e(row.effective_reason || row.error_message || (row.status === "unknown" ? "等待平台结果核对，不自动重发" : row.status === "backlog_paused" ? "历史积压暂停，保留原任务" : "—"))}${(row.effective_code || row.error_code) ? `<small>${e(row.effective_code || row.error_code)}</small>` : ""}</td></tr>`; }).join("") || '<tr><td colspan="7" class="pm-empty">当前筛选没有可见任务</td></tr>';
   }
-  async function refresh() {
-    if (!auth?.authenticated) return;
-    if (loading) { queuedRefresh = true; return; }
-    loading = true; $("pmRefresh").disabled = true; const generation = requestGeneration;
-    const requests = [["summary", filters(false), renderSummary], ["workers", filters(false), renderWorkers], ["tasks", filters(true), renderTasks]];
-    try {
-      const results = await Promise.allSettled(requests.map(([view, query, render]) => api(`/api/pipeline-monitor/${view}?${query}`).then(data => {
-        if (generation === requestGeneration) render(data);
-        return data;
-      }).catch(error => {
-        if (generation === requestGeneration) {
-          if (view === "summary") { summaryFailed = true; renderSummarySnapshot(); }
-          else snapshotLabel(view, null, true);
-        }
-        throw error;
-      })));
-      if (generation !== requestGeneration) { queuedRefresh = true; return; }
-      const errors = [];
-      results.forEach((result, index) => {
-        if (result.status === "rejected") {
-          const view = requests[index][0];
-          errors.push(`${{ summary: "渠道汇总", workers: "服务器统计", tasks: "任务明细" }[view]}：${result.reason?.message || "读取失败"}`);
-        }
-      });
-      notice("pmError", errors.length ? [...new Set(errors)].join("；") : "");
-      if (errors.length) $("pmLiveDot").classList.add("stale");
-    } finally {
-      loading = false; $("pmRefresh").disabled = false;
-      if (queuedRefresh) { queuedRefresh = false; refresh(); }
+  const names = {summary:"渠道汇总", workers:"服务器统计", tasks:"任务明细", capacity:"容量设置"};
+  const loading = new Map(), snapshots = new Map(), errors = new Map(), denied = new Set();
+  function clearView(view) {
+    snapshots.delete(view);
+    if (view === "tasks") {
+      nextCursor = "";
+      $("pmTaskRows").replaceChildren();
+      $("pmTaskCount").textContent = "正在读取…";
+      $("pmPrev").disabled = !history.length;
+      $("pmNext").disabled = true;
+    } else if (view === "workers") {
+      $("pmWorkers").replaceChildren();
+      $("pmProcessRows").replaceChildren();
+      snapshotLabel(view, "正在读取服务器信息…");
+    } else if (view === "summary") {
+      summarySnapshot = null; summaryFailed = false; summaryFreshness = "";
+      for (const id of ["pmChannelRows","pmEfficiencyRows","pmSources","pmFbSupport"]) $(id).replaceChildren();
+      $("pmFbSupport").hidden = true;
+      notice("pmWarnings",""); notice("pmSummaryStale","");
+      snapshotLabel(view, "正在读取渠道汇总…");
+      $("pmUpdated").textContent = "正在读取…";
+      totals({});
     }
   }
-  function changeFilters() { cursor = ""; history = []; nextCursor = ""; requestGeneration++; refresh(); }
+  function showErrors() {
+    notice("pmError", [...errors.values()].join(" · "));
+    if (errors.size) $("pmLiveDot").classList.add("stale");
+  }
+  function deny(view) {
+    denied.add(view);
+    clearView(view);
+    if (view === "capacity" || view === "workers") clearCapacity();
+    if (view === "workers") {
+      $("pmHost").replaceChildren(new Option("全部服务器",""));
+      $("pmHost").disabled = true;
+    }
+    if (view === "tasks") {
+      history = []; cursor = "";
+      $("pmPrev").disabled = true;
+      $("pmTaskCount").textContent = "无权查看任务";
+    } else if (view !== "capacity") snapshotLabel(view, "权限已变化");
+    errors.set(view, names[view] + "暂无权限，请刷新页面确认。");
+    showErrors();
+  }
+  function endSession() {
+    if (!auth?.authenticated) return;
+    auth = null;
+    clearInterval(timer);
+    for (const entry of loading.values()) entry.controller.abort();
+    loading.clear();
+    for (const key of ["tasks","workers","summary"]) clearView(key);
+    clearCapacity(); errors.clear(); showErrors();
+    window.dispatchEvent(new Event("pm-access-ended"));
+    $("pmContent").hidden = true;
+    $("pmGate").hidden = false;
+    $("pmGate").textContent = "登录已失效，请刷新页面重新登录。";
+    $("pmGate").append(Object.assign(document.createElement("a"), {href:location.href, textContent:"重新进入"}));
+  }
+  window.addEventListener("pm-session-expired",endSession);
+  async function refreshView(view, render) {
+    if (!auth?.authenticated || denied.has(view)) return;
+    const query = filters(view === "tasks").toString();
+    const pending = loading.get(view);
+    if (pending?.query === query) return;
+    pending?.controller.abort();
+    if (snapshots.get(view)?.query !== query) {
+      clearView(view);
+      errors.delete(view); showErrors();
+    }
+    const controller = new AbortController();
+    const current = {query,controller};
+    loading.set(view,current);
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const data = await api("/api/pipeline-monitor/" + view + "?" + query, {signal:controller.signal});
+      if (loading.get(view) !== current) return;
+      render(data);
+      snapshots.set(view,{query,at:time(Date.now())});
+      errors.delete(view);
+    } catch (error) {
+      if (loading.get(view) !== current) return;
+      if (error.status === 403) { deny(view); return; }
+      const previous = snapshots.get(view);
+      const reason = controller.signal.aborted ? "请求超时" : error.message;
+      const label = previous ? "刷新失败，显示 " + previous.at + " 的数据" : "读取失败，点击刷新重试";
+      errors.set(view, names[view] + " " + reason);
+      if (view === "summary") { summaryFailed = true; renderSummarySnapshot(); }
+      if (view === "workers") $("pmWorkerWindowLabel").textContent = label;
+      if (view === "tasks") $("pmTaskCount").textContent = label;
+    } finally {
+      clearTimeout(timeout);
+      if (loading.get(view) === current) {
+        loading.delete(view); showErrors();
+        if (query !== filters(view === "tasks").toString() && !denied.has(view)) refresh();
+      }
+    }
+  }
+  const refreshTasks = () => refreshView("tasks",renderTasks);
+  function refresh() {
+    return Promise.allSettled([refreshView("summary", renderSummary), refreshView("workers",renderWorkers), refreshTasks()]);
+  }
+  function changeFilters(event) {
+    cursor = ""; history = []; nextCursor = "";
+    if (["pmWindow","pmChannel"].includes(event.target.id)) refresh();
+    else refreshTasks();
+  }
   async function saveCapacity(event) {
-    const form = event.target.closest("form"); if (!form || !capacity || capacityBusy) return;
-    event.preventDefault(); if (!form.reportValidity()) return;
+    event.preventDefault();
+    const form = event.target.closest("form");
+    if (!form || !capacity || capacityBusy || form.dataset.version !== String(capacity.version) || !form.reportValidity()) return;
     const fields = new FormData(form), payload = { expected_version: capacity.version };
     if (form.dataset.host) Object.assign(payload, { host_id: form.dataset.host, stage: form.dataset.stage, max_workers: event.submitter?.dataset.drain ? 0 : Number(fields.get("max_workers")) });
     else Object.assign(payload, { global_publish_limit: Number(fields.get("global_publish_limit")), channel_limits: Object.fromEntries(Object.keys(CHANNELS).map(c => [c, Number(fields.get(`channel_${c}`))])) });
@@ -241,10 +366,20 @@
       payload.scaling_mode = fields.get("scaling_mode");
       payload.min_pending = Number(fields.get("min_pending"));
     }
-    capacityBusy = true; form.querySelectorAll("button,input").forEach(input => input.disabled = true); notice("pmCapacityError", "");
-    try { const result = await api(form.dataset.host === "cos-cloud" ? "/api/pipeline-monitor/cos-capacity" : "/api/pipeline-monitor/capacity", { method: "PUT", body: JSON.stringify(payload) }); if (result.capacity) renderCapacity(result.capacity, true); else capacity = null; document.activeElement?.blur(); await refresh(); }
-    catch (error) { notice("pmCapacityError", error.message); }
-    finally { capacityBusy = false; form.querySelectorAll("button,input").forEach(input => input.disabled = false); if (!capacity) refresh(); }
+    capacityBusy = true; form.querySelectorAll("button,input,select").forEach(input => input.disabled = true); notice("pmCapacityError", "");
+    try {
+      const path = form.dataset.host === "cos-cloud" ? "cos-capacity" : "capacity";
+      const result = await api("/api/pipeline-monitor/" + path, { method: "PUT", body: JSON.stringify(payload) });
+      if (result.capacity) renderCapacity(result.capacity, form);
+      else delete form.dataset.edited;
+    } catch (error) {
+      if (error.status === 403) deny("capacity");
+      else notice("pmCapacityError", error.message);
+    } finally {
+      capacityBusy = false;
+      form.querySelectorAll("button,input,select").forEach(input => input.disabled = false);
+      refresh();
+    }
   }
   function clearEnrollment() { enrollmentText = ""; clearTimeout(enrollmentTimer); $("pmEnrollmentConfig").textContent = ""; $("pmEnrollmentExpiry").textContent = ""; $("pmEnrollment").hidden = true; }
   async function enroll(event) {
@@ -252,32 +387,45 @@
     const fields = new FormData(form), button = form.querySelector("button"); button.disabled = true; clearEnrollment(); notice("pmEnrollError", "");
     try {
       const result = await api("/api/pipeline-monitor/nodes/enroll", { method: "POST", body: JSON.stringify({ label: fields.get("label") }) });
+      if (!auth?.authenticated || denied.has("capacity") || denied.has("workers")) return;
       enrollmentText = JSON.stringify(result, null, 2); $("pmEnrollmentConfig").textContent = enrollmentText; $("pmEnrollmentExpiry").textContent = `有效期至 ${time(result.expires_at)}（北京时间），仅可使用一次。`; $("pmEnrollment").hidden = false;
       const expiry = Date.parse(result.expires_at); enrollmentTimer = setTimeout(clearEnrollment, Math.max(1, Math.min(900000, Number.isFinite(expiry) ? expiry - Date.now() : 900000)));
-    } catch (error) { notice("pmEnrollError", error.message); } finally { button.disabled = false; }
+    } catch (error) { if (error.status === 403) deny("capacity"); else notice("pmEnrollError", error.message); } finally { button.disabled = false; }
   }
   async function boot() {
     $("pmShowNav").onclick = () => $("pmSidebar").classList.add("open"); $("pmHideNav").onclick = () => $("pmSidebar").classList.remove("open");
     $("pmRefresh").onclick = refresh; $("pmCapacityForms").onsubmit = saveCapacity;
+    $("pmCapacityForms").oninput = event => {
+      const form = event.target.closest("form");
+      if (form && capacity) updateEdit(form);
+    };
     $("pmEnrollOpen").onclick = () => { $("pmEnrollSection").hidden = false; };
     $("pmEnrollClose").onclick = () => { clearEnrollment(); $("pmEnrollSection").hidden = true; };
     $("pmEnrollForm").onsubmit = enroll;
     $("pmCopyEnrollment").onclick = async () => { try { if (enrollmentText) await navigator.clipboard.writeText(enrollmentText); } catch (_) { notice("pmEnrollError", "无法自动复制，请手动选中接入配置复制。"); } };
     ["pmWindow", "pmChannel", "pmStage", "pmStatus", "pmHost"].forEach(id => $(id).onchange = changeFilters);
-    $("pmPrev").onclick = () => { cursor = history.pop() || ""; requestGeneration++; refresh(); };
-    $("pmNext").onclick = () => { if (!nextCursor) return; history.push(cursor); cursor = nextCursor; requestGeneration++; refresh(); };
+    $("pmPrev").onclick = () => { cursor = history.pop() || ""; refreshTasks(); };
+    $("pmNext").onclick = () => { if (!nextCursor) return; history.push(cursor); cursor = nextCursor; refreshTasks(); };
     try {
       auth = await api("/api/ui/topbar"); UiTopbar.render({ auth, userCard: "#userCard", authButton: "#authButton" });
       $("authButton").onclick = () => UiTopbar.handleAuthAction({ auth, api });
       const navReady = Promise.resolve(QuickNav.render({ container: "#quickNav", auth, activeKey: "pipelineMonitor" })).catch(() => notice("pmError", "导航加载失败，请刷新重试。"));
       if (!auth.authenticated) { $("pmGate").textContent = "请先登录 AI 自动后台查看制作与发布监测。"; return; }
       $("pmEnrollOpen").hidden = !auth.user?.is_admin;
-      navReady.then(() => window.AiWorkbench?.mount(auth));
+      navReady.then(() => auth?.authenticated && window.AiWorkbench?.mount(auth));
       if (auth.user?.is_admin) window.dispatchEvent(new Event("pm-admin-ready"));
       $("pmGate").hidden = true; $("pmContent").hidden = false; totals({});
-      timer = setInterval(() => { checkSummaryFreshness(); if (!document.hidden && !capacityBusy) refresh(); }, 15000);
+      const poll = () => { checkSummaryFreshness(); if (!document.hidden && !capacityBusy) refresh(); };
+      timer = setInterval(poll, 15000);
       document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkSummaryFreshness(); refresh(); } });
-      window.addEventListener("pagehide", () => { clearInterval(timer); clearEnrollment(); }, { once: true });
+      window.addEventListener("pagehide", () => { clearInterval(timer); clearEnrollment(); });
+      window.addEventListener("pageshow", event => {
+        if (event.persisted && auth?.authenticated) {
+          clearInterval(timer);
+          timer = setInterval(poll, 15000);
+          refresh();
+        }
+      });
       await refresh();
     } catch (error) { $("pmGate").textContent = "监测页面暂不可用，请刷新重试。"; notice("pmError", error.message); }
   }

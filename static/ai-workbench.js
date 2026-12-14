@@ -61,6 +61,8 @@
     render();
   }
   function draw(panel, data, period) {
+    const showHolds = panel.querySelector("[data-holds]")?.open;
+    const previousScroll = panel.querySelector("[data-hold-list]")?.scrollTop || 0;
     panel.replaceChildren();
     const w = data.tt?.[period], f = data.fb?.week, s = data.sync, m = data.main, x = data.x;
     const grid = el("div",null,"ao-grid");
@@ -94,13 +96,15 @@
     t.append(toggle);
     const top = obj => Object.entries(obj || {}).sort((a,b) => b[1]-a[1])[0];
     const quota = top(f?.quotaByTemplate), review = top(f?.reviewByTemplate);
+    const reviewFilter = {view:"tasks", result:"review", from:data.weekStart, to:data.weekEnd};
+    const breakdown = f?.unknown == null ? "" : fmt(f.unknown) + " 条结果未知，" + fmt(f.checking) + " 条另标待确认。";
     const fc = card("Facebook · 自动发布", f?.review, "条结果待核对",f &&
-      `${dates} 按计划日统计，${fmt(f.exhausted)} 条受素材上限影响，${fmt(f.onlyMissing)} 个 Page 每次都缺授权。`,
-      "fbAutoPublishRuns","发布记录",f?.review);
+      `${dates} 按计划日统计。${breakdown}${fmt(f.exhausted)} 条受素材上限影响，${fmt(f.onlyMissing)} 个 Page 每次都缺授权。`,
+      "fbAutoPublishRuns","查看待核对任务",f?.review,reviewFilter);
     if (f) {
       const row = el("div",null,"ao-links");
       if (review) {
-        const a = linkFor("fbAutoPublishRuns","模板 " + review[0] + " · " + review[1] + " 条待核对",{template_id:review[0], from:data.weekStart, to:data.weekEnd});
+        const a = linkFor("fbAutoPublishRuns","模板 " + review[0] + " · " + review[1] + " 条待核对",{...reviewFilter, template_id:review[0]});
         if (a) row.append(a);
       }
       if (quota && /^\d+$/.test(quota[0]) && linkFor("fbAutoPublishTemplates","")) {
@@ -130,14 +134,31 @@
     }
     card("X · 标签自动发布", x?.review, "条需核对", x &&
       `今日按预约日统计。${fmt(x.scheduled)} 条已就绪，${fmt(x.timing)} 条时间冲突。结果不明时先核对回执。`,
-      "xPostLogs","查发布日志", x?.review || x?.timing);
+      "xPostLogs","查今日待确认日志", x?.review || x?.timing,
+      {task_source:"auto_publish",unknown_outcome:"1",run_date:data.checked.slice(0,10)});
     const other = (s?.custom_pending || 0) + (s?.unknown || 0) + (s?.accepted || 0);
     const held = s?.ownerHeld;
     const pendingText = held == null ? `另有 ${fmt(other)} 张待核实` :
       `${fmt(held)} 张待核对归属，${fmt(other - held)} 张待查入库结果`;
-    card("YouTube · 封面入库",s && (s.pending || 0) + (s.ready || 0),"张等待入库",s &&
+    const covers = card("YouTube · 封面入库",s && (s.pending || 0) + (s.ready || 0),"张等待入库",s &&
       `累计确认 ${fmt(s.confirmed || 0)} 张。${pendingText}。${dates} 创建的视频中，${fmt(m ? (m.youtube.unknown||0) : null)} 条结果未知。`,
-      "youtubeAutoPublish","查看发布",other || m?.youtube?.unknown);
+      "youtubeAutoPublish","查看发布",other || m?.youtube?.unknown || s?.stalled >= 3);
+    if (s?.stalled >= 3) covers.append(el("strong","合格封面连续 " + fmt(s.stalled) + " 轮未新增确认，请核对入库回执。"));
+    if (s?.holds?.length) {
+      const details = el("details");
+      details.dataset.holds = ""; details.open = !!showHolds;
+      details.append(el("summary","查看 " + fmt(s.holds.length) + " 张待核对封面" + (other > s.holds.length ? "（部分）" : "")));
+      const list = el("div",null,"ao-holds");
+      list.dataset.holdList = ""; list.tabIndex = 0;
+      for (const item of s.holds) {
+        const line = el("p");
+        line.append(el("strong",item.owner ? "归属待查" : "回执待查"),
+          document.createTextNode(" · 任务 " + (item.task || "—") + (item.video ? " · 视频 " + item.video : "")));
+        list.append(line);
+      }
+      details.append(list);
+      covers.append(details);
+    }
     card("封面合成",m?.queued,"条排队中",m &&
       (m.done ? `今天创建并完成 ${fmt(m.done)} 条，平均等待 ${mins(m.wait)}，处理 ${mins(m.processing)}。` : "今日暂无完整耗时样本。"),
       "screenshots","查看任务",m?.wait > m?.processing);
@@ -145,6 +166,10 @@
       `数据日 ${data.daily.date}，应到 ${data.daily.expected}。${data.daily.publishedBj ? "北京时间 " + data.daily.publishedBj + " 发布。" : "北京时间 09:00 后按昨日核对。"}`,
       "aiImageDaily","查看日报",data.daily?.lag);
     panel.append(grid);
+    if (showHolds && previousScroll) {
+      const list = panel.querySelector("[data-hold-list]");
+      if (list) list.scrollTop = previousScroll;
+    }
   }
   function mount(auth) {
     const root = $("aiWorkbench");
@@ -159,11 +184,13 @@
       a.onclick = event => { event.preventDefault(); ($(id)?.closest("section") || $(id))?.scrollIntoView({block:"start"}); };
       jump.append(a);
     }
-    const focus = el("button","只看待核对任务","ao-link");
+    const focus = el("button","查看今日全部待核对任务","ao-link");
     focus.type = "button";
     focus.onclick = () => {
+      $("pmWindow").value = "today";
+      for (const id of ["pmChannel","pmStage","pmHost"]) $(id).value = "";
       $("pmStatus").value = "unknown";
-      $("pmStatus").dispatchEvent(new Event("change"));
+      $("pmChannel").dispatchEvent(new Event("change"));
       $("pmTaskRows").closest("section").scrollIntoView();
     };
     jump.append(focus);
@@ -182,12 +209,15 @@
         busy = true;
         try {
           const data = await get("summary");
+          if (blocked) return;
           if (stale(data)) throw new Error();
           const period = body.querySelector(".ao-switch button:last-child[aria-pressed=true]") ? "week" : "today";
           status.textContent = "北京时间 " + stamp(data) + " · 每 5 分钟更新 · 独立于下方筛选";
           draw(body,data,period);
         } catch (err) {
           body.replaceChildren();
+          if (blocked) return;
+          if (err.status === 401) window.dispatchEvent(new Event("pm-session-expired"));
           blocked = [401,403].includes(err.status);
           status.textContent = blocked ? "登录或权限已变化，请重新进入" : "快照延迟或不可用，原调度监测仍可查看";
           if (blocked) section.hidden = true;
@@ -196,7 +226,10 @@
       $("pmRefresh").addEventListener("click", refresh);
       document.addEventListener("visibilitychange",refresh);
       section.addEventListener("toggle",refresh);
-      setInterval(refresh, 300000);
+      const timer = setInterval(refresh, 300000);
+      window.addEventListener("pm-access-ended", () => {
+        blocked = true; clearInterval(timer); root.replaceChildren(); root.hidden = true;
+      }, {once:true});
       refresh();
     }
     root.append(jump);

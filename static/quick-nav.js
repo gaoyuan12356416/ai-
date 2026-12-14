@@ -23,7 +23,7 @@
     },
     {
       key: "xMaterialEffects", label: "社媒素材效果", order: 40,
-      description: "查看 X 和 Facebook 素材累计浏览、互动与收入",
+      description: "按数据日期查看 X 和 Facebook 素材浏览、互动与收入",
       kind: "page", href: "/x-material-effects.html", module: "x_material_effects", enabled: true,
     },
   ];
@@ -232,51 +232,50 @@
       key: "tiktok_platform",
       label: "TikTok 社媒",
       order: 35,
-      module: "tt_posts",
       items: [
         {
-          key: "ttAccountSettings",
-          label: "TT 个号管理",
-          description: "维护每个 TikTok 个号的隐私、互动和内容披露设置",
+          key: "ttAccounts",
+          label: "TikTok 账号授权",
+          description: "登录并管理归属当前后台用户的 TikTok 账号",
           kind: "page",
-          href: "/tt-account-settings.html",
-          module: "tt_posts",
+          href: "/tt-accounts.html",
+          module: "tt_accounts",
           adminOnly: false,
           enabled: true,
-          order: 10,
+          order: 1,
         },
         {
-          key: "ttPostPool",
-          label: "TT Post发布池",
-          description: "选择账号、素材和发布时间，确认后加入安全发布队列",
+          key: "ttManualPublish",
+          label: "TikTok 手动发布",
+          description: "为本人授权的账号选择素材并手动发布",
           kind: "page",
-          href: "/tt-post-pool.html",
-          module: "tt_posts",
+          href: "/tt-manual-publish.html",
+          module: "tt_accounts",
           adminOnly: false,
           enabled: true,
-          order: 20,
+          order: 2,
         },
         {
-          key: "ttAutoPublishTemplates",
-          label: "TT 自动发布模板",
-          description: "创建、复制、启停和手动执行自动选材发布模板",
+          key: "ttPromotionChannels",
+          label: "频道管理（新版）",
+          description: "查看 DramaWave TT 频道收入画像和排期，独立管理频道设置",
           kind: "page",
-          href: "/tt-auto-publish-templates.html",
-          module: "tt_posts",
+          href: "/tt-promotion-channels.html",
+          module: "tt_promotion_channels",
           adminOnly: false,
           enabled: true,
-          order: 30,
+          order: 5,
         },
         {
-          key: "ttAutoPublishRuns",
-          label: "TT 发布日志",
-          description: "统一查看素材池发布与自动发布任务、状态和结果",
+          key: "ttPromotionAuto",
+          label: "自动发布（新版）",
+          description: "按频道收入画像预演、排期并查看发布回执",
           kind: "page",
-          href: "/tt-publish-logs.html",
-          module: "tt_posts",
+          href: "/tt-promotion-auto.html",
+          module: "tt_promotion_auto",
           adminOnly: false,
           enabled: true,
-          order: 40,
+          order: 6,
         },
       ],
     },
@@ -593,12 +592,9 @@
     screenshots: "/screenshots.html",
     adMaterials: "/ad-material-tasks.html",
     voiceoverTasks: "/voiceover-drama.html",
-    ttAccountSettings: "/tt-account-settings.html",
-    ttPostPool: "/tt-post-pool.html",
-    ttAutoPublishTemplates: "/tt-auto-publish-templates.html",
-    ttAutoPublishRuns: "/tt-publish-logs.html",
     fbAutoPublishTemplates: "/fb-auto-publish-templates.html?v=20260820-list-only-v2",
     fbAutoPublishRuns: "/fb-auto-publish-runs.html",
+    ttAccounts: "/tt-accounts.html",
     xAccounts: "/x-accounts.html",
     xAccountList: "/x-account-list.html",
     xVideoPublish: "/x-video-publish.html",
@@ -623,6 +619,34 @@
     users: "/users.html",
     logs: "/logs.html",
   };
+
+  // These entries still authorize legacy API requests in navigation.json.
+  // Apply this rule only when projecting that configuration into sidebar links.
+  const RETIRED_TT_SHORTCUTS = new Map([
+    ["ttAccountSettings", "/tt-account-settings.html"],
+    ["ttPostPool", "/tt-post-pool.html"],
+    ["ttAutoPublishTemplates", "/tt-auto-publish-templates.html"],
+    ["ttAutoPublishRuns", "/tt-publish-logs.html"],
+  ]);
+  const retiredTtPaths = new Set([
+    ...RETIRED_TT_SHORTCUTS.values(),
+    "/tt-auto-publish-template.html",
+    "/tt-auto-publish-runs.html",
+  ]);
+
+  function retiredTtShortcut(item) {
+    if (RETIRED_TT_SHORTCUTS.has(item.key) || RETIRED_TT_SHORTCUTS.has(item.view)) return true;
+    const href = navItemHref(item);
+    if (!href || href === "#") return false;
+    try {
+      const target = new URL(href, window.location.href);
+      if (target.origin !== window.location.origin) return false;
+      if (target.hash && RETIRED_TT_SHORTCUTS.has(target.hash.slice(1))) return true;
+      return !href.startsWith("#") && retiredTtPaths.has(target.pathname);
+    } catch {
+      return false;
+    }
+  }
 
   function navItemHref(item) {
     const key = item.view || item.key;
@@ -679,6 +703,9 @@
       }
       const entry = saved || { ...definition };
       if (entry.key === "xMaterialEffects" && entry.label === "X 素材效果") entry.label = definition.label;
+      if (entry.key === "xMaterialEffects" && ["查看 X 素材累计浏览、互动与收入", "查看 X 和 Facebook 素材累计浏览、互动与收入"].includes(entry.description)) {
+        entry.description = definition.description;
+      }
       if (!saved && definition.key === "xMaterialEffects" && oldX) inheritNavAccess(entry, oldX, true);
       if (!saved && definition.key === "socialkitAnalytics") {
         if (oldSocialKit) inheritNavAccess(entry, oldSocialKit);
@@ -775,72 +802,17 @@
       normalized.push(tiktokPlatform);
     }
     if (!Array.isArray(tiktokPlatform.items)) tiktokPlatform.items = [];
-    const ttAccountSettingsExists = tiktokPlatform.items.some(
-      item => item && item.key === "ttAccountSettings"
-    );
-    if (!ttAccountSettingsExists) {
-      tiktokPlatform.items.push({
-        key: "ttAccountSettings",
-        label: "TT 个号管理",
-        description: "维护每个 TikTok 个号的隐私、互动和内容披露设置",
-        kind: "page",
-        href: "/tt-account-settings.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 10,
-      });
+    // Each TikTok feature has its own permission; preserve old item gates.
+    if (tiktokPlatform.module === "tt_posts") {
+      tiktokPlatform.items.forEach(item => { if (!item.module) item.module = "tt_posts"; });
+      delete tiktokPlatform.module;
     }
-    const ttPostPoolExists = tiktokPlatform.items.some(item => item && item.key === "ttPostPool");
-    if (!ttPostPoolExists) {
+    if (!tiktokPlatform.items.some(item => item && item.key === "ttAccounts")) {
       tiktokPlatform.items.push({
-        key: "ttPostPool",
-        label: "TT Post发布池",
-        description: "选择账号、素材和发布时间，确认后加入安全发布队列",
-        kind: "page",
-        href: "/tt-post-pool.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 20,
-      });
-    }
-    const ttPostPool = tiktokPlatform.items.find(
-      item => item && item.key === "ttPostPool"
-    );
-    if (ttPostPool && Number(ttPostPool.order || 0) <= 10) {
-      ttPostPool.order = 20;
-    }
-    const ttAutoPublishTemplatesExists = tiktokPlatform.items.some(
-      item => item && item.key === "ttAutoPublishTemplates"
-    );
-    if (!ttAutoPublishTemplatesExists) {
-      tiktokPlatform.items.push({
-        key: "ttAutoPublishTemplates",
-        label: "TT 自动发布模板",
-        description: "创建、复制、启停和手动执行自动选材发布模板",
-        kind: "page",
-        href: "/tt-auto-publish-templates.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 30,
-      });
-    }
-    const ttAutoPublishRunsExists = tiktokPlatform.items.some(
-      item => item && item.key === "ttAutoPublishRuns"
-    );
-    if (!ttAutoPublishRunsExists) {
-      tiktokPlatform.items.push({
-        key: "ttAutoPublishRuns",
-        label: "TT 发布日志",
-        description: "统一查看素材池发布与自动发布任务、状态和结果",
-        kind: "page",
-        href: "/tt-publish-logs.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 40,
+        key: "ttAccounts", label: "TikTok 账号授权", kind: "page",
+        description: "登录并管理归属当前后台用户的 TikTok 账号",
+        href: "/tt-accounts.html", module: "tt_accounts", order: 1,
+        enabled: true, adminOnly: false,
       });
     }
     const xPlatform = normalized.find(group => group && group.key === "x_platform");
@@ -1033,8 +1005,14 @@
   function buildNavHtml(config, options) {
     return sortItems(config).map(group => {
       if (!visibleFor(options.auth || {}, group)) return "";
-      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item));
+      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredTtShortcut(item));
       if (!items.length) return "";
+      // The global pool inherits the channel list's existing module and visibility.
+      const source = items.findIndex(item => item.key === "youtubeChannelList");
+      if (source >= 0 && !items.some(item => item.key === "youtubeGlobalPool")) {
+        items.splice(source+1,0,{key:"youtubeGlobalPool",kind:"page",label:"全局素材池",
+          description:"按频道画像分配并预约发布",href:"/youtube-channels.html?pool=global"});
+      }
       return renderGroup(group, items, options.activeKey);
     }).join("");
   }

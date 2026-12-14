@@ -13,9 +13,11 @@
     busy = true;
     try {
       const response = await fetch("/api/pipeline-monitor/drain-diagnostics", { credentials: "same-origin", cache: "no-store" });
+      if (response.status === 401) window.dispatchEvent(new Event("pm-session-expired"));
       if (response.status === 401 || response.status === 403) { blocked = true; panel?.remove(); return; }
       if (!response.ok) throw new Error("unavailable");
       const data = await response.json();
+      if (blocked) return;
       const anchor = document.getElementById("pmWarnings");
       if (!anchor) return;
       if (!panel) { panel = text("section", ""); panel.className = "pm-panel"; panel.id = "pmDrainDiagnostics"; anchor.after(panel); }
@@ -48,6 +50,9 @@
       if (!blocked && !document.hidden) timer = window.setTimeout(refresh, 15000);
     }
   }
+  window.addEventListener("pm-access-ended", () => {
+    blocked = true; clearTimeout(timer); panel?.remove();
+  }, {once:true});
   window.addEventListener("pm-admin-ready", () => {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) clearTimeout(timer);

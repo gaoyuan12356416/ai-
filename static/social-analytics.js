@@ -260,13 +260,13 @@
     if (![value.pagination.page,value.pagination.pages,value.pagination.total,value.pagination.page_size].every(finite)) throw new Error('分页数据无效，请刷新后重试。');
     return value;
   }
-  async function loadReport(query, initial = false) {
+  async function loadReport(query, initial = false, keepDraft = false) {
     if (!allowed && !initial) return;
     if (busy && applied?.toString() === query.toString()) return false;
     const current = ++serial, generation = epoch;
     reportController?.abort(); exportController?.abort(); ++exportSerial; exporting = false;
-    reportController = new AbortController(); busy = true; dirty = false; applied = new URLSearchParams(query);
-    $('#filter-hint').textContent = '按 UTC 自然日统计；筛选后点击「应用筛选」生效。'; $('#filter-hint').className = '';
+    reportController = new AbortController(); busy = true; dirty = keepDraft; applied = new URLSearchParams(query);
+    if (!keepDraft) { $('#filter-hint').textContent = '按 UTC 自然日统计，筛选后点击「应用筛选」生效。'; $('#filter-hint').className = ''; }
     document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; });
     const keep = !!report && allowed && shownQuery === query.toString() && !initial;
     if (keep) {
@@ -289,7 +289,7 @@
       if (current !== serial || generation !== epoch) return;
       busy = false;
       if (error.status === 401 || error.status === 403) denied(error);
-      else if (keep && report && !dirty) {
+      else if (keep && report) {
         retained = true;
         message("更新失败，保留相同筛选下的上次结果。导出已暂停，请点击刷新重试。", "error");
       } else { clearReport(); message(error.message || "数据读取失败，请重试。","error"); }
@@ -550,7 +550,7 @@
   $('#export-report').addEventListener('click',exportCsv);
   $('#report-content').addEventListener('change',event => { if (event.target.id === 'gantt-hide-zero') renderGantt(); });
   $('#report-content').addEventListener('click',event => { const cell = event.target.closest('[data-gantt-detail]'); if (cell) $('#template-gantt-detail').textContent = cell.dataset.ganttDetail; });
-  $('#refreshPage').addEventListener('click',() => { if (allowed && applied && !dirty) void loadReport(new URLSearchParams(applied)); else void initialize(); });
+  $('#refreshPage').addEventListener('click',() => { if (allowed && applied) void loadReport(new URLSearchParams(applied), false, dirty); else void initialize(); });
   $('#authButton').addEventListener('click',() => { const currentAuth = auth; if (currentAuth?.authenticated) denied({status:401,message:'正在退出登录…'}); void UiTopbar.handleAuthAction({auth:currentAuth,api:request}); });
   document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!node.contains(event.target)) node.open = false; }); });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; }); });

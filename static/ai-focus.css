@@ -128,3 +128,7 @@
   .ao-x #accountRows td:nth-child(6)::before {content:"剧语言  ";color:#506785}
   .ao-x #accountRows td:nth-child(8)::before {content:"后台状态  ";color:#506785}
 }
+
+.ao-holds {max-height:16rem;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.ao-holds p {padding:8px 0;border-bottom:1px solid #e5eaf0}
+.ao-card details[data-holds] summary {cursor:pointer;font-weight:600;color:#1557a6}
