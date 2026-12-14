@@ -63,11 +63,24 @@ def read(sql):
         conn.execute('PRAGMA query_only=ON')
         return conn.execute(sql).fetchone()[0]
     finally:conn.close()
+def delegated_preparation():
+    if lane!='fb': return False
+    # The legacy prepare client polls for 30 min even when this RPC returns
+    # dispatch_queued before any native claim. Verify the actual process flag
+    # and handoff path. Do not interrupt the coordinator or its workers.
+    flag=b'PIPELINE_FB_DISPATCH_ENABLED=1'
+    if flag not in Path('/proc/'+str(pid())+'/environ').read_bytes().split(bytes([0])):return False
+    gate=(src/'features/pipeline_dispatch/legacy_admission.py').read_text()
+    return ('"/internal/fb-video-publish/prepare-next"' in gate and '"no_claim": True' in gate
+            and 'handoff("fb", parsed.path)' in (src/'features/fb_auto_posts/service.py').read_text())
+delegated=delegated_preparation()
 def in_flight():
     if cli('ss','-Htn','state','established',f'( sport = :{port} )'): return True
     if lane=='x':
         return bool(read("SELECT COUNT(*) FROM x_auto_task WHERE status='selecting'"))
-    return bool(read("SELECT COUNT(*) FROM fb_auto_task WHERE status='running'") or
+    owned="SELECT COUNT(*) FROM fb_auto_task WHERE status='running'"
+    if delegated: owned+=" AND COALESCE(lease_owner,'') NOT LIKE 'pipeline:%'"
+    return bool(read(owned) or
                 read("SELECT COUNT(*) FROM fb_auto_due_slot WHERE status='preparing'"))
 def check_rollback():
     if action!='rollback': return
@@ -94,12 +107,18 @@ timers=sorted({unit for s in ones for unit in cli('systemctl','show',s+'.service
 print('prior services',daemons,'active timers',timers,flush=True)
 def idle():
     return all(active(u+'.service') in ('inactive','failed') for u in ones) and not in_flight()
-deadline=time.monotonic()+180
-while not idle():
-    if time.monotonic()>=deadline: raise RuntimeError('did not find an idle interval')
-    time.sleep(2)
 switched=False
 try:
+    if delegated and 'fb-video-publish-prepare.timer' in timers:
+        print('Quiesce the delegated no-claim preparation poller', flush=True)
+        subprocess.check_call(['systemctl','stop','fb-video-publish-prepare.timer'])
+        if active('fb-video-publish-prepare.service') in ('activating','active'):
+            assert delegated_preparation()
+            subprocess.check_call(['systemctl','stop','fb-video-publish-prepare.service'],timeout=20)
+    deadline=time.monotonic()+180
+    while not idle():
+        if time.monotonic()>=deadline: raise RuntimeError('did not find an idle interval')
+        time.sleep(2)
     if timers:subprocess.check_call(['systemctl','stop',*timers])
     until=time.monotonic()+25
     while not idle():
