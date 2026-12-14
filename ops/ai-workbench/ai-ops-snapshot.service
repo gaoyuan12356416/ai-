@@ -1,0 +1,17 @@
+[Unit]
+Description=Read-only AI workbench aggregates
+ConditionPathIsMountPoint=/mnt/data-disk
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /mnt/data-disk/ai-ops-20261214/workbench/snapshot.py /mnt/data-disk/ai-ops-20261214/facts
+Nice=15
+IOSchedulingClass=idle
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/ai-ops-20261214/facts
+PrivateTmp=true
+PrivateNetwork=true
+NoNewPrivileges=true
+MemoryMax=240M
+TimeoutStartSec=85

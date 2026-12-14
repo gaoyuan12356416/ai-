@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh internal AI workbench every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
