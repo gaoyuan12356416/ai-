@@ -13,7 +13,8 @@ from .strategy import daily_limit
 
 
 def enabled(config):
-    return (contains(config.get('message_template')) and not config.get('hit_drama_publish')
+    hit = config.get('hit_drama_publish') or {}
+    return (contains(config.get('message_template')) and (not hit or bool(hit.get('candidate_pool')))
             and not config.get('hit_material_publish') and catalog.applies(config.get('drama_launch_window_days', 0))
             and any(p.casefold() in {'moboreels', 'moboshort'} for p in selected(config)))
 
