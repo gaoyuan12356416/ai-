@@ -37,7 +37,7 @@ def report(op,path,*args):
     with open(path+'.log','w') as out:
         rc=subprocess.call(['python3',health,op,'--lane',lane,'--output',str(root/path),*args],stdout=out,stderr=subprocess.STDOUT)
     val=json.load(open(path))
-    print(op,path,'rc',rc,'issues',[(x['unit'],x['code']) for x in val['checks'] if not x['ok']],flush=True)
+    print(op,path,'rc',rc,'issues',[(x['unit'],x['code']) for x in val.get('checks', []) if not x['ok']],flush=True)
     return val
 def linkto(to):
     tmp=link.with_name('dw-'+stamp+'.new')
@@ -79,7 +79,9 @@ def check_rollback():
                      AND error_code LIKE 'x_dw_%'"""),'wait for DW held slots before rolling back'
 check_rollback()
 assert active(service)=='active' and healthy()
-pre=report('snapshot',before)
+pre=report('check',stamp+'-status.json')
+baseline=report('snapshot',before)
+assert service in baseline['states'] and baseline['states'][service]['ActiveState']=='active'
 if lane=='x':
     ones=['x-tag-auto-scheduler','x-tag-auto-runner','x-tag-selection-watchdog']
     daemons=[]
