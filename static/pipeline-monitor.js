@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const CHANNELS = { x: "X", fb: "Facebook", tt: "TikTok", youtube: "YouTube" };
   const STAGES = { prepare: "制作", publish: "发布" };
-  const HOSTS = { "cpu-main": "CPU 服务器", "hk-gpu": "香港 GPU" };
+  const HOSTS = { "cpu-main": "CPU 服务器", "hk-gpu": "香港 GPU", "cos-cloud": "COS 云端" };
   const STATES = { queued: "排队中", pending: "排队中", running: "执行中", preparing: "制作中", publishing: "发布中", ready: "已就绪", completed: "制作完成", published: "发布成功", failed: "失败", unknown: "结果待核对", backlog_paused: "历史积压暂停", available: "正常", healthy: "正常", unavailable: "采集失败", offline: "离线", stale: "数据延迟", idle: "空闲", busy: "执行中", draining: "排空中", legacy_running: "原流程执行中" };
   const PHASES = { download: "下载素材", probe: "校验素材", render: "制作渲染", upload_artifact: "保存成片", prepare: "制作", upload: "上传平台", media_uploading: "上传平台", processing: "平台处理", post_creating: "创建帖子", publish: "发布", reconcile: "核对回执", complete: "完成" };
   Object.assign(STATES, { waiting: "待执行", executing: "执行中", scheduled: "预约中", blocked: "受阻", paused: "历史暂停", closed: "已取消/策略关闭" });
@@ -18,59 +18,99 @@
   function detailUrl(value) { try { const url = new URL(value, location.origin); return value && url.origin === location.origin && /^\/[a-z0-9][a-z0-9_./-]*\.html$/i.test(url.pathname) ? url.pathname + url.search + url.hash : ""; } catch (_) { return ""; } }
   function notice(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
   let auth = null, cursor = "", nextCursor = "", history = [], loading = false, queuedRefresh = false, requestGeneration = 0, capacity = null, capacityBusy = false, timer = null, enrollmentText = "", enrollmentTimer = null;
+  const SUMMARY_MAX_AGE_MS = 60000;
+  const LIVE_SUMMARY_KEYS = ["waiting", "executing", "scheduled", "abnormal", "backlog_paused", "throughput_per_hour", "oldest_pending_seconds", "waiting_selection"];
+  let summarySnapshot = null, summaryFailed = false, summaryFreshness = "";
+  const snapshotLabels = {};
+  function snapshotLabel(view, text, failed = false) {
+    if (text != null) snapshotLabels[view] = text;
+    const id = { summary: "pmWindowLabel", workers: "pmWorkerWindowLabel" }[view];
+    if (id && $(id)) $(id).textContent = (snapshotLabels[view] || "尚未取得统计快照") + (failed ? " · 刷新失败，保留旧数据" : "");
+  }
   async function api(path, options) {
     const response = await fetch(path, Object.assign({ credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" } }, options || {}));
     let data; try { data = await response.json(); } catch (_) { throw new Error("服务返回异常，请稍后刷新；上次数据保留。"); }
     if (!response.ok) { const error = new Error(data.message || (response.status === 401 ? "登录已过期，请重新登录。" : "数据暂不可用，请稍后刷新。")); error.status = response.status; throw error; }
+    if (response.headers?.get("X-AI-Stale") === "true") data.meta = { ...data.meta, offload_cache_stale: true };
     return data;
   }
   function filters(tasks) { const values = { window: $("pmWindow").value, channel: $("pmChannel").value }; if (tasks) Object.assign(values, { stage: $("pmStage").value, status: $("pmStatus").value, host_id: $("pmHost").value, cursor, limit: "50" }); return new URLSearchParams(Object.entries(values).filter(([, v]) => v !== "")).toString(); }
-  function totals(data) {
+  function totals(data, expired = false) {
     const t = data.totals || {};
-    $("pmTotals").innerHTML = [["waiting", "待执行", ""], ["executing", "执行中", ""], ["scheduled", "预约中", ""], ["abnormal", "异常", "alert"], ["prepared", "制作完成", ""], ["published", "发布成功", "accent"], ["backlog_paused", "历史积压暂停", "alert"]].map(([key, label, style]) => `<article class="pm-stat ${style}" data-stat-key="${key}"><span class="pm-stat-label">${label}</span><div class="pm-stat-value">${number(t[key])}</div></article>`).join("");
-    if ($("pmBacklog")) renderBacklog(data.backlog);
-  }
-  function renderBacklog(data) {
-    if (!data?.available) { $("pmBacklog").innerHTML = '<p class="pm-muted">跨日期未完成数量未知，正在读取可核对的任务与计划。</p>'; return; }
-    const count = value => value == null ? "未知" : number(value);
-    $("pmBacklog").innerHTML = `<div class="pm-section-head"><div><h2>跨日期未完成 ${count(data.unfinished)}</h2><p class="pm-muted">已有任务 ${count(data.instantiated_unfinished)} ＋ 未入队计划 ${count(data.unqueued)}。覆盖全部历史，不随上方完成统计时段清零；未来预约和已取消计划单列。一个发布目标只计一次，制作与发布阶段不重复累加。计划最近核对 ${e(time(data.plans_as_of))}。</p></div></div>` + (data.channels || []).map(row => `<article class="pm-backlog-channel"><h3>${e(CHANNELS[row.channel] || row.channel)} · 未完成 ${count(row.unfinished)}</h3><p>已有任务 ${count(row.instantiated_unfinished)} · 未入队计划 ${count(row.unqueued)}${row.unqueued == null ? `（已核实 ${number(row.known_unqueued)}）` : ""} · 未来预约 ${number(row.scheduled)} · 已关闭任务 ${number(row.closed)} · 已取消未入队计划 ${number(row.closed_unqueued)}</p><p>${["waiting", "executing", "blocked", "failed", "unknown", "paused"].map(key => `${STATES[key]} ${number(row.states?.[key] || 0)}`).join(" · ")}</p><details><summary>状态原因与未入队计划明细</summary>${(row.reasons || []).concat(row.plan_reasons || []).map(r => `<p>${e(r.reason)}：${number(r.count)}<small>${e(r.code)}</small></p>`).join("")}${(row.plan_sample || []).length ? '<p class="pm-muted">以下展示最多 20 个未入队目标；全部已计入汇总。</p>' + row.plan_sample.map(p => `<p>${e(p.plan_key)} · 账号 ${e(p.account_id || "待确定")} · ${e(time(p.due_at))}</p>`).join("") : ""}</details></article>`).join("") + (data.warnings || []).map(w => `<p class="pm-muted">${e(w)}</p>`).join("");
+    $("pmTotals").innerHTML = [["waiting", "待执行", ""], ["executing", "执行中", ""], ["scheduled", "预约中", ""], ["abnormal", "异常", "alert"], ["prepared", "制作完成", ""], ["published", "发布成功", "accent"], ["backlog_paused", "历史积压暂停", "alert"]].map(([key, label, style]) => `<article class="pm-stat ${style}" data-stat-key="${key}"><span class="pm-stat-label">${label}${expired && ["prepared", "published"].includes(key) ? " · 历史快照" : ""}</span><div class="pm-stat-value">${number(t[key])}</div></article>`).join("");
   }
   function abnormalDetails(row) {
     const labels = { failed: "失败", unknown: "待核对", held: "暂停或限制", blocked_by_unknown: "等待异常账号核对", worker_offline: "执行器失联", repeated_claim: "反复领取未推进", schedule_missing: "预约时间缺失", identity_missing: "账号身份缺失" };
-    return Object.entries(row.abnormal_reasons || {}).filter(([, count]) => count > 0).map(([reason, count]) => `<small>${e(row.reason_labels?.[reason] || labels[reason] || "其他异常")} ${number(count)}</small>`).join("");
+    return Object.entries(row.abnormal_reasons || {}).filter(([, count]) => count > 0).map(([reason, count]) => `<small>${e(labels[reason] || row.reason_labels?.[reason] || "其他异常")} ${number(count)}</small>`).join("");
   }
   // Keep headers and cells in the same asset so cached HTML cannot swap
   // successful completions with unresolved or failed work after an update.
   const CHANNEL_COLUMNS = [
     { key: "scheduled", label: "预约中", cell: row => number(row.scheduled) },
-    { key: "waiting", label: "待执行", cell: row => number(row.waiting) },
+    { key: "waiting", label: "待执行", title: "已到期、等待选材或调度执行的任务", cell: row => `${number(row.waiting)}${row.waiting_selection > 0 ? `<small>等待选材 ${number(row.waiting_selection)}</small>` : ""}` },
     { key: "executing", label: "执行中", cell: row => number(row.executing) },
     { key: "completed", label: "已完成", cell: row => `<strong>${number(row.completed)}</strong>` },
-    { key: "abnormal", label: "未解决异常", cell: row => `${number(row.abnormal)}${abnormalDetails(row)}` },
+    { key: "abnormal", label: "范围内异常", title: "仅统计所选时间范围内仍未解决的异常，原因明细采用相同范围", cell: row => `${number(row.abnormal)}${abnormalDetails(row)}` },
     { key: "throughput_per_hour", label: "吞吐", title: "最近 1 小时成功完成数（条/小时）", cell: row => number(row.throughput_per_hour) },
     { key: "avg_duration_seconds", label: "平均耗时", cell: row => duration(row.avg_duration_seconds) },
     { key: "oldest_pending_seconds", label: "最老等待", title: "已到期且待执行任务的最长等待时间", cell: row => `${duration(row.oldest_pending_seconds)}${row.backlog_paused ? `<small>历史暂停 ${number(row.backlog_paused)}</small>` : ""}` },
   ];
+  function summaryExpiryReason() {
+    if (summaryFailed) return "刷新失败";
+    if (!summarySnapshot) return "尚未取得成功快照";
+    if (summarySnapshot.meta?.offload_cache_stale) return "刷新失败，服务返回旧缓存";
+    const generated = Date.parse(summarySnapshot.generated_at);
+    if (!Number.isFinite(generated)) return "快照更新时间缺失";
+    return Date.now() - generated > SUMMARY_MAX_AGE_MS ? "超过 60 秒未更新" : "";
+  }
   function renderSummary(data) {
-    totals(data);
+    summarySnapshot = data; summaryFailed = false;
+    renderSummarySnapshot();
+  }
+  function checkSummaryFreshness() {
+    if ((summarySnapshot || summaryFailed) && summaryExpiryReason() !== summaryFreshness) renderSummarySnapshot();
+  }
+  function renderSummarySnapshot() {
+    const reason = summaryExpiryReason(), expired = !!reason;
+    summaryFreshness = reason;
+    const lastUpdate = Number.isFinite(Date.parse(summarySnapshot?.generated_at)) ? time(summarySnapshot.generated_at) + "（北京时间）" : "尚无可核实的成功更新时间";
+    notice("pmSummaryStale", expired ? `渠道汇总数据已过期：${reason}。最后成功更新：${lastUpdate}。执行中、待执行等实时计数暂不可用，显示“—”；完成数及耗时仅保留历史快照，不代表当前状态。服务器心跳独立更新。` : "");
+    $("pmUpdated").textContent = expired ? `数据已过期 · 最后成功更新：${lastUpdate}` : `汇总更新于 ${lastUpdate}`;
+    $("pmLiveDot").classList.toggle("stale", expired || !!summarySnapshot?.stale);
+    if (!summarySnapshot) { totals({}); snapshotLabel("summary", "数据已过期 · 尚无成功快照"); return; }
+    const mask = row => ({ ...row, ...Object.fromEntries(LIVE_SUMMARY_KEYS.map(key => [key, null])), abnormal_reasons: {} });
+    const data = expired ? { ...summarySnapshot, totals: mask(summarySnapshot.totals), channels: (summarySnapshot.channels || []).map(mask), sources: (summarySnapshot.sources || []).map(source => ({ ...source, state: "stale" })) } : summarySnapshot;
+    totals(data, expired);
+    renderFbSupport(expired ? null : data.fb_support);
     $("pmScope").textContent = data.scope === "all" ? "全站任务" : "我的任务";
     $("pmTaskScope").textContent = data.scope === "all" ? "显示获准渠道的全站任务；保留原账号、素材与发布回执。" : "仅显示当前登录用户在获准渠道内的任务。";
     const allowed = Array.isArray(data.allowed_channels) ? data.allowed_channels : [];
     const selected = $("pmChannel").value;
     $("pmChannel").innerHTML = '<option value="">全部可见渠道</option>' + allowed.filter(c => CHANNELS[c]).map(c => `<option value="${c}">${CHANNELS[c]}</option>`).join("");
     $("pmChannel").value = allowed.includes(selected) ? selected : "";
-    $("pmUpdated").textContent = `更新于 ${time(data.collected_at || data.generated_at)}（北京时间）`;
-    $("pmLiveDot").classList.toggle("stale", !!data.stale);
     const warnings = (data.warnings || []).map(v => typeof v === "string" ? v : v.message || v.code || "").filter(Boolean);
     if (data.queue_state_version !== 1) warnings.unshift("任务分类数据尚未更新，四类计数暂显示为 —。");
     if (data.stale) warnings.unshift("采集数据有延迟，以下保留最近一次可用快照。");
     notice("pmWarnings", [...new Set(warnings)].join("；"));
-    $("pmWindowLabel").textContent = data.window?.start && data.window?.end ? `${time(data.window.start)} — ${time(data.window.end)}` : $("pmWindow").selectedOptions[0].textContent;
+    const windowLabel = data.window?.start && data.window?.end ? `${time(data.window.start)} — ${time(data.window.end)}` : $("pmWindow").selectedOptions[0].textContent;
+    snapshotLabel("summary", expired ? `数据已过期 · 历史快照 ${windowLabel}` : windowLabel);
     const channelRows = $("pmChannelRows");
     channelRows.closest("table").querySelector("thead tr").innerHTML = '<th>渠道 / 阶段</th>' + CHANNEL_COLUMNS.map(column => `<th data-column="${column.key}"${column.title ? ` title="${e(column.title)}"` : ""}>${column.label}</th>`).join("");
     channelRows.innerHTML = (data.channels || []).map(row => `<tr><td><span class="pm-channel"><b class="pm-channel-icon">${e({ x: "X", fb: "FB", tt: "TT", youtube: "YT" }[row.channel] || "·")}</b><span><strong>${e(CHANNELS[row.channel] || row.channel)}</strong><small>${e(STAGES[row.stage] || row.stage)}</small></span></span></td>${CHANNEL_COLUMNS.map(column => `<td data-column="${column.key}">${column.cell(row)}</td>`).join("")}</tr>`).join("") || '<tr><td colspan="9" class="pm-empty">当前范围暂无可见的渠道任务数据</td></tr>';
     $("pmSources").innerHTML = (data.sources || []).map(row => `<div class="pm-source"><strong>${e(CHANNELS[row.channel] || row.channel)}</strong><span>${e(row.family || "")}</span>${badge(row.state)}<span title="采集时间">${e(time(row.collected_at))}</span>${row.error_code ? `<span>${e(row.error_code)}</span>` : ""}</div>`).join("") || '<p class="pm-muted">尚无采集状态，等待采集器上报。</p>';
     $("pmEfficiencyRows").innerHTML = (data.channels || []).map(row => { const phases = (data.efficiency || []).filter(p => p.channel === row.channel && p.stage === row.stage); return `<tr><td>${e(CHANNELS[row.channel])} · ${e(STAGES[row.stage])}</td><td>${row.success_rate == null ? "未记录" : number(row.success_rate * 100) + "%"}</td><td>${number(row.throughput_per_hour)}</td>${["download", "render", "artifact_transfer", "platform_submit", "platform_upload", "platform_processing", "platform_confirmation_wait", "queue"].map(phase => { const timing = phases.find(p => p.phase === phase); return `<td>${timing?.samples ? `${duration(timing.p50_seconds)} / ${duration(timing.p95_seconds)}<small>${number(timing.samples)} 个样本</small>` : timing?.applicable === false ? "不适用" : "未记录"}</td>`; }).join("")}</tr>`; }).join("") || '<tr><td colspan="11" class="pm-empty">暂无已完成的计时样本</td></tr>';
+  }
+  function renderFbSupport(data) {
+    const panel = $("pmFbSupport");
+    if (!panel) return;
+    panel.hidden = !data;
+    if (!data) { panel.innerHTML = ""; return; }
+    const progress = data.progress || {};
+    const count = key => progress[key] == null ? "未知" : number(progress[key]);
+    panel.innerHTML = `<div class="pm-section-head"><div><h2>Facebook 发布准备 ${badge(!data.available ? "unavailable" : data.ok ? "healthy" : "blocked")}</h2><p class="pm-muted">全站视频任务 · 每分钟检查 · 最近检查 ${e(time(data.collected_at))}</p></div></div><div class="pm-sources" style="display:grid;gap:8px">`
+      + (data.alerts || []).map(message => `<p class="pm-notice error" role="alert">${e(message)}</p>`).join("")
+      + (data.available ? `<p>${(data.services || []).map(service => `${e(service.name)}：${service.ok ? "正常" : "异常"}`).join(" · ")}</p><p>到期待短链 ${count("due_pending")} · 持续超过 5 分钟 ${count("overdue_pending")} · 最长观察等待 ${duration(progress.oldest_pending_seconds)}</p><p>未来预约 ${count("future_scheduled")} · 平台处理中 ${count("platform_processing")} · 发布执行中 ${count("executing")} · 结果待核对 ${count("outcome_unknown")} · 暂停核对 ${count("held")}</p>` : "")
+      + '<p class="pm-muted">积压提示仅统计已到期、素材就绪且持续等待短链的任务。未来预约、平台处理中和结果待核对分别显示。</p></div>';
   }
   function meter(label, value, text) { const valid = value != null && Number.isFinite(Number(value)); return `<div><div class="pm-resource-head"><span>${e(label)}</span><b>${e(text == null ? (valid ? `${number(value)}%` : "—") : text)}</b></div><div class="pm-meter"><span style="width:${valid ? Math.max(0, Math.min(100, Number(value))) : 0}%"></span></div></div>`; }
   function memory(used, total) { return { percent: used != null && total > 0 ? used / total * 100 : null, text: used != null && total > 0 ? `${(used / 1073741824).toFixed(1)} / ${(total / 1073741824).toFixed(1)} GB` : "—" }; }
@@ -82,6 +122,13 @@
     const inferred = [busy, idle, alive].every(v => Number.isInteger(v) && v >= 0) && alive >= busy + idle ? alive - busy - idle : null;
     const draining = stage.draining_workers == null || stage.draining_workers === inferred ? inferred : null;
     const notes = [];
+    if (stage.min_pending != null) {
+      const reasons = {cos_below_min_pending:"低于接单阈值", higher_priority_slot:"GPU 或 CPU 有可用制作槽",
+        cos_queue_unavailable:"云端队列暂不可用", capacity_limit:"已达到并发上限", node_offline:"节点离线",
+        no_eligible_task:"暂无可领取任务", awaiting_assignment:"等待分配", account_busy:"任务资源占用"};
+      const reason = stage.max_workers === 0 ? "已停止接单" : reasons[stage.admission_reason] || stage.admission_reason || "可接单";
+      notes.push(`可领取 ${number(stage.eligible_pending)} 条，最低 ${number(stage.min_pending)} 条，执行中 ${number(stage.active_jobs)} 条。${reason}`);
+    }
     if (draining > 0) notes.push(`${number(draining)} 个排空进程已停止新领取，无在途任务，等待退出。`);
     if (stage.draining_busy_workers > 0) notes.push(`${number(stage.draining_busy_workers)} 个忙碌进程已停止新领取，当前任务完成后退出。`);
     if (Number.isFinite(busy) && Number.isFinite(stage.max_workers) && busy > stage.max_workers) notes.push(`自然排空：当前 ${number(busy)} 个任务继续完成，目标并发 ${number(stage.max_workers)}，暂不补充任务。`);
@@ -94,12 +141,47 @@
     if (process.status === "busy" && process.draining) return IDLE_REASONS.draining_busy;
     return IDLE_REASONS[process.idle_reason] || process.idle_reason || (process.status === "busy" ? "正在处理任务" : "未上报等待原因");
   }
+  function diskMeter(label, used, total, percent) {
+    const text = used != null && total > 0 && percent != null
+      ? `${number(used / 2 ** 30)} / ${number(total / 2 ** 30)} GiB · ${number(percent)}%` : "—";
+    return meter(label, percent, text);
+  }
+  function bandwidth(bps) {
+    if (!Number.isFinite(bps) || bps < 0) return "—";
+    if (bps === 0) return "0 Mbps";
+    if (bps < 1000) return `${number(bps)} bps`;
+    if (bps < 1e6) return `${number(bps / 1000)} Kbps`;
+    return `${number(bps / 1e6)} Mbps`;
+  }
+  function workerResources(host, assist, staleCache) {
+    const ram = memory(host.memory_used_bytes, host.memory_total_bytes);
+    const cells = [meter(assist ? "所在服务器 CPU 使用率" : "CPU 使用率", host.cpu_percent),
+      meter(assist ? "所在服务器内存" : "内存", ram.percent, ram.text)];
+    if (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) {
+      const vram = memory(host.gpu_memory_used_bytes, host.gpu_memory_total_bytes);
+      cells.push(meter("GPU 运算使用率", host.gpu_percent), meter("显存", vram.percent, vram.text),
+        meter("视频编码器使用率", host.encoder_percent),
+        '<div class="pm-hint">GPU 运算与视频编码器分别统计；判断制作负载需同时查看这两项和 CPU。</div>');
+    }
+    const fresh = !host.stale && !staleCache && Date.now() - Date.parse(host.last_seen_at) <= 45000;
+    const io = fresh ? host : {};
+    cells.push(diskMeter("系统盘", io.root_disk_used_bytes, io.root_disk_total_bytes, io.root_disk_percent));
+    if (host.data_disk_total_bytes != null) {
+      cells.push(diskMeter("任务数据盘", io.data_disk_used_bytes, io.data_disk_total_bytes, io.data_disk_percent));
+    }
+    const rates = [["下行带宽", io.network_rx_bps], ["上行带宽", io.network_tx_bps]].map(
+      ([label, rate]) => `<div class="pm-resource-head" title="默认网卡在相邻两次心跳之间的平均传输速率"><span>${label}</span><b>${bandwidth(rate)}</b></div>`);
+    if (host.data_disk_total_bytes != null) cells.push(...rates);
+    else cells.push(`<div>${rates.join("")}</div>`);
+    return cells.join("");
+  }
   function renderWorkers(data) {
+    snapshotLabel("workers", `全站渠道 · 今日完成截至 ${time(data.generated_at)}（北京时间）`);
     const selectedHost = $("pmHost").value;
-    (data.items || []).forEach(host => { HOSTS[host.host_id] = host.label || HOSTS[host.host_id] || host.host_id; });
+    (data.items || []).forEach(host => { HOSTS[host.host_id] = host.host_id === "hk-cpu-assist" ? "香港 CPU 辅助制作" : host.label || HOSTS[host.host_id] || host.host_id; });
     $("pmHost").innerHTML = '<option value="">全部服务器</option>' + (data.items || []).map(host => `<option value="${e(host.host_id)}">${e(HOSTS[host.host_id])}</option>`).join("");
     $("pmHost").value = (data.items || []).some(h => h.host_id === selectedHost) ? selectedHost : "";
-    $("pmWorkers").innerHTML = (data.items || []).map(host => { const ram = memory(host.memory_used_bytes, host.memory_total_bytes), vram = memory(host.gpu_memory_used_bytes, host.gpu_memory_total_bytes); return `<article class="pm-worker" data-worker-host="${e(host.host_id)}"><div class="pm-worker-head"><div class="pm-worker-title"><span class="pm-server-icon">${(host.gpu_count > 0 || host.gpu_memory_total_bytes > 0) ? "GPU" : "CPU"}</span><h2>${e(host.label || HOSTS[host.host_id] || host.host_id)}</h2></div>${badge(host.stale ? "stale" : "healthy")}</div><div class="pm-worker-resources">${meter("CPU 使用率", host.cpu_percent)}${meter("内存", ram.percent, ram.text)}${(host.gpu_count > 0 || host.gpu_memory_total_bytes > 0) ? meter("GPU 运算使用率", host.gpu_percent) + meter("显存", vram.percent, vram.text) + meter("视频编码器使用率", host.encoder_percent) + '<div class="pm-hint">GPU 运算与视频编码器分别统计；判断制作负载需同时查看这两项和 CPU。</div>' : ""}</div>${(host.stages || []).map(renderWorkerStage).join("")}<div class="pm-worker-foot">最近心跳 ${e(time(host.last_seen_at))} · ${host.stale ? "心跳延迟，进程数可能不是当前值" : "统计来自执行进程心跳"}</div></article>`; }).join("") || '<div class="pm-panel pm-empty">尚未收到服务器心跳；不会将缺失数据视为零进程。</div>';
+    $("pmWorkers").innerHTML = (data.items || []).map(host => { const assist = host.host_id === "hk-cpu-assist"; return `<article class="pm-worker" data-worker-host="${e(host.host_id)}"><div class="pm-worker-head"><div class="pm-worker-title"><span class="pm-server-icon">${host.host_id === "cos-cloud" ? "COS" : (!assist && (host.gpu_count > 0 || host.gpu_memory_total_bytes > 0)) ? "GPU" : "CPU"}</span><h2>${e(HOSTS[host.host_id] || host.label || host.host_id)}</h2></div>${badge(host.stale ? "stale" : "healthy")}</div><div class="pm-worker-resources" ${host.host_id === "cos-cloud" ? "hidden" : ""}>${host.host_id === "cos-cloud" ? "" : workerResources(host, assist, data.meta?.offload_cache_stale)}</div>${assist ? '<div class="pm-worker-foot">与“香港 GPU”共用一台服务器；上方为整机负载。此进程仅用 CPU 制作，最多占用 6 核，不承担发布。</div>' : ""}${(host.stages || []).map(renderWorkerStage).join("")}<div class="pm-worker-foot">最近心跳 ${e(time(host.last_seen_at))} · ${host.stale ? "心跳延迟，进程数可能不是当前值" : "进程状态来自心跳；完成数来自任务回执"}</div></article>`; }).join("") || '<div class="pm-panel pm-empty">尚未收到服务器心跳；不会将缺失数据视为零进程。</div>';
     const currentProcesses = (data.processes || []).filter(process => process.status !== "offline" || process.current_task_id != null || process.current_source_key);
     $("pmProcessRows").innerHTML = currentProcesses.map(process => `<tr><td><strong>${e(HOSTS[process.host_id] || process.host_id)}</strong><small>${e(process.worker_id)}${process.pid == null ? "" : ` · PID ${e(process.pid)}`}</small></td><td>${e(STAGES[process.stage] || process.stage)}<small>${badge(process.status)}${process.status === "busy" && process.draining ? ' <span class="pm-badge draining">停止新领取</span>' : ""}</small></td><td>${e(process.current_source_key || process.current_task_id || "—")}${process.channel ? `<small>${e(CHANNELS[process.channel] || process.channel)}</small>` : ""}</td><td>${e(PHASES[process.phase] || process.phase || "—")}</td><td>${duration(process.elapsed_seconds)}</td><td>${e(time(process.last_seen_at))}</td><td>${e(processReason(process))}</td></tr>`).join("") || `<tr><td colspan="7" class="pm-empty">${e(data.visibility_message || "暂无有新鲜心跳或未结束任务的进程")}</td></tr>`;
     if (auth?.user?.is_admin && data.capacity) renderCapacity(data.capacity);
@@ -109,7 +191,7 @@
     capacity = value;
     $("pmCapacitySection").hidden = false;
     $("pmCapacityVersion").textContent = `配置版本 ${number(value.version)}`;
-    $("pmCapacityForms").innerHTML = `<div class="pm-capacity-grid">${(value.hosts || []).map((row, i) => `<form class="pm-capacity-row" data-host="${e(row.host_id)}" data-stage="${e(row.stage)}"><label for="pmCap${i}">${e(HOSTS[row.host_id] || row.host_id)} · ${e(STAGES[row.stage] || row.stage)}<small class="pm-muted"> ${row.scaling_mode === "manual" ? "手动" : "自动"} · 当前目标 ${number(row.max_workers)}，${row.scaling_mode === "manual" ? "保存后按此并发接单" : "并发上限"}</small></label><input id="pmCap${i}" name="max_workers" type="number" min="0" max="64" step="1" value="${e(row.ceiling)}" required aria-label="${e(HOSTS[row.host_id] || row.host_id)}${e(STAGES[row.stage])}并发上限"><button class="pm-button" type="submit">保存</button><button class="pm-button" type="submit" data-drain="true">停止接单</button></form>`).join("")}</div><form id="pmGlobalCapacity" class="pm-capacity-platforms"><label>发布总并发<input name="global_publish_limit" type="number" min="1" max="64" step="1" value="${e(value.global_publish_limit)}" required></label>${Object.keys(CHANNELS).map(c => `<label>${CHANNELS[c]} 发布上限<input name="channel_${c}" type="number" min="1" max="64" step="1" value="${e(value.channel_limits?.[c])}" required></label>`).join("")}<button class="pm-button primary" type="submit">保存发布限制</button></form>`;
+    $("pmCapacityForms").innerHTML = `<div class="pm-capacity-grid">${(value.hosts || []).map((row, i) => `<form class="pm-capacity-row" data-host="${e(row.host_id)}" data-stage="${e(row.stage)}"><label for="pmCap${i}">${e(HOSTS[row.host_id] || row.host_id)} · ${e(STAGES[row.stage] || row.stage)}<small class="pm-muted"> ${row.scaling_mode === "manual" ? "手动" : "自动"} · 当前目标 ${number(row.max_workers)}，${row.scaling_mode === "manual" ? "保存后按此并发接单" : "并发上限"}</small></label><input id="pmCap${i}" name="max_workers" type="number" min="0" ${row.host_id === "cos-cloud" && row.stage === "prepare" ? "" : 'max="64"'} step="1" value="${e(row.ceiling)}" required aria-label="${e(HOSTS[row.host_id] || row.host_id)}${e(STAGES[row.stage])}并发上限">${row.host_id === "cos-cloud" ? `<label>并发模式<select name="scaling_mode"><option value="manual" ${row.scaling_mode === "manual" ? "selected" : ""}>手动</option><option value="auto" ${row.scaling_mode === "auto" ? "selected" : ""}>自动</option></select></label><label>最低待制作数<input name="min_pending" type="number" min="0" step="1" value="${e(row.min_pending)}" required></label>` : ""}<button class="pm-button" type="submit">保存</button><button class="pm-button" type="submit" data-drain="true">停止接单</button></form>`).join("")}</div><form id="pmGlobalCapacity" class="pm-capacity-platforms"><label>发布总并发<input name="global_publish_limit" type="number" min="1" step="1" value="${e(value.global_publish_limit)}" required></label>${Object.keys(CHANNELS).map(c => `<label>${CHANNELS[c]} 发布上限<input name="channel_${c}" type="number" min="1" max="64" step="1" value="${e(value.channel_limits?.[c])}" required></label>`).join("")}<button class="pm-button primary" type="submit">保存发布限制</button></form>`;
   }
   function renderTasks(data) {
     nextCursor = data.next_cursor || "";
@@ -123,10 +205,24 @@
     loading = true; $("pmRefresh").disabled = true; const generation = requestGeneration;
     const requests = [["summary", filters(false), renderSummary], ["workers", filters(false), renderWorkers], ["tasks", filters(true), renderTasks]];
     try {
-      const results = await Promise.allSettled(requests.map(([view, query]) => api(`/api/pipeline-monitor/${view}?${query}`)));
+      const results = await Promise.allSettled(requests.map(([view, query, render]) => api(`/api/pipeline-monitor/${view}?${query}`).then(data => {
+        if (generation === requestGeneration) render(data);
+        return data;
+      }).catch(error => {
+        if (generation === requestGeneration) {
+          if (view === "summary") { summaryFailed = true; renderSummarySnapshot(); }
+          else snapshotLabel(view, null, true);
+        }
+        throw error;
+      })));
       if (generation !== requestGeneration) { queuedRefresh = true; return; }
       const errors = [];
-      results.forEach((result, index) => { if (result.status === "fulfilled") requests[index][2](result.value); else errors.push(result.reason?.message || "部分数据读取失败"); });
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          const view = requests[index][0];
+          errors.push(`${{ summary: "渠道汇总", workers: "服务器统计", tasks: "任务明细" }[view]}：${result.reason?.message || "读取失败"}`);
+        }
+      });
       notice("pmError", errors.length ? [...new Set(errors)].join("；") : "");
       if (errors.length) $("pmLiveDot").classList.add("stale");
     } finally {
@@ -141,8 +237,12 @@
     const fields = new FormData(form), payload = { expected_version: capacity.version };
     if (form.dataset.host) Object.assign(payload, { host_id: form.dataset.host, stage: form.dataset.stage, max_workers: event.submitter?.dataset.drain ? 0 : Number(fields.get("max_workers")) });
     else Object.assign(payload, { global_publish_limit: Number(fields.get("global_publish_limit")), channel_limits: Object.fromEntries(Object.keys(CHANNELS).map(c => [c, Number(fields.get(`channel_${c}`))])) });
+    if (form.dataset.host === "cos-cloud") {
+      payload.scaling_mode = fields.get("scaling_mode");
+      payload.min_pending = Number(fields.get("min_pending"));
+    }
     capacityBusy = true; form.querySelectorAll("button,input").forEach(input => input.disabled = true); notice("pmCapacityError", "");
-    try { const result = await api("/api/pipeline-monitor/capacity", { method: "PUT", body: JSON.stringify(payload) }); if (result.capacity) renderCapacity(result.capacity, true); else capacity = null; document.activeElement?.blur(); await refresh(); }
+    try { const result = await api(form.dataset.host === "cos-cloud" ? "/api/pipeline-monitor/cos-capacity" : "/api/pipeline-monitor/capacity", { method: "PUT", body: JSON.stringify(payload) }); if (result.capacity) renderCapacity(result.capacity, true); else capacity = null; document.activeElement?.blur(); await refresh(); }
     catch (error) { notice("pmCapacityError", error.message); }
     finally { capacityBusy = false; form.querySelectorAll("button,input").forEach(input => input.disabled = false); if (!capacity) refresh(); }
   }
@@ -169,16 +269,19 @@
     try {
       auth = await api("/api/ui/topbar"); UiTopbar.render({ auth, userCard: "#userCard", authButton: "#authButton" });
       $("authButton").onclick = () => UiTopbar.handleAuthAction({ auth, api });
-      Promise.resolve(QuickNav.render({ container: "#quickNav", auth, activeKey: "pipelineMonitor" })).catch(() => notice("pmError", "导航加载失败，请刷新重试。"));
+      const navReady = Promise.resolve(QuickNav.render({ container: "#quickNav", auth, activeKey: "pipelineMonitor" })).catch(() => notice("pmError", "导航加载失败，请刷新重试。"));
       if (!auth.authenticated) { $("pmGate").textContent = "请先登录 AI 自动后台查看制作与发布监测。"; return; }
       $("pmEnrollOpen").hidden = !auth.user?.is_admin;
-      $("pmGate").hidden = true; $("pmContent").hidden = false; totals({}); await refresh();
-      timer = setInterval(() => { if (!document.hidden && !capacityBusy) refresh(); }, 15000);
-      document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+      navReady.then(() => window.AiWorkbench?.mount(auth));
+      if (auth.user?.is_admin) window.dispatchEvent(new Event("pm-admin-ready"));
+      $("pmGate").hidden = true; $("pmContent").hidden = false; totals({});
+      timer = setInterval(() => { checkSummaryFreshness(); if (!document.hidden && !capacityBusy) refresh(); }, 15000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkSummaryFreshness(); refresh(); } });
       window.addEventListener("pagehide", () => { clearInterval(timer); clearEnrollment(); }, { once: true });
+      await refresh();
     } catch (error) { $("pmGate").textContent = "监测页面暂不可用，请刷新重试。"; notice("pmError", error.message); }
   }
   // Export pure render helpers for the browser contract tests without credentials.
-  window.PipelineMonitor = { escape: e, number, duration, time, detailUrl, renderSummary, renderWorkers, renderTasks };
+  window.PipelineMonitor = { escape: e, number, duration, time, detailUrl, renderSummary, renderWorkers, renderTasks, renderFbSupport };
   boot();
 })();

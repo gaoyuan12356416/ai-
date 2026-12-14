@@ -6,10 +6,11 @@
   <meta http-equiv="Cache-Control" content="no-store, max-age=0" />
   <meta http-equiv="Pragma" content="no-cache" />
   <title>FB Page 自动发布模板 - AI自动后台</title>
-  <link rel="stylesheet" href="/ui-topbar.css" />
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8" />
   <link rel="stylesheet" href="/fb-auto-publish.css?v=compact-plan-20261111-v1" />
+<link rel="stylesheet" href="/ai-focus.css?v=1214b">
 </head>
-<body>
+<body class="ao-layout ao-fb-edit">
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
@@ -52,7 +53,7 @@
           <div class="notice-mark">i</div>
           <div>
             <strong>保存只更新模板配置，不会立即发布。</strong>
-            已启用模板可直接编辑；保存成功后自动停用，并返回模板列表。
+            已启用模板可直接编辑；保存后保留自动发布状态，已有任务继续按原配置执行。
           </div>
         </section>
 
@@ -101,6 +102,11 @@
             <div class="field">
               <label for="cooldown">Page 素材冷却天数</label>
               <input id="cooldown" type="number" min="0" max="3650" value="30" />
+            </div>
+            <div class="field">
+              <label for="materialPageLimit">同批每个原始素材 ID 最多分给几个账号</label>
+              <input id="materialPageLimit" type="number" min="0" max="9007199254740991" step="1" placeholder="沿用模板默认规则" aria-describedby="materialPageLimitHelp" />
+              <span id="materialPageLimitHelp" class="helper">按不同 FB Page 计数，每批重新计算。填 0 表示不限。留空时，按消耗或 ROAS 优先分配的纯 Mobo 模板默认 1 个，其他自动模板不限。</span>
             </div>
             <div class="field">
               <label for="dramaCooldown">同 Page 同剧冷却（小时）</label>
@@ -188,7 +194,7 @@
               <span class="helper">每个 Page 在时段起点后分散发布；0 表示不额外错峰。</span>
             </div>
             <div class="field wide form-actions">
-              <p class="helper">保存后关闭本模板的自动发布并返回列表。需要继续自动发布时，请在列表中重新启用。</p>
+              <p class="helper">保存后保留当前自动发布状态并返回列表。已生成的任务继续使用原配置，修改后的设置用于后续新任务；今日已生成的随机排期保持不变。</p>
               <div id="capacityEstimate" class="helper">选择 Page 池后可查看每日预计发布量。</div>
               <p class="helper">Page 池统计最多延迟 30 秒，保存与发布时会实时复核。</p>
               <div class="actions">
@@ -207,11 +213,13 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/ui-topbar.js"></script>
-  <script src="/quick-nav.js?v=20261126-material-channels"></script>
+  <script src="/quick-nav.js?v=3e6e44f6a699"></script>
   <script src="/fb-auto-publish-common.js?v=20261119-fast1"></script>
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
   <script src="/material-product-picker.js?v=20261118products1"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/fb-auto-publish-template.js?v=20261126-channels1"></script>
+  <script src="/ai-workbench.js?v=1214c"></script>
+<script src="/fb-auto-publish-template.js?v=1214b"></script>
+<script src="/ai-focus.js?v=1214b"></script>
 </body>
 </html>

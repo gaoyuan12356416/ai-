@@ -2,36 +2,40 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>发布效果分析 · 社媒数据报表</title>
+  <title>社媒效果分析 · 数据报表</title>
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
-  <link rel="stylesheet" href="/ui-topbar.css?v=20260903-1">
-  <link rel="stylesheet" href="/social-analytics.css?v=20261020-v1">
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8">
+  <link rel="stylesheet" href="/social-analytics.css?v=20261201-gantt-income1">
+  <link rel="stylesheet" href="/tt-landing-report.css?v=1">
 </head>
 <body>
 <div class="app">
   <aside class="sidebar">
     <div class="brand"><div class="brand-mark">剧</div><div><strong>AI自动后台</strong><small>内容制作与发布管理</small></div></div>
     <nav id="quickNav" class="nav" aria-label="后台主导航"></nav>
-    <div class="sidebar-note"><strong>社媒数据报表</strong><span>从内容发布到付费转化</span></div>
+    <div class="sidebar-note"><strong>数据报表</strong><span>从内容发布到付费转化</span></div>
   </aside>
   <main class="main analytics-main">
     <header class="topbar">
-      <div><div class="analytics-eyebrow"><span class="social-dot" aria-hidden="true">▥</span> SOCIAL · ANALYTICS</div><h1>发布效果分析</h1><p>YouTube 与 X 统一统计，查看每个人员、渠道与剧目的发布效果。</p></div>
-      <div class="toolbar"><div class="user-card" id="userCard"></div><button type="button" class="btn btn-secondary" id="authButton">登录</button><button type="button" class="btn btn-secondary" id="refreshPage">刷新数据</button></div>
+      <div><div class="analytics-eyebrow"><span class="social-dot" aria-hidden="true">▥</span> SOCIAL · ANALYTICS</div><h1>社媒效果分析</h1><p>统一查看各社媒渠道、人员与剧目的发布效果。</p></div>
+      <div class="toolbar"><div class="user-card" id="userCard"></div><button type="button" class="btn btn-secondary" id="authButton">登录</button><button type="button" class="btn btn-secondary" id="refreshPage">刷新数据</button><button type="button" class="btn btn-primary" id="fetch-report-data" disabled>手动抓取数据</button></div>
     </header>
 
     <div class="scope-strip"><span id="scope-label">正在核验数据权限</span><span>UTC 自然日 · 金额 USD</span></div>
+    <div id="fetch-report-status" class="analytics-message" role="status" aria-live="polite" hidden></div>
     <div id="page-message" class="analytics-message" role="status" aria-live="polite">正在加载报表…</div>
     <form id="report-filters" class="analytics-panel filter-panel" aria-label="报表筛选">
-      <fieldset id="filter-fields" disabled>
+      <fieldset id="date-fields" disabled>
         <div class="filter-heading"><h2>筛选与分组</h2><span>多条件组合，聚焦你关心的数据</span></div>
         <div class="date-search-row">
           <div class="date-field"><label for="date-start">开始日期 <small>UTC</small></label><input type="date" id="date-start" required></div>
           <span class="date-separator" aria-hidden="true">—</span>
           <div class="date-field"><label for="date-end">结束日期 <small>UTC</small></label><input type="date" id="date-end" required></div>
-          <div class="date-shortcuts" aria-label="日期快捷选择"><button type="button" data-days="7">近 7 天</button><button type="button" data-days="30">近 30 天</button></div>
+          <div class="date-shortcuts" aria-label="日期快捷选择"><button type="button" data-range="yesterday">昨天</button><button type="button" data-range="today">今天</button><button type="button" data-days="7">近 7 天</button><button type="button" data-days="30">近 30 天</button></div>
           <label class="report-search"><span>搜索剧目</span><input type="search" id="report-search" placeholder="输入剧名或剧 ID" maxlength="200"></label>
         </div>
+      </fieldset>
+      <fieldset id="filter-fields" disabled>
         <div id="dimension-filters" class="dimension-filters"></div>
         <div class="group-row"><span class="group-label" id="group-label">分组维度 <small>最多 3 项</small></span><div class="group-choices" id="group-choices" role="group" aria-labelledby="group-label"></div></div>
         <div class="filter-actions"><span id="filter-hint">默认近 7 个完整自然日，截至昨日（UTC）。</span><button type="button" class="btn btn-secondary" id="reset-filters">重置</button><button type="submit" class="btn btn-primary" id="apply-filters">应用筛选</button></div>
@@ -43,6 +47,42 @@
       <div id="quality-message" class="analytics-message warning" role="status" hidden></div>
       <div id="platform-quality" class="platform-quality" aria-label="各渠道数据完整性"></div>
       <div id="kpi-grid" class="kpi-grid" aria-label="核心指标"></div>
+      <section id="tt-landing" class="analytics-panel" aria-labelledby="tt-landing-title" hidden>
+        <div class="chart-heading"><div><h2 id="tt-landing-title">TikTok 中间页漏斗</h2><p id="tt-period"></p></div>
+          <a href="/tt" target="_blank" rel="noopener">打开中间页 ↗</a></div>
+        <div class="tt-inner">
+          <div id="tt-state" role="status" aria-live="polite"></div>
+          <div id="tt-result" hidden>
+            <div id="tt-kpis"></div>
+            <form id="tt-controls">
+              <label>细分维度 <select id="tt-group"><option value="day">日期（UTC）</option></select></label>
+              <label>指标 <select id="tt-view"><option value="lookup">访问与查找</option><option value="actions">页面互动与出站</option></select></label>
+              <label>查找 <input id="tt-term" type="search" maxlength="100" placeholder="追剧码、剧名、素材或任务 ID"></label>
+              <button class="btn btn-secondary" type="submit">查询</button>
+              <button class="btn btn-secondary" id="tt-export" type="button">导出中间页 CSV</button>
+            </form>
+            <div id="tt-cuts" aria-label="当前细分条件"></div>
+            <div class="tt-scroll" tabindex="0" role="region" aria-label="中间页细分指标，可横向滚动">
+              <table><thead id="tt-head"></thead><tbody id="tt-body"></tbody></table>
+            </div>
+            <div id="tt-pager"><span id="tt-page"></span><button type="button" id="tt-prev">上一页</button><button type="button" id="tt-next">下一页</button></div>
+            <details id="tt-notes"><summary>统计口径与覆盖时间</summary><p id="tt-coverage"></p>
+              <p>PV 统计两个入口成功返回的 GET 请求。日 UV 按 UTC 当天的 IP 与浏览器标识匿名去重，跨日相加。流量类型可筛出已识别的机器人或工具。</p>
+              <p>手动搜索和推荐查找分别统计解析接口请求。搜索命中率以手动搜索成功数除以手动搜索数。页面互动由浏览器回传。结果访客点击率按日去重，统计看过结果的访客中点击继续观看的比例。出站动作包括搜索结果的继续观看和推荐剧跳转。播放、付费及收入请看本报表的下游指标。</p>
+              <p>追剧码与已确认发布回执、剧目和归因路由唯一匹配时，才归属到具体帖子。推荐剧和仅带 Content ID 的查找可按剧目查看。破折号表示尚未采集、无适用分母或无法按该维度归属。</p>
+              <p>入口账号标记取自主页链接的 af_adset_id，页面互动沿用当次入口标记。TT 账号取自发布回执。历史查找请求没有随请求记录入口标记。</p>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section id="template-gantt" class="analytics-panel template-gantt" aria-labelledby="template-gantt-heading" hidden>
+        <div class="chart-heading"><div><h2 id="template-gantt-heading">发布模板甘特图</h2><p id="template-gantt-caption"></p></div><label class="gantt-zero-toggle"><input type="checkbox" id="gantt-hide-zero"> 仅看有发布的模板</label></div>
+        <div class="gantt-legend"><span><i class="enabled"></i>开启</span><span><i class="disabled"></i>关闭 / 已删除</span><span><i class="unknown"></i>历史状态未知</span><span>每日：发布数 / 收入 / 每帖收入（USD）</span></div>
+        <p id="template-gantt-warning" class="gantt-warning" hidden></p>
+        <div id="template-gantt-chart" class="gantt-scroll" tabindex="0" role="region" aria-label="模板开启区间、每日发布数量与收入，可横向滚动"></div>
+        <p id="template-gantt-note" class="gantt-detail"></p>
+        <p id="template-gantt-detail" class="gantt-detail" aria-live="polite">点击日期格查看启停时段、收入与每帖收入。</p>
+      </section>
       <div class="chart-grid">
         <section class="analytics-panel trend-panel" aria-labelledby="trend-heading">
           <div class="chart-heading"><div><h2 id="trend-heading">每日趋势</h2><p>当前筛选范围 · 按 UTC 自然日汇总</p></div><label class="metric-selector"><span class="sr-only">趋势指标</span><select id="trend-metric"></select></label></div>
@@ -60,24 +100,30 @@
       </section>
       <section class="analytics-panel detail-panel" aria-labelledby="detail-heading">
         <div class="chart-heading"><div><h2 id="detail-heading">分组数据明细</h2><p id="table-description"></p></div><label class="page-size-label">每页 <select id="page-size"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option></select> 组</label></div>
+        <p id="unit-metric-note" class="unit-metric-note"></p>
         <div class="analytics-table-scroll" tabindex="0" role="region" aria-label="可横向滚动的报表明细"><table class="analytics-table"><caption class="sr-only">分组指标，可点击列标题排序；金额单位为美元，比例单位为百分比。</caption><thead id="report-head"></thead><tbody id="report-body"></tbody></table></div>
         <div class="report-pagination"><span id="page-summary"></span><div><button type="button" class="btn btn-secondary btn-sm" id="previous-page" disabled>上一页</button><span id="page-number"></span><button type="button" class="btn btn-secondary btn-sm" id="next-page" disabled>下一页</button></div></div>
       </section>
       <details class="metric-definitions"><summary>指标口径与数据说明</summary><div>
-        <p><strong>归因：</strong>效果源表的 campaign ID 按渠道关联发布记录或手动短链账本中的 af_c_id，采用记录冻结的人员、账号和剧目信息。归属冲突的数据单列待归属，不通过名称或 af_channel 推测归属。</p>
-        <p><strong>成功发布：</strong>YouTube 按确认公开的视频去重；X 按确认完成的目标账号发布去重，分为 Post 与 Repost，中转源 Post 不重复计数。手动短链只计效果，不计成功发布。Post / Repost 仅适用于 X。</p>
-        <p><strong>点击 / 访问：</strong>落地页点击次数与访问次数，不代表社媒曝光或视频播放量。效果指标统计全部历史链接在所选日期产生的效果。</p>
+        <p><strong>统计范围</strong>　Facebook、X 和 YouTube 统计后台已确认公开发布的内容及 YouTube 手动短链。TikTok 渠道合计覆盖 2250 落地页。收入按所选 UTC 日期统计，包含历史内容在这段时间产生的收入。</p>
+        <p><strong>归因</strong>按渠道站点与已冻结短链核对活动 ID，沿用发布账本中的人员、账号和剧目信息。Facebook 另核对冻结的 Page ID 和素材 ID。</p>
+        <p><strong>成功发布：</strong>YouTube 按确认公开的视频去重；X 按确认完成的目标账号发布去重，分为 Post 与 Repost，中转源 Post 不重复计数；Facebook 按确认完成的主页帖子去重，包含 AI 后台旧自动发布和新手动发布。手动短链只计效果，不计成功发布；Facebook 手动发布属于发布记录。Post / Repost 仅适用于 X。</p>
+        <p><strong>Facebook 范围：</strong>合并手动发布来源 2310 与自动发布来源 2049；仅保留来源匹配且已确认成功的 AI 后台发布记录。两个来源分别检查完整性。</p>
+        <p><strong>TikTok 自营</strong>使用站点 2250，按活动 ID 及完整活动名匹配已确认公开发布的短链。归属明确的效果计入对应人员。站点管理员的渠道合计另含待归属效果，可按人员分组查看“TikTok 渠道待归属”。</p>
+        <p><strong>点击 / 访问：</strong>落地页点击次数与访问次数，不代表社媒曝光或视频播放量。只统计上述 AI 后台内容在所选日期产生的效果。</p>
         <p><strong>安装 / 付费转化：</strong>付费转化为源表充值人数，所选日期的每日人数相加，跨日不去重。安装率 = 安装 ÷ 点击；付费率 = 付费转化 ÷ 安装。分母为 0 或数据未知时显示「—」。</p>
-        <p><strong>收入 / 退款：</strong>金额单位 USD，分别展示，不自动冲抵。</p>
+        <p><strong>总收入</strong>为充值和已回传的 IAA 广告收入之和，退款单列。IAA 自 2026-11-23 UTC 收益日起按账单归属，缺少回传的日期显示为待回传。金额单位为 USD。</p>
         <p><strong>生成链接数：</strong>当前筛选下，在所选 UTC 日期内创建的有效链接数量；与效果指标按效果发生日期统计的口径不同。</p>
+        <p><strong>单次发布：</strong>单次成本按期内已知发布接口费和视频体积流量费除以成功发布数；缺项单独标记，不代表完整账单。单次收入按期内总收入除以期内成功发布数，包含历史帖子贡献，不代表逐帖生命周期收益。X 中转原帖费用和视频体积由已确认的目标转发分摊，避免重复计费。</p>
+        <p><strong>估算费率：</strong>2026-11-30 核对的 <a href="https://docs.x.com/x-api/getting-started/pricing" target="_blank" rel="noopener">X 刊例价</a>：带链接 Post $0.20、无链接 Post $0.015，Repost 按互动创建 $0.015 估算；流量统一参考 <a href="https://www.tencentcloud.com/document/product/213/39743" target="_blank" rel="noopener">腾讯云香港公网流出价</a> $0.12/GB（1024³ 字节），每个发布视频按一次传输估算。无可核实费用的项目不计入。</p>
         <p><strong>数据完整性：</strong>未同步或不可用数据不按 0 统计；不完整的合计仅包含已有渠道和日期。待归属、明确排除项不计入人员合计，单独核对。管理员查看同租户数据，普通用户仅查看本人数据。</p>
       </div></details>
     </section>
-    <footer class="page-footer">AI自动后台 · 社媒数据报表</footer>
+    <footer class="page-footer">AI自动后台 · 数据报表</footer>
   </main>
 </div>
-<script src="/quick-nav.js?v=20261020-social-analytics-v1"></script>
+<script src="/quick-nav.js?v=3e6e44f6a699"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/social-analytics.js?v=20261020-v1"></script>
+<script src="/report-refresh.js?v=20261125-1"></script><script src="/tt-landing-report.js?v=1"></script><script src="/social-analytics.js?v=1214b"></script>
 </body>
 </html>

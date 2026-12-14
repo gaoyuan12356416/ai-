@@ -982,11 +982,12 @@
     }
 
   </style>
-  <link rel="stylesheet" href="/ui-topbar.css?v=202605261220" />
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8" />
 
+<link rel="stylesheet" href="/ai-focus.css?v=1214b">
 </head>
 
-<body>
+<body class="ao-layout ao-cover">
 
   <div class="app">
 
@@ -1240,7 +1241,7 @@
 
 
 
-  <script src="/quick-nav.js"></script>
+  <script src="/quick-nav.js?v=3e6e44f6a699"></script>
   <script>
     const state = {
 
@@ -1414,7 +1415,7 @@ const els = {
 
     async function loadProducts() {
 
-      const data = await api("/api/drama-material/products");
+      const data = await api("/api/drama-screenshot-material/products");
 
       state.products = data.items || [];
 
@@ -2069,6 +2070,7 @@ const els = {
 
   </script>
 
+<script src="/ai-focus.js?v=1214b"></script>
 </body>
 
 </html>

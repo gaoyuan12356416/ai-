@@ -2,35 +2,73 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const API = '/api/social-analytics';
-  const dimensions = {owner:'人员',platform:'渠道',drama:'剧目',channel:'账号/频道',link_type:'链接类型',language:'语言',date:'日期'};
-  const filterKeys = ['platform','owner','drama','channel','link_type','language'];
-  const platformNames = {youtube:'YouTube',x:'X'};
+  const dimensions = {date:'日期',platform:'渠道',owner:'人员',drama:'剧目',channel:'账号/频道/主页',publish_template:'细分发布模板',link_type:'链接类型',language:'语言'};
+  const defaultGroups = ['date','platform'];
+  const filterKeys = ['platform','owner','drama','channel','link_type','language','publish_template'];
   const metrics = {
     clicks:{label:'落地页点击',hint:'链接带来的点击次数',color:'#4d7ddd'},
     views:{label:'落地页访问',hint:'落地页访问次数',color:'#829acc'},
     installs:{label:'安装数',hint:'归因安装量',color:'#54a3a0'},
     conversions:{label:'付费转化数',hint:'每日充值人数累加 · 跨日不去重',color:'#aa93cf'},
-    revenue:{label:'收入 (USD)',hint:'收入金额 · 未扣除退款',color:'#ceac67',money:true},
+    revenue:{label:'总收入 (USD)',hint:'充值与已回传的 IAA 广告收入合计',color:'#ceac67',money:true},
+    iap:{label:'充值收入 (USD)',hint:'应用内购买',color:'#467ab2',money:true},
+    iaa:{label:'IAA 广告收入 (USD)',hint:'按 UTC 收益日统计',color:'#278877',money:true},
     refunds:{label:'退款 (USD)',hint:'退款金额',color:'#c39496',money:true},
     published_count:{label:'成功发布数',hint:'已确认完成的目标发布 · 按 UTC 发布日',color:'#4e809e'},
     post_count:{label:'X Post 数',hint:'X 目标账号 Post',color:'#537bb7'},
     repost_count:{label:'X Repost 数',hint:'X 目标账号 Repost',color:'#7695ae'},
-    install_rate:{label:'安装率',percent:true},pay_rate:{label:'付费率',percent:true},links:{label:'生成链接数',hint:'所选 UTC 日期内创建的有效链接',color:'#8a99b0'}
+    install_rate:{label:'安装率',percent:true},pay_rate:{label:'付费率',percent:true},links:{label:'生成链接数',hint:'所选 UTC 日期内创建的有效链接',color:'#8a99b0'},
+    cost_per_publish:{label:'单次发布成本 (USD)',hint:'接口费＋视频体积×流量刊例价，按成功发布数平均，估算值',money:true,precision:4},
+    revenue_per_publish:{label:'单次发布收入 (USD)',hint:'期内总收入÷期内成功发布数，含历史帖子贡献，非逐帖生命周期收益',money:true,precision:4}
   };
-  const kpiKeys = ['revenue','published_count','clicks','views','installs','conversions','refunds','links'];
-  const chartMetricKeys = ['revenue','published_count','clicks','views','installs','conversions','refunds','post_count','repost_count','links'];
+  const unitMetricKeys = ['cost_per_publish','revenue_per_publish'];
+  const tableMetricKeys = Object.keys(metrics).filter(key => ![...unitMetricKeys,'refunds','post_count','repost_count'].includes(key));
+  const kpiKeys = ['revenue','iap','iaa','published_count','clicks','views','installs','conversions','refunds','links'];
+  const chartMetricKeys = ['revenue','iap','iaa','published_count','clicks','views','installs','conversions','refunds','post_count','repost_count','links'];
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
-  const format = (value,key) => !finite(value) ? '—' : metrics[key]?.money ? '$' + Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) : metrics[key]?.percent ? Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + '%' : Number(value).toLocaleString('en-US',{maximumFractionDigits:2});
+  const format = (value,key) => !finite(value) ? '—' : metrics[key]?.money ? '$' + Number(value).toLocaleString('en-US',{minimumFractionDigits:metrics[key].precision || 2,maximumFractionDigits:metrics[key].precision || 2}) : metrics[key]?.percent ? Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + '%' : Number(value).toLocaleString('en-US',{maximumFractionDigits:2});
   const utcDate = date => date.toISOString().slice(0,10);
   const stamp = value => { const date = new Date(value); return value && Number.isFinite(date.getTime()) ? date.toISOString().replace('T',' ').slice(0,19) + ' UTC' : '未提供'; };
   let auth, options = {}, report = null, applied = null, allowed = false, dirty = false, busy = false;
   let epoch = 0, serial = 0, exportSerial = 0, exporting = false;
-  let reportController, exportController;
-  let entryApplied = false;
+  let reportController, exportController, optionsRequest;
+  let entryApplied = false, entryFiltersEdited = false;
+  let platformMetadata = {}, metricApplicability = {};
+  const refreshControls = window.bindReportRefresh?.({api:API, allowed:() => allowed, denied, reload:async () => {
+    if (busy) return null;
+    const generation = epoch;
+    const fresh = await request(API + '/options');
+    if (generation !== epoch || !allowed) return null;
+    const selected = new URLSearchParams();
+    for (const input of document.querySelectorAll('#dimension-filters input:checked')) selected.append(input.name,input.value);
+    options = fresh.options;
+    renderFilterOptions();
+    document.querySelectorAll('#dimension-filters .multi-filter').forEach(group => {
+      const values = selected.getAll(group.dataset.dimension);
+      if (!values.length) return;
+      fillFilterOptions(group);
+      const inputs = [...group.querySelectorAll('input[type=checkbox]')];
+      for (const input of inputs) input.checked = values.includes(input.value);
+      const count = inputs.filter(input => input.checked).length;
+      group.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
+    });
+    return await loadReport(dirty || !applied ? readQuery() : new URLSearchParams(applied));
+  }}) || (() => {});
 
   function isPublicationMetric(key) { return ['published_count','post_count','repost_count','links'].includes(key); }
-  function platformLabel(value) { return platformNames[value] || String(value); }
+  function platformLabel(value) {
+    return report?.platform_metadata?.[value]?.label || report?.quality?.platforms?.[value]?.label
+      || platformMetadata[value]?.label || options.platform?.find(item => item.value === value)?.label || String(value);
+  }
+  function appliesTo(row,key) {
+    const applicability = report?.metric_applicability || report?.meta?.metric_applicability || metricApplicability;
+    const supported = applicability[key] || (['post_count','repost_count'].includes(key) ? ['x'] : null);
+    if (!supported) return true;
+    const selected = row?.platforms || (row?.platform ? [row.platform] : report?.meta?.platforms)
+      || (applied?.getAll('platform').length ? applied.getAll('platform') : options.platform?.map(item => item.value) || []);
+    return selected.some(platform => supported.includes(platform));
+  }
   function statusText(status) {
     return ({complete:'已有源数据',partial:'数据不完整',unavailable:'待核实',missing:'未同步',unsynced:'未同步'})[status] || String(status || '');
   }
@@ -39,7 +77,7 @@
     return statusText(status);
   }
   function metricDisplay(row,key) {
-    if (row.platform === 'youtube' && ['post_count','repost_count'].includes(key)) return '不适用';
+    if (!appliesTo(row,key)) return '不适用';
     return format(row[key],key);
   }
 
@@ -47,7 +85,10 @@
     const node = $('#page-message'); node.textContent = text; node.className = 'analytics-message' + (kind ? ' ' + kind : ''); node.hidden = !text;
   }
   function scopeLabel(scope) { $('#scope-label').textContent = scope === 'tenant' ? '数据范围：本租户全部人员（管理员）' : '数据范围：仅本人归属数据'; }
+  let shownQuery = "", retained = false;
   function clearReport() {
+    shownQuery = ""; retained = false;
+    window.TTLandingReport?.clear();
     report = null;
     $('#report-content').classList.add('hidden');
     for (const id of ['kpi-grid','trend-chart','conversion-chart','ranking-chart','report-head','report-body','report-period','report-updated','page-summary','page-number','quality-message','platform-quality','ranking-caption','table-description','trend-caption']) $('#' + id).replaceChildren();
@@ -59,8 +100,9 @@
     reportController?.abort(); exportController?.abort();
     allowed = false; busy = false; exporting = false; applied = null; options = {};
     clearReport(); $('#dimension-filters').replaceChildren(); $('#filter-fields').disabled = true;
+    $('#date-fields')?.setAttribute('disabled','');
     $('#scope-label').textContent = '数据权限不可用';
-    message(error.message || (error.status === 401 ? '登录已失效，请重新使用飞书登录。' : '暂无社媒数据报表权限，请联系管理员。'),'error');
+    message(error.message || (error.status === 401 ? '登录已失效，请重新使用飞书登录。' : '暂无数据报表权限，请联系管理员。'),'error');
     if (error.status === 401) { auth = {...auth,authenticated:false}; UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton'}); }
   }
   async function request(path,{signal,raw = false,...init} = {}) {
@@ -72,7 +114,7 @@
       const response = await fetch(path,{credentials:'same-origin',cache:'no-store',...init,signal:controller.signal,headers:{Accept:raw ? 'text/csv' : 'application/json',...(init.body ? {'Content-Type':'application/json'} : {})}});
       if (!response.ok) {
         let payload; try { payload = await response.json(); } catch (_) { payload = {}; }
-        const error = new Error(payload.message || (response.status === 401 ? '登录已失效，请重新使用飞书登录。' : response.status === 403 ? '暂无社媒数据报表权限，请联系管理员。' : '数据读取失败，请稍后重试（' + response.status + '）。'));
+        const error = new Error(payload.message || (response.status === 401 ? '登录已失效，请重新使用飞书登录。' : response.status === 403 ? '暂无数据报表权限，请联系管理员。' : '数据读取失败，请稍后重试（' + response.status + '）。'));
         error.status = response.status; throw error;
       }
       if (raw) {
@@ -86,7 +128,8 @@
     } finally { clearTimeout(timeout); signal?.removeEventListener('abort',abort); }
   }
   function updateControls() {
-    const usable = allowed && !!report && !busy && !dirty;
+    refreshControls();
+    const usable = allowed && !!report && !busy && !dirty && !retained;
     $('#export-report').disabled = !usable || exporting;
     $('#export-report').innerHTML = exporting ? '正在导出…' : '<span aria-hidden="true">↓</span> 导出全部分组 CSV';
     $('#previous-page').disabled = !usable || Number(report?.pagination?.page) <= 1;
@@ -99,36 +142,85 @@
     $('#report-head').querySelectorAll('button').forEach(button => { button.disabled = !usable; });
   }
   function markDirty() {
-    if (!allowed) return;
+    if (!allowed) {
+      if ($('#date-fields')?.disabled === false) {
+        entryFiltersEdited = true;
+        if (busy) {
+          try { void loadReport(entryQuery(), true); }
+          catch (error) { ++serial; reportController?.abort(); busy = false; message(error.message,'error'); }
+        }
+      }
+      return;
+    }
     dirty = true;
     // Prevent a pending query/export from becoming the result of newly edited filters.
     if (busy) { ++serial; reportController?.abort(); busy = false; clearReport(); message('筛选条件已修改，请点击「应用筛选」查询。'); }
     if (exporting) { ++exportSerial; exportController?.abort(); exporting = false; }
     $('#filter-hint').textContent = '筛选尚未应用；请点击「应用筛选」更新数据。'; $('#filter-hint').className = 'dirty-hint'; updateControls();
   }
-  function dateRange(days) {
-    const end = new Date(); end.setUTCHours(0,0,0,0); end.setUTCDate(end.getUTCDate()-1);
+  function dateRange(days, endOffset = 1) {
+    const end = new Date(); end.setUTCHours(0,0,0,0); end.setUTCDate(end.getUTCDate()-endOffset);
     const start = new Date(end); start.setUTCDate(start.getUTCDate()-days+1);
     $('#date-start').value = utcDate(start); $('#date-end').value = utcDate(end);
   }
   function renderFilterOptions() {
-    $('#dimension-filters').innerHTML = filterKeys.map(key => `<details class="multi-filter" data-dimension="${key}"><summary><span>${dimensions[key]}</span><strong data-count>全部</strong></summary><div class="filter-popover"><input type="search" class="option-search" aria-label="搜索${dimensions[key]}选项" placeholder="搜索${dimensions[key]}"><div class="filter-option-list">${(options[key] || []).map(item => `<label class="filter-option"><input type="checkbox" name="${key}" value="${esc(item.value)}"><span>${esc(item.label || item.value)}</span></label>`).join('')}<div class="filter-empty" ${(options[key] || []).length ? 'hidden' : ''}>暂无可选项</div></div><button type="button" class="filter-clear">清除选择</button></div></details>`).join('');
+    $('#dimension-filters').innerHTML = filterKeys.map(key => `<details class="multi-filter" data-dimension="${key}"><summary><span>${dimensions[key]}</span><strong data-count>全部</strong></summary><div class="filter-popover"><input type="search" class="option-search" aria-label="搜索${dimensions[key]}选项" placeholder="搜索${dimensions[key]}"><div class="filter-option-list"></div><button type="button" class="filter-clear">清除选择</button></div></details>`).join('');
+  }
+  async function loadOptions() {
+    if (filterKeys.every(key => Array.isArray(options[key]))) return true;
+    if (optionsRequest) return optionsRequest;
+    const generation = epoch;
+    optionsRequest = request(API + '/options').then(result => {
+      if (generation !== epoch) return false;
+      if (!result.options || filterKeys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选项加载失败，请重新展开重试。');
+      options = result.options; platformMetadata = result.platform_metadata || {}; metricApplicability = result.metric_applicability || {};
+      return true;
+    }).finally(() => { if (generation === epoch) optionsRequest = null; });
+    return optionsRequest;
+  }
+  async function openFilter(detail) {
+    const list = detail.querySelector('.filter-option-list'), generation = epoch;
+    try {
+      if (!options[detail.dataset.dimension]) list.textContent = '正在加载筛选项…';
+      if (await loadOptions() && detail.isConnected) {
+        fillFilterOptions(detail);
+        const search = detail.querySelector('.option-search');
+        if (search.value) search.dispatchEvent(new Event('input', {bubbles:true}));
+      }
+    } catch (error) {
+      if (generation !== epoch) return;
+      if (error.status === 401 || error.status === 403) denied(error);
+      else list.textContent = '筛选项加载失败，请重新展开重试。';
+    }
+  }
+  function fillFilterOptions(detail) {
+    const list = detail.querySelector('.filter-option-list');
+    if (list.childElementCount || !options[detail.dataset.dimension]) return;
+    const key = detail.dataset.dimension, items = options[key] || [];
+    list.innerHTML = items.map(item => `<label class="filter-option"><input type="checkbox" name="${key}" value="${esc(item.value)}"><span>${esc(item.label || item.value)}</span></label>`).join('') +
+      `<div class="filter-empty" ${items.length ? 'hidden' : ''}>暂无可选项</div>`;
   }
   function renderGroupOptions() {
-    $('#group-choices').innerHTML = Object.entries(dimensions).map(([key,label]) => `<label class="group-choice"><input type="checkbox" name="group" value="${key}" ${['owner','platform'].includes(key) ? 'checked' : ''}><span>${label}</span></label>`).join('');
+    $('#group-choices').innerHTML = Object.entries(dimensions).map(([key,label]) => `<label class="group-choice"><input type="checkbox" name="group" value="${key}" ${defaultGroups.includes(key) ? 'checked' : ''}><span>${label}</span></label>`).join('');
   }
   function selectedGroups() { return Array.from(document.querySelectorAll('[name="group"]:checked'),n => n.value); }
   function updateGroupLimit() { const count = selectedGroups().length; document.querySelectorAll('[name="group"]').forEach(input => { input.disabled = !input.checked && count >= 3; }); }
-  function applyEntryQuery() {
-    const query = new URLSearchParams(location.search);
-    if (!query.size) return;
+  function initialDateAndSearch() {
+    dateRange(7);
+    const query = new URLSearchParams(entryApplied ? '' : location.search);
     for (const key of ['start','end']) {
       const value = query.get(key);
       if (/^\d{4}-\d{2}-\d{2}$/.test(value || '')) $('#date-' + key).value = value;
     }
     $('#report-search').value = (query.get('search') || '').slice(0,200);
+  }
+  function applyEntryQuery() {
+    const query = new URLSearchParams(location.search);
+    if (!query.size) return;
     for (const key of filterKeys) {
       const values = query.getAll(key);
+      if (!values.length) continue;
+      fillFilterOptions($('#dimension-filters [data-dimension="' + key + '"]'));
       document.querySelectorAll(`input[name="${key}"]`).forEach(input => {
         // Saved YouTube report URLs used unprefixed account IDs.
         input.checked = values.includes(input.value) || (key === 'channel' && query.getAll('platform').length === 1
@@ -151,7 +243,7 @@
     const query = readQuery(), original = new URLSearchParams(location.search);
     if ([...selectedGroups(),...Object.keys(metrics)].includes(original.get('sort'))) query.set('sort',original.get('sort'));
     if (['asc','desc'].includes(original.get('direction'))) query.set('direction',original.get('direction'));
-    if (/^[1-9]\d{0,3}$/.test(original.get('page') || '')) query.set('page',original.get('page'));
+    if (!entryFiltersEdited && /^[1-9]\d{0,3}$/.test(original.get('page') || '')) query.set('page',original.get('page'));
     return query;
   }
   function readQuery() {
@@ -168,31 +260,49 @@
     if (![value.pagination.page,value.pagination.pages,value.pagination.total,value.pagination.page_size].every(finite)) throw new Error('分页数据无效，请刷新后重试。');
     return value;
   }
-  async function loadReport(query) {
-    if (!allowed) return;
+  async function loadReport(query, initial = false) {
+    if (!allowed && !initial) return;
+    if (busy && applied?.toString() === query.toString()) return false;
     const current = ++serial, generation = epoch;
     reportController?.abort(); exportController?.abort(); ++exportSerial; exporting = false;
     reportController = new AbortController(); busy = true; dirty = false; applied = new URLSearchParams(query);
     $('#filter-hint').textContent = '按 UTC 自然日统计；筛选后点击「应用筛选」生效。'; $('#filter-hint').className = '';
     document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; });
-    clearReport(); message('正在查询报表，请稍候…');
+    const keep = !!report && allowed && shownQuery === query.toString() && !initial;
+    if (keep) {
+      updateControls();
+      message("正在更新，当前显示上次成功结果…");
+    } else {
+      clearReport(); message("正在查询报表，请稍候…");
+    }
     try {
       const result = await request(API + '/report?' + query,{signal:reportController.signal});
       if (current !== serial || generation !== epoch) return;
-      report = validateReport(result); busy = false; renderReport(); message('');
+      report = validateReport(result); busy = false;
+      retained = false; shownQuery = query.toString();
+      allowed = true; $('#filter-fields').disabled = false;
+      renderReport(); message('');
+      window.TTLandingReport?.load(applied, denied);
       history.replaceState(null,'',location.pathname + '?' + applied.toString() + location.hash);
+      return report.meta.warehouse_version || false;
     } catch (error) {
       if (current !== serial || generation !== epoch) return;
       busy = false;
       if (error.status === 401 || error.status === 403) denied(error);
-      else { clearReport(); message(error.message || '数据读取失败，请重试。','error'); }
+      else if (keep && report && !dirty) {
+        retained = true;
+        message("更新失败，保留相同筛选下的上次结果。导出已暂停，请点击刷新重试。", "error");
+      } else { clearReport(); message(error.message || "数据读取失败，请重试。","error"); }
+      return false;
     } finally { if (current === serial && generation === epoch) { busy = false; updateControls(); } }
   }
   function renderQuality() {
     const quality = report.quality, warnings = [];
     const missing = Array.isArray(quality.missing_dates) ? quality.missing_dates : [];
+    const unverified = Array.isArray(quality.unverified_dates) ? quality.unverified_dates : [];
     if (quality.complete === false) warnings.push('当前合计不完整，仅包含已可用的渠道和日期；缺失数据不按零统计。');
     if (missing.length) warnings.push(`有 ${missing.length} 个日期未同步：${missing.slice(0,10).join('、')}${missing.length > 10 ? ' 等' : ''}。汇总仅包含已有日期的数据，未同步日期不会按 0 处理。`);
+    if (unverified.length) warnings.push(`有 ${unverified.length} 个日期因读取失败或不可用而待核实，不能据此判断为未同步；请刷新重试。`);
     if (Number(quality.unmatched_campaigns) > 0) {
       const total = quality.unmatched_totals || {};
       warnings.push(`有 ${format(quality.unmatched_campaigns)} 个 campaign ID 待归属，未计入人员汇总${finite(total.revenue) ? '；待归属收入 ' + format(total.revenue,'revenue') : ''}。`);
@@ -204,8 +314,18 @@
     $('#platform-quality').innerHTML = Object.entries(platformQuality).map(([key,value]) => {
       const state = ['complete','partial','unavailable'].includes(value.state) ? value.state : 'unavailable';
       const dates = Array.isArray(value.missing_dates) ? value.missing_dates : [];
-      const details = [dates.length ? dates.length + ' 个日期未同步' : '', value.error ? String(value.error) : ''].filter(Boolean).join(' · ');
-      return `<div class="platform-status ${state}"><span class="platform-name">${esc(platformLabel(key))}</span><strong>${esc(statusText(state))}</strong>${details ? `<span class="platform-detail">${esc(details)}</span>` : ''}</div>`;
+      const details = [dates.length ? dates.length + ' 个日期未同步' : '', value.unverified_dates?.length ? value.unverified_dates.length + ' 个日期待核实' : '', value.error ? String(value.error) : ''].filter(Boolean).join(' · ');
+      const sources = Object.entries(value.sources || {}).map(([siteId,source]) => {
+        const sourceDetails = [statusText(source.state), source.missing_dates?.length ? source.missing_dates.length + ' 个日期未同步' : '', source.unverified_dates?.length ? source.unverified_dates.length + ' 个日期待核实' : '', source.error || ''];
+        if (key === 'tiktok' && source.unmatched_campaigns > 0) {
+          sourceDetails.push('已归属 ' + format(source.attributed_totals?.revenue,'revenue'),
+            '渠道待归属 ' + format(source.unmatched_totals?.revenue,'revenue'));
+        }
+        if (source.collector?.state && !['complete','available','ok'].includes(source.collector.state)) sourceDetails.push('归属采集待核实');
+        if (['stale','expired'].includes(source.collector?.freshness)) sourceDetails.push('归属快照已过期');
+        return `<span class="source-status" data-source="${esc(source.source_key || key + ':' + siteId)}">${esc(source.label || siteId)}（${esc(siteId)}）：${esc(sourceDetails.filter(Boolean).join(' · '))}</span>`;
+      }).join('');
+      return `<div class="platform-status ${state}" data-platform="${esc(key)}"><span class="platform-name">${esc(platformLabel(key))}</span><strong>${esc(statusText(state))}</strong>${details ? `<span class="platform-detail">${esc(details)}</span>` : ''}${sources ? `<div class="platform-sources">${sources}</div>` : ''}</div>`;
     }).join('');
   }
   function renderKpis() {
@@ -218,13 +338,13 @@
   function renderTrend() {
     if (!report) return;
     const key = $('#trend-metric').value, points = report.trend;
-    if (['post_count','repost_count'].includes(key) && applied.getAll('platform').join(',') === 'youtube') {
-      $('#trend-chart').innerHTML = emptyChart('该指标仅适用于 X','YouTube 成功发布请查看「成功发布数」');
+    if (!appliesTo(null,key)) {
+      $('#trend-chart').innerHTML = emptyChart('该指标不适用于所选渠道','发布情况请查看「成功发布数」');
       $('#trend-caption').textContent = ''; return;
     }
     const available = points.filter(row => finite(row[key]));
-    $('#trend-caption').textContent = metrics[key].label + (metrics[key].money ? ' · USD' : '') + ' · 将鼠标悬停或键盘聚焦数据点查看详情；断点表示未同步，橙色点表示当日数据不完整。';
-    if (!available.length) { $('#trend-chart').innerHTML = emptyChart('暂无可展示的趋势',points.length ? '所选日期的数据尚未同步' : '当前筛选没有可用的日期数据'); return; }
+    $('#trend-caption').textContent = metrics[key].label + (metrics[key].money ? ' · USD' : '') + ' · 将鼠标悬停或键盘聚焦数据点查看详情；断点表示数据暂不可用，橙色点表示当日数据不完整。';
+    if (!available.length) { $('#trend-chart').innerHTML = emptyChart('暂无可展示的趋势',points.length ? '所选日期的数据暂不可用，请查看数据状态提示' : '当前筛选没有可用的日期数据'); return; }
     const width = 760,height = 260,left = 67,right = 19,top = 20,bottom = 39;
     const values = available.map(row => Number(row[key]));
     const minimum = Math.min(0,...values),maximum = Math.max(1,...values),range = maximum-minimum;
@@ -244,45 +364,121 @@
         const detail = `${row.date} · ${metrics[key].label}：${format(row[key],key)}${incomplete ? ' · ' + statusText(row.data_status) : ''}`;
         svg += `<circle class="trend-dot${incomplete ? ' partial' : ''}" cx="${x(index)}" cy="${y(Number(row[key]))}" r="3.5" tabindex="0" aria-label="${esc(detail)}"><title>${esc(detail)}</title></circle>`;
       }
-      else svg += `<text x="${x(index)}" y="${height-bottom-6}" text-anchor="middle"><title>${esc(row.date)} · 未同步</title>—</text>`;
+      else svg += `<text x="${x(index)}" y="${height-bottom-6}" text-anchor="middle"><title>${esc(row.date)} · 数据暂不可用</title>—</text>`;
     });
     $('#trend-chart').innerHTML = svg + '</svg>';
   }
   function renderConversion() {
     const stages = [{key:'clicks',label:'落地页点击',color:'#5c89dc'},{key:'installs',label:'安装',color:'#76aaa9',rate:'install_rate',rateLabel:'点击 → 安装'},{key:'conversions',label:'付费转化',color:'#a896ca',rate:'pay_rate',rateLabel:'安装 → 付费'}];
     const max = Math.max(1,...stages.map(stage => finite(report.totals[stage.key]) ? Number(report.totals[stage.key]) : 0));
-    $('#conversion-chart').innerHTML = stages.map(stage => { const value = report.totals[stage.key],size = finite(value) ? Math.max(0,Number(value))/max*100 : 0; return `<div class="conversion-stage"><div class="conversion-stage-head"><span>${stage.label}</span><strong>${format(value,stage.key)}</strong></div><div class="conversion-track" aria-hidden="true"><span style="width:${size}%;background:${stage.color}"></span></div><div class="conversion-rate"><span>${stage.rateLabel || '所选日期合计'}</span><span>${stage.rate ? format(report.totals[stage.rate],stage.rate) : finite(value) ? '' : '数据未同步'}</span></div></div>`; }).join('');
+    $('#conversion-chart').innerHTML = stages.map(stage => { const value = report.totals[stage.key],size = finite(value) ? Math.max(0,Number(value))/max*100 : 0; return `<div class="conversion-stage"><div class="conversion-stage-head"><span>${stage.label}</span><strong>${format(value,stage.key)}</strong></div><div class="conversion-track" aria-hidden="true"><span style="width:${size}%;background:${stage.color}"></span></div><div class="conversion-rate"><span>${stage.rateLabel || '所选日期合计'}</span><span>${stage.rate ? format(report.totals[stage.rate],stage.rate) : finite(value) ? '' : '数据暂不可用'}</span></div></div>`; }).join('');
   }
   function renderRanking() {
-    const key = applied.get('ranking_metric'),rows = report.ranking.slice(0,10);
+    const key = applied.get('ranking_metric'),rows = report.ranking.filter(row => appliesTo(row,key)).slice(0,10);
     $('#ranking-caption').textContent = report.group_by.map(group => dimensions[group]).join(' × ') + ' · 按' + metrics[key].label + '排序';
+    if (!appliesTo(null,key)) { $('#ranking-chart').innerHTML = emptyChart('该指标不适用于所选渠道','发布情况请查看「成功发布数」'); return; }
     if (!rows.length || rows.every(row => !finite(row[key]))) { $('#ranking-chart').innerHTML = emptyChart('暂无可展示的分组排名','请调整日期或筛选条件'); return; }
     const max = Math.max(1,...rows.map(row => finite(row[key]) ? Math.abs(Number(row[key])) : 0));
     $('#ranking-chart').innerHTML = rows.map((row,index) => `<div class="ranking-row"><span class="ranking-position">${index+1}</span><div class="ranking-content"><div class="ranking-copy"><span title="${esc(row.label)}">${esc(row.label || '未标记分组')}</span><strong>${metricDisplay(row,key)}</strong></div><div class="ranking-track" aria-hidden="true"><span style="width:${finite(row[key]) ? Math.abs(Number(row[key]))/max*100 : 0}%"></span></div></div></div>`).join('');
   }
   function renderTable() {
-    const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...Object.keys(metrics),'data_status'];
+    const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...tableMetricKeys,...unitMetricKeys];
     const sort = applied.get('sort'),direction = applied.get('direction');
     $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ') + ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条';
-    $('#report-head').innerHTML = '<tr>' + columns.map(key => key === 'drama_english_name' ? '<th scope="col" class="plain-heading">英文剧名</th>' : key === 'data_status' ? '<th scope="col" class="plain-heading">数据完整性</th>' : `<th scope="col" class="${metrics[key] ? 'number-column' : ''}" aria-sort="${key === sort ? direction === 'asc' ? 'ascending' : 'descending' : 'none'}"><button type="button" data-sort="${key}" class="${key === sort ? 'sorted' : ''}">${dimensions[key] || metrics[key].label}<span aria-hidden="true"> ${key === sort ? direction === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>`).join('') + '</tr>';
+    // Older cached HTML can load this script before it includes the cost note.
+    let unitMetricNote = $('#unit-metric-note');
+    if (!unitMetricNote) {
+      unitMetricNote = document.createElement('p');
+      unitMetricNote.id = 'unit-metric-note';
+      unitMetricNote.className = 'unit-metric-note';
+      $('#table-description').closest('.chart-heading').after(unitMetricNote);
+    }
+    unitMetricNote.textContent = '单次收入＝期内总收入÷期内成功发布数（含历史帖子收入）；发布数为 0 时显示 —。' + (report.meta.cost_pricing?.note || '成本按接口费与视频体积估算，缺项未计入。');
+    $('#report-head').innerHTML = '<tr>' + columns.map(key => key === 'drama_english_name' ? '<th scope="col" class="plain-heading">英文剧名</th>' : `<th scope="col" class="${metrics[key] ? 'number-column' : ''}" aria-sort="${key === sort ? direction === 'asc' ? 'ascending' : 'descending' : 'none'}"><button type="button" data-sort="${key}" class="${key === sort ? 'sorted' : ''}">${dimensions[key] || metrics[key].label}<span aria-hidden="true"> ${key === sort ? direction === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>`).join('') + '</tr>';
     $('#report-body').innerHTML = report.rows.length ? report.rows.map(row => '<tr>' + displayGroups.map(key => {
       if (key === 'drama_english_name') return `<td class="dimension-cell"><strong>${esc(row.drama_english_name || ({ambiguous:'英文名待核实',unavailable:'英文名暂不可用'}[row.drama_english_status]) || '暂无英文名')}</strong></td>`;
       const value = row[key],label = row[key + '_label'] || value || '未标记';
-      return `<td class="dimension-cell"><strong>${esc(label)}</strong>${['drama','channel'].includes(key) ? `<small>${key === 'drama' ? '剧 ID：' : '账号/频道 ID：'}${esc(value || '—')}</small>` : ''}</td>`;
-    }).join('') + Object.keys(metrics).map(key => `<td class="number-column">${metricDisplay(row,key)}</td>`).join('') + `<td class="data-status-cell">${esc(rowStatus(row) || (report.quality.complete ? '已有源数据' : '数据不完整'))}</td></tr>`).join('') : `<tr><td colspan="${columns.length}" class="empty-table">当前条件下没有可归属的数据，请调整日期或筛选条件。</td></tr>`;
+      return `<td class="dimension-cell"><strong>${esc(label)}</strong>${['drama','channel'].includes(key) ? `<small>${key === 'drama' ? '剧 ID：' : '账号/频道/主页 ID：'}${esc(value || '—')}</small>` : ''}</td>`;
+    }).join('') + tableMetricKeys.map(key => `<td class="number-column">${metricDisplay(row,key)}</td>`).join('') + unitMetricKeys.map(key => `<td class="number-column unit-metric-cell" title="${esc(key === 'cost_per_publish' ? row.cost_note || '成本数据暂不可用' : metrics[key].hint)}">${metricDisplay(row,key)}${key === 'cost_per_publish' && row.published_count ? `<small>${esc(row.cost_status_label || '无法估算')}</small>` : ''}</td>`).join('') + '</tr>').join('') : `<tr><td colspan="${columns.length}" class="empty-table">当前条件下没有可归属的数据，请调整日期或筛选条件。</td></tr>`;
     const {page,pages,total} = report.pagination;
     $('#page-summary').textContent = '共 ' + format(total) + ' 组' + (report.rows.length ? ' · 本页 ' + report.rows.length + ' 组' : '');
     $('#page-number').textContent = pages > 0 ? page + ' / ' + pages : '0 / 0';
+  }
+  const ganttStates = {enabled:'开启',disabled:'关闭',deleted:'已删除',unknown:'历史状态未知',not_created:'尚未创建',future:'尚未发生',not_applicable:'无模板开关'};
+  function ganttMoney(value, key) {
+    return format(value?.[key], key) + (finite(value?.[key]) && value?.data_status === 'partial' ? '*' : '');
+  }
+  function ganttCell(row, day, count, income) {
+    const start = Date.parse(day + 'T00:00:00Z'), end = start + 86400000;
+    const segments = (row.intervals || []).map(item => ({...item,
+      from:Math.max(start,Date.parse(item.start)), to:Math.min(end,Date.parse(item.end))
+    })).filter(item => item.to > item.from);
+    const text = segments.length ? segments.map(item => {
+      const from = new Date(item.from).toISOString().slice(11,16);
+      const to = item.to === end ? '24:00' : new Date(item.to).toISOString().slice(11,16);
+      return from + '–' + to + ' ' + (ganttStates[item.state] || '未知');
+    }).join('；') : (ganttStates[row.current_state] || '历史状态未知');
+    const label = row.label + ' · ' + day + ' UTC · 成功发布 ' + (finite(count) ? count + ' 条' : '待同步')
+      + (row.counts_partial ? '（已确认部分，数据待完整）' : '')
+      + ' · 收入 ' + ganttMoney(income,'revenue') + ' · 每帖收入 ' + ganttMoney(income,'revenue_per_publish') + ' USD'
+      + (income?.iaa_pending ? '（广告收入待回传）' : income?.data_status === 'partial' ? '（仅含已知部分）' : '')
+      + (finite(count) && Number(count) === 0 ? '（当天无发布，每帖收入不适用）' : '') + ' · ' + text;
+    const bars = segments.map(item => `<i class="${esc(item.state)}" style="left:${(item.from-start)/864000}%;width:${(item.to-item.from)/864000}%"></i>`).join('')
+      || `<i class="${row.current_state === 'not_applicable' ? 'not_created' : 'unknown'}" style="left:0;width:100%"></i>`;
+    return {label,bars};
+  }
+  function renderGantt() {
+    let panel = $('#template-gantt');
+    // A cached older HTML document may load the new script.
+    if (!panel) {
+      panel = document.createElement('section'); panel.id = 'template-gantt'; panel.className = 'analytics-panel template-gantt';
+      panel.innerHTML = '<div class="chart-heading"><div><h2>发布模板甘特图</h2><p id="template-gantt-caption"></p></div><label class="gantt-zero-toggle"><input type="checkbox" id="gantt-hide-zero"> 仅看有发布的模板</label></div><div class="gantt-legend"><span><i class="enabled"></i>开启</span><span><i class="disabled"></i>关闭 / 已删除</span><span><i class="unknown"></i>历史状态未知</span><span></span></div><p id="template-gantt-warning" class="gantt-warning" hidden></p><div id="template-gantt-chart" class="gantt-scroll" tabindex="0" role="region" aria-label="模板开启区间、每日发布数量与收入"></div><p id="template-gantt-detail" class="gantt-detail" aria-live="polite"></p>';
+      $('#kpi-grid').after(panel);
+    }
+    if (!$('#template-gantt-note')) {
+      const note = document.createElement('p'); note.id = 'template-gantt-note'; note.className = 'gantt-detail';
+      $('#template-gantt-detail').before(note);
+    }
+    panel.querySelector('.gantt-legend span:last-child').textContent = '每日：发布数 / 收入 / 每帖收入（USD）';
+    panel.hidden = !report?.group_by.includes('publish_template');
+    if (panel.hidden) return;
+    const timeline = report.template_timeline;
+    if (!timeline) {
+      $('#template-gantt-chart').innerHTML = emptyChart('模板时间线暂不可用','请刷新后重试。');
+      return;
+    }
+    const rows = (timeline.rows || []).filter(row => !$('#gantt-hide-zero').checked || row.counts.some(count => finite(count) && Number(count) > 0));
+    $('#template-gantt-caption').textContent = `${timeline.dates[0]} — ${timeline.dates.at(-1)} · UTC · ${rows.length} 个模板 / 来源 · 沿用全部筛选条件，不受明细分页影响`;
+    const warnings = [...(timeline.warnings || []),...(timeline.error ? [timeline.error] : [])];
+    $('#template-gantt-warning').textContent = warnings.join(' '); $('#template-gantt-warning').hidden = !warnings.length;
+    $('#template-gantt-note').textContent = timeline.note || '收入按 UTC 统计；每帖收入＝同期收入 ÷ 同期成功发布数。无发布或数据缺失显示 —，* 表示仅含已知部分。';
+    $('#template-gantt-detail').textContent = '点击日期格查看启停时段、收入与每帖收入。';
+    if (!rows.length) {
+      $('#template-gantt-chart').innerHTML = emptyChart('当前条件下没有模板记录',$('#gantt-hide-zero').checked ? '取消“仅看有发布的模板”可查看零发布模板。' : '可调整日期或筛选条件。');
+      return;
+    }
+    const today = utcDate(new Date());
+    $('#template-gantt-chart').innerHTML = '<table class="gantt-table"><caption class="sr-only">每行一个模板或发布来源；色条表示启停区间，每格展示每日成功发布数、收入、每帖收入；左侧为所选周期合计。</caption><thead><tr><th scope="col" class="gantt-template">发布模板 / 来源<small>周期合计 · USD · 每帖收入保留 4 位小数</small></th>'
+      + timeline.dates.map(day => `<th scope="col" class="${day === today ? 'gantt-today' : ''}"><span>${esc(day.slice(5))}</span><small>${['日','一','二','三','四','五','六'][new Date(day+'T00:00:00Z').getUTCDay()]}</small></th>`).join('') + '</tr></thead><tbody>'
+      + rows.map(row => {
+        const total = row.counts.some(finite) ? row.counts.reduce((sum,value) => sum + (finite(value) ? Number(value) : 0),0) : null;
+        const duration = finite(row.enabled_hours) ? `期内开启 ${Number(row.enabled_hours).toLocaleString('zh-CN',{maximumFractionDigits:1})} 小时` : '';
+        const period = row.period_metrics;
+        return `<tr><th scope="row" class="gantt-template"><strong title="${esc(row.label)}">${esc(row.label)}</strong><small>${esc(platformLabel(row.platform))} · 当前${esc(ganttStates[row.current_state] || '未知')}${duration ? ' · ' + duration : ''}${row.history_status === 'partial' ? ' · 部分历史未知' : ''}</small><div class="gantt-summary"><span><small>发布${row.counts_partial ? '（部分）' : ''}</small><b class="gantt-period-count">${finite(total) ? format(total) : '—'}</b></span><span><small>收入</small><b class="gantt-period-income">${esc(ganttMoney(period,'revenue'))}</b></span><span><small>每帖收入</small><b class="gantt-period-per-post">${esc(ganttMoney(period,'revenue_per_publish'))}</b></span></div></th>`
+          + timeline.dates.map((day,index) => {const count = row.counts[index],income = row.daily_metrics?.[index],cell = ganttCell(row,day,count,income); return `<td class="gantt-day ${day === today ? 'gantt-today' : ''}"><button type="button" class="gantt-cell ${Number(count) > 0 ? 'has-posts' : ''}" title="${esc(cell.label)}" aria-label="${esc(cell.label)}" data-gantt-detail="${esc(cell.label)}"><span class="gantt-band" aria-hidden="true">${cell.bars}</span><span class="gantt-count">${finite(count) ? format(count) : '—'}<em> 帖</em></span><span class="gantt-income"><em>收入 </em>${esc(ganttMoney(income,'revenue'))}</span><span class="gantt-per-post"><em>每帖 </em>${esc(ganttMoney(income,'revenue_per_publish'))}</span></button></td>`;}).join('') + '</tr>';
+      }).join('') + '</tbody></table>';
   }
   function renderReport() {
     $('#report-content').classList.remove('hidden'); scopeLabel(report.meta.scope);
     const platforms = applied.getAll('platform');
     $('#report-period').textContent = (report.meta.start || applied.get('start')) + ' — ' + (report.meta.end || applied.get('end')) + ' · UTC · ' + (platforms.length ? platforms.map(platformLabel).join(' / ') : '全部渠道') + (report.quality.complete === false ? ' · 合计不完整' : '');
-    $('#report-updated').textContent = '源数据更新：' + stamp(report.meta.source_updated_at) + ' · 查询时间：' + stamp(report.meta.fetched_at);
-    renderQuality(); renderKpis(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
+    $('#report-updated').textContent = report.meta.data_source === 'ads_ai_hourly_warehouse'
+      ? '每小时更新 · 最近同步：' + stamp(report.meta.fetched_at) + (report.meta.snapshot_stale ? ' · 更新延迟，正在显示上次成功数据' : '')
+      : '源数据更新：' + stamp(report.meta.source_updated_at) + ' · 查询时间：' + stamp(report.meta.fetched_at);
+    renderQuality(); renderKpis(); renderGantt(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
   }
   async function exportCsv() {
-    if (!report || !allowed || busy || dirty || exporting) return;
+    if (!report || !allowed || busy || dirty || exporting || retained) return;
     const current = ++exportSerial,generation = epoch,reportSerial = serial,query = new URLSearchParams(applied);
     exporting = true; exportController = new AbortController(); updateControls();
     try {
@@ -299,40 +495,52 @@
   }
   async function initialize() {
     const generation = ++epoch; ++serial; ++exportSerial;
-    reportController?.abort(); exportController?.abort(); allowed = false; busy = false; exporting = false; dirty = false;
-    clearReport(); $('#filter-fields').disabled = true; message('正在核验权限并加载筛选项…');
+    reportController?.abort(); exportController?.abort(); allowed = false; busy = false; exporting = false; dirty = false; entryFiltersEdited = false;
+    clearReport(); options = {}; optionsRequest = null; $('#dimension-filters').replaceChildren();
+    $('#date-fields')?.setAttribute('disabled',''); $('#filter-fields').disabled = true; message('正在核验报表权限…');
     try {
       auth = await request('/api/ui/topbar'); if (generation !== epoch) return;
       UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton'});
-      await Promise.resolve(QuickNav.render({container:'#quickNav',auth,activeKey:'socialAnalytics'})).catch(() => {});
+      void Promise.resolve(QuickNav.render({container:'#quickNav',auth,activeKey:'socialAnalytics'})).catch(() => {});
       if (generation !== epoch) return;
-      if (!auth.authenticated) { denied({status:401,message:'请先使用飞书登录后台，再查看社媒数据报表。'}); return; }
-      const result = await request(API + '/options'); if (generation !== epoch) return;
-      if (!result.options || filterKeys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选数据不完整，请点击「刷新数据」重试。');
-      options = result.options; allowed = true; renderFilterOptions(); renderGroupOptions(); updateGroupLimit(); scopeLabel(result.scope);
-      $('#filter-fields').disabled = false; dateRange(7); $('#report-search').value = ''; $('#page-size').value = '50';
-      $('#ranking-metric').value = 'clicks';
-      if (!entryApplied) { applyEntryQuery(); entryApplied = true; await loadReport(entryQuery()); }
-      else await loadReport(readQuery());
+      if (!auth.authenticated) { denied({status:401,message:'请先使用飞书登录后台，再查看数据报表。'}); return; }
+      initialDateAndSearch();
+      $('#date-fields')?.removeAttribute('disabled');
+      renderFilterOptions(); renderGroupOptions(); updateGroupLimit();
+      $('#page-size').value = '50'; $('#ranking-metric').value = 'clicks';
+      const entry = new URLSearchParams(location.search);
+      if (!entryApplied && filterKeys.some(key => entry.has(key))) {
+        if (!await loadOptions() || generation !== epoch) return;
+      }
+      const restore = !entryApplied;
+      if (restore) applyEntryQuery();
+      entryApplied = true;
+      await loadReport(restore ? entryQuery() : readQuery(), true);
     } catch (error) { if (generation !== epoch) return; if (error.status === 401 || error.status === 403) denied(error); else message(error.message || '报表初始化失败，请点击「刷新数据」重试。','error'); }
   }
   const metricOptions = chartMetricKeys.map(key => `<option value="${key}">${metrics[key].label}</option>`).join('');
   $('#trend-metric').innerHTML = metricOptions; $('#ranking-metric').innerHTML = metricOptions;
-  $('#report-filters').addEventListener('submit',event => { event.preventDefault(); try { void loadReport(readQuery()); } catch (error) { message(error.message,'error'); } });
+  $('#report-filters').addEventListener('submit',event => { event.preventDefault(); if (!allowed) return; try { void loadReport(readQuery()); } catch (error) { message(error.message,'error'); } });
   $('#report-filters').addEventListener('change',event => {
     if (event.target.name === 'group') updateGroupLimit();
     const detail = event.target.closest('.multi-filter'); if (detail) { const count = detail.querySelectorAll('input[type=checkbox]:checked').length; detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部'; }
     markDirty();
   });
   $('#report-search').addEventListener('input',markDirty);
+  $('#dimension-filters').addEventListener('toggle',event => {
+    if (allowed && event.target.matches('details[open]')) void openFilter(event.target);
+  },true);
   $('#dimension-filters').addEventListener('input',event => {
     if (!event.target.classList.contains('option-search')) return;
     const query = event.target.value.trim().toLowerCase(),detail = event.target.closest('.multi-filter'); let visible = 0;
+    if (!options[detail.dataset.dimension]) return;
+    fillFilterOptions(detail);
     detail.querySelectorAll('.filter-option').forEach(node => { const match = (node.textContent + ' ' + node.querySelector('input').value).toLowerCase().includes(query); node.hidden = !match; if (match) visible++; });
     const empty = detail.querySelector('.filter-empty'); empty.hidden = !!visible; empty.textContent = query ? '没有匹配选项' : '暂无可选项';
   });
   $('#dimension-filters').addEventListener('click',event => { const button = event.target.closest('.filter-clear'); if (!button) return; const detail = button.closest('.multi-filter'); detail.querySelectorAll('input[type=checkbox]').forEach(input => { input.checked = false; }); detail.querySelector('[data-count]').textContent = '全部'; markDirty(); });
   document.querySelectorAll('[data-days]').forEach(button => button.addEventListener('click',() => { dateRange(Number(button.dataset.days)); markDirty(); }));
+  document.querySelectorAll('[data-range]').forEach(button => button.addEventListener('click',() => { dateRange(1,button.dataset.range === 'today' ? 0 : 1); markDirty(); }));
   $('#reset-filters').addEventListener('click',() => { dateRange(7); $('#report-search').value = ''; renderFilterOptions(); renderGroupOptions(); updateGroupLimit(); markDirty(); });
   $('#trend-metric').addEventListener('change',renderTrend);
   $('#ranking-metric').addEventListener('change',() => { if (!applied || dirty) return; const query = new URLSearchParams(applied); query.set('ranking_metric',$('#ranking-metric').value); void loadReport(query); });
@@ -340,6 +548,8 @@
   $('#report-head').addEventListener('click',event => { const button = event.target.closest('[data-sort]'); if (!button || !report || busy || dirty) return; const query = new URLSearchParams(applied),key = button.dataset.sort; query.set('direction',query.get('sort') === key && query.get('direction') === 'desc' ? 'asc' : 'desc'); query.set('sort',key); query.set('page','1'); void loadReport(query); });
   for (const [id,delta] of [['previous-page',-1],['next-page',1]]) $('#' + id).addEventListener('click',() => { if (!report || busy || dirty) return; const query = new URLSearchParams(applied); query.set('page',String(Number(report.pagination.page)+delta)); void loadReport(query); });
   $('#export-report').addEventListener('click',exportCsv);
+  $('#report-content').addEventListener('change',event => { if (event.target.id === 'gantt-hide-zero') renderGantt(); });
+  $('#report-content').addEventListener('click',event => { const cell = event.target.closest('[data-gantt-detail]'); if (cell) $('#template-gantt-detail').textContent = cell.dataset.ganttDetail; });
   $('#refreshPage').addEventListener('click',() => { if (allowed && applied && !dirty) void loadReport(new URLSearchParams(applied)); else void initialize(); });
   $('#authButton').addEventListener('click',() => { const currentAuth = auth; if (currentAuth?.authenticated) denied({status:401,message:'正在退出登录…'}); void UiTopbar.handleAuthAction({auth:currentAuth,api:request}); });
   document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!node.contains(event.target)) node.open = false; }); });

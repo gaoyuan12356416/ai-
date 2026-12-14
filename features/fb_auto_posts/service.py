@@ -337,10 +337,17 @@ class Handler(BaseHTTPRequestHandler):
                 template = self.runtime.store.get_template(template_id, actor)
                 summary = self.runtime.validate_activation(template) if action == "enable" else {}
                 result = {"ok": True, "template": self.runtime.store.set_template_status(template_id, action == "enable", actor, payload["expected_version"], preserve_unsubmitted_before_utc=payload.get("preserve_unsubmitted_before_utc")), "page_summary": summary}
+            elif action == "run-now" and "candidate_pool" in payload:
+                from .candidate_pool import publish
+                result = publish(self.runtime, template_id, actor, payload)
             elif action == "run-now" and "drama_id" in payload:
+                from .candidate_pool import require_existing_legacy
+                require_existing_legacy(self.runtime, template_id, actor, payload)
                 from .hit_drama import publish_drama
                 result = publish_drama(self.runtime, template_id, actor, payload)
             elif action == "run-now" and ("material_id" in payload or "material_ids" in payload):
+                from .candidate_pool import require_existing_legacy
+                require_existing_legacy(self.runtime, template_id, actor, payload)
                 from .hit_material_batch import publish_material
                 result = publish_material(self.runtime, template_id, actor, payload)
             else:

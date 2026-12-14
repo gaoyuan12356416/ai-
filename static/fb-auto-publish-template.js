@@ -54,6 +54,8 @@
       metric_window_days: Number(ui.byId("metricDays").value),
       drama_launch_window_days: window.normalizeDramaLaunchWindow(ui.byId("launchDays").value),
       cooldown_days: Number(ui.byId("cooldown").value),
+      max_pages_per_material: ui.byId("materialPageLimit").value === ""
+        ? null : ui.byId("materialPageLimit").valueAsNumber,
       drama_cooldown_hours: Number(ui.byId("dramaCooldown").value),
       stagger_minutes: schedule.mode === "fixed" ? Number(ui.byId("staggerMinutes").value) : 0,
       drama_rule: {
@@ -147,6 +149,7 @@
     ui.byId("metricDays").value = Number(config.metric_window_days || 7);
     ui.byId("launchDays").value = config.drama_launch_window_days ?? 0;
     ui.byId("cooldown").value = Number(config.cooldown_days || 0);
+    ui.byId("materialPageLimit").value = config.max_pages_per_material ?? "";
     ui.byId("dramaCooldown").value = Number(config.drama_cooldown_hours || 0);
     ui.byId("staggerMinutes").value = Number(config.stagger_minutes || 0);
     setRange("d", config.drama_rule);
@@ -260,11 +263,12 @@
         body: JSON.stringify(body),
       });
       const saved = ui.readItem(result);
-      if (!ui.positiveId(saved.id || saved.template_id) || saved.status !== "disabled") {
-        throw new Error("未确认模板已保存并关闭自动发布，请刷新核对模板状态。");
+      if (!ui.positiveId(saved.id || saved.template_id) || !["enabled", "disabled"].includes(saved.status)) {
+        throw new Error("未确认模板保存结果，请刷新核对模板配置。");
       }
-      ui.byId("formMessage").textContent = "保存成功，自动发布已关闭，正在返回模板列表…";
+      ui.byId("formMessage").textContent = "保存成功，自动发布保持" + (saved.status === "enabled" ? "开启" : "关闭") + "，正在返回模板列表…";
       ui.byId("formMessage").className = "status-line success";
+      unsaved = false;
       window.location.href = "/fb-auto-publish-templates.html";
     } catch (error) {
       ui.byId("formMessage").textContent = error.message || "模板保存失败";
@@ -276,17 +280,29 @@
     }
   }
 
+  let unsaved = false;
   function bindEvents() {
+    const form = ui.byId("templateForm");
+    for (const event of ["input","change"]) form.addEventListener(event, e => {
+      if (state.templateReady && !e.target.closest(".ao-preview")) unsaved = true;
+    });
+    window.addEventListener("beforeunload", event => {
+      if (unsaved) { event.preventDefault(); event.returnValue = ""; }
+    });
     ui.byId("templateForm").addEventListener("submit", event => void saveTemplate(event));
     ui.byId("scheduleMode").addEventListener("change", toggleSchedule);
     ui.byId("fixedTimes").addEventListener("input", estimate);
     ui.byId("randomCount").addEventListener("input", estimate);
     ui.byId("poolList").addEventListener("change", estimate);
-    ui.byId("resetForm").addEventListener("click", () => window.location.reload());
+    ui.byId("resetForm").addEventListener("click", () => {
+      if (unsaved && !window.confirm("放弃这次未保存的编辑，恢复已保存的模板？")) return;
+      unsaved = false;
+      window.location.reload();
+    });
   }
 
   void ui.boot({
-    onReady: async () => {
+    onReady: async auth => {
       window.MaterialProductPicker.render();
       bindEvents();
       ui.byId("retryEditorLoad").addEventListener("click", () => window.location.reload());
@@ -297,6 +313,7 @@
           const item = await templateRequest;
           if (!ui.positiveId(item && (item.id || item.template_id))) throw new Error("模板不存在或不可访问。");
           hydrateTemplate(item);
+          if (auth.user?.is_admin) void window.AiWorkbench?.preview(templateId, ui.templateVersion(item));
           renderTargetDayPlans(item.target_daily_plans);
         } else {
           toggleSchedule();

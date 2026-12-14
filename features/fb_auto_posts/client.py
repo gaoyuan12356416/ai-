@@ -96,7 +96,7 @@ def request_admin(method: Any, path: Any, *, payload: Optional[Mapping[str, Any]
     # Ordinary run-now only enqueues a due slot. A named drama synchronously
     # resolves its language versions and screens Page/material eligibility.
     # Stay below the existing 300-second public proxy timeout.
-    drama_run = method == "POST" and path.endswith("/run-now") and payload is not None and "drama_id" in payload
+    drama_run = method == "POST" and path.endswith("/run-now") and payload is not None and ("drama_id" in payload or "candidate_pool" in payload)
     timeout = 240 if drama_run else (30 if path.endswith("/run-now") else (900 if path.endswith("/enable") else 120))
     try:
         response = session.request(method, base + path, params=dict(query or {}) or None, json=dict(payload) if payload is not None else None, headers=headers, timeout=timeout, allow_redirects=False)
