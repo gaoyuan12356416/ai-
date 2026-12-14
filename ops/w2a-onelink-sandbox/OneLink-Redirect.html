@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="w2a" id="w2a" data-app="{{range $i, $app := .apps}}{{if eq $i 0}}{{$app.AppId}}{{end}}{{end}}" data-pixel="{{.landing.PixelId}}">
+  <link rel="icon" href="data:,">
+  <title>{{.title}}</title>
+  {{if .linkes}}
+  <script>let link={{.linkes}}</script>
+  {{/* The reference template explicitly selects the drama SDK. Never wait for the pixel SDK. */}}
+  {{if eq .landing.Type 1}}
+    <script async src="/js/{{if eq .sdk "fb_tt_drama_campaign"}}{{.sdk}}{{else}}fb_tt_drama_campaign{{end}}.js?{{if eq .landing.PageInfo 0}}tid={{.landing.Id}}&amp;{{end}}p={{.landing.PixelId}}&amp;pix={{.landing.PixelId}}&amp;pev={{.landing.PageEvent}}&amp;r=2"
+            integrity="sha384-6rJk/RBnV7N9BHA9WZVxeeNwu2t9AGTrsfFBZaurzZOmgbO+q9sNtx8adZIr4vNW" crossorigin="anonymous"
+            onload="window.RL=function(){}"></script>
+  {{else}}
+    <script async src="https://cdn.usrgrow.com/js/{{if eq .sdk "fb_tt_drama_campaign"}}{{.sdk}}{{else}}fb_tt_drama_campaign{{end}}.js?p={{.landing.PixelId}}&amp;pev={{.landing.PageEvent}}&amp;r=2"
+            integrity="sha384-6rJk/RBnV7N9BHA9WZVxeeNwu2t9AGTrsfFBZaurzZOmgbO+q9sNtx8adZIr4vNW" crossorigin="anonymous"
+            onload="window.RL=function(){}"></script>
+  {{end}}
+  {{end}}
+  <script>
+  (function () {
+    'use strict';
+    // The W2A server chooses the app, OneLink origin, campaign and in-app route.
+    function makeOneLink(row, pixel, query, cookies, now) {
+      if (!row || Number(row.tp) === 1) throw Error('Missing AppsFlyer data');
+      const url = new URL(row.l);
+      if (url.origin !== 'https://dramawave.onelink.me' || url.username || url.password ||
+          !/^\/[\w-]+(?:\/[\w-]*)?$/.test(url.pathname)) throw Error('Invalid OneLink');
+
+      const scheme = new URL(row.dl);
+      const redirect = scheme.searchParams.get('redirect') || '';
+      if (scheme.protocol !== 'dramawave:' || scheme.host !== 'dramawave.app' ||
+          scheme.username || scheme.password || scheme.searchParams.getAll('redirect').length !== 1 ||
+          !redirect.startsWith('/detail?')) throw Error('Invalid app route');
+      const detail = new URLSearchParams(redirect.slice('/detail?'.length));
+      const id = detail.get('id');
+      const requested = query.get('af_dp');
+      if (!id || !/^[A-Za-z0-9_-]+$/.test(id) || detail.getAll('id').length !== 1 ||
+          (requested && requested !== id)) throw Error('Drama ID mismatch');
+
+      function cookie(name) {
+        const prefix = name + '=';
+        const pair = cookies.split(';').map(v => v.trim()).find(v => v.startsWith(prefix));
+        return pair ? pair.slice(prefix.length) : '';
+      }
+      function setValues(params, fields) {
+        for (const key of Object.keys(fields)) {
+          const value = fields[key];
+          if (value != null && (value !== '' || !params.has(key))) params.set(key, String(value));
+        }
+      }
+      const encode = params => params.toString().replace(/\+/g, '%20');
+      const p = url.searchParams;
+      const tt = Number(row.sub5) === 3;
+      const sub1 = cookie(tt ? '_ttp' : '_fbp') || row.sub1 || p.get('af_sub1') || query.get('af_sub1') || '';
+      const sub2 = (tt ? '' : cookie('_fbc')) || row.sub2 || p.get('af_sub2') || query.get('af_sub2') || '';
+      const campaign = row.c || p.get('c') || query.get('c') || '';
+      const campaignID = row.c_id || p.get('af_c_id') || query.get('af_c_id') || '';
+      const adsetID = row.ads_id || p.get('af_adset_id') || query.get('af_adset_id') || '';
+      const adID = row.ad_id || p.get('af_ad_id') || query.get('af_ad_id') || '';
+      setValues(p, {
+        pid:row.pid, c:campaign, af_c_id:campaignID, af_adset:row.adset || p.get('af_adset') || query.get('af_adset') || '',
+        af_adset_id:adsetID, af_ad:row.ad || p.get('af_ad') || query.get('af_ad') || '', af_ad_id:adID,
+        af_channel:row.cl || p.get('af_channel') || query.get('af_channel') || '', af_siteid:row.stid, af_sub_siteid:row.gld,
+        af_sub1:sub1, af_sub2:sub2, af_sub3:row.sub3, af_sub4:row.sub4, af_sub5:row.sub5,
+        af_click_lookback:row.lb, af_force_deeplink:'true'
+      });
+      if (row.aip) setValues(p, {
+        af_ip:row.sub3, af_ua:row.sub4, af_os_version:row.ov, af_model:row.md
+      });
+      // Do not forward incoming redirect overrides, pixel IDs, pid or alternate schemes.
+      query.forEach((value,key) => {
+        if (/^(?:deep_link_sub(?:[1-9]|10)|fbclid|ttclid|gclid|gbraid|wbraid|utm_(?:source|medium|campaign|content|term|id)|af_keywords)$/.test(key)
+            && value && !p.has(key)) p.set(key,value);
+      });
+      // Preserve episode and other backend route parameters. Encode each level once.
+      setValues(detail, {
+        pixel_id:pixel, dpsource:'W2A', timestamp:now, campaign_id:campaignID,
+        adset_id:adsetID, ad_id:adID, fbp:sub1, fbc:sub2,
+        channel:({0:'Facebook',1:'Google',3:'Tiktok'})[row.sub5] || p.get('af_channel'),
+        af_site_id:row.stid, af_sub_site_id:row.gld, af_sub5:row.sub5, c:campaign
+      });
+      scheme.searchParams.set('redirect', '/detail?' + encode(detail));
+      p.set('af_dp', scheme.href);
+      p.set('deep_link_value', scheme.href);
+      url.search = encode(p);
+      return url.href;
+    }
+    function redirect() {
+      const cfg = document.getElementById('w2a').dataset;
+      const rows = typeof link !== 'undefined' && Array.isArray(link) ? link : [];
+      const row = cfg.app ? rows.find(x => x && String(x.d) === cfg.app) : rows[0];
+      let cookies = '';
+      try { cookies = document.cookie || ''; } catch (_) {}
+      const target = makeOneLink(row, cfg.pixel, new URLSearchParams(location.search), cookies, Date.now());
+      // Keep the same-origin W2A log off the navigation path. Never fetch the OneLink as an image.
+      try {
+        fetch('/ads/lk?one_link=' + encodeURIComponent(target), {
+          method:'GET', credentials:'same-origin', keepalive:true, redirect:'error'
+        }).catch(function () {});
+      } catch (_) {}
+      window.location.replace(target);
+    }
+    function start() {
+      try { redirect(); }
+      catch (_) {
+        const msg = document.createElement('p');
+        msg.textContent = /^zh/i.test(navigator.language) ? '剧集链接无效，请检查剧集编号。' : 'This drama link is unavailable.';
+        document.documentElement.appendChild(msg);
+      }
+    }
+    // If the browser pre-renders a link, only count and redirect the activated page.
+    if (document.prerendering) document.addEventListener('prerenderingchange', start, {once:true});
+    else start();
+  })();
+  </script>
+</head>
+<body><noscript>Enable JavaScript to open DramaWave.</noscript></body>
+</html>
