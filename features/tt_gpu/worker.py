@@ -172,7 +172,7 @@ PREPARE_REQUIRED_FIELDS = frozenset(
     {"job_id", "content_id", "source_url", "expected_profile"}
 )
 PREPARE_OPTIONAL_FIELDS = frozenset(
-    {"source_sha256", "source_size", "source_trim_tail_seconds", "source_max_seconds", "output_max_seconds"}
+    {"source_sha256", "source_size", "source_trim_tail_seconds", "source_max_seconds", "output_max_seconds", "code_guide"}
 )
 CREATOR_INFO_FIELDS = frozenset(
     {"job_id", "source_account_id", "credential_envelope"}
@@ -2422,6 +2422,102 @@ def build_random_overlay_command(
     return command
 
 
+# The artwork uses empty slots. Only the validated, frozen caption and handle
+# are written into those slots, in the same pass as the source reminder.
+GUIDE_SECONDS = 17.5
+GUIDE_TRANSITION = "code-guide-v1"
+GUIDE_DIR = Path(os.environ.get("TT_POST_GPU_CODE_GUIDE_DIR") or Path(__file__).parent / "code_guide")
+GUIDE_FILES = {
+    "badge.png": "d43f459f61fae0c1a146c4753cc132e4194614efec8fd2fba5d200831ebadd58",
+    "hint.png": "95b83ca9474b3cef6cdd78b0ec6049ec811fb9d2ca719f527bcbe2a7dc2b22ed",
+    "guide.mp4": "d0724d1b6f06bb8f9e976aa93f97e5c796ff337ae77917786bb672de90dd97a4",
+}
+
+
+def _checked_guide(request):
+    guide = request.get("code_guide")
+    if (not isinstance(guide, dict) or set(guide) != {"code", "handle"}
+            or not isinstance(guide["code"], str) or not re.fullmatch(r"[A-Z0-9]{4}", guide["code"])
+            or not isinstance(guide["handle"], str) or not re.fullmatch(r"[A-Za-z0-9._]{0,50}", guide["handle"])
+            or request.get("source_max_seconds") != 580 or request.get("output_max_seconds") != 600
+            or request.get("source_trim_tail_seconds") != 0):
+        raise TTGPUError("invalid_request", "invalid code guide identity or duration limits")
+    return dict(guide)
+
+
+def _guide_assets():
+    for name, expected in GUIDE_FILES.items():
+        path = GUIDE_DIR / name
+        try:
+            if path.is_symlink() or _file_sha256(path)[0] != expected:
+                raise TTGPUError("guide_asset_invalid", "code guide asset mismatch", 500)
+        except OSError:
+            raise TTGPUError("guide_asset_invalid", "code guide asset unavailable", 500) from None
+    return dict(GUIDE_FILES)
+
+
+def build_code_guide_command(config, source, output, seconds, has_audio, guide):
+    # Match the 30 fps tutorial plate, and pad missing audio or a silent source.
+    duration = round(seconds * 30) / 30
+    end = "%.6f" % duration
+    begin, expand, close = (max(0, duration - s) for s in (10, 5, 0.5))
+    compact = "gte(t,%.6f)*(lt(t,%.6f)+gte(t,%.6f))" % (begin, expand, close)
+    expanded = "between(t,%.6f,%.6f)*lt(t,%.6f)" % (expand, close, close)
+    code = guide["code"]
+    account = "@" + guide["handle"] if guide["handle"] else "DramaWave"
+    name_size = min(24, int(302 / len(account)))
+    font = _ffmpeg_filter_path(config.font_file)
+    bold = Path("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf")
+    if bold.is_file():
+        font = _ffmpeg_filter_path(bold)
+
+    mono_path = Path("/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf")
+    mono_font = _ffmpeg_filter_path(mono_path) if mono_path.is_file() else font
+
+    def label(text, x, y, size, color, enable, mono=False):
+        # drawtext expansion is disabled even for the restricted alphabet.
+        file = mono_font if mono else font
+        return ("drawtext=fontfile='%s':text='%s':expansion=none:fontcolor=%s:fontsize=%d:"
+                "x='%s':y='%s-text_h/2':enable='%s'" % (file, text, color, size, x, y, enable))
+
+    # This is the same cubic easing as the Android home-bar gesture in the plate.
+    shift = "-117.6*(1-pow(1-clip((t-2.5)/0.23,0,1),3))*pow(1-clip((t-3.71)/0.23,0,1),3)"
+    source_audio = "[0:a]aresample=48000:async=1:first_pts=0,apad" if has_audio else "anullsrc=r=48000:cl=stereo"
+    badge = label(code, "199-text_w/2", "717", 44, "0xfff9e4", "gte(t,%.6f)" % begin, True)
+    labels = ",".join([
+        label(code, "538-text_w/2", "260", 46, "0xffe4a0", "gte(t,0.43)", True),
+        label(code, "199-text_w/2", "717" + shift, 35, "white", "lt(t,8.80)", True),
+        label(account, "95", "666" + shift, name_size, "white", "lt(t,4.64)+between(t,7.83,8.80)"),
+        label(account, "304-text_w/2", "636", name_size, "0x181926", "between(t,9.04,10.18)"),
+        label(code, "159-text_w/2", "694", 24, "white", "gte(t,12.27)", True),
+        label(code, "311-text_w/2", "744", 32, "0x341728", "between(t,12.38,13.74)", True),
+    ])
+    graph = (
+        f"[0:v]setpts=PTS-STARTPTS,{_base_video_filter()},trim=duration={end},"
+        f"tpad=stop_mode=clone:stop_duration=1,trim=duration={end}[body];"
+        f"[body][2:v]overlay=70:666:enable='{compact}'[marked];"
+        f"[marked][3:v]overlay=70:666:enable='{expanded}',{badge},split[pre][last];"
+        f"[last]trim=start_frame={int(round(duration*30))-1},setpts=PTS-STARTPTS,"
+        "tpad=stop_mode=clone:stop_duration=0.34,format=yuva420p,fade=t=out:d=0.34:alpha=1[still];"
+        f"[1:v]setpts=PTS-STARTPTS,{labels}[guide];"
+        "[guide][still]overlay=eof_action=pass:repeatlast=0[post];"
+        f"{source_audio},atrim=duration={end},asetpts=PTS-STARTPTS,"
+        f"afade=t=out:st={duration-0.06:.6f}:d=0.06,aformat=channel_layouts=stereo[sa];"
+        f"[1:a]atrim=duration={GUIDE_SECONDS},asetpts=PTS-STARTPTS[oa];"
+        "[pre][sa][post][oa]concat=n=2:v=1:a=1[outv][outa]"
+    )
+    return [
+        config.ffmpeg_bin, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-t", end, "-i", str(source), "-i", str(GUIDE_DIR / "guide.mp4"),
+        "-i", str(GUIDE_DIR / "badge.png"), "-i", str(GUIDE_DIR / "hint.png"),
+        "-filter_complex", graph, "-map", "[outv]", "-map", "[outa]",
+        *_encoder_arguments(config), "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
+        "-g", "60", "-keyint_min", "60", "-flags", "+cgop", "-c:a", "aac",
+        "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", AUDIO_BITRATE,
+        "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(output),
+    ]
+
+
 def build_phone_match_command(
     config,
     source_path,
@@ -3622,6 +3718,10 @@ def validate_prepare_request(payload, config):
                 or not 1 <= maximum <= config.max_duration_seconds):
             raise TTGPUError("invalid_request", "invalid output duration limit")
         result["output_max_seconds"] = maximum
+    if "code_guide" in payload:
+        if config.media_mode != DIRECT_OUTRO_MEDIA_MODE or "source_max_seconds" not in result:
+            raise TTGPUError("invalid_request", "code guide requires the direct tutorial profile")
+        result["code_guide"] = _checked_guide({**result, "code_guide": payload["code_guide"]})
     if (
         config.media_mode == SOURCE_DIRECT_MEDIA_MODE
         and result["source_trim_tail_seconds"] != 0
@@ -3849,6 +3949,10 @@ def _prepare_response(manifest, reused, config, expected_job_id):
             "outro_size": current_outro_size,
         }
         response_assets = dict(expected_assets)
+        guide = stored_request.get("code_guide") if isinstance(stored_request, dict) else None
+        if guide is not None:
+            _checked_guide(stored_request)
+            expected_assets["guide_assets"] = _guide_assets()
         request_source_sha = str(
             stored_request.get("source_sha256") or ""
         ) if isinstance(stored_request, dict) else ""
@@ -3864,7 +3968,7 @@ def _prepare_response(manifest, reused, config, expected_job_id):
                 config.fixed_outro_sha256,
             )
             and stored_request.get("transition")
-            == config.preparation_transition()
+            == (GUIDE_TRANSITION if guide else config.preparation_transition())
             and stored_request.get("profile") == config.profile
             and HEX_64_RE.fullmatch(request_source_url_sha)
             and HEX_64_RE.fullmatch(request_source_sha)
@@ -4060,6 +4164,9 @@ def _prepare_response(manifest, reused, config, expected_job_id):
     }
     if config.media_mode == DIRECT_OUTRO_MEDIA_MODE and stored_request.get("source_max_seconds") is not None:
         response["source_max_seconds"] = stored_request["source_max_seconds"]
+        if stored_request.get("code_guide"):
+            response["code_guide"] = dict(stored_request["code_guide"])
+            response["transition"] = GUIDE_TRANSITION
     raw_timings = result.get("stage_timings_ms")
     if isinstance(raw_timings, dict):
         allowed_timing_keys = {
@@ -4404,6 +4511,9 @@ class TTPostGPUProcessor:
             # An absent key in a pre-existing uncapped manifest compares equal to None.
             reuse_contract["source_max_seconds"] = request.get("source_max_seconds")
             reuse_contract["output_max_seconds"] = request.get("output_max_seconds")
+            reuse_contract["code_guide"] = request.get("code_guide")
+            if request.get("code_guide"):
+                reuse_contract["guide_assets"] = _guide_assets()
         if self.config.media_mode != BRANDED_PREVIEW_MEDIA_MODE:
             reuse_contract["media_mode"] = self.config.media_mode
         if self.config.media_mode == RANDOM_OVERLAY_MEDIA_MODE:
@@ -4434,7 +4544,7 @@ class TTPostGPUProcessor:
             )
         if self.config.media_mode == DIRECT_OUTRO_MEDIA_MODE:
             reuse_contract["transition"] = (
-                self.config.preparation_transition()
+                GUIDE_TRANSITION if request.get("code_guide") else self.config.preparation_transition()
             )
             for key in ("source_sha256", "source_size"):
                 if key in request:
@@ -4669,7 +4779,7 @@ class TTPostGPUProcessor:
                 **reuse_contract,
                 "source_sha256": source_sha,
                 "source_size": source_size,
-                "transition": self.config.preparation_transition(),
+                "transition": GUIDE_TRANSITION if request.get("code_guide") else self.config.preparation_transition(),
             }
             source_probe_started = self._monotonic_fn()
             source_probe = probe_media(
@@ -4697,6 +4807,8 @@ class TTPostGPUProcessor:
             if not self.config.uses_outro_pipeline():
                 outro_info = None
                 expected_duration = effective_source_duration
+            elif request.get("code_guide"):
+                expected_duration = effective_source_duration + GUIDE_SECONDS
             else:
                 outro_probe = probe_media(
                     self.config,
@@ -4762,6 +4874,17 @@ class TTPostGPUProcessor:
                                 self.config.transcode_timeout
                             ),
                             "random_overlay_transcode_failed",
+                            timeout_error_code="prepare_timeout",
+                        )
+                    elif request.get("code_guide"):
+                        _run_command(
+                            self.runner,
+                            build_code_guide_command(
+                                self.config, source_path, output_path, effective_source_duration,
+                                source_info["has_audio"], request["code_guide"],
+                            ),
+                            deadline.stage_timeout(self.config.transcode_timeout),
+                            "code_guide_transcode_failed",
                             timeout_error_code="prepare_timeout",
                         )
                     elif not self.config.uses_outro_pipeline():
@@ -5071,6 +5194,10 @@ class TTPostGPUProcessor:
             self.config,
             job_id,
         )
+        if prepared.get("code_guide"):
+            expected = "🔍 【%s】" % prepared["code_guide"]["code"]
+            if request["title"].partition("\n")[0] != expected:
+                raise TTGPUError("guide_caption_mismatch", "caption and video code differ", 409)
         if manual_canary:
             self._assert_manual_canary_request(
                 request,

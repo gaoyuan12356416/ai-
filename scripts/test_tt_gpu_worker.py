@@ -2902,6 +2902,31 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertTrue(reused["reused"])
         self.assertEqual(len(calls), 1)
 
+    def test_direct_outro_guide_fields_and_reuse(self):
+        config = make_direct_outro_config(self.root)
+        request = make_prepare(expected_profile=config.profile, source_trim_tail_seconds=0,
+                               source_max_seconds=580, output_max_seconds=600)
+        valid = dict(request, code_guide={"code": "K7P2", "handle": "demo.1"})
+        for invalid in [None, {}, {"code": "ABC", "handle": ""}, {"code": "X789", "handle": "bad:'"},
+                        {"code": "XXXX", "handle": "demo", "path": "/tmp"}]:
+            with self.assertRaises(worker.TTGPUError):
+                worker.validate_prepare_request(dict(request, code_guide=invalid), config)
+        with self.assertRaises(worker.TTGPUError):
+            worker.validate_prepare_request(dict(valid, source_max_seconds=180), config)
+        processor = self.processor(config=config, runner=FakeRunner([input_probe(595), prepared_probe(597.5)]),
+                                   downloader=make_downloader([]))
+        out = processor.prepare(valid)
+        self.assertEqual(out["code_guide"], valid["code_guide"])
+        self.assertEqual(out["transition"], "code-guide-v1")
+        self.assertTrue(processor.prepare(valid)["reused"])
+        for other in [request, dict(request, code_guide={"code": "W9Q1", "handle": "demo.1"})]:
+            with self.assertRaises(worker.TTGPUError) as caught:
+                processor.prepare(other)
+            self.assertEqual(caught.exception.code, "prepare_idempotency_conflict")
+        with self.assertRaises(worker.TTGPUError) as caught:
+            processor._publish_locked({"job_id": JOB_ID, "title": "🔍 【W9Q1】"})
+        self.assertEqual(caught.exception.code, "guide_caption_mismatch")
+
     def test_direct_outro_checks_exact_output_limit_before_storage(self):
         config = make_direct_outro_config(self.root)
         runner = FakeRunner([input_probe(595), input_probe(11.766667), prepared_probe(600.0001)])
