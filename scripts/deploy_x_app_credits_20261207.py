@@ -43,8 +43,10 @@ def main():
     assert text.count(OLD) == 1
     oauth.write_text(text.replace(OLD, NEW))
     shutil.copy2(SOURCE/'features/x_accounts/credits.py', candidate/'features/x_accounts/credits.py')
-    shutil.copy2(SOURCE/'scripts/x_live_credit_monitor.py', release/'monitor/scripts/x_live_credit_monitor.py')
-    for p in [oauth, candidate/'features/x_accounts/credits.py', release/'monitor/scripts/x_live_credit_monitor.py']:
+    updated = [oauth, candidate/'features/x_accounts/credits.py']
+    for rel in ['scripts/x_app_credit_monitor.py', 'scripts/x_live_credit_monitor.py']:
+        updated.append(shutil.copy2(SOURCE/rel, release/'monitor'/rel))
+    for p in updated:
         py_compile.compile(str(p), doraise=True)
     manifest = {'commit': commit, 'previous_owner': previous_owner, 'previous_monitor': previous_monitor,
                 'candidate_owner': str(candidate), 'candidate_monitor': str(release/'monitor')}

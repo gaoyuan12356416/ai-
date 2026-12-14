@@ -18,11 +18,20 @@ are audited atomically; see `doc/x-reauth-ownership/README.md`.
 
 The production balance monitor reads the running service's application and
 checks its configured Client ID hash. Its optional app-only billing bearer
-supports checking credits while all user accounts await authorization. A
-configured threshold of USD 10 alerts only below 10, once per low-balance
-episode, rearming after a successful reading at or above 10. The configured
-Feishu chat message contains a real open-ID mention. Failed reads remain
-unknown, and ambiguous sends are held without retry.
+supports checking credits while all user accounts await authorization.
+The CPU timer checks the shared balance each hour. Each check reads
+`threshold_usd` from `/mnt/data-disk/x-api-credit-monitor/config.json`.
+Lisa API uses USD 300. Each hour with a confirmed total below USD 300
+triggers one reminder in the configured Feishu group with the existing
+open-ID mention. Readings of USD 300 or more stop reminders immediately.
+
+The monitor persists the attempt before sending. A rerun in the same
+clock hour cannot duplicate a delivered or uncertain reminder, even after
+a temporary recovery. Failed reads remain unknown. A fresh low reading in
+a later hour gets a new UUID. Prior uncertain deliveries remain available
+in `unresolved_hourly_alerts` for reconciliation and are never replayed.
+Deploy both monitor scripts together. For a monitor-only change, switch
+the monitor's `current` link and retain config, state, transport and timer.
 
 ## Deployment
 
@@ -73,5 +82,5 @@ binding guard or fully reconcile credentials before enabling publishing.
 Focused tests cover cross-App read/refresh/publish rejection before network,
 same-account reauthorization preserving IDs/ownership/language/approval, strict
 legacy-token handling, disabled-account preservation, balance queries without
-authorized users, strict USD 10 threshold/rearming, and real Feishu mention
+authorized users, hourly USD 300 boundary and deduplication, and real Feishu mention
 payload/receipt. Existing OAuth and monitor regression suites also apply.

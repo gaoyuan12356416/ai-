@@ -158,9 +158,9 @@ def live_message(balance, setup, *, threshold='5', app_name='AI 后台线上 X')
             + '\n赠送余额：$' + balance['free_balance']
             + '\n查询时间：' + checked + '（北京时间）'
             + '\n范围：AI 后台当前运行的 X App 所属开发者计费账户。'
-            + '\nCPU 服务器每小时检查；低于 $' + str(threshold) + ' 提醒，同一次低余额只提醒一次。'
-            + ('\n此前测试 App 的 Codex 自动任务已取消；本监控不依赖电脑或 Codex。' if setup else
-               '\n请及时检查充值；恢复到 $' + str(threshold) + ' 或以上后，再次跌破会重新提醒。')
+            + '\n余额低于 $' + str(threshold) + ' 时，每小时提醒一次。'
+            + ('\n监控由 CPU 服务器运行，不依赖电脑或 Codex。' if setup else
+               '\n余额恢复到 $' + str(threshold) + ' 或以上后停止提醒。')
             + '\nhttps://console.x.com/\n来源：X GET /2/usage/credits')
 
 
@@ -221,7 +221,7 @@ def main():
             state['last_failure_alert'] = state.pop('failure_alert')
         state['source'] = evidence
         result = common.update(state, balance, notify=args.notify, setup=args.send_setup,
-                               persist=persist, sender=sender, threshold=threshold,
+                               persist=persist, sender=sender, threshold=threshold, repeat_hourly=True,
                                message_builder=lambda balance, setup: live_message(balance, setup,
                                    threshold=threshold, app_name=config.get('app_name', 'AI 后台线上 X')))
         print(json.dumps({**result, 'balance_usd': balance, 'source': evidence,

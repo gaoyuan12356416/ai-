@@ -108,15 +108,27 @@ def message(balance, setup):
             + 'https://console.x.com/\n来源：X GET /2/usage/credits')
 
 
-def update(state, balance, *, notify, setup, persist, sender, message_builder=message, threshold=THRESHOLD):
+def update(state, balance, *, notify, setup, persist, sender, message_builder=message,
+           threshold=THRESHOLD, repeat_hourly=False):
     """Persist intent before send. An ambiguous send is held for reconciliation."""
-    state.update(last_success_at=now(), last_balance=balance, consecutive_failures=0, last_error=None)
+    checked_at = now()
+    state.update(last_success_at=checked_at, last_balance=balance, consecutive_failures=0, last_error=None)
     low = Decimal(balance['total_balance']) < Decimal(str(threshold))
     pending = state.get('episode')
-    if not low and pending and pending.get('status') not in ('sending', 'unknown'):
+    if repeat_hourly and pending:
+        # now() writes UTC ISO timestamps. Hour boundaries match the Beijing timer
+        # even when systemd jitter puts two checks less than 3600 seconds apart.
+        previous = pending.get('attempted_at') or pending.get('created_at')
+        if previous and previous[:13] < checked_at[:13]:
+            if pending['status'] in ('sending', 'unknown'):
+                # Retain the unresolved attempt. A later hour uses a new UUID.
+                pending['status'] = 'unknown'
+                state.setdefault('unresolved_hourly_alerts', []).append(pending)
+            state['episode'] = None
+    elif not low and pending and pending.get('status') not in ('sending', 'unknown'):
         state['episode'] = None
     if low and not state.get('episode'):
-        state['episode'] = {'uuid': str(uuid.uuid4()), 'status': 'pending', 'created_at': now()}
+        state['episode'] = {'uuid': str(uuid.uuid4()), 'status': 'pending', 'created_at': checked_at}
     persist(state)
     kind = 'setup' if setup and not low else 'episode'
     if setup and not low and not state.get('setup'):
