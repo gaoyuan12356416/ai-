@@ -27,6 +27,8 @@ def review_token(body):
     value = [body['id'], body['regular_media'], current['number'], current['asset_id'], body['title'],
              body['description'], body['comment'], body['channel']['channel_id'],
              body.get('publish_at', ''), body.get('schedule_version', 0)]
+    if body.get('production_template'):
+        value.extend([body['production_template'], body['production_language']])
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 

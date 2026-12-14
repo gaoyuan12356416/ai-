@@ -86,6 +86,8 @@ window.createYoutubeRegular = function (ui) {
       '<div class="regular-actions">' + button(id, 'default', '设为本剧默认频道', !row.channel || !row.material.content_id) +
       (row.channel && row.channel === row.defaultChannel ? '<span class="field-hint">本剧默认频道</span>' : '') +
       (row.templateStatus === 'error' ? button(id, 'template', '重读频道模板') : '') + '</div>' +
+      select(row, 'production', '制作模板', [['', '原片'], ['comment_guide', '评论引导水印']]) +
+      (row.production ? '<p class="field-hint">按视频语种在最后 10 秒显示评论引导，请确认首评内容。</p>' : '') +
       select(row, 'mode', '标题写法', [['', '请选择生成依据'], ['clip', '本条成片内容'], ['story', '全剧推广卖点']]) +
       '<p class="field-hint">' + esc(languageHint) + '</p>' +
       (row.mode === 'story' ? rowField(row, 'synopsis', '全剧简介（可修改）', 'textarea') : '') +
@@ -135,6 +137,8 @@ window.createYoutubeRegular = function (ui) {
     if (v.mode) edit += ' <button class="btn btn-ghost" data-action="cancel-review-mode">取消修改</button>';
     const summary = '<div class="summary-grid"><div class="summary-item"><span>标题</span><strong>' + esc(t.title) +
       '</strong></div><div class="summary-item"><span>频道</span><strong>' + esc(t.channel.name) +
+      '</strong></div><div class="summary-item"><span>制作模板</span><strong>' +
+      (t.production_template ? '评论引导水印 · ' + esc(t.production_language) + ' · 上传前叠加至最后 10 秒，当前预览为原片' : '原片') +
       '</strong></div><div class="summary-item"><span>发布时间</span><strong>' + esc(t.publish_at ? ui.beijingTime(t.publish_at) : '立即发布') +
       '</strong></div></div>' + (t.description || t.comment ? '<details><summary>描述与首评</summary><p>' + esc(t.description) + '</p><p>' + esc(t.comment) + '</p></details>' : '');
     const controls = '<div class="regular-actions">' + button(id, 'edit-title', '修改标题') +
@@ -153,7 +157,7 @@ window.createYoutubeRegular = function (ui) {
     row.templateChannel = channel;
     row.templateStatus = channel ? 'loading' : 'ready';
     function set(field, text) { if (!row.dirty.has(field)) row[field] = text; }
-    set('description', ui.defaultDescription()); set('comment', ''); set('requirements', '');
+    set('production', ''); set('description', ui.defaultDescription()); set('comment', ''); set('requirements', '');
     if (!channel) return;
     try {
       const data = await api('/channels/' + encodeURIComponent(channel) + '/template');
@@ -162,6 +166,7 @@ window.createYoutubeRegular = function (ui) {
       if (!value) throw new Error('频道模板信息不完整');
       if (row.languageChannel === channel && row.channelLanguage !== value.language) invalidateTitles(row, true);
       row.languageChannel = channel; row.channelLanguage = value.language || '';
+      set('production', value.production_template || '');
       if (value.description_template) set('description', value.description_template);
       if (value.comment_template) set('comment', value.comment_template);
       if (value.cover_requirements_template) set('requirements', value.cover_requirements_template);
@@ -199,7 +204,7 @@ window.createYoutubeRegular = function (ui) {
   function start(materials) {
     const rows = materials.map(material => ({id:String(material.id), material, info:null, channel:'', defaultChannel:'',
       mode:'', title:'', synopsis:'', notes:'', candidates:[], translationsZh:[], description:ui.defaultDescription(), comment:'',
-      time:'', coverSource:'local', requirements:'', cover:null, dirty:new Set(), templateStatus:'ready',
+      time:'', production:'', coverSource:'local', requirements:'', cover:null, dirty:new Set(), templateStatus:'ready',
       templateGeneration:0, operationId:crypto.randomUUID(), pending:null, taskId:'', error:''}));
     openModal('regular', {rows});
     const v = top(); void ui.loadChannels();
@@ -224,7 +229,7 @@ window.createYoutubeRegular = function (ui) {
         if (row.coverSource === 'ai' && !row.requirements.trim()) throw new Error('请填写 AI 封面要求');
         const asset = row.coverSource === 'local' ? await uploadCover(row.cover) : null;
         row.pending = {operation_id:row.operationId,material_id:row.id,sha256:row.info.media.sha256,channel_id:row.channel,
-          title_template:row.title,description_template:row.description,comment_template:row.comment,
+          production_template:row.production,title_template:row.title,description_template:row.description,comment_template:row.comment,
           cover_source:row.coverSource,requirements:row.requirements,cover_asset_id:asset?.id || '',publish_at:ui.publishAtIso(row.time)};
       }
       const result = await post(route + '/tasks',row.pending);
@@ -317,7 +322,7 @@ window.createYoutubeRegular = function (ui) {
     if (['mode','synopsis','notes'].includes(field)) invalidateTitles(row);
     if (field==='title') { row.selectedTitle=''; row.selectedTranslation=''; }
     if (field==='channel') void template(v,row);
-    if (['channel','mode','coverSource','title','synopsis','notes'].includes(field)) refresh(v);
+    if (['channel','production','mode','coverSource','title','synopsis','notes'].includes(field)) refresh(v);
   });
   document.addEventListener('change',event=>{
     const el=event.target,v=top();

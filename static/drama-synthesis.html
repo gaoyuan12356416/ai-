@@ -13130,6 +13130,7 @@
         <div id="youtubeChannelLoading" class="hint hidden" role="status" aria-live="polite">正在读取任务并校验 YouTube 可用频道，请稍候…</div>
         <div class="field"><label>视频产物</label><select id="youtubeSourceKind"></select></div>
         <div class="field"><label>标题</label><input id="youtubeTitle" maxlength="100" /></div>
+        <div class="field"><label for="youtubeProduction">制作模板</label><select id="youtubeProduction"><option value="">原片</option><option value="comment_guide">评论引导水印</option></select><div class="hint" id="youtubeProductionHint" hidden>按视频语种在最后 10 秒显示评论引导，请确认首评内容。</div></div>
         <div class="field"><label>描述</label><textarea id="youtubeDescription" maxlength="5000"></textarea></div>
         <div class="field"><label>首条评论（可选）</label><textarea id="youtubeComment" maxlength="10000"></textarea><div id="youtubeCommentHint" class="hint">仅视频确认发布成功后才会评论。</div></div>
         <div id="youtubePublishError" class="error-box hidden"></div>
@@ -14222,6 +14223,7 @@
 
       youtubeTitle: document.getElementById("youtubeTitle"),
 
+      youtubeProduction: document.getElementById("youtubeProduction"),
       youtubeDescription: document.getElementById("youtubeDescription"),
 
       youtubeComment: document.getElementById("youtubeComment"),
@@ -22667,6 +22669,8 @@ function buildJobRow(job) {
       els.youtubeSourceKind.replaceChildren();
       els.youtubeSourceKind.disabled = true;
       els.youtubeTitle.value = "";
+      els.youtubeProduction.value = "";
+      document.getElementById("youtubeProductionHint").hidden = true;
       els.youtubeDescription.value = "";
       els.youtubeComment.value = "";
       els.youtubeComment.disabled = true;
@@ -22744,6 +22748,7 @@ function buildJobRow(job) {
           material_kind: els.youtubeSourceKind.value,
           title,
           description_template: description,
+          production_template: els.youtubeProduction.value,
           comment_text: els.youtubeComment.value,
           duplicate_confirmed: duplicateConfirmed
         };
@@ -24263,6 +24268,9 @@ function buildJobRow(job) {
       els.youtubePublishModal.addEventListener("click", event => {
         if (event.target === els.youtubePublishModal) closeYoutubePublish();
       });
+      els.youtubeProduction.onchange = () => {
+        document.getElementById("youtubeProductionHint").hidden = els.youtubeProduction.value !== "comment_guide";
+      };
       els.youtubePublishSubmit.onclick = () => submitYoutubePublish(false);
       if (els.batchDeleteJobsBtn) els.batchDeleteJobsBtn.onclick = () => deleteSelectedJobs();
       if (els.selectAllJobs) els.selectAllJobs.onchange = event => toggleAllJobs(event.target.checked);

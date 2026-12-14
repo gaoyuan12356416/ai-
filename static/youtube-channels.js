@@ -68,6 +68,7 @@
       if (editor !== current || current.request !== request) return;
       if (!result.template || result.template.channel_id !== current.channel.channel_id || fields.some(f => typeof result.template[f + '_template'] !== 'string' && !(f === 'cover_requirements' && result.template[f + '_template'] === undefined))) throw new Error('频道身份或模板已变化，请关闭后刷新列表');
       current.template = result.template;
+      $('#template-production').value = current.template.production_template || '';
       $('#template-language').value = current.template.language || '';
       fields.forEach(f => { $('#template-' + f).value = current.template[f + '_template'] || ''; });
       $('#template-fields').disabled = false; $('#save-template').disabled = false;
@@ -85,7 +86,7 @@
   async function save(event) {
     event.preventDefault(); const current = editor;
     if (!current || current.loading || current.saving || !current.template) return;
-    const payload = {channel_id:current.template.channel_id,version:current.template.version,language:$('#template-language').value};
+    const payload = {channel_id:current.template.channel_id,version:current.template.version,production_template:$('#template-production').value,language:$('#template-language').value};
     fields.forEach(f => { payload[f + '_template'] = $('#template-' + f).value; });
     current.saving = true; $('#save-template').disabled = true; $('#template-fields').disabled = true; $('#reload-template').disabled = true; $('#close-template').disabled = true;
     editorMessage('正在保存…');

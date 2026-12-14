@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from .images import decode_cover
+from . import production
 from .templates import DEFAULT_DESCRIPTION, WorkflowError, has_link_source, long_url, render
 from features.moboreels_library.macro_client import contains_macro, resolve_m_url, MoboreelsLinkError
 from .channel_pool import ChannelPool
@@ -290,7 +291,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         if summary:
             # Keep the list independent of private copy, history and notification
             # projections. Full details and all write gates remain authoritative.
-            row={key:value.get(key) for key in ('id','title','status','cover_source','created_at','publish_at','schedule_state','current_version','can_review','can_retry','thumbnail_url','cover_preview','can_share_x','video_id','x_player_card')}
+            row={key:value.get(key) for key in ('id','title','status','cover_source','created_at','publish_at','schedule_state','current_version','can_review','can_retry','thumbnail_url','cover_preview','can_share_x','video_id','x_player_card','production_template','production_language')}
             row['material']={'name':value['material'].get('name','')}
             if body.get('regular_media'):
                 row['is_regular'] = True
@@ -406,6 +407,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',op):raise WorkflowError('operation_id_required','缺少有效提交标识，请刷新页面')
         allowed=('material_id','channel_id','title_template','description_template','comment_template','cover_source','requirements','cover_asset_id')
         request={key:payload.get(key,'') for key in allowed}
+        template = production.selection(payload.get('production_template', ''))
+        if template:
+            request['production_template'] = template
         if regular_media is not None:
             request['regular_media'] = regular_media
         publish_at=normalize_publish_at(payload.get('publish_at',''))
@@ -477,6 +481,10 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                   title_template=request['title_template'],description_template=request['description_template'],comment_template=request['comment_template'],
                   cover_source=cover_source,requirements=requirements,reference_cover=None,created_at=created,updated_at=created,current_version=1,versions=[],publish_id=None,error={},phase='cover',notification={},
                   publish_at=publish_at,schedule_version=0,schedule_state='pending' if publish_at else 'none',schedule_control=None)
+        if template:
+            body['production_template'] = template
+            fallback = self.channel_templates.get(tenant, channel['channel_id']).get('language')
+            body['production_language'] = production.language(material.get('language'), fallback)
         state='queued_generation' if cover_source=='ai' else 'enqueue_pending'
         body['versions']=[{'number':1,'asset_id':asset['id'] if cover_source=='local' else '', 'feedback':'','created_at':created,'source':cover_source,'approved':cover_source=='local'}]
         if regular_media is not None:
@@ -689,6 +697,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                     if self.channel_directory is not None:
                         ch=self.channel_directory.validate(body['creator'],str(ch['id']),comment=bool(body['comment']),expected=ch)
                     ledger=self._ledger(body) or self.engine_store.enqueue_reviewed_youtube(
+                        **({key: body[key] for key in ('production_template', 'production_language')}
+                           if body.get('production_template') else {}),
                         **({'expected_source_sha256':regular['sha256'],'expected_source_size':regular['size_bytes']} if regular else {}),
                         preparation_id=task_id,source_material_id=m['id'],approved_cover_path=asset['path'],approved_cover_sha256=asset['sha256'],
                         operation_id='youtube-auto-'+task_id,job_id=(task_id if m.get('attribution') else m.get('source_job_id') or m.get('link_job_id') or task_id),content_id=m.get('content_id') or ('custom_source:'+m['id']),app_id='1479',

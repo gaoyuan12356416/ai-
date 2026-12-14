@@ -591,6 +591,8 @@ class DramaSynthesisStore:
                 for name, default in (("workflow", "legacy"), ("preparation_id", ""),
                         ("source_material_id", ""), ("approved_cover_path", ""),
                         ("approved_cover_sha256", ""), ("reviewed_phase", "upload"), ("pipeline_dispatch_key", ""),
+                        ("production_template", ""), ("production_language", ""),
+                        ("production_input_sha256", ""), ("production_input_size", "0"),
                         ("thumbnail_status", "pending"), ("processing_status", "pending"),
                         ("public_status", "pending"), ("publish_at", ""), ("initial_publish_at", ""),
                         ("schedule_status", "none"), ("schedule_command", ""),
@@ -854,6 +856,8 @@ class DramaSynthesisStore:
         scopes: Iterable[str],
         operator_user_id: str = "",
         operator_name: str = "",
+        production_template: str = "",
+        production_language: str = "",
         _privacy_status: str = "public",
         _workflow: str = "legacy",
         _reviewed: tuple[str, str, str, str] = ("", "", "", ""),
@@ -870,6 +874,10 @@ class DramaSynthesisStore:
         if (type(operator_user_id) is not str or len(operator_user_id) > 128
                 or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in operator_user_id)):
             raise DramaSynthesisError("youtube_operator_invalid", "发布操作者标识无效", 400)
+        if production_template or production_language:
+            from features.youtube_auto_publish.production import COMMENT, LANGUAGES
+            if production_template != COMMENT or production_language not in LANGUAGES:
+                raise DramaSynthesisError("invalid_production_template", "视频制作模板或语种无效", 400)
         identity = dict(operation_id=operation_id, app_id=app_id, channel_local_id=channel_local_id,
                         channel_id=channel_id, youtube_account_id=youtube_account_id, privacy_status=_privacy_status)
         if (_privacy_status != "public" or operation_id == CANARY_OPERATION_ID) and not is_youtube_canary(identity):
@@ -914,12 +922,15 @@ class DramaSynthesisStore:
                 if existing is not None:
                     immutable = (job_id, content_id, app_id, channel_local_id, channel_id, youtube_account_id, source_kind, source_url, title, description_template, description_rendered, comment_text, _privacy_status)
                     stored = tuple(existing[key] for key in ("job_id", "content_id", "app_id", "channel_local_id", "channel_id", "youtube_account_id", "source_kind", "source_url", "title", "description_template", "description_rendered", "comment_text", "privacy_status"))
+                    stored_input = ((existing["production_input_sha256"], int(existing["production_input_size"]))
+                                    if production_template else (existing["source_sha256"], existing["source_size"]))
                     if (immutable != stored or existing["workflow"] != _workflow
+                            or (existing["production_template"], existing["production_language"]) != (production_template, production_language)
                             or (_workflow == REVIEWED_WORKFLOW and tuple(existing[key] for key in
                                 ("preparation_id", "source_material_id", "approved_cover_path", "approved_cover_sha256")) != _reviewed)
                             or (_workflow == REVIEWED_WORKFLOW and existing["initial_publish_at"] != _publish_at)
                             or (_source_fingerprint is not None and
-                                (existing["source_sha256"], existing["source_size"]) != _source_fingerprint)):
+                                stored_input != _source_fingerprint)):
                         raise DramaSynthesisError("youtube_operation_conflict", "发布操作ID已用于不同请求", 409)
                     conn.commit()
                     return dict(existing)
@@ -950,10 +961,15 @@ class DramaSynthesisStore:
                         source_kind, source_url, title, description_template, description_rendered, comment_text, int(bool(duplicate_confirmed)),
                         operator_user_id, str(operator_name)[:128], _privacy_status, "queued", "queued", comment_status, "pending", now, now,
                         _workflow, *_reviewed, _publish_at, _publish_at, _schedule_version, "pending" if _publish_at else "none",
-                        *(_source_fingerprint or ("", 0)),
+                        *(("", 0) if production_template else (_source_fingerprint or ("", 0))),
                     ),
                 )
                 task_id = int(cursor.lastrowid)
+                if production_template:
+                    # The approved input and the exact bytes sent to YouTube have distinct identities.
+                    conn.execute("""UPDATE drama_youtube_publish SET production_template=?,production_language=?,
+                                 production_input_sha256=?,production_input_size=? WHERE id=?""",
+                                 (production_template, production_language, *(_source_fingerprint or ("", 0)), task_id))
                 if _attribution_pending:
                     if _workflow != REVIEWED_WORKFLOW:
                         raise DramaSynthesisError("attribution_invalid", "归因仅支持审核发布流程", 409)
@@ -1163,7 +1179,7 @@ class DramaSynthesisStore:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     f"""SELECT * FROM drama_youtube_publish
-                       WHERE {scope} AND pipeline_dispatch_key=''
+                       WHERE {scope} AND pipeline_dispatch_key='' AND (production_template='' OR video_id<>'')
                          AND NOT EXISTS(SELECT 1 FROM pipeline_canonical_hold h WHERE h.source_key='youtube:publish:'||drama_youtube_publish.id)
                          AND (lease_owner='' OR lease_expires_at_utc='' OR lease_expires_at_utc<?)
                          AND {cadence}

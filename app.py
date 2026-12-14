@@ -14708,6 +14708,12 @@ def drama_youtube_source(job, source_kind):
 
 
 def enqueue_drama_youtube_publish(job_id, payload):
+    from features.youtube_auto_publish import production
+    from features.youtube_auto_publish.templates import WorkflowError
+    try:
+        template = production.selection(payload.get("production_template", ""))
+    except WorkflowError as exc:
+        raise DramaSynthesisError(exc.code, exc.message, 400) from None
     if str(os.environ.get("YOUTUBE_LIVE_ENABLED", "0")).strip() != "1":
         raise DramaSynthesisError("youtube_publish_disabled", "YouTube真实发布尚未启用", 503)
     job = require_completed_drama_job(job_id)
@@ -14730,6 +14736,8 @@ def enqueue_drama_youtube_publish(job_id, payload):
         )
         description_rendered = description_template.replace("{{url}}", str(link.get("short_url") or ""))
     row = DRAMA_SYNTHESIS_STORE.enqueue_youtube(
+        production_template=template,
+        production_language=production.language(job.get("language")) if template else "",
         operation_id=str(payload.get("operation_id") or ""),
         job_id=job_id,
         content_id=str(job.get("content_id") or ""),
@@ -14749,7 +14757,7 @@ def enqueue_drama_youtube_publish(job_id, payload):
         operator_name=str(payload.get("_operator_name") or ""),
     )
     safe_fields = (
-        "id", "job_id", "channel_id", "source_kind", "title", "status",
+        "id", "job_id", "channel_id", "source_kind", "title", "status", "production_template", "production_language",
         "video_state", "comment_status", "sync_status", "video_id", "comment_id",
         "unknown_outcome", "error_code", "error_message", "created_at_utc",
         "updated_at_utc",
