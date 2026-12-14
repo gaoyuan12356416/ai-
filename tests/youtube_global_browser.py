@@ -48,6 +48,9 @@ def test(page, directory):
     page.locator('#yg-close').click()
     page.locator('#yg-channels [data-template]').first.click()
     page.locator('#template-dialog').wait_for()
+    page.locator('#template-language:enabled').wait_for()
+    assert page.locator('#template-language option[value="pl"]').count()==1
+    assert page.locator('#template-language').input_value()=='en'
     page.locator('#close-template').click()
     el('find').fill('studio')
     page.wait_for_function("document.querySelectorAll('[data-channel]').length===1")

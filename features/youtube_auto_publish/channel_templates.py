@@ -95,6 +95,8 @@ class ChannelTemplateStore:
             # Older cached editors submit only copy fields; omission must not clear a cover default.
             if COVER_FIELD not in values:
                 values[COVER_FIELD] = row[COVER_FIELD] if row else ''
+            if values.get('language') in ('zh', 'zh-cn') and (not row or row['language'] != values['language']):
+                raise WorkflowError('invalid_language', '请选择当前支持的频道语种')
             if 'language' not in values:
                 values['language'] = row['language'] if row else ''
             values.setdefault('production_template', row['production_template'] if row else '')

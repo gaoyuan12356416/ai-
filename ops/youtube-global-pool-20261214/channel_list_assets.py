@@ -9,8 +9,8 @@ import subprocess
 from deploy import deploy
 
 NAMES = ('youtube-global-pool.css','youtube-global-pool.js','youtube-channels.js','youtube-channels.html')
-BASE = Path('/mnt/data-disk/youtube-global-pool-20261214/source')
-PREVIOUS = '47512fd5cbe70d7c8c2384670c9a6dc83d92e98e'
+BASE = Path('/mnt/data-disk/yt-lang-pl-20261214/source')
+PREVIOUS = 'dd1c863092922cedcdcf5156b97486f51adbdc1b'
 ROOT = deploy.REPO
 BACKUP = ROOT.parent/'backup'
 

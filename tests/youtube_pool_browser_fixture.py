@@ -43,6 +43,9 @@ class Handler(SimpleHTTPRequestHandler):
             return super().do_GET()
         if path.endswith('/channel-list'):
             return self.reply(200,fixture.w.channel_list(fixture.actor))
+        template = re.fullmatch(r'/api/youtube-auto-publish/channels/([1-9]\d*)/template',path)
+        if template and self.command=='GET':
+            return self.reply(200,fixture.w.get_channel_template(fixture.actor,template.group(1)))
         if path.endswith('/material-cards'):
             query=parse_qs(parsed.query)
             search=query.get('search',[''])[0]
