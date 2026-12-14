@@ -372,8 +372,8 @@
       ${panel("基础信息",`<div class="form-grid basic-fields">
         <label class="stretch">模板名称<input name="name" value="${h(initialName)}" required maxlength="120" placeholder="例如：英语频道晚间推广"></label>
         <label>选材方式<select name="model"><option value="income">频道收入画像</option><option value="rules">模板规则</option></select></label>
-        <label>视频制作<select name="video_template"><option value="random_overlay">随机模板</option><option value="direct_outro">固定教程片尾</option><option value="tutorial_outro_600s">600s教程片尾</option><option value="tutorial_outro_180s">180s教程片尾</option><option value="code_guide_v1">剧码引导片尾（提前10秒提醒）</option></select></label>
-        <small class="stretch" data-guide-help hidden>正片最多 580 秒，最后 10 秒提醒。文案首行自动显示剧码，片尾附 17.5 秒英文复制和使用教程。</small></div>`)}
+        <label>视频制作<select name="video_template"><option value="random_overlay">随机模板</option><option value="direct_outro">固定教程片尾</option><option value="tutorial_outro_600s">600s教程片尾</option><option value="tutorial_outro_180s">180s教程片尾</option><option value="code_guide_v1">剧码引导片尾（提前10秒提醒）</option><option value="code_guide_600s">600s 剧码引导片尾</option><option value="code_guide_180s">180s 剧码引导片尾</option></select></label>
+        <small class="stretch" data-guide-help hidden><span data-guide-duration></span>正片最后 10 秒提醒，剧码与文案首行同步。片尾附 17.5 秒英文复制和使用教程。</small></div>`)}
       ${panel("选择 TT 频道",picker(true))}
       ${panel("两层筛选与排序",`<div class="window-fields form-grid">
         ${numberField("metric_window_days","指标统计窗口（完整天，投放及社媒）",c.metric_window_days??7,1,30)}
@@ -432,9 +432,13 @@
       const sorts=key=>(e[key+"_sort_by"].value.startsWith("x_")?text(e[key+"_effect_channel"])+" · ":"")+text(e[key+"_sort_by"])+" · "+text(e[key+"_sort_direction"]);
       const selectedIds=new Set(ids);
       const languages=[...new Set(channels.filter(ch=>selectedIds.has(byId(ch))).map(ch=>ch.drama_language||"待确认"))];
-      const guide=e.video_template.value==="code_guide_v1";
+      const video=e.video_template.value;
+      const guide=["code_guide_v1","code_guide_600s","code_guide_180s"].includes(video);
       form.querySelector("[data-guide-help]").hidden=!guide;
-      const fields={languages:languages.join("、")||"—",version:fresh?"新草稿":`当前 v${t.version}`,accounts:ids.length+" 个",model:text(e.model),window:(e.metric_window_days.value||"—")+" 天",drama:sorts("drama"),material:sorts("material"),video:guide?"剧码引导片尾":text(e.video_template),copy:text(e.ai_copy)};
+      form.querySelector("[data-guide-duration]").textContent=!guide?"":video==="code_guide_180s"
+        ?"正片最多 180 秒，含片尾约 197.5 秒。"
+        :"正片最多 580 秒，含片尾约 597.5 秒，总长不超过 600 秒。";
+      const fields={languages:languages.join("、")||"—",version:fresh?"新草稿":`当前 v${t.version}`,accounts:ids.length+" 个",model:text(e.model),window:(e.metric_window_days.value||"—")+" 天",drama:sorts("drama"),material:sorts("material"),video:video==="code_guide_v1"?"剧码引导片尾":text(e.video_template),copy:text(e.ai_copy)};
       for(const node of form.querySelectorAll("[data-summary]"))node.textContent=fields[node.dataset.summary];
     }
     function changed(){editorDirty=true;summary();}
