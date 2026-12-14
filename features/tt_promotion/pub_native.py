@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from . import main_mention, pub_copy, pub_launch
 from features.tt_auto_posts.selector import NoEligibleMaterial
-from features.tt_auto_posts.tutorial_outro import CODE_GUIDE, guide_caption_template
+from features.tt_auto_posts.tutorial_outro import CODE_GUIDE_TEMPLATES, guide_caption_template
 
 from .pub_store import connection, iso, load, now
 
@@ -660,7 +660,7 @@ def promotion_executor(native, path):
                 task.id, content_id=task.content_id, long_url=url, created_at=str(stamp)
             )
             tmpl = row["caption_body"]
-            if load(row["config_json"]).get("video_template") == CODE_GUIDE:
+            if load(row["config_json"]).get("video_template") in CODE_GUIDE_TEMPLATES:
                 tmpl = guide_caption_template(tmpl)
 
             def render(text):

@@ -4,7 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from features.tt_auto_posts.publisher import AutoPostExecutionError, AutoPostExecutor, VideoTemplateRoute
-from features.tt_auto_posts.tutorial_outro import CODE_GUIDE, SOURCE_LIMITS, guide_caption_template, guide_fields
+from features.tt_auto_posts.tutorial_outro import (
+    CODE_GUIDE, CODE_GUIDE_180S, CODE_GUIDE_600S, SOURCE_LIMITS, guide_caption_template, guide_fields,
+)
 from features.tt_posts.service import GPUClient
 from features.tt_promotion.publishing import config_for
 
@@ -18,6 +20,8 @@ class TutorialOutroTests(unittest.TestCase):
         executor.video_template_routes = {"direct_outro": route}
         task = SimpleNamespace(template_id=17, template_version=3)
         self.assertEqual(SOURCE_LIMITS["tutorial_outro_600s"], 580)
+        self.assertEqual(SOURCE_LIMITS[CODE_GUIDE_180S], 180)
+        self.assertEqual(SOURCE_LIMITS[CODE_GUIDE_600S], 580)
         for key, limit in SOURCE_LIMITS.items():
             with self.subTest(template=key):
                 _, config = config_for(
@@ -30,13 +34,19 @@ class TutorialOutroTests(unittest.TestCase):
                 executor.store.get_template.assert_called_with(17, version=3)
                 self.assertIs(selected.gpu_client, gpu)
                 self.assertEqual((selected.source_trim_tail_seconds, selected.source_max_seconds), (0, limit))
-                self.assertEqual(selected.code_guide, key == CODE_GUIDE)
+                self.assertEqual(selected.code_guide, key in (CODE_GUIDE, CODE_GUIDE_180S, CODE_GUIDE_600S))
                 reserve = 18 if selected.code_guide else 11
-                if key in ("tutorial_outro_600s", CODE_GUIDE):
+                if key in ("tutorial_outro_600s", CODE_GUIDE, CODE_GUIDE_600S):
                     self.assertEqual(selected.output_max_seconds, 600)
                     selected.check_output_duration(600)
                     with self.assertRaises(AutoPostExecutionError):
                         selected.check_output_duration(600.001)
+                elif key == CODE_GUIDE_180S:
+                    self.assertEqual(selected.output_max_seconds, 198)
+                    selected.check_output_duration(197.5)
+                    self.assertEqual(selected.source_selection_maximum(1800, 180), 162)
+                    with self.assertRaises(AutoPostExecutionError):
+                        selected.check_output_duration(198.001)
                 else:
                     self.assertIsNone(selected.output_max_seconds)
                 self.assertEqual(selected.source_selection_maximum(1800, limit + reserve), 1800)
@@ -73,6 +83,9 @@ class TutorialOutroTests(unittest.TestCase):
         self.assertNotIn("source_max_seconds", gpu._post.call_args[0][1])
         self.assertNotIn("code_guide", gpu._post.call_args[0][1])
         guide = {"code": "K7P2", "handle": "demo.1"}
-        GPUClient.prepare(gpu, **args, source_max_seconds=580, output_max_seconds=600, code_guide=guide)
-        self.assertEqual(gpu._post.call_args[0][1]["code_guide"], guide)
+        for cut, cap in [(180, 198), (580, 600)]:
+            GPUClient.prepare(gpu, **args, source_max_seconds=cut, output_max_seconds=cap, code_guide=guide)
+            sent = gpu._post.call_args[0][1]
+            self.assertEqual(sent["code_guide"], guide)
+            self.assertEqual((sent["source_max_seconds"], sent["output_max_seconds"]), (cut, cap))
 

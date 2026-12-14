@@ -46,7 +46,7 @@ from .selector import (
     TwoStageSelector,
 )
 from .tutorial_outro import (
-    CODE_GUIDE, CODE_GUIDE_NET_SECONDS_CEIL, OUTRO_NET_SECONDS_CEIL,
+    CODE_GUIDE_TEMPLATES, CODE_GUIDE_NET_SECONDS_CEIL, OUTRO_NET_SECONDS_CEIL,
     OUTPUT_LIMITS, SOURCE_LIMITS, guide_fields,
 )
 from .validation import (
@@ -491,7 +491,8 @@ class AutoPostExecutor:
             )
         if source_limit is not None:
             return replace(route, source_trim_tail_seconds=0.0, source_max_seconds=source_limit,
-                           output_max_seconds=OUTPUT_LIMITS.get(template_key), code_guide=template_key == CODE_GUIDE)
+                           output_max_seconds=OUTPUT_LIMITS.get(template_key),
+                           code_guide=template_key in CODE_GUIDE_TEMPLATES)
         return route
 
     def _now(self) -> datetime:
