@@ -11,11 +11,44 @@ def test(page, directory):
     page.locator('#yg-detail summary').first.click()
     assert '剧情' in page.locator('#yg-detail').inner_text()
     page.locator('#yg-close').click()
+    expected = page.locator('#channel-table tr td:first-child .channel-meta').all_text_contents()
+    assert len(expected)==2
+
+    # A saved plan can refer to a channel that disappeared from the directory.
+    orphan='UC'+'9'*22
+    def previous_config(route):
+        response=route.fetch()
+        body=response.json()
+        body['pool']['channels'].append(orphan)
+        body['plans'][orphan]={'2026-12-14':['09:30']}
+        route.fulfill(response=response,json=body)
+    page.route('**/api/youtube-auto-publish/global-pool?*',previous_config)
     page.get_by_role('link',name='全局素材池').click()
     el=lambda field: page.locator('#yg-'+field)
     el('state').wait_for()
     if not el('selection').evaluate('d=>d.open'):
         el('selection').locator('summary').click()
+    checks=page.locator('#yg-channels tr [data-channel]')
+    checks.first.wait_for()
+    assert checks.evaluate_all('xs=>xs.map(x=>x.dataset.channel)')==expected
+    assert page.locator('#yg-channels tr').count()==len(expected)
+    assert '已选 0' in el('count').inner_text() and orphan not in el('plans').text_content()
+    assert el('toggle').is_disabled()
+    el('lang').select_option('en')
+    assert checks.count()==1
+    checks.first.check()
+    el('lang').select_option('')
+    el('selected').check()
+    assert checks.count()==1
+    el('clear').click()
+    assert checks.count()==0
+    el('selected').uncheck()
+    page.locator('#yg-channels [data-profile]').first.click()
+    page.locator('#yg-detail summary').first.wait_for()
+    page.locator('#yg-close').click()
+    page.locator('#yg-channels [data-template]').first.click()
+    page.locator('#template-dialog').wait_for()
+    page.locator('#close-template').click()
     el('find').fill('studio')
     page.wait_for_function("document.querySelectorAll('[data-channel]').length===1")
     el('all').click()
@@ -23,7 +56,9 @@ def test(page, directory):
     assert '已选 1' in el('count').inner_text()
     el('mode').select_option('random')
     el('daily').fill('3')
-    el('save').click()
+    with page.expect_request('**/global-pool/settings') as save_request:
+        el('save').click()
+    assert save_request.value.post_data_json['channels']==expected[:1]
     page.wait_for_function("document.querySelector('#yg-save').disabled && document.querySelector('.yg-plan-row')")
     page.locator('#yg-plans').locator('..').locator('summary').click()
     saved=el('plans').inner_text()
@@ -47,7 +82,9 @@ def test(page, directory):
     el('state').wait_for()
     page.locator('#yg-plans').locator('..').locator('summary').click()
     page.wait_for_function("document.querySelectorAll('.yg-plan-row').length===1")
-    assert saved==el('plans').inner_text()
+    assert saved==el('plans').inner_text() and orphan not in saved
+    assert '已选 1' in el('count').inner_text()
+    assert checks.count()==2
     el('toggle').click()
     page.wait_for_function("document.querySelector('#yg-state').textContent==='已暂停'")
     el('paste').click()
@@ -65,7 +102,11 @@ def test(page, directory):
     el('save').click()
     page.wait_for_function("document.querySelector('#yg-plans').textContent.includes('17:25')")
     page.set_viewport_size({'width':390,'height':844})
+    if not el('selection').evaluate('d=>d.open'):
+        el('selection').locator('summary').click()
+    el('selection').scroll_into_view_if_needed()
     page.screenshot(path=directory/'global-mobile.png')
+    assert el('channels').evaluate('t=>t.parentNode.parentNode.scrollWidth<=t.parentNode.parentNode.clientWidth+1')
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
     print('Global pool desktop/mobile, profiles, settings, schedule, picker, bulk, pagination OK')
 

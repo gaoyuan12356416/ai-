@@ -41,7 +41,7 @@
       } catch(err) { if (number===profileRequest) $('detail').textContent=err.message; }
     }
 
-    let rows=[], data, editVersion, selected=new Set(), dirty=false, tab='pending', page=1, serial=0, busy=false;
+    let rows=[], directoryReady=false, data, editVersion, selected=new Set(), dirty=false, tab='pending', page=1, serial=0, busy=false;
     function notice(text='',error=false) {
       $('notice').textContent=text;
       $('notice').hidden=!text;
@@ -66,40 +66,65 @@
         && (!lang || (lang==='none'?!r.language:r.language===lang))
         && (!$('selected').checked || selected.has(r.channel_id)));
     }
+    // Only the channel list supplies live identities. Saved settings and daily
+    // plans can outlive a removed channel, including while the list refreshes.
+    function selectedRows() {
+      return rows.filter(r=>selected.has(r.channel_id));
+    }
+    function renderCount(shown) {
+      const chosen=selectedRows();
+      const ready=chosen.filter(r=>!unavailable(r)).length;
+      $('count').textContent=directoryReady
+        ? `已选 ${chosen.length} 个 · 可参与 ${ready} 个 · 显示 ${shown} / ${rows.length} 个频道`
+        : '正在读取频道列表…';
+    }
+    function channelRow(r) {
+      const reason=unavailable(r), p=r.profile;
+      const themes=p?.available ? p.themes.slice(0,2).map(t=>t.name).join(' / ') : '';
+      return `<tr>
+        <td><label class="yg-channel-name"><input type="checkbox" data-channel="${esc(r.channel_id)}" ${selected.has(r.channel_id)?'checked':''}>
+          <span><strong>${esc(r.name || '未命名频道')}</strong><small>${esc(r.channel_id)}</small></span></label></td>
+        <td>${esc(r.language_label || '未设置语种')}</td>
+        <td><span class="yg-status ${reason?'yg-warning':'yg-good'}">${esc(reason||'可参与')}</span></td>
+        <td>${p?.available?esc(p.direction):'<span class="yg-muted">暂无画像</span>'}</td>
+        <td>${esc(themes||'—')}</td>
+        <td><div class="yg-row-actions">
+          <button type="button" class="yg-link" data-profile="${esc(r.id)}">查看画像</button>
+          <button type="button" class="yg-link" data-template="${esc(r.id)}">编辑模板</button>
+        </div></td></tr>`;
+    }
     function renderChannels() {
       if (!data) return;
-      const ready=rows.filter(r=>selected.has(r.channel_id) && !unavailable(r));
-      $('count').textContent=`已选 ${selected.size} 个 · 可参与 ${ready.length} 个`;
       const view=filterRows();
-      $('channels').innerHTML=view.map(r=>{
-        const reason=unavailable(r), p=r.profile;
-        return `<article class="yg-option"><label><input type="checkbox" data-channel="${esc(r.channel_id)}" ${selected.has(r.channel_id)?'checked':''}>
-          <span><strong>${esc(r.name || '未命名频道')}</strong><small>${esc(r.language_label)} · ${esc(r.channel_id)}</small></span></label>
-          <div class="yg-line"><span class="${reason?'yg-warning':'yg-good'}">${esc(reason||'可参与')}</span>
-          <button type="button" class="yg-link" data-template="${esc(r.id)}">编辑模板</button></div>
-          <button type="button" class="yg-link" data-profile="${esc(r.id)}">${p?.available?esc(p.direction+' · '+p.themes.slice(0,2).map(t=>t.name).join(' / '))+' ↗':'暂无画像 · 可冷启动'}</button>
-          </article>`;
-      }).join('') || '<p>暂无匹配的频道</p>';
-      const byId=new Map(rows.map(r=>[r.channel_id,r.name]));
-      $('plans').innerHTML=Object.entries(data.plans).map(([ch,days])=>`<div class="yg-plan-row"><strong>${esc(byId.get(ch)||ch)}</strong>
-        ${Object.entries(days).map(([d,times])=>`<div><small>${esc(d)}</small>${esc(times.join('　')||'等待生成')}</div>`).join('')}</div>`).join('') || '<p>选好频道并保存后显示两天的发布计划。</p>';
+      renderCount(view.length);
+      const empty=!directoryReady?'正在读取频道列表…':rows.length?'暂无匹配的频道':'频道列表中暂无频道';
+      $('channels').innerHTML=view.map(channelRow).join('') || `<tr><td class="yg-no-channels" colspan="6">${empty}</td></tr>`;
       updateControls();
     }
-    function channels(list) {
-      rows=list;
+    function renderPlans() {
+      if (!data) return;
+      $('plans').innerHTML=rows.filter(r=>data.plans[r.channel_id]).map(r=>`<div class="yg-plan-row"><strong>${esc(r.name||r.channel_id)}</strong>
+        ${Object.entries(data.plans[r.channel_id]).map(([d,times])=>`<div><small>${esc(d)}</small>${esc(times.join('　')||'等待生成')}</div>`).join('')}</div>`).join('') || '<p>选好频道并保存后显示两天的发布计划。</p>';
+    }
+    function channels(list,checking=false) {
+      rows=[...new Map(list.filter(r=>r.channel_id).map(r=>[r.channel_id,r])).values()];
+      const wasReady=directoryReady;
+      directoryReady=rows.length>0 || !checking;
+      if (!wasReady && directoryReady && !selectedRows().length) $('selection').open=true;
       const prev=$('lang').value;
       const langs=new Map(rows.filter(r=>r.language).map(r=>[r.language,r.language_label]));
       $('lang').innerHTML='<option value="">全部语种</option><option value="none">未设置语种</option>'+
         [...langs].map(([code,label])=>`<option value="${esc(code)}">${esc(label)}</option>`).join('');
       if (prev==='none' || langs.has(prev)) $('lang').value=prev;
       renderChannels();
+      renderPlans();
     }
     function updateControls() {
       const p=data.pool, fixed=$('mode').value==='fixed';
       $('fixed').hidden=!fixed;
       $('random').hidden=fixed;
-      $('save').disabled=!dirty;
-      $('toggle').disabled=!p.enabled && (dirty || !p.channels.length);
+      $('save').disabled=!dirty || !directoryReady;
+      $('toggle').disabled=!p.enabled && (dirty || !selectedRows().length);
       $('toggle').textContent=p.enabled?'暂停计划':'启用计划';
       $('state').className='badge badge-'+(p.enabled?'green':'amber');
       $('state').textContent=(p.enabled?'已启用':'已暂停')+(dirty?' · 设置未保存':'');
@@ -137,6 +162,7 @@
       $('next').disabled=page>=pages;
       $('page').textContent=page+' / '+pages;
       renderChannels();
+      renderPlans();
     }
     async function read(reset=false,text='') {
       const token=++serial;
@@ -182,7 +208,13 @@
             <div class="yg-filters"><input id="yg-find" class="input" placeholder="搜索频道名称或 ID" aria-label="搜索频道名称或 ID">
             <select class="select" aria-label="频道语种" id="yg-lang"></select><label><input id="yg-selected" type="checkbox"> 仅已选</label>
             ${btn('all','全选筛选结果')+btn('ready','选中可参与频道')+btn('clear','清空选择')}</div>
-            <div id="yg-channels"></div>
+            <div class="yg-channel-scroll" role="region" aria-label="参与频道列表" tabindex="0">
+              <table class="yg-channel-table" aria-label="参与频道">
+                <thead><tr><th scope="col">频道</th><th scope="col">语种</th><th scope="col">参与状态</th>
+                  <th scope="col">受众方向</th><th scope="col">偏好题材</th><th scope="col">操作</th></tr></thead>
+                <tbody id="yg-channels"></tbody>
+              </table>
+            </div>
           </details>
           <details><summary>各频道发布时点 · 北京时间</summary><p>两个池各按自己的排期执行。相同时点优先安排单频道池，保留已有任务。</p>
           <div id="yg-plans"></div></details>
@@ -208,7 +240,9 @@
         const key=e.target.dataset.channel;
         if (!key) return;
         if (e.target.checked) selected.add(key); else selected.delete(key);
-        dirty=true; renderChannels();
+        dirty=true;
+        if ($('selected').checked) renderChannels();
+        else { renderCount($('channels').rows.length); updateControls(); }
       };
       $('channels').onclick=e=>{
         const {template,profile:id}=e.target.dataset;
@@ -220,7 +254,7 @@
         else for (const r of filterRows()) if (id==='all'||!unavailable(r)) selected.add(r.channel_id);
         dirty=true; renderChannels();
       };
-      $('save').onclick=()=>change('settings',{channels:[...selected],mode:$('mode').value,
+      $('save').onclick=()=>change('settings',{channels:selectedRows().map(r=>r.channel_id),mode:$('mode').value,
           times:$('times').value.split(/[\s,，;；]+/).filter(Boolean),daily_count:Number($('daily').value)},'已保存。新设置用于尚未分配的素材。');
       $('toggle').onclick=()=>data.pool.enabled?change('pause',{},'已暂停。已有审核和预约任务继续保留。'):change('enable',{},'已启用。系统将按已保存的排期自动分配。');
       $('tabs').onclick=e=>{

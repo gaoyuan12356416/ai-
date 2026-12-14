@@ -26,8 +26,8 @@
     renderRows();
   }});
   const shared = window.createYoutubeGlobalPool({api,esc,time,pool,edit:openEditor});
-  function renderRows() {
-    if (shared.active) { shared.channels(rows); return; }
+  function renderRows(checking=false) {
+    if (shared.active) { shared.channels(rows,checking); return; }
     const query = $('#channel-search').value.trim().toLowerCase();
     const visible = rows.filter(r => (r.name + ' ' + r.channel_id + ' ' + r.id).toLowerCase().includes(query));
     $('#channel-count').textContent = `共 ${rows.length} 个频道${query ? ' · 匹配 ' + visible.length + ' 个' : ''}`;
@@ -51,11 +51,11 @@
         const saved = previous.get(r.channel_id);
         if (saved && saved.version > (r.pool?.version || 0)) r.pool = saved;
       }
-      renderRows(); if (!shared.active) $('#channel-content').classList.remove('hidden');
+      renderRows(result.checking); if (!shared.active) $('#channel-content').classList.remove('hidden');
       if (result.checking && polls++ < 40) { message('正在核验频道授权，模板仍可编辑。'); timer = setTimeout(() => loadChannels(false,true),1500); }
       else if (result.checking) message('核验尚未完成，请稍后刷新频道状态。');
       else $('#page-message').classList.add('hidden');
-    } catch (error) { if (current === serial) { message(error.message, true); if (error.status === 401 || error.status === 403) { rows = []; $('#channel-content').classList.add('hidden'); } } }
+    } catch (error) { if (current === serial) { message(error.message, true); if (error.status === 401 || error.status === 403) { rows = []; if (shared.active) shared.channels([],true); $('#channel-content').classList.add('hidden'); } } }
   }
   function editorMessage(text, error = false) {
     $('#template-message').className = text ? 'template-message note-box ' + (error ? 'note-error' : 'note-blue') : '';
