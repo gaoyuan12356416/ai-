@@ -10,7 +10,8 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import warnings
 
-ALLOWED_HOSTS = frozenset({'advertising-1306474899.cos.ap-hongkong.myqcloud.com'})
+ALLOWED_HOSTS = frozenset({'advertising-1306474899.cos.ap-hongkong.myqcloud.com',
+                           'ads-ai-1306474899.cos.ap-hongkong.myqcloud.com'})
 PRODUCTS = ('1479', '2373', '3360')
 MAX_DOWNLOAD = 10 * 1024 * 1024
 MAX_PIXELS = 20_000_000

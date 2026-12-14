@@ -13,6 +13,22 @@ import report
 import thumbnails
 
 
+class DedicatedOriginTests(unittest.TestCase):
+    def test_requires_explicit_trusted_mapping(self):
+        bucket = 'advertising-1306474899'
+        host = bucket + '.cos.ap-hongkong.myqcloud.com'
+        data = dict(COS_BUCKET='ads-ai-1306474899', COS_REGION='ap-hongkong',
+                    COS_DOMAIN='ads-ai-1306474899.cos.ap-hongkong.myqcloud.com',
+                    COS_LEGACY_BUCKET_DOMAINS=json.dumps({bucket: host}))
+        self.assertEqual(report.report_bucket(data), bucket)
+        self.assertEqual(report.report_bucket(dict(COS_BUCKET=bucket, COS_REGION='ap-hongkong')), bucket)
+        for key in data:
+            with self.assertRaises(ValueError):
+                report.report_bucket(dict(data, **{key: 'bad'}))
+        self.assertEqual(thumbnails.normalize_url('https://' + data['COS_DOMAIN'] + '/pic.jpg?s=1'),
+                         'https://' + data['COS_DOMAIN'] + '/pic.jpg')
+
+
 class FakePublisher:
     def __init__(self):
         self.objects, self.puts, self.verifies = {}, [], []

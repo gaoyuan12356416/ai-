@@ -92,13 +92,29 @@ def same(obj, data, meta):
     return obj is not None and obj['data'] == data and obj['metadata'] == meta
 
 
+def report_bucket(env):
+    # History, immutable snapshots and the legacy redirect share this fixed public origin.
+    bucket = 'advertising-1306474899'
+    host = DOMAIN.split('://', 1)[1]
+    configured = env.get('COS_BUCKET')
+    allowed = configured == bucket and env.get('COS_DOMAIN', host) == host
+    if configured == 'ads-ai-1306474899' and env.get('COS_DOMAIN') == configured + '.cos.ap-hongkong.myqcloud.com':
+        raw = env.get('COS_LEGACY_BUCKET_DOMAINS', '{}')
+        try:
+            legacy = json.loads(raw.replace(chr(92) + '"', '"'))
+            allowed = isinstance(legacy, dict) and legacy.get(bucket) == host
+        except (TypeError, ValueError):
+            allowed = False
+    if not allowed or env.get('COS_REGION') != 'ap-hongkong':
+        raise ValueError('unexpected_cos_bucket_or_region')
+    return bucket
+
+
 class Publisher:
     def __init__(self, env):
         from qcloud_cos import CosConfig, CosS3Client
-        if env['COS_BUCKET'] != 'advertising-1306474899' or env['COS_REGION'] != 'ap-hongkong':
-            raise ValueError('unexpected_cos_bucket_or_region')
+        self.bucket = report_bucket(env)
         self.client = CosS3Client(CosConfig(Region=env['COS_REGION'], SecretId=env['COS_SECRET_ID'], SecretKey=env['COS_SECRET_KEY']))
-        self.bucket = env['COS_BUCKET']
 
     def url(self, key):
         check_key(key)
