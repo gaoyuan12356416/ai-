@@ -29,6 +29,8 @@ class AuditStore:
                      context['decision'].audit(metadata, fallback=context.get('fallback', '')))
             snapshot = dict(kwargs.get('selection_snapshot') or {})
             snapshot['tag_profile'] = audit
+            if context.get('coverage'):
+                snapshot['release_coverage'] = context['coverage']
             if context.get('upcoming') is not None:
                 snapshot['mobo_upcoming'] = context['upcoming']
             if (context.get('hit') or {}).get('timing_policy'):
@@ -44,6 +46,10 @@ class AuditStore:
 
 
 class ProfileSelector(TwoStageSelector):
+    def release_inventory(self, config, day, blacklist):
+        from .release_coverage import inventory
+        return inventory(self.source, config, day, blacklist.material_data_source_ids)
+
     def upcoming_plan(self, config, now):
         from .material_catalog import upcoming_plan
         return upcoming_plan(self.source, config, now)
@@ -154,6 +160,11 @@ class ProfileSelector(TwoStageSelector):
             get_run = getattr(self._run_store, 'get_run', None)
             run = get_run(request.run_id) if callable(get_run) else None
             frozen = run.blacklist_snapshot if run is not None else {}
+            from .release_coverage import applies, launch_anchor
+            if applies(request, run, reserve):
+                if not self._run_store.get_template(request.template_id).enabled:
+                    raise NoEligibleMaterial({'x_dw_prelaunch_paused': 1})
+                request = replace(request, release_anchor=launch_anchor(run))
             limit = frozen.get('batch_material_account_limit')
             if limit is not None:
                 full = self._run_store.batch_full_material_ids(run.id, request.account_id, limit)

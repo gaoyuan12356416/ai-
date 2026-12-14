@@ -2865,6 +2865,30 @@ class XAutoPostStore:
                 return _reservation_from_row(ledger)
             if str(task["status"]) not in {"pending", "selecting"}:
                 raise XAutoPostStoreError("x_auto_task_not_selectable", "task cannot reserve a material in its current status", 409)
+            coverage = (selection_snapshot or {}).get('release_coverage')
+            if coverage and task['trigger_priority'] == 1:
+                timing = selection_snapshot.get('hit_publish_timing') or {}
+                effective_at = max(now, str(task['scheduled_at_utc']), timing.get('publish_at_utc') or now)
+                try:
+                    self._check_mobo_daily_limit(conn, task, effective_at)
+                except XAutoPostStoreError as exc:
+                    if exc.code == 'x_mobo_upcoming_daily_full':
+                        raise XAutoPostStoreError('x_dw_daily_full', '该发布日的账号额度已满', 409) from None
+                    raise
+                # Concurrent selectors may rank the same first title. Re-read before
+                # requesting the broker grant, never after a material has been bound.
+                if clean_content_id in coverage['missing'] and conn.execute(
+                        "SELECT 1 FROM x_auto_task WHERE run_id=? AND content_id=? "
+                        "AND status NOT IN ('failed','canceled','skipped','no_candidate') LIMIT 1",
+                        (task['run_id'], clean_content_id)).fetchone():
+                    raise XAutoPostStoreError('x_dw_coverage_changed','其他账号已覆盖该剧，重新选片',503)
+                if clean_content_id in coverage['new_today'] and conn.execute("""
+                        SELECT 1 FROM x_auto_run cur JOIN x_auto_run r ON r.template_id=cur.template_id
+                            AND r.shanghai_date=cur.shanghai_date JOIN x_auto_task t ON t.run_id=r.id
+                        WHERE cur.id=? AND r.id<>cur.id AND r.trigger_type='auto' AND t.content_id=?
+                        AND t.status NOT IN ('failed','canceled','skipped','no_candidate') LIMIT 1
+                        """, (task['run_id'], clean_content_id)).fetchone():
+                    raise XAutoPostStoreError('x_dw_coverage_changed','其他批次已覆盖该剧，重新选片',503)
             batch_limit = _json_object(task["run_snapshot"]).get("batch_material_account_limit")
             if batch_limit is not None:
                 assignment = (int(task["run_id"]), clean_material_id, str(task["account_id"]))
@@ -2972,7 +2996,7 @@ class XAutoPostStore:
                     raise XAutoPostStoreError('x_auto_hit_timing_invalid', 'invalid hit timing', 409)
                 conn.execute('UPDATE x_auto_task SET scheduled_at_utc=? WHERE id=?',
                              (max(_utc_iso(hit_timing['publish_at_utc']), str(task['scheduled_at_utc'])) if task['schedule_policy'] == target_daily.POLICY else _utc_iso(hit_timing['publish_at_utc']), normalized_task_id))
-            elif "mobo_upcoming" in (selection_snapshot or {}) and task["scheduled_at_utc"] < now:
+            elif (coverage or "mobo_upcoming" in (selection_snapshot or {})) and task["scheduled_at_utc"] < now:
                 # The run retains the original slot. Dispatch the same task at
                 # today's confirmed readiness time after a cross-day wait.
                 conn.execute("UPDATE x_auto_task SET scheduled_at_utc=? WHERE id=?", (now, normalized_task_id))

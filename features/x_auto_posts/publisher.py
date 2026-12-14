@@ -1009,7 +1009,13 @@ class AutoPostExecutor:
         if status >= 500 or waiting or preview_miss or material_wait:
             event_type = "task_x_transient_failure"
             retry_at = self._now() + timedelta(minutes=5)
-            if waiting:
+            if phase == 'selection' and code == 'x_dw_prelaunch_wait':
+                event_type = code
+                retry_at = exc.retry_at
+            elif phase == 'selection' and code == 'x_dw_coverage_changed':
+                event_type = code
+                retry_at = self._now() + timedelta(seconds=15)
+            elif waiting:
                 event_type = "task_x_mobo_upcoming_wait"
                 retry_at = exc.retry_at
             elif preview_miss:

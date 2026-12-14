@@ -41,11 +41,16 @@ def scope(request):
             dates = window.bounds(request.rules.metric_window_days,request.now) if percent_enabled(request.rules) else None
             inputs = {level:getattr(request.rules,level).effect_channel for level in ('drama','material')
                       if enabled_rule(getattr(request.rules,level))}
+            from .income_window import needs_income, closed_window
+            requested = dates
+            align = dates is not None and needs_income(request, inputs)
             if dates is None and set(inputs.values()) == {'x'}:
                 snapshot = x_snapshot(request,inputs)
             else:
                 for attempt in range(2):
                     versions, timestamps = {}, []
+                    if align:
+                        dates, versions['x'] = closed_window(request, requested)
                     snapshot = dict(drama={},material={},channels=inputs)
                     for level,source in inputs.items():
                         values, revision, stamp = load(level,source,request.language,products, **({'dates':dates} if dates else {}))
@@ -62,6 +67,9 @@ def scope(request):
                     raise ValueError('social_effect_generation_changed')
             if dates:
                 snapshot['window'] = window.description(*dates)
+                if align:
+                    snapshot['window'].update(requested_start=requested[0], requested_end=requested[1],
+                                              policy='x_closed_income_day_v1')
                 snapshot['top_percent'] = {}
         except (OSError,ValueError,KeyError,sqlite3.Error):
             from features.x_auto_posts.selector import SelectionError

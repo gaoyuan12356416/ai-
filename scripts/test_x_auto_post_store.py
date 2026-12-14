@@ -444,6 +444,7 @@ class AutoPostStoreTests(unittest.TestCase):
                 first_template.id,
                 ["CaseSensitive", "casesensitive", "Other"],
                 "2026-08-04T00:00:00+00:00",
+                account_id=task.account_id,
             ),
             {"CaseSensitive"},
         )
@@ -452,6 +453,7 @@ class AutoPostStoreTests(unittest.TestCase):
                 second_template.id,
                 ["CaseSensitive"],
                 "2026-08-04T00:00:00+00:00",
+                account_id=task.account_id,
             ),
             set(),
         )
@@ -461,6 +463,7 @@ class AutoPostStoreTests(unittest.TestCase):
                 "CaseSensitive",
                 1,
                 now="2026-08-05T12:00:00+00:00",
+                account_id=task.account_id,
             )
         )
         self.assertFalse(
@@ -468,6 +471,7 @@ class AutoPostStoreTests(unittest.TestCase):
                 first_template.id,
                 "CaseSensitive",
                 0,
+                account_id=task.account_id,
             )
         )
 
@@ -486,7 +490,11 @@ class AutoPostStoreTests(unittest.TestCase):
             expected_statuses={"reserved"},
         )
 
-        second_task = self.create_task(self.create_run(template, "reserve-contract:second"), "641")
+        # The same drama may be used by another account, but the owner
+        # of the original slot must still pass its own transactional cooldown.
+        self.assertEqual(self.store.cooldown_content_ids(
+            template.id, ["recent-drama"], "2026-08-04T00:00:00+00:00", account_id="641"), set())
+        second_task = self.create_task(self.create_run(template, "reserve-contract:second"), "640")
         claim = self.store.claim_next_executable_task(
             worker_id="selector-contract",
             lease_seconds=60,

@@ -790,6 +790,12 @@ class XAutoPostService:
             shanghai_date = scheduled_at.astimezone(BEIJING_TZ).date().isoformat()
             discover = getattr(self.selector, "upcoming_plan", None)
             plan = discover(template.config, self._now()) if discover else None
+            snapshot = dict(_blacklist_dict(blacklist), profile_model=model)
+            inventory = getattr(self.selector, 'release_inventory', None)
+            if inventory and trigger_type == 'auto' and target_ordinal is not None:
+                release = inventory(template.config, shanghai_date, blacklist)
+                if release:
+                    snapshot['release_inventory'] = release
             run = self.store.create_run(
                 **({"mobo_upcoming": plan} if plan is not None else {}),
                 target_ordinal=target_ordinal,
@@ -800,7 +806,7 @@ class XAutoPostService:
                 scheduled_at_utc=scheduled_at.astimezone(UTC),
                 shanghai_date=shanghai_date,
                 publish_time=publish_time,
-                blacklist_snapshot=dict(_blacklist_dict(blacklist), profile_model=model),
+                blacklist_snapshot=snapshot,
                 actor=actor,
             )
             self._run_tasks(run, template.config)
@@ -1098,6 +1104,9 @@ class XAutoPostService:
         now = self._now().isoformat(timespec="seconds")
         outcome, holds, tasks = run_outcomes.detail(self.store, run, now)
         public_run = self._run_item(run, template=template, outcome=outcome)
+        if run.blacklist_snapshot.get('release_inventory'):
+            from features.x_tag_publish.release_coverage import summary
+            public_run['release_coverage'] = summary(run.blacklist_snapshot['release_inventory'], tasks)
         public_tasks = []
         for task in tasks:
             item = self._task_item(task)

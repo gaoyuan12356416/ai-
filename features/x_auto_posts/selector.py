@@ -120,6 +120,9 @@ class NoEligibleMaterial(SelectionError):
             "material_blacklist_final": "资源已被素材黑名单排除",
             "material_strict_rejected": "素材预检未通过",
             "account_duration_limit": "素材超过账号时长上限",
+            "dw_release_unassigned": "原预发窗口内尚未分配的剧目",
+            "x_dw_daily_full": "对应发布日的账号额度已满",
+            "x_dw_prelaunch_paused": "模板已停用，结束此自动时隙",
             "x_mobo_upcoming_daily_full": "该账号今日模板次数已用完",
             "x_mobo_upcoming_paused": "模板已停用，结束此自动时隙",
         }
@@ -451,6 +454,7 @@ class SelectionRequest:
     candidate_pool: Optional[Mapping[str, Any]] = None
     wait_for_availability: bool = False
     batch_full_material_ids: frozenset[str] = frozenset()
+    release_anchor: Optional[int] = None
 
     def __post_init__(self) -> None:
         for value, label in (
@@ -791,7 +795,7 @@ class TwoStageSelector:
         now_utc = _current_utc(request.now)
         now_epoch = int(now_utc.timestamp())
         window = request.rules.drama.launch_window_days
-        earliest, latest = launch_bounds(window, now_epoch)
+        earliest, latest = launch_bounds(window, request.release_anchor or now_epoch)
         explicit_range = is_range(window)
         allowed_types = set(request.rules.drama.resource_types)
         ready_times = getattr(self.source, "mobo_ready_times", {})
@@ -1043,7 +1047,7 @@ class TwoStageSelector:
             int(request.rules.metric_window_days),
         )
         window = request.rules.drama.launch_window_days
-        earliest, latest = launch_bounds(window, now_epoch)
+        earliest, latest = launch_bounds(window, request.release_anchor or now_epoch)
         deploy_since = earliest if window else None
         initial_blacklist = self.source.blacklist_snapshot()
         drama_rows = self.source.list_drama_rows(
@@ -1107,6 +1111,10 @@ class TwoStageSelector:
                     rejection_counts["drama_cooldown"] = len(dramas) - len(allowed)
                 dramas = allowed
 
+        if request.release_anchor:
+            from features.x_tag_publish.release_coverage import ordered
+            dramas = ordered(self._run_store, request, dramas, drama_rows,
+                             initial_blacklist.material_data_source_ids, self._profile_context.value)
         for drama in dramas:
             if percentile_materials is not None:
                 materials = percentile_materials[drama.catalog, drama.content_id]
@@ -1205,6 +1213,9 @@ class TwoStageSelector:
                     )
                 except Exception as exc:
                     conflict_code = str(getattr(exc, "code", ""))
+                    if conflict_code == 'x_dw_daily_full':
+                        self._reject(rejection_counts, conflict_code)
+                        break
                     if conflict_code == "x_auto_batch_material_limit":
                         self._reject(rejection_counts, "material_batch_limit")
                         continue
@@ -1239,6 +1250,11 @@ class TwoStageSelector:
                     initial_blacklist_sha256=initial_blacklist.sha256,
                     final_blacklist_sha256=final_blacklist.sha256,
                 )
+        if request.release_anchor:
+            coverage = self._profile_context.value.get('coverage', {})
+            if coverage.get('missing'):
+                rejection_counts['dw_release_unassigned'] = len(coverage['missing'])
+            raise NoEligibleMaterial(rejection_counts)
         if request.wait_for_availability and (rejection_counts.get("material_active") or rejection_counts.get("material_receipt")):
             raise MaterialAvailabilityWait(rejection_counts)
         raise NoEligibleMaterial(rejection_counts)
