@@ -17,6 +17,7 @@ async page => {
   };
   let release, pending = new Promise(resolve => { release = resolve; });
   const requests = [], common = 'owner,link_type,language,publish_template';
+  let slowReport, finishReport, rejectReport = false;
   let failure = 0;
   const onError = e => errors.push(e.message);
   page.on('pageerror',onError);
@@ -36,6 +37,8 @@ async page => {
     if (path === '/api/social-analytics/report') {
       const query = new URL(request.url()).searchParams;
       reports.push(query);
+      if (slowReport) await slowReport;
+      if (rejectReport) return route.fulfill({status:403,json:{message:'无权限'}});
       return ok({meta:{start:query.get('start'),end:query.get('end')},totals:{},rows:[],ranking:[],trend:[],
         pagination:{page:1,pages:1,total:0,page_size:50},quality:{complete:true},group_by:query.get('group_by').split(',')});
     }
@@ -121,6 +124,22 @@ async page => {
     await open('platform'); await checked('platform','x').check();
     failure=0; await open('owner'); await checked('owner','user').check(); await apply();
     check(reports.at(-1).get('owner')==='user' && reports.at(-1).get('platform')==='x','接口失败后可重试且不影响渠道');
+    pending = new Promise(resolve => { release = resolve; });
+    slowReport = new Promise(resolve => { finishReport = resolve; });
+    await page.goto(url);
+    await open('owner');
+    check(await page.locator('#apply-filters').isDisabled(),'报表和选项都未鉴权前不能操作');
+    release();
+    await checked('owner','user').check();
+    await open('platform'); await checked('platform','youtube').check();
+    check(await page.locator('#apply-filters').isEnabled(),'首屏报表未完成时，已授权的筛选项可用');
+    finishReport(); slowReport = null;
+    await apply();
+    check(reports.at(-1).get('owner')==='user' && reports.at(-1).get('platform')==='youtube','慢查询不能覆盖用户已修改的条件');
+    rejectReport=true;
+    await page.goto(url); await page.locator('#page-message.error').waitFor();
+    check(!await page.locator('#dimension-filters input').count() && await page.locator('#apply-filters').isDisabled(),'报表拒绝后清除已预取选项');
+    rejectReport=false;
     failure=403;
     const count = reports.length;
     await page.goto(url+'?owner=user');
@@ -130,7 +149,7 @@ async page => {
     check(!errors.length,'无脚本异常');
     return checks;
   } finally {
-    release();
+    release(); finishReport?.();
     await page.goto('about:blank');
     await page.unroute('**/*',routeHandler);
     page.off('pageerror',onError);

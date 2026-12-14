@@ -49,6 +49,9 @@ def verify(condition, path):
 
 
 def main(action):
+    if action in ('ui-check','ui-apply','ui-rollback'):
+        ui.main(action[3:], 'filters')
+        return
     if action not in ('check','apply','check-rollback','rollback'):
         raise ValueError(action)
     new = BASE / 'compute'

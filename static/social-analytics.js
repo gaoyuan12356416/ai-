@@ -87,6 +87,14 @@
     const node = $('#page-message'); node.textContent = text; node.className = 'analytics-message' + (kind ? ' ' + kind : ''); node.hidden = !text;
   }
   function scopeLabel(scope) { $('#scope-label').textContent = scope === 'tenant' ? '数据范围：本租户全部人员（管理员）' : '数据范围：仅本人归属数据'; }
+  function enableFilters(scope) {
+    if (allowed) return;
+    allowed = true;
+    $('#filter-fields').disabled = false;
+    if (scope) scopeLabel(scope);
+    // A summary can already be open while its fieldset is waiting for permission.
+    for (const detail of document.querySelectorAll('#dimension-filters details[open]')) void openFilter(detail);
+  }
   let shownQuery = "", retained = false;
   function clearReport() {
     shownQuery = ""; retained = false;
@@ -198,6 +206,8 @@
       if (!result.options || keys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选项加载失败，请重新展开重试。');
       Object.assign(options,result.options);
       platformMetadata = result.platform_metadata || {}; metricApplicability = result.metric_applicability || {};
+      // Both endpoints enforce the report ACL. Do not wait for slow totals to allow edits.
+      enableFilters(result.scope);
       return true;
     }).finally(() => { if (generation === epoch) optionRequests.delete(fields); });
     optionRequests.set(fields,pending);
@@ -306,7 +316,7 @@
       if (current !== serial || generation !== epoch) return;
       report = validateReport(result); busy = false;
       retained = false; shownQuery = query.toString();
-      allowed = true; $('#filter-fields').disabled = false;
+      enableFilters(report.meta.scope);
       renderReport(); message('');
       window.TTLandingReport?.load(applied, denied);
       history.replaceState(null,'',location.pathname + '?' + applied.toString() + location.hash);
