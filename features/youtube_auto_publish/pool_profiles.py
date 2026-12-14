@@ -6,10 +6,10 @@ import time
 from collections import defaultdict
 from contextlib import closing
 from datetime import timedelta
+from pathlib import Path
 
 from .channel_pool import utc, iso
 from .production import ALIASES
-from .templates import WorkflowError
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
@@ -81,7 +81,10 @@ def attribution(catalog, metrics, campaign_index, resolve, eligible):
             content_id=cid, language=lang, name=row.get('drama_label') or cid or '未关联剧目',
             revenue_cents=0, posts=set()))
         drama['revenue_cents'] += metric['revenue_cents']
-    return channels
+    # Zero-revenue records cannot contribute to a revenue profile. Keep negative
+    # adjustments and collapse offsets before reading any resource labels.
+    return {channel:{key:d for key,d in dramas.items() if d['revenue_cents']}
+            for channel,dramas in channels.items() if any(d['revenue_cents'] for d in dramas.values())}
 
 
 def warehouse(now):
@@ -105,22 +108,23 @@ def warehouse(now):
     return channels,(min(coverage),end,iso(now),manifest['version'])
 
 
-def classifications(workflow, keys):
+def classifications(keys):
     """Only request the indexed resource label projection, never publication metadata."""
     from features.x_tag_revenue.taxonomy import classification_index, UNKNOWN
     from features.x_tag_revenue.core import language as tag_language
     ids = sorted({key[0] for key in keys if key[0]})
-    rows = []
-    for i in range(0,len(ids),100):
-        values = ','.join('0x'+cid.encode().hex() for cid in ids[i:i+100])
-        sql = """SELECT DISTINCT HEX(JSON_OBJECT('content_id',content_id,'app_id',app_id,
-                    'language',language,'series_code',series_code,'labels',labels))
-                 FROM kunlunads_dev.ads_drama_resource FORCE INDEX(content_id)
-                 WHERE app_id=1479 AND content_id IN (%s) LIMIT 50001""" % values
-        batch = workflow.source.query_runner(sql)
-        if len(batch) >= 50001:
-            raise ValueError('incomplete_label_projection')
-        rows.extend(json.loads(bytes.fromhex(r[0]).decode()) for r in batch)
+    from features.x_tag_revenue.metadata_cache import load_cache
+    from features.x_tag_revenue.refresh import DEFAULT_ROOT, collect_labels
+    from features.social_analytics.warehouse_refresh import Reader, environment
+    # Share only source labels, never channel counts or X attribution. The
+    # existing gated reader splits slow 25-ID ranges and rejects partial reads.
+    cache = load_cache(Path(DEFAULT_ROOT)/'drama-metadata-v1.json')
+    entries = cache['entries'] if 0 <= time.time()-cache['watermark'] <= 7200 else {}
+    rows = [row for cid in ids if cid in entries for row in entries[cid]['labels']]
+    missing = [cid for cid in ids if cid not in entries]
+    if missing:
+        reader = Reader(environment('/root/drama_material_service/.env'))
+        rows.extend(collect_labels(reader,missing))
     index = classification_index(rows, [], ids)
     tags = {}
     for cid,lang in keys:
@@ -128,8 +132,6 @@ def classifications(workflow, keys):
         tags[(cid,lang)] = dict(audience=data.get('audience',UNKNOWN), audience_basis=data.get('audience_basis','missing'),
             themes=data.get('themes') or [UNKNOWN], matchable=data.get('audience',UNKNOWN)!=UNKNOWN,
             audience_name=data.get('audience_name','未标注'), theme_names=data.get('theme_names',[]))
-    if len(ids)>100 and not any(t['matchable'] for t in tags.values()):
-        raise ValueError('audience_snapshot_unavailable')
     return tags
 
 
@@ -160,8 +162,12 @@ def refresh(workflow, *, full=True):
     keys.update(pending)
     if not keys:
         return 0
-    tags = classifications(workflow, keys)
-    dump = lambda obj:json.dumps(obj,ensure_ascii=False,separators=(',',':'))
+    tags = classifications(keys)
+    if full and len(tags)>100 and not any(t['matchable'] for t in tags.values()):
+        raise ValueError('audience_snapshot_unavailable')
+
+    def dump(obj):
+        return json.dumps(obj,ensure_ascii=False,separators=(',',':'))
     rows = [(*key,dump(portrait(dramas,tags))) for key,dramas in channels.items()]
     with workflow.db(True) as c:
         if full:

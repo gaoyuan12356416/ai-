@@ -1,6 +1,5 @@
 """Material-first ranking over the selected channels' free 24-hour slots."""
 import json
-import logging
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -8,10 +7,8 @@ from collections import Counter, defaultdict
 from .channel_pool import iso
 from .global_pool import settings, ensure_plans, calendar, upcoming_slots
 from .pool_history import conflict, reservations
-from .pool_profiles import language, read_profiles, refresh
+from .pool_profiles import language, read_profiles, profile_meta
 from .templates import DEFAULT_DESCRIPTION
-
-LOG = logging.getLogger(__name__)
 
 
 def rank(profile, tags, load, channel):
@@ -104,11 +101,6 @@ def plan(planner,tenant):
         channels = directory['channels']
     else:
         channels = w.channels({'tenant_key':tenant})
-    if hasattr(w.source,'query_runner'):
-        try:
-            refresh(w,full=False)
-        except Exception as exc:
-            LOG.warning('YouTube pending tags unavailable, retaining previous data: %s',type(exc).__name__)
     with w.db() as c:
         c.execute('BEGIN')
         active,templates,slots,load = candidates(c,tenant,config,now,{r['channel_id']:r for r in channels})
@@ -117,6 +109,7 @@ def plan(planner,tenant):
             by_lang[language(templates[ch]['language'])].append(ch)
         history = reservations(c,tenant)
         profiles = read_profiles(c,tenant)
+        waiting = hasattr(w.source,'query_runner') and not profile_meta(c)
         labels = {(cid,lang):json.loads(data) for cid,lang,data in c.execute(
             "SELECT content_id,language,body FROM youtube_pool_classification")}
         desc = c.execute("SELECT description FROM youtube_auto_setting WHERE tenant=?",(tenant,)).fetchone()
@@ -144,8 +137,8 @@ def plan(planner,tenant):
             if reason!=row['reason']:
                 reasons.append((reason,row['id']))
             continue
-        if tags is None and hasattr(w.source,'query_runner'):
-            reasons.append(('等待更新剧目标签',row['id']))
+        if waiting or (tags is None and hasattr(w.source,'query_runner')):
+            reasons.append(('等待首份频道收入画像' if waiting else '等待更新剧目标签',row['id']))
             continue
         score,reason = min(rank(profiles.get(ch,{}),tags or {},load[ch],ch) for ch in eligible)
         ch = score[-1]

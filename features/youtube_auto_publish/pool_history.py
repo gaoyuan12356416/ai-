@@ -51,9 +51,10 @@ def reservations(c, tenant, channel=None, *, exclude_item=0, exclude_task=''):
     sql = """SELECT json_extract(body,'$.channel.channel_id'),json_extract(body,'$.material.content_id'),
                     json_extract(body,'$.material.id') FROM youtube_auto_preparation p
              WHERE tenant=? AND id<>? AND state NOT IN ('cancelled','generation_failed','enqueue_failed')"""
+    sql += linked
     if channel:
         sql += " AND json_extract(body,'$.channel.channel_id')=?"
-    for row in c.execute(sql + linked, (tenant, exclude_task, *params)):
+    for row in c.execute(sql, (tenant, exclude_task, *params)):
         add(*row, 'busy')
     return result
 
