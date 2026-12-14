@@ -81,7 +81,7 @@ def main():
         data=(BACKUP/'executors.py').read_bytes()
         if sha(data)!=record['before']:
             raise RuntimeError('Backup drift')
-    elif ACTION in ('apply','check'):
+    elif ACTION in ('apply','check','stage-publish'):
         if run('git','hash-object',target/EXECUTOR) not in (
                 'd0d506df75e0bdf23c8dbc5c324381931f3b2bc4','f8c3ce10075d39d06a6470691639b6ac7c6926b2'):
             raise RuntimeError('Node executor has changed')
@@ -113,6 +113,11 @@ def main():
     if (target/EXECUTOR).read_bytes()!=current or pid!=prop('MainPID'):
         raise RuntimeError('Concurrent activation')
     write(target/EXECUTOR,data)
+    if ACTION=='stage-publish':
+        # The node uses spawn. Its parent can replace only the publish workers
+        # after their current claims settle, without draining unrelated prepares.
+        print(NODE, ACTION, 'rotate publish workers separately',pid,sha(data),flush=True)
+        return
     run('systemctl','restart','--no-block',UNIT)
     print(NODE, ACTION, 'draining',pid,sha(data),flush=True)
 
