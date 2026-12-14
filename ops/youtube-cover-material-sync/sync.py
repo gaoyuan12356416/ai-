@@ -414,6 +414,16 @@ def tick(store, catalog, publisher, env, limit=50):
                      error="" if receipt["accepted"] else "callback_outcome_requires_reconciliation", next_check=time.time() + 60)
 
 
+def next_batch(fresh, pending, env, limit, eligible):
+    def select(rows):
+        return [r for r in rows if current_request(r, env["COS_DOMAIN"])
+                and (eligible is None or r["key"] in eligible)]
+    # Reserve capacity for newly discovered covers even when reconciliations are slow.
+    new, checks = select(fresh), select(pending)
+    first = min(len(checks), limit // 3) if new else 0
+    return (checks[:first] + new + checks[first:])[:limit]
+
+
 def custom_tick(store, catalog, publisher, env, limit=50, eligible=None):
     """Retain old outstanding receipts; every new outbound uses the shared client."""
     from features import cover_material_source as custom
@@ -423,8 +433,8 @@ def custom_tick(store, catalog, publisher, env, limit=50, eligible=None):
     # Keep legacy in-flight requests frozen, outside the budget for current uploads.
     fresh = store.rows(("pending", "ready"), limit=limit)
     pending = store.rows(("custom_pending",), limit=100)
-    todo = [row for row in pending + fresh if current_request(row, env["COS_DOMAIN"])
-            and (eligible is None or row["key"] in eligible)][:limit]
+    todo = next_batch(fresh, pending, env, limit, eligible)
+    owners = {}
     ledger = custom.Ledger(env.get("AI_COVER_SOURCE_ROOT", custom.ROOT))
     try:
         new_catalog, client = custom.Catalog(env), custom.Client(env)
@@ -449,6 +459,19 @@ def custom_tick(store, catalog, publisher, env, limit=50, eligible=None):
                           legacy_final_ids=[], cover_source=old_source.get("cover_source", ""))
             try:
                 previous = ledger.get(custom.identity(source))
+                if not previous and not row["attempts"]:
+                    email = source["owner_email"].strip().lower()
+                    if email not in owners:
+                        try:
+                            owners[email] = new_catalog.person(source)
+                        except ValueError as exc:
+                            if str(exc) not in ("person_mapping_not_unique", "person_email_missing"):
+                                raise
+                            owners[email] = None
+                    if not owners[email]:
+                        store.change(row["key"], "custom_pending", error="person_mapping_not_unique",
+                                     next_check=time.time() + 12 * 3600)
+                        continue
                 if row["attempts"] and not previous:
                     raise ValueError("custom_receipt_ledger_missing")
                 if not previous or (not previous["attempts"] and previous["state"] != "confirmed"):

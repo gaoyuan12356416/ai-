@@ -26,6 +26,14 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sync.require_destination(dict(env, **{key: "bad"}))
 
+    def test_unresolved_rows_do_not_starve_fresh_covers(self):
+        env = dict(COS_DOMAIN="ads-ai-1306474899.cos.ap-hongkong.myqcloud.com")
+        rows = [dict(key=i,state="pending",request="",attempts=0) for i in range(15)]
+        checks = [dict(r) for r in rows[5:]]
+        batch = sync.next_batch(rows[:5], checks, env, 6, set(range(1,15)))
+        self.assertEqual([r["key"] for r in batch],[5,6,1,2,3,4])
+        self.assertEqual(sync.next_batch([],checks,env,1,None),checks[:1])
+
     def test_frozen_identity_not_retargeted(self):
         current = "ads-ai-1306474899.cos.ap-hongkong.myqcloud.com"
         old = "advertising-1306474899.cos.ap-hongkong.myqcloud.com"
