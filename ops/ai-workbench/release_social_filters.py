@@ -74,42 +74,53 @@ def main(action):
             print('Rollback verified', old)
             return
         ui.main('rollback','filters')
-        systemctl('disable','--now',TIMER)
+        if previous['installed_units']:
+            systemctl('disable','--now',TIMER)
         switch(old)
-        for unit in UNITS:
-            unit.unlink()
-        systemctl('daemon-reload')
+        if previous['installed_units']:
+            for unit in UNITS:
+                unit.unlink()
+            systemctl('daemon-reload')
         return
 
     old = LINK.resolve(strict=True)
     verify(old != new and not PREVIOUS.exists(), old)
+    install_units = not any(unit.exists() for unit in UNITS)
     for unit in UNITS:
-        verify(not unit.exists() and not unit.is_symlink(), unit)
+        verify(not unit.is_symlink(), unit)
+        if not install_units:
+            verify(ui.digest(unit) == ui.digest(sources / 'deploy' / unit.name), unit)
+    if not install_units:
+        systemctl('is-active', TIMER)
     ui.main('check','filters')
     if action == 'check':
         return
-    PREVIOUS.write_text(json.dumps(dict(path=str(old), files={
+    PREVIOUS.write_text(json.dumps(dict(path=str(old), installed_units=install_units, files={
         name:ui.digest(old / name) for name in modules + ['runtime.json']}), indent=2))
     installed = []
     try:
-        for unit in UNITS:
-            shutil.copyfile(sources / 'deploy' / unit.name,unit)
-            installed.append(unit)
-            unit.chmod(0o644)
-        systemctl('daemon-reload')
+        if install_units:
+            for unit in UNITS:
+                shutil.copyfile(sources / 'deploy' / unit.name,unit)
+                installed.append(unit)
+                unit.chmod(0o644)
+            systemctl('daemon-reload')
         verify(LINK.resolve() == old, LINK)
         switch(new)
-        systemctl('enable','--now',TIMER)
+        if install_units:
+            systemctl('enable','--now',TIMER)
         systemctl('is-active',TIMER)
         ui.main('apply','filters')
     except Exception:
         if LINK.resolve() == new:
-            subprocess.run(['systemctl','disable','--now',TIMER])
+            if install_units:
+                subprocess.run(['systemctl','disable','--now',TIMER])
             switch(old)
         for unit in installed:
             if ui.digest(unit) == ui.digest(sources / 'deploy' / unit.name):
                 unit.unlink()
-        systemctl('daemon-reload')
+        if installed:
+            systemctl('daemon-reload')
         raise
 
 

@@ -16,7 +16,8 @@ async page => {
     link_type:[{value:'auto',label:'自动发布'}],publish_template:[{value:'manual',label:'手动发布'}]
   };
   let release, pending = new Promise(resolve => { release = resolve; });
-  let requests = 0, failure = 0;
+  const requests = [], common = 'owner,link_type,language,publish_template';
+  let failure = 0;
   const onError = e => errors.push(e.message);
   page.on('pageerror',onError);
   page.setDefaultTimeout(6000);
@@ -26,9 +27,11 @@ async page => {
     if (request.method() !== 'GET' || !request.url().startsWith(base)) return route.abort();
     if (path === '/api/ui/topbar') return ok({authenticated:true,user:{name:'测试',role:'admin'},modules:[]});
     if (path === '/api/social-analytics/options') {
-      ++requests;
+      const fields = request.headers()['x-social-options'];
+      requests.push(fields);
       await pending;
-      return failure ? route.fulfill({status:failure,json:{message:'测试错误'}}) : ok({options});
+      return failure ? route.fulfill({status:failure,json:{message:'测试错误'}}) :
+        ok({options:Object.fromEntries(fields.split(',').map(key=>[key,options[key]]))});
     }
     if (path === '/api/social-analytics/report') {
       const query = new URL(request.url()).searchParams;
@@ -55,29 +58,29 @@ async page => {
   const apply = async () => { await page.locator('#apply-filters').click(); await ready(); };
   try {
     await goto();
-    check(requests===0 && await filter('platform').locator('.filter-option').count()===4,'渠道在点击前已就绪');
+    check(requests.join()===common && await filter('platform').locator('.filter-option').count()===4,'渠道在点击前已就绪，仅并行取小列表');
     const platform = await open('platform');
     check((await platform.locator('.filter-option').allTextContents()).join() === 'Facebook,TikTok,X,YouTube','四个固定渠道');
     await checked('platform','youtube').check();
     await apply();
-    check(requests===0 && reports.at(-1).get('platform')==='youtube','只选渠道不请求筛选接口');
+    check(requests.length===1 && reports.at(-1).get('platform')==='youtube','只选渠道不新增筛选请求');
     await goto('?platform=x&platform=facebook');
-    check(!requests && reports.at(-1).getAll('platform').length===2,'渠道链接不等待全量选项');
+    check(requests.length===2 && requests.every(r=>r===common) && reports.at(-1).getAll('platform').length===2,'渠道链接不等待全量选项');
     const drama = await open('drama');
     await drama.getByText(/输入剧名或剧目 ID 搜索/).waitFor();
-    check(!requests && !await drama.locator('input:checked,.filter-option').count(),'剧目空搜索不请求、不铺开');
+    check(requests.length===2 && !await drama.locator('input:checked,.filter-option').count(),'剧目空搜索不请求、不铺开');
     const waiting = page.waitForRequest(r=>r.url().endsWith('/social-analytics/options'));
     await search('drama','测试剧目');
     await waiting;
     await open('owner');
     await open('platform');
     await checked('platform','tiktok').check();
-    check(requests===1 && await checked('platform','x').isChecked(),'其他请求阻塞时仍可选择渠道');
+    check(requests.length===3 && requests.at(-1)==='drama' && await checked('platform','x').isChecked(),'其他请求阻塞时仍可选择渠道');
     await open('drama');
     await search('drama','205999');
     release();
     await checked('drama','205999').check();
-    check(await drama.locator('.filter-option').count()===1 && requests===1,'共用一个请求并使用最后的剧目 ID');
+    check(await drama.locator('.filter-option').count()===1 && requests.length===3,'共用一个请求并使用最后的剧目 ID');
     await search('drama','测试剧目 1000');
     await checked('drama','201000').check();
     await search('drama','不存在');
@@ -98,7 +101,7 @@ async page => {
     }
     await apply();
     const last = reports.at(-1);
-    check(requests===1 && last.getAll('drama').sort().join()==='201000,205999' &&
+    check(requests.length===4 && requests.at(-1)==='channel' && last.getAll('drama').sort().join()==='201000,205999' &&
       last.get('channel')==='youtube:account-4799' && Object.keys(options).every(k=>last.has(k)),'七项组合筛选及跨页提交');
     await page.reload(); await ready();
     await open('drama');

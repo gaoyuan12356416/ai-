@@ -11,6 +11,7 @@
     {value:'x',label:'X'}, {value:'youtube',label:'YouTube'}
   ];
   const optionPageSize = 50;
+  const smallFilters = ['owner','link_type','language','publish_template'];
   // A filter can have checked values outside the currently visible search results.
   const selections = Object.fromEntries(filterKeys.map(key => [key,new Set()]));
   const metrics = {
@@ -40,15 +41,18 @@
   const stamp = value => { const date = new Date(value); return value && Number.isFinite(date.getTime()) ? date.toISOString().replace('T',' ').slice(0,19) + ' UTC' : '未提供'; };
   let auth, options = {}, report = null, applied = null, allowed = false, dirty = false, busy = false;
   let epoch = 0, serial = 0, exportSerial = 0, exporting = false;
-  let reportController, exportController, optionsRequest;
+  let reportController, exportController;
+  const optionRequests = new Map();
   let entryApplied = false, entryFiltersEdited = false;
   let platformMetadata = {}, metricApplicability = {};
   const refreshControls = window.bindReportRefresh?.({api:API, allowed:() => allowed, denied, reload:async () => {
     if (busy) return null;
     const generation = epoch;
-    if (optionsRequest || options.owner) {
-      if (optionsRequest) await optionsRequest;
-      if (generation !== epoch || !allowed || !await loadOptions(true)) return null;
+    await Promise.allSettled(optionRequests.values());
+    if (generation !== epoch || !allowed) return null;
+    const loaded = filterKeys.filter(key => key !== 'platform' && options[key]);
+    if (loaded.length) {
+      if (!await loadOptions(loaded)) return null;
       renderFilterOptions(selectedFilters());
     }
     return await loadReport(dirty || !applied ? readQuery() : new URLSearchParams(applied));
@@ -104,13 +108,13 @@
     message(error.message || (error.status === 401 ? '登录已失效，请重新使用飞书登录。' : '暂无数据报表权限，请联系管理员。'),'error');
     if (error.status === 401) { auth = {...auth,authenticated:false}; UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton'}); }
   }
-  async function request(path,{signal,raw = false,...init} = {}) {
+  async function request(path,{signal,raw = false,headers = {},...init} = {}) {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) abort(); else signal?.addEventListener('abort',abort,{once:true});
     const timeout = setTimeout(abort,60000);
     try {
-      const response = await fetch(path,{credentials:'same-origin',cache:'no-store',...init,signal:controller.signal,headers:{Accept:raw ? 'text/csv' : 'application/json',...(init.body ? {'Content-Type':'application/json'} : {})}});
+      const response = await fetch(path,{credentials:'same-origin',cache:'no-store',...init,signal:controller.signal,headers:{Accept:raw ? 'text/csv' : 'application/json',...(init.body ? {'Content-Type':'application/json'} : {}),...headers}});
       if (!response.ok) {
         let payload; try { payload = await response.json(); } catch (_) { payload = {}; }
         const error = new Error(payload.message || (response.status === 401 ? '登录已失效，请重新使用飞书登录。' : response.status === 403 ? '暂无数据报表权限，请联系管理员。' : '数据读取失败，请稍后重试（' + response.status + '）。'));
@@ -186,17 +190,18 @@
       if (key === 'platform') fillFilterOptions(detail);
     }
   }
-  async function loadOptions(refresh = false) {
-    if (!refresh && options.owner) return true;
-    if (optionsRequest) return optionsRequest;
-    const generation = epoch;
-    optionsRequest = request(API + '/options').then(result => {
+  function loadOptions(keys) {
+    const fields = keys.join(','), generation = epoch;
+    if (optionRequests.has(fields)) return optionRequests.get(fields);
+    const pending = request(API + '/options',{headers:{'X-Social-Options':fields}}).then(result => {
       if (generation !== epoch) return false;
-      if (!result.options || filterKeys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选项加载失败，请重新展开重试。');
-      options = result.options; platformMetadata = result.platform_metadata || {}; metricApplicability = result.metric_applicability || {};
+      if (!result.options || keys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选项加载失败，请重新展开重试。');
+      Object.assign(options,result.options);
+      platformMetadata = result.platform_metadata || {}; metricApplicability = result.metric_applicability || {};
       return true;
-    }).finally(() => { if (generation === epoch) optionsRequest = null; });
-    return optionsRequest;
+    }).finally(() => { if (generation === epoch) optionRequests.delete(fields); });
+    optionRequests.set(fields,pending);
+    return pending;
   }
   async function openFilter(detail) {
     const key = detail.dataset.dimension, list = detail.querySelector('.filter-option-list'), generation = epoch;
@@ -209,7 +214,7 @@
     list.setAttribute('aria-busy','true');
     list.textContent = '正在加载筛选项…';
     try {
-      if (await loadOptions() && detail.isConnected && detail.open) fillFilterOptions(detail);
+      if (await loadOptions(smallFilters.includes(key) ? smallFilters : [key]) && detail.isConnected && detail.open) fillFilterOptions(detail);
     } catch (error) {
       if (generation !== epoch) return;
       if (error.status === 401 || error.status === 403) denied(error);
@@ -517,7 +522,7 @@
   async function initialize() {
     const generation = ++epoch; ++serial; ++exportSerial;
     reportController?.abort(); exportController?.abort(); allowed = false; busy = false; exporting = false; dirty = false; entryFiltersEdited = false;
-    clearReport(); options = {platform:platformOptions}; optionsRequest = null; $('#dimension-filters').replaceChildren();
+    clearReport(); options = {platform:platformOptions}; optionRequests.clear(); $('#dimension-filters').replaceChildren();
     for (const values of Object.values(selections)) values.clear();
     $('#date-fields')?.setAttribute('disabled',''); $('#filter-fields').disabled = true; message('正在核验报表权限…');
     try {
@@ -531,10 +536,17 @@
       renderGroupOptions(); updateGroupLimit();
       $('#page-size').value = '50'; $('#ranking-metric').value = 'clicks';
       const entry = new URLSearchParams(location.search);
-      if (!entryApplied && filterKeys.some(key => entry.has(key) && !options[key])) {
-        if (!await loadOptions() || generation !== epoch) return;
-      }
       const restore = !entryApplied;
+      const requested = restore ? filterKeys.filter(key => key !== 'platform' && entry.has(key)) : [];
+      if (requested.length) {
+        if (!await loadOptions([...new Set([...smallFilters,...requested])]) || generation !== epoch) return;
+      } else {
+        // Prefetch only the small lists in parallel with the report. A transient
+        // failure can be retried on open; permission loss always closes the page.
+        void loadOptions(smallFilters).catch(error => {
+          if (generation === epoch && (error.status === 401 || error.status === 403)) denied(error);
+        });
+      }
       renderFilterOptions(restore ? entry : undefined);
       if (restore) applyEntryQuery();
       entryApplied = true;
