@@ -6,7 +6,7 @@
   const time = value => value ? new Date(value).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '—';
   let auth, rows = [], editor = null, serial = 0, timer, polls = 0;
   async function api(path, options = {}) {
-    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes("/pool/") ? 60000 : 12000);
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes("pool/") ? 60000 : 12000);
     try {
       const response = await fetch(path.startsWith('/api/') ? path : BASE + path, {
         credentials:'same-origin',cache:'no-store',...options,signal:controller.signal,
@@ -25,15 +25,17 @@
     for (const r of rows) if (r.channel_id === channelId && value.version >= (r.pool?.version || 0)) r.pool = value;
     renderRows();
   }});
+  const shared = window.createYoutubeGlobalPool({api,esc,time,pool,edit:openEditor});
   function renderRows() {
+    if (shared.active) { shared.channels(rows); return; }
     const query = $('#channel-search').value.trim().toLowerCase();
     const visible = rows.filter(r => (r.name + ' ' + r.channel_id + ' ' + r.id).toLowerCase().includes(query));
     $('#channel-count').textContent = `共 ${rows.length} 个频道${query ? ' · 匹配 ' + visible.length + ' 个' : ''}`;
     $('#channel-table').innerHTML = visible.length ? visible.map(r => {
       const t = r.template, status = {verified:'鉴权通过',checking:'核验中',blocked:'不可发布',unknown:'待核实'}[r.auth_status] || '待核实';
       const url = /^https:\/\/www\.youtube\.com\/channel\/UC[A-Za-z0-9_-]{22}$/.test(r.channel_url || '') ? r.channel_url : '';
-      return `<tr><td>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(r.name || '未命名频道')} ↗</a>` : `<strong>${esc(r.name || '未命名频道')}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></td><td>${esc(r.language_label || '未设置语种')}</td><td><span class="badge badge-${r.eligible ? 'green' : r.auth_status === 'blocked' ? 'red' : 'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td><td>${r.comment_eligible ? '已授权' : r.auth_status === 'verified' ? '未授权' : '待核实'}</td><td><div class="template-tags">${t.configured_fields.length ? t.configured_fields.map(f => `<span class="badge badge-blue">${esc(names[f])}</span>`).join('') : '<span class="channel-meta">未配置 · 保留原值</span>'}</div></td><td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td><td>${pool.summary(r.pool)}</td><td><div class="yp-actions"><button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button><button class="btn btn-secondary btn-sm yp-open" data-pool="${esc(r.id)}">素材池</button></div></td></tr>`;
-    }).join('') : '<tr><td colspan="8" class="channel-empty">暂无匹配的频道</td></tr>';
+      return `<tr><td>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(r.name || '未命名频道')} ↗</a>` : `<strong>${esc(r.name || '未命名频道')}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></td><td>${esc(r.language_label || '未设置语种')}</td><td><span class="badge badge-${r.eligible ? 'green' : r.auth_status === 'blocked' ? 'red' : 'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td><td>${r.comment_eligible ? '已授权' : r.auth_status === 'verified' ? '未授权' : '待核实'}</td><td><div class="template-tags">${t.configured_fields.length ? t.configured_fields.map(f => `<span class="badge badge-blue">${esc(names[f])}</span>`).join('') : '<span class="channel-meta">未配置 · 保留原值</span>'}</div></td><td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td><td>${shared.column(r,false)}</td><td>${shared.column(r,true)}</td><td>${pool.summary(r.pool)}</td><td><div class="yp-actions"><button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button><button class="btn btn-secondary btn-sm yp-open" data-pool="${esc(r.id)}">素材池</button></div></td></tr>`;
+    }).join('') : '<tr><td colspan="10" class="channel-empty">暂无匹配的频道</td></tr>';
   }
   async function loadChannels(force = false, polling = false) {
     clearTimeout(timer); const current = ++serial;
@@ -49,7 +51,7 @@
         const saved = previous.get(r.channel_id);
         if (saved && saved.version > (r.pool?.version || 0)) r.pool = saved;
       }
-      renderRows(); $('#channel-content').classList.remove('hidden');
+      renderRows(); if (!shared.active) $('#channel-content').classList.remove('hidden');
       if (result.checking && polls++ < 40) { message('正在核验频道授权，模板仍可编辑。'); timer = setTimeout(() => loadChannels(false,true),1500); }
       else if (result.checking) message('核验尚未完成，请稍后刷新频道状态。');
       else $('#page-message').classList.add('hidden');
@@ -107,6 +109,8 @@
   });
   $('#channel-search').addEventListener('input',renderRows);
   $('#channel-table').addEventListener('click',event => { const button = event.target.closest('[data-edit]'); if (button) openEditor(button.dataset.edit);
+    const profile = event.target.closest('[data-profile]');
+    if (profile) shared.profile(rows.find(row=>String(row.id)===profile.dataset.profile));
     const target = event.target.closest('[data-pool]');
     if (target) pool.open(rows.find(row => String(row.id) === target.dataset.pool), target); });
   $('#close-template').addEventListener('click',closeEditor);
@@ -120,8 +124,9 @@
     try {
       auth = await api('/api/ui/topbar');
       UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton',refreshButton:'#refreshPage'});
-      void Promise.resolve(QuickNav.render({container:'#quickNav',auth,activeKey:'youtubeChannelList'})).catch(() => {});
+      void Promise.resolve(QuickNav.render({container:'#quickNav',auth,activeKey:shared.active?'youtubeGlobalPool':'youtubeChannelList'})).catch(() => {});
       if (!auth.authenticated) { message('请先使用飞书登录后台。'); return; }
+      if (shared.active) await shared.init();
       await loadChannels();
     } catch (error) { message(error.message,true); }
   }

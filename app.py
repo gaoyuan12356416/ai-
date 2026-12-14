@@ -93578,9 +93578,11 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         path = parsed.path[len(prefix):]
         channel_template = re.fullmatch(r"/channels/([1-9][0-9]{0,18})/template", path)
         channel_pool = re.fullmatch(r"/channels/([1-9][0-9]{0,18})/pool(?:/([a-z/]+))?", path)
+        global_pool = re.fullmatch(r"/(global-pool)(?:/([a-z/]+))?", path)
+        profile = re.fullmatch(r"/channels/([1-9][0-9]{0,18})/(profile)", path)
         # Reads from the publishing form keep its existing navigation authorization.
         nav_key = "youtubeAutoPublish"
-        if channel_pool or path == "/channel-list" or (channel_template and self.command == "POST"):
+        if channel_pool or global_pool or profile or path == "/channel-list" or (channel_template and self.command == "POST"):
             nav_key = "youtubeChannelList"
         elif channel_template:
             nav_key = ("youtubeAutoPublish", "youtubeChannelList")
@@ -93588,14 +93590,16 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         if actor is None:
             self.close_connection = True
             return
-        if channel_pool:
-            if self.command == "POST" and channel_pool.group(2) in ("items/preview", "items", "enable"):
+        if channel_pool or global_pool or profile:
+            route = channel_pool or global_pool or profile
+            if self.command == "POST" and (route.group(2) in ("items/preview", "items", "enable")
+                                           or (global_pool and route.group(2) == "settings")):
                 actor = self._youtube_auto_actor("youtubeAutoPublish")
                 if actor is None:
                     self.close_connection = True
                     return
             from features.youtube_auto_publish.pool_routes import dispatch
-            return dispatch(self, parsed, actor, channel_pool, globals())
+            return dispatch(self, parsed, actor, route, globals())
         if path == "/short-links" or path.startswith("/short-links/"):
             from features.youtube_auto_publish.manual_link_routes import dispatch
             return dispatch(self, parsed, actor, globals())

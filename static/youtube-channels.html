@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8">
 <link rel="stylesheet" href="/youtube-channels.css?v=20261015-cover-requirements-v1">
 <link rel="stylesheet" href="/youtube-channel-pool.css?v=20261214-1">
+<link rel="stylesheet" href="/youtube-global-pool.css?v=20261214-1">
 </head><body>
 <div class="app">
   <aside class="sidebar">
@@ -19,10 +20,11 @@
       <div class="toolbar"><div class="user-card" id="userCard"></div><button class="btn btn-secondary" id="authButton">登录</button><button class="btn btn-secondary" id="refreshPage">刷新频道状态</button></div>
     </header>
     <div id="page-message" class="note-box note-blue" role="status">正在加载频道…</div>
+    <div id="global-pool" hidden></div>
     <section id="channel-content" class="panel hidden" aria-label="YouTube 频道">
-      <div class="panel-heading"><div><h2>全部频道</h2><span id="channel-count"></span></div><a class="btn btn-primary" href="/youtube-publish.html">前往发布</a></div>
+      <div class="panel-heading"><div><h2>全部频道</h2><span id="channel-count"></span></div><div class="yp-actions"><a class="btn btn-secondary" href="/youtube-publish.html">前往发布</a><a class="btn btn-primary" href="/youtube-channels.html?pool=global">全局素材池</a></div></div>
       <div class="list-toolbar"><p class="channel-rule">同一频道共用模板和素材池，发布前仍需审核封面。</p><label class="search-input"><input id="channel-search" placeholder="搜索频道名称或 ID" aria-label="搜索频道名称或 ID"></label></div>
-      <div class="table-scroll"><table class="task-list channel-list"><thead><tr><th>频道</th><th>语种</th><th>发布授权</th><th>首评权限</th><th>自定义模板</th><th>模板修改</th><th>素材池状态</th><th>操作</th></tr></thead><tbody id="channel-table"></tbody></table></div>
+      <div class="table-scroll"><table class="task-list channel-list"><thead><tr><th>频道</th><th>语种</th><th>发布授权</th><th>首评权限</th><th>自定义模板</th><th>模板修改</th><th>收入画像 · 受众</th><th>收入画像 · 题材</th><th>素材池状态</th><th>操作</th></tr></thead><tbody id="channel-table"></tbody></table></div>
     </section>
     <footer class="page-footer">AI自动后台 · YouTube 社媒</footer>
   </main>
@@ -45,8 +47,9 @@
   </form>
 </dialog>
 <div id="toast-root" aria-live="polite"></div>
-<script src="/quick-nav.js?v=3e6e44f6a699"></script>
+<script src="/quick-nav.js?v=0742d9d98c4c"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/youtube-channel-pool.js?v=20261214-production"></script>
-<script src="/youtube-channels.js?v=20261214-production"></script>
+<script src="/youtube-channel-pool.js?v=20261214-global-1"></script>
+<script src="/youtube-global-pool.js?v=20261214-1"></script>
+<script src="/youtube-channels.js?v=20261214-global-1"></script>
 </body></html>

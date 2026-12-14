@@ -1,0 +1,201 @@
+"""Tenant-wide supply, one destination per material. Shares the channel queue's slot and task identity."""
+from datetime import datetime, timedelta
+import json
+import secrets
+
+from .channel_pool import BJ, HHMM, classify, iso, utc
+from .pool_profiles import profile_meta, SCHEMA as PROFILE_SCHEMA
+from .templates import WorkflowError
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS youtube_global_pool(
+ tenant TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0,
+ mode TEXT NOT NULL DEFAULT 'fixed', times TEXT NOT NULL DEFAULT '[]', daily_count INTEGER NOT NULL DEFAULT 1,
+ channels TEXT NOT NULL DEFAULT '[]', updated_by TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS youtube_global_plan(
+ tenant TEXT NOT NULL,channel_id TEXT NOT NULL,day TEXT NOT NULL,times TEXT NOT NULL,
+ PRIMARY KEY(tenant,channel_id,day));
+CREATE INDEX IF NOT EXISTS yt_global_items ON youtube_channel_pool_item(tenant,global_pool,state,position);
+"""
+TABS = ('pending','unmatched','assigned','review','scheduled','published','failed','removed')
+
+
+def settings(c,tenant):
+    row = c.execute("SELECT * FROM youtube_global_pool WHERE tenant=?",(tenant,)).fetchone()
+    if not row:
+        return dict(enabled=False,version=0,mode='fixed',times=[],daily_count=1,channels=[])
+    return dict(enabled=bool(row['enabled']),version=row['version'],mode=row['mode'],
+                times=json.loads(row['times']),daily_count=row['daily_count'],channels=json.loads(row['channels']))
+
+
+def random_times(count):
+    # Compress gaps before sampling. Even the 24-slot case needs no retries.
+    values = sorted(secrets.SystemRandom().sample(range(1440-59*(count-1)),count))
+    return ['%02d:%02d' % divmod(value+59*i,60) for i,value in enumerate(values)]
+
+
+def days(now):
+    today = now.astimezone(BJ).date()
+    return [today.isoformat(),(today+timedelta(days=1)).isoformat()]
+
+
+def ensure_plans(c,tenant,config,now):
+    if config['mode'] != 'random':
+        return
+    for day in days(now):
+        known = {r[0] for r in c.execute("SELECT channel_id FROM youtube_global_plan WHERE tenant=? AND day=?",
+                                        (tenant,day))}
+        c.executemany("INSERT OR IGNORE INTO youtube_global_plan VALUES(?,?,?,?)",
+                      [(tenant,ch,day,json.dumps(random_times(config['daily_count'])))
+                       for ch in config['channels'] if ch not in known])
+
+
+def calendar(c,tenant,config,now):
+    dates = days(now)
+    saved = {(ch,day):json.loads(times) for ch,day,times in c.execute(
+        "SELECT channel_id,day,times FROM youtube_global_plan WHERE tenant=? AND day IN (?,?)",(tenant,*dates))}
+    return {ch:{d:(config['times'] if config['mode']=='fixed' else saved.get((ch,d),[]))
+                for d in dates} for ch in config['channels']}
+
+
+def upcoming_slots(plan,now):
+    for day,times in sorted(plan.items()):
+        for value in times:
+            at = datetime.fromisoformat(day+'T'+value).replace(tzinfo=BJ)
+            if now < at <= now+timedelta(days=1):
+                yield iso(at)
+
+
+def stage(row):
+    if row['state']=='removed':
+        return 'removed','已移除'
+    if row['state']=='pending':
+        if row['reason']:
+            return 'unmatched','暂未匹配'
+        return 'pending','待分配'
+    group,label = classify(row)
+    if group=='processing':
+        group = {'待审核封面':'review','已预约':'scheduled'}.get(label,'assigned')
+    return group,label
+
+
+def release(c,tenant):
+    # Fence only claims that have not committed a preparation.
+    c.execute("""DELETE FROM youtube_channel_pool_slot WHERE item_id IN (SELECT id FROM youtube_channel_pool_item
+                 WHERE tenant=? AND global_pool=1 AND state='creating')""",(tenant,))
+    c.execute("""UPDATE youtube_channel_pool_item SET channel_id='',channel_name='',state='pending',slot=NULL,
+                 claim=NULL,lease_until=0,request=NULL,assignment='',reason=''
+                 WHERE tenant=? AND global_pool=1 AND state='creating'""",(tenant,))
+
+
+class GlobalPool:
+    def __init__(self,workflow):
+        self.w = workflow
+        with workflow.db() as c:
+            c.executescript(SCHEMA + PROFILE_SCHEMA)
+
+    def listing(self,actor,tab,page):
+        if tab not in (*TABS,'all') or not 1 <= page <= 100000:
+            raise WorkflowError('invalid_filter','请选择有效的状态和页码')
+        tenant,owner = self.w._actor(actor)
+        start = (page-1)*50
+        items,counts = [],dict.fromkeys((*TABS,'all'),0)
+        with self.w.db() as c:
+            c.execute('BEGIN')
+            config = settings(c,tenant)
+            plans = calendar(c,tenant,config,utc())
+            meta = profile_meta(c)
+            query = """SELECT i.id,i.material_id,i.content_id,i.name,i.language,i.state,i.reason,i.assignment,
+                i.channel_name,i.channel_id,i.owner,i.owner_name,i.slot,i.preparation_id,i.created_at,
+                p.state phase,json_extract(p.body,'$.error.message') prep_error,
+                coalesce(nullif(l.publish_at,''),json_extract(p.body,'$.publish_at'),i.slot) publish_at,
+                l.status,l.video_state,l.comment_status,l.public_status,l.video_id,l.video_published_at_utc,
+                l.unknown_outcome,l.schedule_status,l.error_message
+                FROM youtube_channel_pool_item i
+                LEFT JOIN youtube_auto_preparation p ON p.id=i.preparation_id
+                LEFT JOIN drama_youtube_publish l ON l.preparation_id=p.id AND l.workflow='reviewed_thumbnail'
+                WHERE i.tenant=? AND i.global_pool=1 ORDER BY """
+            query += "i.position,i.id" if tab in ('pending','unmatched') else 'i.id DESC'
+            for row in c.execute(query,(tenant,)):
+                group,label = stage(row)
+                counts[group] += 1
+                counts['all'] += 1
+                if tab not in ('all',group) or not start < counts[tab] <= start+50:
+                    continue
+                item = {k:row[k] for k in ('id','material_id','content_id','name','language','reason','assignment',
+                        'channel_name','channel_id','owner_name','publish_at','created_at')}
+                item.update(group=group,label=label,queued=row['state']=='pending')
+                if owner==row['owner'] or actor.get('role')=='admin':
+                    item['task_id'] = row['preparation_id']
+                    if group=='failed':
+                        item['reason'] = item['reason'] or row['error_message'] or row['prep_error'] or ''
+                if group=='published':
+                    item.update(video_id=row['video_id'],published_at=row['video_published_at_utc'])
+                items.append(item)
+        return dict(pool=config,plans=plans,counts=counts,items=items,page=page,profile_meta=meta)
+
+    def change(self,actor,action,data):
+        tenant,owner = self.w._actor(actor)
+        key = (tenant,'')
+        w = self.w
+        if action=='items/preview':
+            return w.pools.preview(actor,key,data)
+        if action=='settings':
+            channels = data.get('channels')
+            if not isinstance(channels,list) or not all(isinstance(x,str) and x for x in channels):
+                raise WorkflowError('invalid_channel','请从频道列表选择频道')
+            channels = list(dict.fromkeys(channels))
+            mode = data.get('mode')
+            times = data.get('times',[]) if mode=='fixed' else []
+            count = data.get('daily_count',1) if mode=='random' else 1
+            if mode not in ('fixed','random') or type(count)!=int or not 1<=count<=24:
+                raise WorkflowError('invalid_schedule','随机发布请设置每天 1 至 24 条')
+            if mode=='fixed' and (not isinstance(times,list) or not times or
+                    not all(isinstance(t,str) and HHMM.fullmatch(t) for t in times) or len(set(times))!=len(times)):
+                raise WorkflowError('invalid_schedule','请按 HH:mm 填写不重复的北京时间')
+            if channels:
+                available = w.channel_directory.options(actor)['channels'] if w.channel_directory else w.channels(actor)
+                if not set(channels).issubset({row['channel_id'] for row in available}):
+                    raise WorkflowError('identity_changed','频道列表有更新，请刷新后重新选择',409)
+        now = utc()
+        with w.db(True) as c:
+            c.execute("INSERT OR IGNORE INTO youtube_global_pool(tenant) VALUES(?)",(tenant,))
+            cfg = settings(c,tenant)
+            if action=='items':
+                n = w.pools.admit(c,actor,key,data)
+                if n is False:
+                    return dict(ok=True,replayed=True,accepted=0)
+                return dict(ok=True,accepted=n)
+            if type(data.get('expected_version'))!=int or data['expected_version']!=cfg['version']:
+                raise WorkflowError('pool_conflict','全局池已更新，请刷新后再操作',409)
+            if action in ('move','remove'):
+                w.pools.reorder(c,key,action,data)
+            elif action=='settings':
+                if cfg['enabled'] and not channels:
+                    raise WorkflowError('missing_channels','请至少选择一个频道，或先暂停计划')
+                release(c,tenant)
+                if mode=='random' and count!=cfg['daily_count']:
+                    # Do not redraw today or any day with an already assigned video.
+                    tomorrow = days(now)[1]
+                    c.execute("""DELETE FROM youtube_global_plan WHERE tenant=? AND day=? AND NOT EXISTS
+                        (SELECT 1 FROM youtube_channel_pool_item i WHERE i.tenant=youtube_global_plan.tenant
+                         AND i.channel_id=youtube_global_plan.channel_id AND i.global_pool=1
+                         AND date(i.slot,'+8 hours')=youtube_global_plan.day)""",(tenant,tomorrow))
+                c.execute("UPDATE youtube_global_pool SET channels=?,mode=?,times=?,daily_count=? WHERE tenant=?",
+                          (json.dumps(channels),mode,json.dumps(sorted(times)),count,tenant))
+                c.execute("""UPDATE youtube_channel_pool_item SET reason='' WHERE tenant=? AND global_pool=1
+                              AND state='pending' AND reason<>''""",(tenant,))
+            elif action=='enable':
+                if not w.enabled:
+                    raise WorkflowError('feature_disabled','YouTube 自动发布未启用',409)
+                if not cfg['channels'] or (cfg['mode']=='fixed' and not cfg['times']):
+                    raise WorkflowError('missing_settings','请先选择频道、设置排期并保存')
+                c.execute("UPDATE youtube_global_pool SET enabled=1 WHERE tenant=?",(tenant,))
+            elif action=='pause':
+                release(c,tenant)
+                c.execute("UPDATE youtube_global_pool SET enabled=0 WHERE tenant=?",(tenant,))
+            else:
+                raise WorkflowError('invalid_action','操作不存在',404)
+            c.execute("UPDATE youtube_global_pool SET version=version+1,updated_by=? WHERE tenant=?",(owner,tenant))
+            ensure_plans(c,tenant,settings(c,tenant),now)
+        return dict(ok=True)

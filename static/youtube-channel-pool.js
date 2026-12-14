@@ -42,7 +42,7 @@
             <div id="yp-entry" hidden>
               <label for="yp-ids">按顺序输入素材 ID，每行一个，最多 200 个</label>
               <textarea id="yp-ids" class="textarea" rows="4" placeholder="粘贴素材 ID"></textarea>
-              <div class="yp-actions">${button('validate','校验并预览',true)}<small>语种差异会在确认前提示</small></div>
+              <div class="yp-actions">${button('validate','校验并预览',true)}<small>同频道每部剧只能自动发布一次，语种差异会提示</small></div>
             </div>
           </section>
           <div id="yp-list"></div>
@@ -58,7 +58,7 @@
         <div id="yp-picker-note" role="status"></div>
         <div id="yp-library"></div>
         <footer class="yp-row"><span id="yp-selected"></span><span class="yp-spacer"></span>
-          ${button('clear','清空选择') + button('use','校验并预览',true)}</footer>
+          ${button('select-page','全选当前页') + button('clear','清空选择') + button('use','校验并预览',true)}</footer>
       </dialog>
       <dialog class="yp-dialog yp-sub" id="yp-confirm" aria-labelledby="yp-confirm-title">
         <header class="yp-bar"><h2 id="yp-confirm-title">确认入池顺序</h2>${button('cancel','返回')}</header>
@@ -69,6 +69,7 @@
 
     let context, origin, busy = false, pickerTimer, serial = 0;
     const message = (text='', error=false) => {
+      if (context?.global) return context.notice(text,error);
       $('message').textContent = text;
       $('message').className = error ? 'yp-notice yp-error' : 'yp-notice';
       $('message').hidden = !text;
@@ -77,7 +78,11 @@
       busy = value;
       $('fields').disabled = value || !context?.data;
       for (const id of ['refresh','close','cancel','commit','back','use']) $(id).disabled = value;
-      if (!value && context?.data) buttons();
+      if (context?.global) {
+        context.lock(value);
+        $('commit').disabled = value || !context.preview?.items.length;
+        $('use').disabled = value || !context.selected.size;
+      } else if (!value && context?.data) buttons();
     }
     function buttons() {
       const c = context, p = c.data.pool;
@@ -86,7 +91,7 @@
       $('save').disabled = !c.dirty;
       $('remove').disabled = !c.checked.size;
       $('remove').textContent = c.checked.size ? '移除选中项（' + c.checked.size + '）' : '移除选中项';
-      $('commit').disabled = !c.preview?.items.length || !!($('reuse') && !$('reuse').checked);
+      $('commit').disabled = !c.preview?.items.length;
       $('use').disabled = !c.selected.size;
     }
     const read = async (reset=false, notice='') => {
@@ -114,7 +119,7 @@
       } finally { if (context === c) lock(false); }
     };
     const post = (action, extra) => api(context.url + '/' + action, {method:'POST', body:JSON.stringify({
-      expected_version:context.data.pool.version,channel_id:context.channel.channel_id,...extra})});
+      expected_version:context.data?.pool.version,channel_id:context.channel?.channel_id,...extra})});
     async function change(action, extra, notice) {
       if (busy) return;
       lock(true);
@@ -195,23 +200,28 @@
       if (busy) return;
       const picker = $('picker').open;
       const warn = text => { if (picker) $('picker-note').textContent = text; else message(text,true); };
-      if (!ids.length || ids.length > 200) return warn('每次请选择或粘贴 1 至 200 个素材 ID。');
+      if (context.global && !ids.length) return warn('请选择或粘贴素材 ID。');
+      if (!context.global && (!ids.length || ids.length > 200)) return warn('每次请选择或粘贴 1 至 200 个素材 ID。');
       lock(true);
       warn('正在校验 ' + ids.length + ' 条素材…');
       try {
-        const result = await post('items/preview',{material_ids:ids});
+        const result = {items:[], skipped:[], batches:[]}, unique = [...new Set(ids)];
+        if (ids.length !== unique.length) result.skipped.push({material_id:'重复输入',reason:'合并 ' + (ids.length-unique.length) + ' 条'});
+        for (let i=0; i<unique.length; i+=200) {
+          const batch = await post('items/preview',{material_ids:unique.slice(i,i+200)});
+          result.items.push(...batch.items);
+          result.skipped.push(...batch.skipped);
+          if (batch.items.length) result.batches.push({id:batch.preview_id,size:batch.items.length});
+        }
         message();
         context.preview = result;
         context.fromPicker = picker;
-        const reuse = result.items.filter(r=>r.published);
         $('results').innerHTML = `<div class="yp-row"><strong>可入池 ${result.items.length} 条</strong><span>跳过 ${result.skipped.length} 条</span></div>
           ${result.skipped.length ? `<details open><summary>跳过原因</summary>${result.skipped.map(r =>
           `<p>${esc(r.material_id)} · ${esc(r.reason)}</p>`).join('')}</details>` : ''}
           <ol>${result.items.map(r=>`<li><strong>${esc(r.name)}</strong> · ${esc(r.material_id)}
-          <small>${esc(r.language || '语种未知')} ${r.published?' · 本频道已公开':''}</small>
-          ${r.warning ? `<span class="yp-warn">${esc(r.warning)}</span>` : ''}</li>`).join('')}</ol>
-          ${reuse.length ? `<label class="yp-reuse"><input id="yp-reuse" type="checkbox"> 确认再次发布以上 ${reuse.length} 条本频道已公开的素材</label>` : ''}`;
-        if ($('reuse')) $('reuse').onchange = buttons;
+          <small>${esc(r.language || '语种未知')} · 内容 ${esc(r.content_id)}</small>
+          ${r.warning ? `<span class="yp-warn">${esc(r.warning)}</span>` : ''}</li>`).join('')}</ol>`;
         $('commit').textContent = '确认入池 ' + result.items.length + ' 条';
         $('import-error').textContent = '';
         if (picker) $('picker-note').textContent = '';
@@ -225,16 +235,26 @@
       const c = context, p = c.preview;
       lock(true);
       try {
-        await post('items',{preview_id:p.preview_id,confirm_reuse_ids:p.items.filter(r=>r.published).map(r=>r.material_id)});
+        p.added ??= 0;
+        while (p.batches.length) {
+          const batch = p.batches[0];
+          const saved = await post('items',{preview_id:batch.id});
+          p.added += saved.replayed ? batch.size : (saved.accepted ?? batch.size);
+          p.batches.shift();
+        }
         $('confirm').close();
         if (c.fromPicker) { $('picker').close(); c.selected.clear(); }
-        else {
+        if (c.global) {
+          await c.done(p.added,p.skipped.length+p.items.length-p.added);
+          return;
+        }
+        if (!c.fromPicker) {
           $('ids').value = p.skipped.map(r=>r.material_id).join('\n');
           $('entry').hidden = !$('ids').value;
         }
         c.preview=null;c.checked.clear();c.page=1;
         await read(false,`已添加 ${p.items.length} 条素材，跳过 ${p.skipped.length} 条。`);
-      } catch (err) { $('import-error').textContent = err.message + ' 未确认时可用原操作重试。'; }
+      } catch (err) { $('import-error').textContent = err.message + ' 已确认 ' + (p.added || 0) + ' 条，可在此重试剩余批次。'; }
       finally { lock(false); }
     };
     const safe = url => {
@@ -243,7 +263,7 @@
     };
     function selection() {
       const ids = context.selected;
-      $('selected').textContent = '已选 ' + ids.size + ' / 200 · 按勾选顺序入池';
+      $('selected').textContent = '已选 ' + ids.size + (context.global ? ' 条' : ' / 200') + ' · 按勾选顺序入池';
       $('use').disabled = busy || !ids.size;
       $('library').querySelectorAll('[data-pick]').forEach(el => {
         el.checked = ids.has(el.dataset.pick);
@@ -284,7 +304,7 @@
       const id = e.target.dataset.pick;
       if (!id) return;
       if (!e.target.checked) context.selected.delete(id);
-      else if (context.selected.size<200) context.selected.add(id);
+      else if (context.global || context.selected.size<200) context.selected.add(id);
       else $('picker-note').textContent='一次最多选择 200 条素材。';
       selection();
     };
@@ -294,6 +314,12 @@
     $('search').oninput = () => { ++serial;clearTimeout(pickerTimer);pickerTimer = setTimeout(()=>library(),340); };
     $('user').onchange = () => library();
     $('reload').onclick = () => library(true);
+    $('select-page').onclick = () => {
+      for (const el of $('library').querySelectorAll('[data-pick]')) {
+        if (context.global || context.selected.size<200) context.selected.add(el.dataset.pick);
+      }
+      selection();
+    };
     $('clear').onclick = () => { context.selected.clear(); selection(); };
     $('use').onclick = () => preview([...context.selected]);
     for (const id of ['pool','picker','confirm']) $(id).oncancel = e => { if (busy) e.preventDefault(); };
@@ -314,6 +340,12 @@
       $('pool').showModal();
       read(true).finally(()=>{ $('fields').hidden = !context?.data; });
     }
-    return {open,summary};
+    function globalImport(options,ids) {
+      if (busy || $('picker').open || $('confirm').open) return;
+      context = {...options,global:true,url:'/global-pool',selected:new Set()};
+      if (ids) return preview(ids);
+      $('picker').showModal(); selection(); void library();
+    }
+    return {open,summary,globalImport};
   };
 })();

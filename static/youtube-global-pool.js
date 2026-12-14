@@ -1,0 +1,241 @@
+(() => {
+  'use strict';
+  window.createYoutubeGlobalPool = ({api,esc,time,pool,edit}) => {
+    const active = new URLSearchParams(location.search).get('pool')==='global';
+    const $ = id => document.getElementById('yg-'+id);
+    const btn = (id,name,primary=false) => `<button type="button" id="yg-${id}" class="btn btn-${primary?'primary':'secondary'} btn-sm">${name}</button>`;
+    const tabs = {pending:'待分配',unmatched:'暂未匹配',assigned:'已分配',review:'待审核',scheduled:'已预约',published:'已发布',failed:'异常',removed:'已移除',all:'全部'};
+    const pct = n => n==null?'—':(Number(n)/100).toFixed(2)+'%';
+    const money = n => n==null?'':'$'+(n/100).toFixed(2);
+    const bars = list => list.map(n=>`<span class="yg-meter"><span>${esc(n.name)}</span><b>${pct(n.share_bp)}</b><progress max="10000" value="${Number(n.share_bp)}"></progress></span>`).join('');
+    function column(row,theme) {
+      const p = row.profile;
+      if (!p?.available) return `<span class="channel-meta">${theme?'—':'暂无画像'}</span>`;
+      return `<button class="yg-profile-link ${theme?'yg-green':''}" data-profile="${esc(row.id)}">
+        <small>${theme?esc(p.direction)+' · 受众内':'占频道收入'}</small>
+        ${bars(theme?p.themes:p.audiences)}<em>查看完整画像 ↗</em></button>`;
+    }
+    let profileRequest = 0;
+    async function profile(row) {
+      if (!row) return;
+      const number = ++profileRequest;
+      if (!$('profile')) {
+        document.body.insertAdjacentHTML('beforeend',`<dialog id="yg-profile" class="yg-dialog" aria-labelledby="yg-title">
+          <header><h2 id="yg-title"></h2>${btn('close','关闭')}</header><div id="yg-detail"></div></dialog>`);
+        $('close').onclick = ()=>$('profile').close();
+      }
+      $('title').textContent = (row.name || row.channel_id)+' · 收入画像';
+      $('detail').textContent = '正在读取…';
+      $('profile').showModal();
+      try {
+        const d = await api('/channels/'+encodeURIComponent(row.id)+'/profile');
+        if (number!==profileRequest) return;
+        if (d.channel_id!==row.channel_id) throw Error('频道已变化，请刷新页面');
+        const p=d.profile, m=d.meta;
+        $('detail').innerHTML = `<p>根据 YouTube 推广归因收入统计。多题材剧目的收入按题材均分。</p>
+          <p>${esc(m.start || '—')} 至 ${esc(m.end || '—')} · UTC　${money(p.revenue_cents)}　更新于 ${esc(time(m.updated_at))}</p>
+          ${(p.audiences||[]).map(a=>`<section><h3>${esc(a.name)} · 占频道 ${pct(a.share_bp)}</h3>
+            ${a.children.map(t=>`<details><summary>${esc(t.name)}　受众内 ${pct(t.share_bp)} · 频道 ${pct(t.channel_share_bp)}　${t.dramas.length} 部</summary>
+            ${t.dramas.map(r=>`<div class="yg-line"><span>${esc(r.name)} · ${esc(r.language)} <small>${esc(r.content_id)}</small></span><b>${money(r.allocated_cents)}</b></div>`).join('')}
+            </details>`).join('')}</section>`).join('') || '<p>暂无画像，可参与同语种新频道分配。</p>'}`;
+      } catch(err) { if (number===profileRequest) $('detail').textContent=err.message; }
+    }
+
+    let rows=[], data, selected=new Set(), dirty=false, tab='pending', page=1, serial=0, busy=false;
+    function notice(text='',error=false) {
+      $('notice').textContent=text;
+      $('notice').hidden=!text;
+      $('notice').className='note-box '+(error?'note-error':'note-blue');
+    }
+    function lock(value) {
+      busy=value;
+      $('controls').disabled=value || !data;
+      $('tools').disabled=value || !data;
+    }
+    function unavailable(r) {
+      const reasons = [];
+      if (!r.language) reasons.push('缺语种');
+      if (!r.template.configured_fields.includes('cover_requirements')) reasons.push('缺封面要求');
+      if (!r.eligible) reasons.push(r.auth_status==='checking'?'核验中':'授权不可用');
+      else if (r.template.configured_fields.includes('comment') && !r.comment_eligible) reasons.push('缺首评权限');
+      return reasons.join(' · ');
+    }
+    function filterRows() {
+      const keyword=$('find').value.trim().toLowerCase(), lang=$('lang').value;
+      return rows.filter(r=>(!keyword || (r.name+' '+r.channel_id+' '+r.id).toLowerCase().includes(keyword))
+        && (!lang || (lang==='none'?!r.language:r.language===lang))
+        && (!$('selected').checked || selected.has(r.channel_id)));
+    }
+    function renderChannels() {
+      if (!data) return;
+      const ready=rows.filter(r=>selected.has(r.channel_id) && !unavailable(r));
+      $('count').textContent=`已选 ${selected.size} 个 · 可参与 ${ready.length} 个`;
+      const view=filterRows();
+      $('channels').innerHTML=view.map(r=>{
+        const reason=unavailable(r), p=r.profile;
+        return `<article class="yg-option"><label><input type="checkbox" data-channel="${esc(r.channel_id)}" ${selected.has(r.channel_id)?'checked':''}>
+          <span><strong>${esc(r.name || '未命名频道')}</strong><small>${esc(r.language_label)} · ${esc(r.channel_id)}</small></span></label>
+          <div class="yg-line"><span class="${reason?'yg-warning':'yg-good'}">${esc(reason||'可参与')}</span>
+          <button type="button" class="yg-link" data-template="${esc(r.id)}">编辑模板</button></div>
+          <button type="button" class="yg-link" data-profile="${esc(r.id)}">${p?.available?esc(p.direction+' · '+p.themes.slice(0,2).map(t=>t.name).join(' / '))+' ↗':'暂无画像 · 可冷启动'}</button>
+          </article>`;
+      }).join('') || '<p>暂无匹配的频道</p>';
+      const byId=new Map(rows.map(r=>[r.channel_id,r.name]));
+      $('plans').innerHTML=Object.entries(data.plans).map(([ch,days])=>`<div class="yg-plan-row"><strong>${esc(byId.get(ch)||ch)}</strong>
+        ${Object.entries(days).map(([d,times])=>`<div><small>${esc(d)}</small>${esc(times.join('　')||'等待生成')}</div>`).join('')}</div>`).join('') || '<p>选好频道并保存后显示两天的发布计划。</p>';
+      updateControls();
+    }
+    function channels(list) {
+      rows=list;
+      const prev=$('lang').value;
+      const langs=new Map(rows.filter(r=>r.language).map(r=>[r.language,r.language_label]));
+      $('lang').innerHTML='<option value="">全部语种</option><option value="none">未设置语种</option>'+
+        [...langs].map(([code,label])=>`<option value="${esc(code)}">${esc(label)}</option>`).join('');
+      if (prev==='none' || langs.has(prev)) $('lang').value=prev;
+      renderChannels();
+    }
+    function updateControls() {
+      const p=data.pool, fixed=$('mode').value==='fixed';
+      $('fixed').hidden=!fixed;
+      $('random').hidden=fixed;
+      $('save').disabled=!dirty;
+      $('toggle').disabled=!p.enabled && (dirty || !p.channels.length);
+      $('toggle').textContent=p.enabled?'暂停计划':'启用计划';
+      $('state').className='badge badge-'+(p.enabled?'green':'amber');
+      $('state').textContent=(p.enabled?'已启用':'已暂停')+(dirty?' · 设置未保存':'');
+    }
+    function item(r) {
+      const jump = r.task_id ? `<a class="yg-link" href="/youtube-publish.html?task_id=${encodeURIComponent(r.task_id)}" target="_blank" rel="noopener">${r.group==='review'?'审核封面':'查看任务'} ↗</a>`:'';
+      const video = /^[A-Za-z0-9_-]{11}$/.test(r.video_id||'') ? `<a class="yg-link" href="https://www.youtube.com/watch?v=${esc(r.video_id)}" target="_blank" rel="noopener">查看视频 ↗</a>`:'';
+      return `<article class="yg-entry">
+        <div><strong>${esc(r.name)}</strong><small>素材 ${esc(r.material_id)} · 内容 ${esc(r.content_id)} · ${esc(r.language||'未设语种')}</small>
+        <small>入池人 ${esc(r.owner_name)}　${esc(time(r.created_at))}</small></div>
+        <div><strong>${esc(r.channel_name||r.channel_id||'尚未分配')}</strong><small>${esc(r.assignment)}</small>
+        ${r.reason?`<span class="yg-warning">${esc(r.reason)}</span>`:''}</div>
+        <div><span class="badge badge-${r.group==='published'?'green':r.reason?'amber':'blue'}">${esc(r.label)}</span>
+        <small>${r.published_at?'公开 '+esc(time(r.published_at)):r.publish_at?'计划 '+esc(time(r.publish_at)):''}</small></div>
+        <div class="yp-actions">${jump}${video}${r.queued?`<button class="yg-link" data-up="${r.id}">上移</button>
+        <button class="yg-link" data-down="${r.id}">下移</button><button class="yg-link yg-warning" data-remove="${r.id}">移除</button>`:''}</div>
+        </article>`;
+    }
+    function render(reset) {
+      const p=data.pool;
+      if (reset || !dirty) {
+        dirty=false;
+        selected=new Set(p.channels);
+        $('mode').value=p.mode;
+        $('times').value=p.times.join(', ');
+        $('daily').value=p.daily_count;
+      }
+      const meta=data.profile_meta;
+      $('asof').textContent=meta.end?'画像统计至 '+meta.end+'（UTC） · 更新于 '+time(meta.updated_at):'收入画像正在准备';
+      $('tabs').innerHTML=Object.entries(tabs).map(([key,name])=>`<button type="button" data-tab="${key}" aria-pressed="${tab===key}">${name}<b>${data.counts[key]}</b></button>`).join('');
+      $('list').innerHTML=data.items.map(item).join('') || `<div class="yg-empty">${data.counts.all?'暂无「'+tabs[tab]+'」素材':'还没有素材，可从素材库选择视频或批量粘贴素材 ID。'}</div>`;
+      const pages=Math.max(1,Math.ceil(data.counts[tab]/50));
+      $('prev').disabled=page<=1;
+      $('next').disabled=page>=pages;
+      $('page').textContent=page+' / '+pages;
+      renderChannels();
+    }
+    async function read(reset=false,text='') {
+      const token=++serial;
+      lock(true);
+      try {
+        data=await api('/global-pool?'+new URLSearchParams({state:tab,page}));
+        if (token!==serial) return;
+        if (!data.items.length && page>1) { page--; return await read(reset,text); }
+        render(reset); notice(text);
+      } catch(err) { notice(err.message,true); }
+      finally { if (token===serial) lock(false); }
+    }
+    async function change(action,body={},text='') {
+      if (busy) return;
+      lock(true);
+      try {
+        await api('/global-pool/'+action,{method:'POST',body:JSON.stringify({...body,expected_version:data.pool.version})});
+        await read(action==='settings',text);
+      } catch(err) { notice(err.message,true); }
+      finally { lock(false); }
+    }
+    async function init() {
+      const root=document.querySelector('#global-pool');
+      document.title='YouTube 全局素材池 · AI自动后台';
+      document.querySelector('.topbar h1').textContent='YouTube 全局素材池';
+      document.querySelector('.topbar p').textContent='每条素材分给一个频道，同一频道每部剧只自动发布一次。';
+      document.querySelector('.sidebar-note strong').textContent='YouTube 全局素材池';
+      root.hidden=false;
+      root.innerHTML=`<div id="yg-notice" role="status" hidden></div>
+        <section class="panel"><fieldset id="yg-controls" disabled>
+          <div class="yg-line"><div class="yp-actions"><h2>自动分配</h2><span id="yg-state"></span></div>
+            <div class="yp-actions"><a class="btn btn-secondary btn-sm" href="/youtube-channels.html">频道列表</a>${btn('save','保存设置')+btn('toggle','启用计划',true)}</div></div>
+          <div class="yg-schedule">
+            <label>排期方式<select class="select" id="yg-mode"><option value="fixed">统一固定时点</option><option value="random">各频道全天随机</option></select></label>
+            <label id="yg-fixed">每日公开时间（北京时间）<input id="yg-times" class="input" placeholder="例如 09:00, 18:00"></label>
+            <label id="yg-random" hidden>每频道每日条数（1–24）<input class="input" type="number" min="1" max="24" id="yg-daily"></label>
+            <div><small>按北京时间提前准备未来 24 小时的任务，审核封面后预约公开。</small>
+            <small>随机模式下各频道独立排期，同一天至少间隔 60 分钟。当天随机时点及已安排任务保持不变。</small></div>
+          </div>
+          <details id="yg-selection"><summary>参与频道　<span id="yg-count"></span></summary>
+            <p>只匹配同语种频道。先看受众和题材，再给无画像频道、历史收入较低的频道补位。频道配置不全时自动跳过。</p>
+            <div class="yg-filters"><input id="yg-find" class="input" placeholder="搜索频道名称或 ID" aria-label="搜索频道名称或 ID">
+            <select class="select" aria-label="频道语种" id="yg-lang"></select><label><input id="yg-selected" type="checkbox"> 仅已选</label>
+            ${btn('all','全选筛选结果')+btn('ready','选中可参与频道')+btn('clear','清空选择')}</div>
+            <div id="yg-channels"></div>
+          </details>
+          <details><summary>各频道发布时点 · 北京时间</summary><p>两个池各按自己的排期执行。相同时点优先安排单频道池，保留已有任务。</p>
+          <div id="yg-plans"></div></details>
+          <small id="yg-asof"></small>
+        </fieldset></section>
+        <section class="panel"><fieldset id="yg-tools" disabled>
+          <div class="yg-line"><h2>素材队列</h2><div class="yp-actions">${btn('refresh','刷新队列')+btn('paste','批量添加 ID')+btn('choose','从素材库选择',true)}</div></div>
+          <div id="yg-pastebox" hidden><textarea id="yg-ids" class="textarea" rows="4" placeholder="粘贴素材 ID，支持换行或逗号分隔" aria-label="素材 ID"></textarea>
+          <div class="yp-actions">${btn('preview','校验并预览',true)}<small>按输入顺序入池，大批量自动拆分，统一确认。</small></div></div>
+          <nav id="yg-tabs" aria-label="全局素材状态"></nav><div id="yg-list"></div>
+          <footer class="yp-actions">${btn('prev','上一页')}<span id="yg-page"></span>${btn('next','下一页')}</footer>
+        </fieldset></section>`;
+      const options = {notice,lock,done:async(n,skipped)=>{
+        $('pastebox').hidden=true; $('ids').value=''; tab='pending'; page=1;
+        await read(false,`已添加 ${n} 条素材，跳过 ${skipped} 条。`);
+      }};
+      $('choose').onclick=()=>pool.globalImport(options);
+      $('paste').onclick=()=>{ $('pastebox').hidden=!$('pastebox').hidden; $('ids').focus(); };
+      $('preview').onclick=()=>pool.globalImport(options,$('ids').value.split(/[\s,，;；]+/).filter(Boolean));
+      for (const id of ['mode','times','daily']) $(id).oninput=()=>{dirty=true;updateControls();};
+      $('find').oninput=$('lang').onchange=$('selected').onchange=renderChannels;
+      $('channels').onchange=e=>{
+        const key=e.target.dataset.channel;
+        if (!key) return;
+        if (e.target.checked) selected.add(key); else selected.delete(key);
+        dirty=true; renderChannels();
+      };
+      $('channels').onclick=e=>{
+        const {template,profile:id}=e.target.dataset;
+        if (template) edit(template);
+        if (id) void profile(rows.find(r=>String(r.id)===id));
+      };
+      for (const id of ['all','ready','clear']) $(id).onclick=()=>{
+        if (id==='clear') selected.clear();
+        else for (const r of filterRows()) if (id==='all'||!unavailable(r)) selected.add(r.channel_id);
+        dirty=true; renderChannels();
+      };
+      $('save').onclick=()=>change('settings',{channels:[...selected],mode:$('mode').value,
+          times:$('times').value.split(/[\s,，;；]+/).filter(Boolean),daily_count:Number($('daily').value)},'已保存。新设置用于尚未分配的素材。');
+      $('toggle').onclick=()=>data.pool.enabled?change('pause',{},'已暂停。已有审核和预约任务继续保留。'):change('enable',{},'已启用。系统将按已保存的排期自动分配。');
+      $('tabs').onclick=e=>{
+        const key=e.target.closest('[data-tab]')?.dataset.tab;
+        if (key) {tab=key;page=1;void read();}
+      };
+      $('list').onclick=e=>{
+        const {remove,up,down}=e.target.dataset;
+        if (remove && window.confirm('确定从全局池移除这条素材？')) void change('remove',{item_ids:[Number(remove)]},'已移除。');
+        if (up||down) void change('move',{item_id:Number(up||down),direction:up?'up':'down'},'已更新队列顺序。');
+      };
+      $('prev').onclick=()=>{page--;void read();};
+      $('next').onclick=()=>{page++;void read();};
+      $('refresh').onclick=()=>read();
+      await read(true);
+      $('selection').open=!data?.pool.channels.length;
+    }
+    return {init,channels,profile,column,active};
+  };
+})();

@@ -35,7 +35,7 @@ class Catalog:
         url = 'https://example.org/' + ('new-' if mid in self.changed else '') + mid
         if mid == '999':
             url = 'https://example.org/ai-video-editing/youtube-final/v1/at_' + 'a'*32 + '-' + 'd'*64 + '.mp4'
-        return dict(id=mid, name='Drama ' + mid, content_id='original', app_id='1479', url=url,
+        return dict(id=mid, name='Drama ' + mid, content_id='original-'+mid, app_id='1479', url=url,
                     language='ja' if mid == '3' else 'en', macro_name='Title ' + mid, macro_desc='Introduction',
                     drama_cover_url='https://static-v1.mydramawave.com/cover.png', drama_cover_status='available')
 
@@ -213,7 +213,7 @@ class ChannelPools(unittest.TestCase):
         self.assertIn('已改变',self.listing('failed')['items'][0]['reason'])
         self.assertEqual(self.tasks()[0]['publish_at'],iso(self.now+timedelta(hours=23)))
 
-    def test_unknown_outcomes_reuse_consent_and_review(self):
+    def test_unknown_outcomes_and_published_cannot_reenter(self):
         self.add(['17'])
         self.enable(['09:00'])
         self.planner.tick()
@@ -237,11 +237,9 @@ class ChannelPools(unittest.TestCase):
                          video_id='test1234567',unknown_outcome=0,comment_status='failed'""")
         self.assertEqual(self.listing('published')['items'][0]['video_id'],'test1234567')
         p=self.preview(['17'])
-        self.assertTrue(p['items'][0]['published'])
-        with self.assertRaises(WorkflowError):
-            self.change('items',preview_id=p['preview_id'])
-        self.change('items',preview_id=p['preview_id'],confirm_reuse_ids=['17'])
-        self.assertEqual(self.listing()['pool']['pending'],1)
+        self.assertFalse(p['items'])
+        self.assertIn('已公开',p['skipped'][0]['reason'])
+        self.assertEqual(self.listing()['pool']['pending'],0)
 
     def test_manual_task_arriving_during_queue_prevents_new_preparation(self):
         self.add(['1','2'])

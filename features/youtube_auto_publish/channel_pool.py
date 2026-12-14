@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from .templates import WorkflowError
+from .pool_history import conflict, content, ensure_free, reservations
 
 BJ = timezone(timedelta(hours=8))
 HHMM = re.compile(r'(?:[01]\d|2[0-3]):[0-5]\d', re.ASCII)
@@ -76,36 +77,13 @@ def language_warning(channel, material):
     return ''
 
 
-def history(c, key, ids, exclude_item=0):
-    """Compare material IDs across manual and pool preparations, including private uploads."""
-    if not ids:
-        return {}, set()
-    marks = ','.join('?' for _ in ids)
-    busy = {r[0] for r in c.execute(f"""SELECT material_id FROM youtube_channel_pool_item
-      WHERE tenant=? AND channel_id=? AND state IN ('pending','creating')
-        AND id<>? AND material_id IN ({marks})""", (*key, exclude_item, *ids))}
-    public = {}
-    # Unbound preparation bodies can be large. Read the ledger first and only
-    # inspect JSON for tasks that have not reached that ledger.
-    has_ledger = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drama_youtube_publish'").fetchone()
-    exclusion = ''
-    if has_ledger:
-        for r in c.execute(f"""SELECT l.source_material_id,l.id,l.status,l.video_state,l.public_status,
-                l.unknown_outcome,l.video_id,l.resumable_session_uri,l.schedule_status
-                FROM drama_youtube_publish l JOIN youtube_auto_preparation p ON p.id=l.preparation_id
-                WHERE p.tenant=? AND l.channel_id=? AND l.source_material_id IN ({marks})""", (*key, *ids)):
-            mid = r['source_material_id']
-            if r['public_status'] == 'succeeded' or r['video_state'] == 'published':
-                public[mid] = max(public.get(mid, 0), r['id'])
-            elif r['unknown_outcome'] or (r['status'] != 'cancelled' and r['schedule_status'] != 'cancelled'
-                    and (r['status'] != 'failed' or r['video_id'] or r['resumable_session_uri'])):
-                busy.add(mid)
-        exclusion = " AND NOT EXISTS (SELECT 1 FROM drama_youtube_publish l WHERE l.workflow='reviewed_thumbnail' AND l.preparation_id=p.id)"
-    busy.update(str(r[0]) for r in c.execute(f"""SELECT json_extract(body,'$.material.id')
-        FROM youtube_auto_preparation p WHERE tenant=? AND state NOT IN ('cancelled','generation_failed','enqueue_failed')
-        {exclusion} AND json_extract(body,'$.channel.channel_id')=?
-        AND CAST(json_extract(body,'$.material.id') AS TEXT) IN ({marks})""", (*key, *ids)))
-    return public, busy
+def import_index(c, key):
+    if key[1]:
+        return reservations(c, *key)[key[1]]
+    # A global item can only be routed once, including across import batches.
+    return {('material', r[0]): 'global' for r in c.execute("""
+            SELECT material_id FROM youtube_channel_pool_item WHERE tenant=? AND global_pool=1
+            AND state IN ('pending','creating','bound')""", (key[0],))}
 
 
 def classify(row):
@@ -146,6 +124,17 @@ class ChannelPool:
             if not any(row[1] == 'production_template' for row in c.execute('PRAGMA table_info(youtube_channel_pool)')):
                 c.execute("ALTER TABLE youtube_channel_pool ADD COLUMN production_template TEXT NOT NULL DEFAULT 'channel'")
 
+            fields = {row[1] for row in c.execute('PRAGMA table_info(youtube_channel_pool_item)')}
+            for name in ('content_id','app_id','assignment','channel_name','global_pool'):
+                if name not in fields:
+                    kind = "INTEGER NOT NULL DEFAULT 0" if name == 'global_pool' else "TEXT NOT NULL DEFAULT ''"
+                    c.execute('ALTER TABLE youtube_channel_pool_item ADD COLUMN ' + name + ' ' + kind)
+            c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS yt_pool_content
+                         ON youtube_channel_pool_item(tenant,channel_id,content_id)
+                         WHERE channel_id<>'' AND content_id<>'' AND state IN ('pending','creating')""")
+            c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS yt_global_material ON youtube_channel_pool_item(tenant,material_id)
+                         WHERE global_pool=1 AND state IN ('pending','creating','bound')""")
+
     @staticmethod
     def empty_summary():
         return dict(enabled=False, production_template='channel', times=[], version=0, pending=0, next_at='', reason='')
@@ -178,14 +167,14 @@ class ChannelPool:
             items = []
             slot_status = {}
             start = (page - 1) * 50
-            query = """SELECT i.id,i.name,i.material_id,i.language,i.owner,i.owner_name,i.reason,i.slot,
+            query = """SELECT i.id,i.name,i.material_id,i.content_id,i.language,i.owner,i.owner_name,i.reason,i.slot,
                i.preparation_id,i.state,p.state phase,json_extract(p.body,'$.error.message') prep_error,
                coalesce(nullif(l.publish_at,''),json_extract(p.body,'$.publish_at')) publish_at,
                l.status,l.video_state,l.comment_status,l.public_status,l.video_id,l.video_published_at_utc,
                l.unknown_outcome,l.schedule_status,l.error_message
                FROM youtube_channel_pool_item i LEFT JOIN youtube_auto_preparation p ON p.id=i.preparation_id
                LEFT JOIN drama_youtube_publish l ON l.preparation_id=p.id AND l.workflow='reviewed_thumbnail'
-               WHERE i.tenant=? AND i.channel_id=? ORDER BY """
+               WHERE i.tenant=? AND i.channel_id=? AND i.global_pool=0 ORDER BY """
             query += 'i.position' if tab == 'pending' else 'i.id DESC'
             for row in c.execute(query, key):
                 group, label = classify(row)
@@ -195,7 +184,7 @@ class ChannelPool:
                 if tab != group or not start < counts[group] <= start + 50:
                     continue
                 owner = actor['user_id'] == row['owner'] or actor.get('role') == 'admin'
-                item = {k: row[k] for k in ('id', 'material_id', 'name', 'language', 'owner_name', 'slot', 'reason')}
+                item = {k: row[k] for k in ('id', 'material_id', 'content_id', 'name', 'language', 'owner_name', 'slot', 'reason')}
                 item.update(label=label, task_id=row['preparation_id'] if owner else '',
                             publish_at=row['publish_at'], warning=language_warning(template['language'], row['language']))
                 if group == 'failed' and owner:
@@ -205,19 +194,21 @@ class ChannelPool:
                 items.append(item)
             if tab == 'slots':
                 for row in c.execute("""SELECT s.at_utc slot,s.reason,i.name,i.material_id,i.state,
-                          i.owner,i.preparation_id FROM youtube_channel_pool_slot s
+                          i.owner,i.preparation_id,i.global_pool FROM youtube_channel_pool_slot s
                           LEFT JOIN youtube_channel_pool_item i ON s.item_id=i.id
                           WHERE s.tenant=? AND s.channel_id=? ORDER BY s.at_utc DESC LIMIT 50 OFFSET ?""", (*key, start)):
                     owner = actor['user_id'] == row['owner'] or actor.get('role') == 'admin'
                     items.append(dict(slot=row['slot'], name=row['name'], material_id=row['material_id'],
                                       task_id=row['preparation_id'] if owner else '',
-                                      label=row['reason'] or slot_status.get(row['slot'], '准备任务中')))
+                                      label='全局池已安排' if row['global_pool'] else row['reason'] or slot_status.get(row['slot'], '准备任务中')))
         info = self.summary(dict(pool, pending=counts['pending'])) if pool else self.empty_summary()
         return dict(channel_id=key[1], pool=info, counts=counts, items=items, page=page,
                     language=template['language'], channel_production=template['production_template'], cover_ready=bool(template['cover_requirements_template']))
 
     @staticmethod
     def version(c, key, payload):
+        if not key[1]:
+            return  # global previews are immutable batches independent of scheduling edits
         row = c.execute("SELECT * FROM youtube_channel_pool WHERE tenant=? AND channel_id=?", key).fetchone()
         version = payload.get('expected_version')
         if type(version) is not int or version != (row['version'] if row else 0):
@@ -245,19 +236,29 @@ class ChannelPool:
         token = uuid.uuid4().hex
         with self.workflow.db() as c:
             self.version(c, key, data)
-            public, busy = history(c, key, valid)
+            index = import_index(c, key)
+            accepted_ids = set()
             for mid in valid:
                 card = cards.get(mid)
-                if mid in busy:
-                    error = '同频道已有待发、处理中或待核对记录'
+                cid = content(card.get('content_id')) if card else ''
+                if not key[1] and ('material', mid) in index:
+                    error = '该素材已在全局池中或已分配'
                 elif not card:
                     error = '素材不存在或不在可发布范围'
                 elif editor_object_sha(card['url']):
                     error = '剪辑定稿请使用普通视频发布'
+                elif not cid:
+                    error = '缺少内容 ID，无法按剧去重'
+                elif key[1] and cid in accepted_ids:
+                    error = '本批次已有同一部剧'
+                elif key[1] and conflict(index, cid, mid):
+                    error = conflict(index, cid, mid)
                 else:
+                    accepted_ids.add(cid)
+                    warning = language_warning(template['language'], card.get('language')) if key[1] else (
+                        '' if card.get('language') else '缺少语种，暂时无法分配')
                     accepted.append(dict(material_id=mid, name=card['name'], language=card.get('language', ''),
-                        fingerprint=fingerprint(card), public_id=public.get(mid, 0),
-                        warning=language_warning(template['language'], card.get('language'))))
+                        fingerprint=fingerprint(card), content_id=cid, app_id=card.get('app_id',''), warning=warning))
                     continue
                 skipped.append(dict(material_id=mid, reason=error))
         with self.workflow.db(True) as c:
@@ -265,10 +266,10 @@ class ChannelPool:
             c.execute("DELETE FROM youtube_channel_pool_import WHERE accepted=0 AND expires<?", (time.time(),))
             if accepted:
                 c.execute("INSERT INTO youtube_channel_pool_import VALUES(?,?,?,?,?,?,?,?,0)",
-                          (token, *key, actor['user_id'], data['expected_version'], template['version'],
+                          (token, *key, actor['user_id'], data['expected_version'] if key[1] else 0, template['version'],
                            json.dumps(accepted, ensure_ascii=False), time.time() + 900))
         return dict(preview_id=token, skipped=skipped, items=[dict(material_id=r['material_id'], name=r['name'],
-            language=r['language'], warning=r['warning'], published=bool(r['public_id'])) for r in accepted])
+            language=r['language'], content_id=r['content_id'], warning=r['warning']) for r in accepted])
 
     def admit(self, c, actor, key, data):
         token = str(data.get('preview_id', ''))
@@ -280,24 +281,26 @@ class ChannelPool:
             return False
         self.version(c, key, data)
         template = c.execute('SELECT version FROM youtube_channel_template WHERE tenant=? AND channel_id=?', key).fetchone()
-        if preview['version'] != data['expected_version'] or (template[0] if template else 0) != preview['template_version']:
+        if key[1] and (preview['version'] != data['expected_version'] or (template[0] if template else 0) != preview['template_version']):
             raise WorkflowError('stale_preview', '频道模板或队列已变更，请重新校验', 409)
         rows = json.loads(preview['items'])
-        reuse = [r['material_id'] for r in rows if r['public_id']]
-        if reuse and data.get('confirm_reuse_ids') != reuse:
-            raise WorkflowError('reuse_required', '请明确确认复用本频道已经公开的素材', 409)
-        public, busy = history(c, key, [r['material_id'] for r in rows])
-        if busy or any(public.get(r['material_id'], 0) != r['public_id'] for r in rows):
+        if any(not r.get('content_id') for r in rows):
+            raise WorkflowError('stale_preview', '去重规则已更新，请重新预览', 409)
+        index = import_index(c, key)
+        if key[1] and any(conflict(index,r['content_id'],r['material_id']) for r in rows):
             raise WorkflowError('history_changed', '同频道发布记录已变化，请重新校验', 409)
+        if not key[1]:
+            rows = [r for r in rows if ('material',r['material_id']) not in index]
         pos = c.execute('SELECT coalesce(max(position),0) FROM youtube_channel_pool_item WHERE tenant=? AND channel_id=?', key).fetchone()[0]
         c.executemany("""INSERT INTO youtube_channel_pool_item(tenant,channel_id,material_id,name,language,
-                 fingerprint,confirmed_public_id,owner,owner_name,created_at,position)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-              [(*key, r['material_id'], r['name'], r['language'], r['fingerprint'], r['public_id'],
-                actor['user_id'], actor.get('name') or actor['user_id'], iso(utc()), pos + n)
+                 fingerprint,confirmed_public_id,owner,owner_name,created_at,position,content_id,app_id,global_pool)
+                 VALUES(?,?,?,?,?,?,0,?,?,?,?,?,?,?)""",
+              [(*key, r['material_id'], r['name'], r['language'], r['fingerprint'],
+                actor['user_id'], actor.get('name') or actor['user_id'], iso(utc()), pos + n,
+                r['content_id'],r['app_id'],int(not key[1]))
                for n, r in enumerate(rows, 1)])
         c.execute("UPDATE youtube_channel_pool_import SET accepted=1 WHERE id=?", (token,))
-        return True
+        return len(rows) if not key[1] else True
 
     @staticmethod
     def reorder(c, key, action, data):
@@ -369,9 +372,9 @@ class ChannelPool:
                         # Cancel an uncommitted reservation only. An existing preparation
                         # and its approval, notifications and platform receipts stay intact.
                         c.execute("""DELETE FROM youtube_channel_pool_slot WHERE item_id IN
-                                (SELECT id FROM youtube_channel_pool_item WHERE tenant=? AND channel_id=? AND state='creating')""", key)
+                                (SELECT id FROM youtube_channel_pool_item WHERE tenant=? AND channel_id=? AND global_pool=0 AND state='creating')""", key)
                         c.execute("""UPDATE youtube_channel_pool_item SET state='pending',slot=NULL,claim=NULL,
-                                lease_until=0,request=NULL,reason='' WHERE tenant=? AND channel_id=? AND state='creating'""", key)
+                                lease_until=0,request=NULL,reason='' WHERE tenant=? AND channel_id=? AND global_pool=0 AND state='creating'""", key)
                     c.execute("""UPDATE youtube_channel_pool SET enabled=?,checked_at=?,reason=''
                                  WHERE tenant=? AND channel_id=?""", (int(action == 'enable'), iso(utc()), *key))
                 elif action in ('move', 'remove'):
@@ -403,8 +406,4 @@ class ChannelPool:
 
     @staticmethod
     def check_availability(c, item):
-        key = (item['tenant'], item['channel_id'])
-        mid = item['material_id']
-        public, busy = history(c, key, [mid], item['id'])
-        if busy or public.get(mid, 0) != item['confirmed_public_id']:
-            raise WorkflowError('history_changed', '入池后出现新的同素材任务，请核对后重新入池', 409)
+        ensure_free(c, item)

@@ -37,6 +37,9 @@ class PoolPlanner:
         self.thread = threading.Thread(target=self.run, name='youtube-channel-pools')
 
     def run(self):
+        from .pool_profiles import refresh_loop
+        threading.Thread(target=refresh_loop,args=(self.workflow,self.stop),
+                         name='youtube-pool-profiles',daemon=True).start()
         while not self.stop.is_set():
             try:
                 self.tick()
@@ -69,6 +72,16 @@ class PoolPlanner:
                 except Exception as exc:
                     LOG.error('YouTube pool channel=%s scan failed type=%s', key[1], type(exc).__name__)
             keys = again
+        from .global_planner import plan
+        with self.workflow.db() as c:
+            tenants = [r[0] for r in c.execute("SELECT tenant FROM youtube_global_pool WHERE enabled=1")]
+        for tenant in tenants:
+            if not self.active():
+                break
+            try:
+                plan(self,tenant)
+            except Exception as exc:
+                LOG.error('YouTube global scan failed type=%s',type(exc).__name__)
 
     def claim(self, key):
         w, now = self.workflow, self.clock()
@@ -90,7 +103,7 @@ class PoolPlanner:
                     last += timedelta(days=1)
                 c.execute('UPDATE youtube_channel_pool SET checked_at=? WHERE tenant=? AND channel_id=?', (stamp, *key))
             inflight = c.execute("""SELECT * FROM youtube_channel_pool_item WHERE tenant=? AND channel_id=?
-                                    AND state='creating' ORDER BY slot LIMIT 1""", key).fetchone()
+                                    AND global_pool=0 AND state='creating' ORDER BY slot LIMIT 1""", key).fetchone()
             if inflight:
                 if inflight['lease_until'] > time.time():
                     return
@@ -156,6 +169,10 @@ class PoolPlanner:
                 row = c.execute("SELECT state,claim FROM youtube_channel_pool_item WHERE id=?", (item['id'],)).fetchone()
                 if row['state'] != 'creating' or row['claim'] != item['claim']:
                     return False  # A committed task is authoritative, including on response loss.
+                if item['global_pool']:
+                    from .global_planner import failure
+                    failure(c,item,code,message,transient and not pause)
+                    return False
                 if transient and not pause:
                     c.execute("""UPDATE youtube_channel_pool_item SET reason=?,lease_until=?,claim=NULL WHERE id=?""",
                               (message, time.time() + 60, item['id']))
@@ -169,6 +186,8 @@ class PoolPlanner:
                 c.execute("""UPDATE youtube_channel_pool SET version=version+1,enabled=CASE WHEN ? THEN 0 ELSE enabled END,
                              reason=? WHERE tenant=? AND channel_id=?""", (pause, message if pause else '', *key))
             return not pause
+        if item['global_pool']:
+            return True
         with self.workflow.db(True) as c:
             c.execute("UPDATE youtube_channel_pool SET reason='' WHERE tenant=? AND channel_id=? AND reason<>''", key)
         return True

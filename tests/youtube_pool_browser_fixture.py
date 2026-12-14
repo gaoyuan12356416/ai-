@@ -51,6 +51,8 @@ class Handler(SimpleHTTPRequestHandler):
                 card.update(url='',uploader_name='测试运营')
             return self.reply(200,dict(items=cards,uploaders=[dict(id='25',name='测试运营')]))
         match=re.fullmatch(r'/api/youtube-auto-publish/channels/([1-9]\d*)/pool(?:/([a-z/]+))?',path)
+        match = match or re.fullmatch(r'/api/youtube-auto-publish/(global-pool)(?:/([a-z/]+))?',path)
+        match = match or re.fullmatch(r'/api/youtube-auto-publish/channels/([1-9]\d*)/(profile)',path)
         if match:
             return dispatch(self,parsed,fixture.actor,match,dict(json_response=Handler.reply,get_youtube_auto_service=lambda:fixture.w))
         self.send_error(404)
@@ -67,6 +69,10 @@ if __name__=='__main__':
     try:
         for channel in fixture.options:
             channel.update(auth_status='verified',reason='授权有效',checked_at='2026-12-14T02:15:00Z')
+        from test_youtube_global_pool import portrait
+        with fixture.w.db(True) as c:
+            c.execute("INSERT INTO youtube_pool_profile VALUES('t',?,?)",
+                      (fixture.options[0]['channel_id'],json.dumps(portrait())))
         fixture.options[0]['name']='Story Studio'
         fixture.options[1]['name']='Mini Drama'
         with ThreadingHTTPServer(('127.0.0.1',18743),Handler) as server:

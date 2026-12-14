@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
 ''')
         self.channel_templates = ChannelTemplateStore(self.db)
         self.pools = ChannelPool(self)
+        from .global_pool import GlobalPool
+        self.global_pool = GlobalPool(self)
 
     @contextmanager
     def db(self, write=False):
@@ -206,15 +208,20 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         result = self.channel_directory.options(actor, refresh=refresh) if self.channel_directory else {'channels': self.channels(actor)}
         templates = self.channel_templates.all(tenant)
         pools = self.pools.summaries(tenant)
+        from .pool_profiles import profile_meta, read_profiles, summary
+        with self.db() as c:
+            profiles = read_profiles(c,tenant)
+            meta = profile_meta(c)
         rows = []
         for item in result['channels']:
             row = {k: v for k, v in item.items() if k not in ('scopes', 'youtube_account_id')}
             real_id = str(row.get('channel_id') or '')
             row['channel_url'] = 'https://www.youtube.com/channel/' + real_id if re.fullmatch(r'UC[A-Za-z0-9_-]{22}', real_id) else ''
+            row['profile'] = summary(profiles.get(real_id,{}))
             row['pool'] = pools.get(real_id) or self.pools.empty_summary()
             row['template'] = self.channel_templates.summary(templates.get(real_id) or self.channel_templates.empty(real_id))
             rows.append(row)
-        return dict(result, channels=decorate_channel_languages(rows, templates))
+        return dict(result, channels=decorate_channel_languages(rows, templates),profile_meta=meta)
 
     def _template_channel(self, actor, local_id):
         self._actor(actor)
@@ -696,7 +703,14 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                     m=body['material'];ch=body['channel']
                     if self.channel_directory is not None:
                         ch=self.channel_directory.validate(body['creator'],str(ch['id']),comment=bool(body['comment']),expected=ch)
-                    ledger=self._ledger(body) or self.engine_store.enqueue_reviewed_youtube(
+                    ledger=self._ledger(body)
+                    if not ledger:
+                        from .pool_history import ensure_free
+                        with self.db() as c:
+                            pool_item=c.execute("SELECT * FROM youtube_channel_pool_item WHERE preparation_id=?",(task_id,)).fetchone()
+                            if pool_item:
+                                ensure_free(c,pool_item,task_id)
+                    ledger=ledger or self.engine_store.enqueue_reviewed_youtube(
                         **({key: body[key] for key in ('production_template', 'production_language')}
                            if body.get('production_template') else {}),
                         **({'expected_source_sha256':regular['sha256'],'expected_source_size':regular['size_bytes']} if regular else {}),
