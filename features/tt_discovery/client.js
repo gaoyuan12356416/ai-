@@ -31,6 +31,13 @@
     feedback.textContent = message || '';
     feedback.hidden = !message;
   }
+  function retry(action) {
+    const button=node('button','retry',copy.retry);
+    button.type='button';
+    button.addEventListener('click',action,{once:true});
+    feedback.replaceChildren(button);
+    feedback.hidden=false;
+  }
   function node(tag, className, text) {
     const e = document.createElement(tag);
     if (className) e.className = className;
@@ -53,6 +60,26 @@
       else { img.loading = 'lazy'; lazyImage(img); }
     }
   }
+  const isCode = q => /^[a-z0-9]{4}$/i.test(q);
+  function cleanQuery(text) {
+    // Only unwrap a single caption code. Keep case-sensitive IDs and free text intact.
+    const raw=text.trim();
+    let s=raw.replace(/[！-～]/g, c=>String.fromCharCode(c.charCodeAt(0)-0xfee0))
+      .replace(/^(?:🔎|🔍)\uFE0F?\s*/u,'').trim();
+    const pairs={'【':'】','[':']','(':')','"':'"',"'":"'","“":"”","‘":"’","「":"」"};
+    if (s && pairs[s[0]]===s[s.length-1]) s=s.slice(1,-1).trim();
+    // Fully spaced single characters are distinct from a two-word title.
+    if (/^[a-z0-9](?:\s+[a-z0-9]){3}$/i.test(s)) s=s.replace(/\s/g,'');
+    return isCode(s)?s.toUpperCase():raw;
+  }
+  function nearbyCodes(code) {
+    const candidates=new Set();
+    for(let i=0;i<3;i++) {
+      if (code[i]!==code[i+1]) candidates.add(code.slice(0,i)+code[i+1]+code[i]+code.slice(i+2));
+    }
+    return [...candidates];
+  }
+
   function searchURL(q, mode, kind, n) {
     return api + 'search?' + new URLSearchParams({q, mode, kind, lang:page.lang, v:page.version, page:n});
   }
@@ -99,24 +126,29 @@
     clearTimeout(debounce);
     if (searchRequest) searchRequest.abort();
     if (pickRequest) pickRequest.abort();
-    selection=null;
-    $('exact').hidden=true; $('watch').removeAttribute('href');
+    resetExact();
+    $('results-title').textContent=copy.results;
     $('results-section').hidden=true; $('results-list').replaceChildren();
     $('results-more').disabled=false;
     found=null; resultsPage=0;
     closeSuggest(); status('');
     return serial;
   }
+  function resetExact() {
+    selection=null;
+    $('guide').hidden=false;
+    $('exact').hidden=true; $('watch').removeAttribute('href');
+  }
   function lookupRequest() {
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort('timeout'),8000);
     return {controller, stop:()=>clearTimeout(timer)};
   }
-  async function openItem(q, source, expected, rank, displayResult=false) {
+  async function openItem(q, source, expected, rank, displayResult=false, via='card') {
     if (pickRequest) pickRequest.abort();
     const token=serial, task=lookupRequest();
     pickRequest=task.controller;
-    const fields={source,q};
+    const fields={source,q,via};
     if (rank && source==='Featured') Object.assign(fields,{rank, list:'dynamic',lang:page.lang});
     track('attempt',fields);
     try {
@@ -127,12 +159,15 @@
         selection=event;
         $('results-section').hidden=true;
         $('exact-title').textContent=item.title;
-        $('exact-meta').textContent=(item.language || '').toUpperCase()+' · '+item.content_id;
+        $('exact-meta').textContent=isCode(q) ? copy.code+' · '+q.toUpperCase() :
+          [(item.language||'').toUpperCase(),item.content_id].filter(Boolean).join(' · ');
         $('exact-description').textContent=item.description;
         const image=$('exact-cover');
         image.hidden=!item.cover_url;
         if (item.cover_url) image.src=item.cover_url; else image.removeAttribute('src');
-        $('watch').href=item.target_url; $('exact').hidden=false; $('guide').open=false;
+        $('watch').href=item.target_url; $('exact').hidden=false; $('guide').open=false; $('guide').hidden=true;
+        status('');
+        if ($('watch').getBoundingClientRect().bottom>window.innerHeight) $('watch').scrollIntoView({block:'nearest'});
         track('result',event);
       } else {
         if (source==='Featured') track('featured_open',event);
@@ -144,6 +179,7 @@
   }
   async function choose(q,source,expected,rank,button) {
     const token=++serial;
+    resetExact();
     clearTimeout(debounce); closeSuggest(); status('');
     if (searchRequest) searchRequest.abort();
     searchRequest=new AbortController();
@@ -152,7 +188,7 @@
       if (button.dataset.queryError) {button.lastElementChild.remove();delete button.dataset.queryError;}
       button.disabled=true; button.setAttribute('aria-busy','true');
     }
-    try {await openItem(q,source,expected,rank);}
+    try {await openItem(q,source,expected,rank,false,button?'card':'suggest');}
     catch(error) {
       if (serial!==token) return;
       const message=error.status===404?copy.empty:copy.retry;
@@ -169,30 +205,68 @@
     status($('results-section').hidden?copy.empty:'');
     observePosters($('results-list'));
   }
-  async function submit(q,kind='') {
-    q=q.trim();
+  // Look up suggestions only after a real 404. A candidate must be picked, then
+  // verified against the live resolver before we show the Continue button.
+  async function alternatives(q,token,signal) {
+    const matches=await Promise.all(nearbyCodes(q).map(async code=>{
+      try {
+        const data=await json(searchURL(code,'suggest','',1),signal);
+        return data.items.find(x=>x.kind==='code' && x.value===code && x.matched_id && x.card);
+      } catch (_) {return null;}
+    }));
+    if (serial!==token || signal.aborted) return;
+    for (const match of matches.filter(Boolean)) {
+      const card=rankedCard(match.card,'Search',match);
+      card.dataset.correction='1';
+      $('results-list').append(card);
+    }
+    if ($('results-list').childElementCount) {
+      $('results-title').textContent=copy.similar;
+      $('results-section').hidden=false;
+      observePosters($('results-list'));
+    }
+  }
+  async function submit(text,kind='',expected='') {
+    const q=kind?text.trim():cleanQuery(text);
     const token=cancel();
     if (!q) return;
-    const exact=!kind && (/^[a-z0-9]{4}$/i.test(q) || /^[a-zA-Z0-9_-]{10,32}$/.test(q));
+    const code=!kind && isCode(q);
+    const exact=code || (!kind && /^[a-zA-Z0-9_-]{10,32}$/.test(q));
+    if (code) input.value=q;
+    input.blur();
+    $('guide').open=false;
     searchRequest=new AbortController();
-    const fuzzy=json(searchURL(q,'results',kind,1),searchRequest.signal)
-      .then(data=>({data}),error=>({error}));
+    const {signal}=searchRequest;
+    const cleaned=code && text.trim().toUpperCase()!==q;
+    const via=expected?'correction':cleaned?'cleaned':'submit';
     if (exact) {
       try {
-        if (await openItem(q,'Search','',0,true)) return;
+        if (await openItem(q,'Search',expected,0,true,via)) return;
       } catch (error) {
         if (token!==serial) return;
-        if (error.status!==404) track('ui_error',{source:'Search',q,reason:String(error.status||'network')});
+        if (error.status!==404) {
+          track('ui_error',{source:'Search',q,via,reason:String(error.status||'network')});
+          if (code || expected) {retry(()=>submit(q,kind,expected));return;}
+        }
+        if (expected) {status(copy.check);return;}
       }
     }
-    const {data,error}=await fuzzy;
-    if (serial!==token) return;
-    if (error) {status(copy.retry);return;}
-    found={q,kind}; resultsPage=1;
-    renderMatches(data,false);
+    try {
+      const data=await json(searchURL(q,'results',kind,1),signal);
+      if (serial!==token) return;
+      found={q,kind};resultsPage=1;
+      renderMatches(data,false);
+      if (!data.items.length) {
+        track('search_empty',{source:'Search',via,format:code?'code':'other'});
+        if (code) {
+          status(copy.check);
+          await alternatives(q,token,signal);
+        }
+      }
+    } catch (_) {if (serial===token) retry(()=>submit(q,kind,expected));}
   }
   function schedule() {
-    const token=cancel(), q=input.value.trim();
+    const token=cancel(), q=cleanQuery(input.value);
     if (!q || composing) return;
     debounce=setTimeout(async()=>{
       searchRequest=new AbortController();
@@ -203,7 +277,7 @@
           const b=node('button'); b.type='button';
           const value=match.kind==='title' && match.value!==match.card.title
             ? match.card.title+' · '+match.value : match.value;
-          b.append(node('span','kind',copy[match.kind]),node('span','text',value));
+          b.append(node('span','kind',copy[match.kind]),node('span','text',match.kind==='code'?value+' · '+match.card.title:value));
           b.addEventListener('click',()=>{
             if (match.kind==='tag') {input.value=match.value;submit(match.value,'tag');}
             else {
@@ -241,13 +315,16 @@
   });
   document.addEventListener('click',e=>{
     const b=e.target.closest('button.card');
+    if (b && b.dataset.correction) {
+      input.value=b.dataset.query;
+      submit(input.value,'',b.dataset.expected);
+      return;
+    }
     if (b) choose(b.dataset.query||b.dataset.cid,b.dataset.source,b.dataset.expected||b.dataset.cid,b.dataset.rank,b);
   });
   $('watch').addEventListener('click',()=>{if(selection)track('continue',selection);});
   $('guide').addEventListener('toggle',()=>{
     if ($('guide').open) {
-      const img=$('guide').querySelector('[data-guide-src]');
-      if (img){img.src=img.dataset.guideSrc;delete img.dataset.guideSrc;}
       track('guide');
     }
   });

@@ -1,7 +1,7 @@
 {
   "en": {
-    "lead": "Find your",
-    "accent": "next drama",
+    "lead": "Enter your",
+    "accent": "4-character code",
     "placeholder": "Search by title, tag, code or Content ID",
     "search": "Search dramas",
     "title": "Title",
@@ -15,11 +15,14 @@
     "end": "All dramas shown",
     "featured": "Featured dramas",
     "guide": "Where to find your code",
-    "watch": "Continue watching"
+    "watch": "Continue watching",
+    "help": "Look for the code on the first line of the TikTok caption. Paste that line here or type the four letters and numbers.",
+    "check": "Code not found. Check the order of the letters and numbers.",
+    "similar": "Did you mean…"
   },
   "zh-hans": {
-    "lead": "寻找你的",
-    "accent": "下一部短剧",
+    "lead": "输入视频里的",
+    "accent": "4 位追剧码",
     "placeholder": "输入剧名、题材标签、短码或 Content ID",
     "search": "搜索短剧",
     "title": "剧名",
@@ -33,11 +36,14 @@
     "end": "已显示全部短剧",
     "featured": "推荐短剧",
     "guide": "在哪里找代码",
-    "watch": "继续观看"
+    "watch": "继续观看",
+    "help": "在 TikTok 视频文案首行找追剧码。可以粘贴整行，也可以只输入括号里的四个字母或数字。",
+    "check": "未找到该码，请核对字母和数字的顺序。",
+    "similar": "你要找的是这些吗？"
   },
   "zh-tw": {
-    "lead": "尋找你的",
-    "accent": "下一部短劇",
+    "lead": "輸入影片裡的",
+    "accent": "4 碼追劇碼",
     "placeholder": "輸入劇名、題材標籤、短碼或 Content ID",
     "search": "搜尋短劇",
     "title": "劇名",
@@ -51,11 +57,14 @@
     "end": "已顯示所有短劇",
     "featured": "推薦短劇",
     "guide": "在哪裡找代碼",
-    "watch": "繼續觀看"
+    "watch": "繼續觀看",
+    "help": "在 TikTok 影片說明的第一行找追劇碼。可貼上整行，或只輸入括號中的四個英文字母或數字。",
+    "check": "查無此碼，請核對英文字母與數字的順序。",
+    "similar": "你要找的是這些嗎？"
   },
   "ar": {
-    "lead": "اكتشف",
-    "accent": "مسلسلك القادم",
+    "lead": "أدخل الرمز المكوّن من",
+    "accent": "4 أحرف أو أرقام",
     "placeholder": "ابحث بالعنوان أو الوسم أو الرمز أو معرف المحتوى",
     "search": "البحث عن مسلسل",
     "title": "العنوان",
@@ -69,11 +78,14 @@
     "end": "تم عرض كل المسلسلات",
     "featured": "مسلسلات مقترحة",
     "guide": "أين أجد الرمز؟",
-    "watch": "متابعة المشاهدة"
+    "watch": "متابعة المشاهدة",
+    "help": "ابحث عن الرمز في السطر الأول من وصف فيديو TikTok. الصق السطر هنا أو اكتب الرمز فقط.",
+    "check": "لم نجد الرمز. تحقّق من ترتيب الأحرف والأرقام.",
+    "similar": "هل تقصد أحد هذه الخيارات؟"
   },
   "cs": {
-    "lead": "Objevte",
-    "accent": "další seriál",
+    "lead": "Zadejte kód",
+    "accent": "o 4 znacích",
     "placeholder": "Zadejte název, štítek, kód nebo ID obsahu",
     "search": "Hledat seriály",
     "title": "Název",
@@ -87,11 +99,14 @@
     "end": "Všechny seriály zobrazeny",
     "featured": "Doporučené seriály",
     "guide": "Kde najít kód",
-    "watch": "Pokračovat ve sledování"
+    "watch": "Pokračovat ve sledování",
+    "help": "Kód najdete na prvním řádku popisku videa na TikToku. Vložte celý řádek nebo napište jen kód.",
+    "check": "Kód nenalezen. Zkontrolujte pořadí písmen a číslic.",
+    "similar": "Měli jste na mysli…"
   },
   "de": {
-    "lead": "Entdecke dein",
-    "accent": "nächstes Drama",
+    "lead": "Gib deinen",
+    "accent": "4-stelligen Code ein",
     "placeholder": "Titel, Schlagwort, Code oder Content-ID eingeben",
     "search": "Dramen suchen",
     "title": "Titel",
@@ -105,11 +120,14 @@
     "end": "Alle Dramen angezeigt",
     "featured": "Empfohlene Dramen",
     "guide": "Wo finde ich den Code?",
-    "watch": "Weiterschauen"
+    "watch": "Weiterschauen",
+    "help": "Der Code steht in der ersten Zeile der TikTok-Videobeschreibung. Füge die Zeile ein oder tippe nur den Code ein.",
+    "check": "Code nicht gefunden. Prüfe die Reihenfolge der Buchstaben und Ziffern.",
+    "similar": "Meintest du vielleicht…"
   },
   "el": {
-    "lead": "Ανακάλυψε την",
-    "accent": "επόμενη σειρά σου",
+    "lead": "Βάλε τον κωδικό",
+    "accent": "4 χαρακτήρων",
     "placeholder": "Τίτλος, ετικέτα, κωδικός ή ID περιεχομένου",
     "search": "Αναζήτηση σειρών",
     "title": "Τίτλος",
@@ -123,11 +141,14 @@
     "end": "Προβλήθηκαν όλες οι σειρές",
     "featured": "Προτεινόμενες σειρές",
     "guide": "Πού θα βρω τον κωδικό;",
-    "watch": "Συνέχεια προβολής"
+    "watch": "Συνέχεια προβολής",
+    "help": "Ο κωδικός βρίσκεται στην πρώτη γραμμή της λεζάντας στο TikTok. Επικόλλησε τη γραμμή ή γράψε μόνο τον κωδικό.",
+    "check": "Ο κωδικός δεν βρέθηκε. Έλεγξε τη σειρά των γραμμάτων και των αριθμών.",
+    "similar": "Μήπως εννοείς…"
   },
   "es": {
-    "lead": "Encuentra tu",
-    "accent": "próxima serie",
+    "lead": "Ingresa tu código",
+    "accent": "de 4 caracteres",
     "placeholder": "Busca por título, etiqueta, código o ID de contenido",
     "search": "Buscar series",
     "title": "Título",
@@ -141,11 +162,14 @@
     "end": "Has visto todas las series",
     "featured": "Series recomendadas",
     "guide": "Dónde encontrar el código",
-    "watch": "Seguir viendo"
+    "watch": "Seguir viendo",
+    "help": "El código está en la primera línea de la descripción del video en TikTok. Pega esa línea o escribe solo el código.",
+    "check": "Código no encontrado. Revisa el orden de las letras y los números.",
+    "similar": "¿Quisiste decir…?"
   },
   "fr": {
-    "lead": "Trouvez votre",
-    "accent": "prochaine série",
+    "lead": "Entrez votre code",
+    "accent": "à 4 caractères",
     "placeholder": "Rechercher un titre, un thème, un code ou un ID de contenu",
     "search": "Rechercher une série",
     "title": "Titre",
@@ -159,11 +183,14 @@
     "end": "Toutes les séries sont affichées",
     "featured": "Séries recommandées",
     "guide": "Où trouver le code",
-    "watch": "Continuer à regarder"
+    "watch": "Continuer à regarder",
+    "help": "Le code figure sur la première ligne de la légende TikTok. Collez cette ligne ou saisissez le code seul.",
+    "check": "Code introuvable. Vérifiez l’ordre des lettres et des chiffres.",
+    "similar": "Vouliez-vous dire…"
   },
   "hi": {
-    "lead": "खोजें अपनी",
-    "accent": "अगली सीरीज़",
+    "lead": "अपना 4 अक्षरों या अंकों का",
+    "accent": "कोड डालें",
     "placeholder": "शीर्षक, टैग, कोड या कंटेंट आईडी खोजें",
     "search": "सीरीज़ खोजें",
     "title": "शीर्षक",
@@ -177,11 +204,14 @@
     "end": "सभी सीरीज़ दिखा दी गई हैं",
     "featured": "सुझाई गई सीरीज़",
     "guide": "कोड कहाँ मिलेगा",
-    "watch": "देखना जारी रखें"
+    "watch": "देखना जारी रखें",
+    "help": "TikTok वीडियो के कैप्शन की पहली पंक्ति में कोड देखें। पूरी पंक्ति पेस्ट करें या सिर्फ़ कोड लिखें।",
+    "check": "कोड नहीं मिला। अक्षरों और अंकों का क्रम जाँचें।",
+    "similar": "क्या आपका मतलब यह था?"
   },
   "id": {
-    "lead": "Temukan",
-    "accent": "drama berikutnya",
+    "lead": "Masukkan kode",
+    "accent": "4 karakter",
     "placeholder": "Cari judul, tag, kode, atau ID konten",
     "search": "Cari drama",
     "title": "Judul",
@@ -195,11 +225,14 @@
     "end": "Semua drama sudah ditampilkan",
     "featured": "Rekomendasi drama",
     "guide": "Di mana menemukan kode",
-    "watch": "Lanjut menonton"
+    "watch": "Lanjut menonton",
+    "help": "Kode ada di baris pertama keterangan video TikTok. Tempel baris itu atau ketik kodenya saja.",
+    "check": "Kode tidak ditemukan. Periksa urutan huruf dan angkanya.",
+    "similar": "Mungkin maksudmu…"
   },
   "it": {
-    "lead": "Scopri la tua",
-    "accent": "prossima serie",
+    "lead": "Inserisci il codice",
+    "accent": "di 4 caratteri",
     "placeholder": "Cerca per titolo, tema, codice o ID contenuto",
     "search": "Cerca serie",
     "title": "Titolo",
@@ -213,11 +246,14 @@
     "end": "Hai visto tutte le serie",
     "featured": "Serie consigliate",
     "guide": "Dove trovare il codice",
-    "watch": "Continua a guardare"
+    "watch": "Continua a guardare",
+    "help": "Trovi il codice nella prima riga della descrizione del video su TikTok. Incolla la riga o digita solo il codice.",
+    "check": "Codice non trovato. Verifica l’ordine di lettere e numeri.",
+    "similar": "Forse cercavi…"
   },
   "ja": {
-    "lead": "次に観たい",
-    "accent": "ドラマを探そう",
+    "lead": "動画の",
+    "accent": "4文字のコードを入力",
     "placeholder": "作品名・タグ・コード・コンテンツIDで検索",
     "search": "ドラマを検索",
     "title": "作品名",
@@ -231,11 +267,14 @@
     "end": "すべてのドラマを表示しました",
     "featured": "おすすめドラマ",
     "guide": "コードの確認方法",
-    "watch": "視聴を続ける"
+    "watch": "視聴を続ける",
+    "help": "TikTokの動画説明文の1行目にあるコードを探してください。行ごと貼り付けるか、カッコ内の英数字4文字を入力できます。",
+    "check": "コードが見つかりません。英数字の順番をご確認ください。",
+    "similar": "こちらをお探しですか？"
   },
   "ko": {
-    "lead": "다음에 볼",
-    "accent": "드라마 찾기",
+    "lead": "영상의",
+    "accent": "4자리 코드 입력",
     "placeholder": "제목, 태그, 코드 또는 콘텐츠 ID로 검색",
     "search": "드라마 검색",
     "title": "제목",
@@ -249,11 +288,14 @@
     "end": "모든 드라마를 표시했습니다",
     "featured": "추천 드라마",
     "guide": "코드 찾는 방법",
-    "watch": "계속 시청하기"
+    "watch": "계속 시청하기",
+    "help": "TikTok 영상 설명 첫 줄에서 코드를 찾으세요. 첫 줄을 붙여넣거나 괄호 안의 영문자와 숫자 네 자리를 입력하세요.",
+    "check": "코드를 찾을 수 없습니다. 영문자와 숫자 순서를 확인하세요.",
+    "similar": "이 작품을 찾으시나요?"
   },
   "ms": {
-    "lead": "Temui",
-    "accent": "drama seterusnya",
+    "lead": "Masukkan kod",
+    "accent": "4 aksara",
     "placeholder": "Cari tajuk, tag, kod atau ID kandungan",
     "search": "Cari drama",
     "title": "Tajuk",
@@ -267,11 +309,14 @@
     "end": "Semua drama telah dipaparkan",
     "featured": "Drama disyorkan",
     "guide": "Cara mencari kod",
-    "watch": "Teruskan menonton"
+    "watch": "Teruskan menonton",
+    "help": "Cari kod pada baris pertama kapsyen video TikTok. Tampal baris itu atau taip kod sahaja.",
+    "check": "Kod tidak ditemui. Semak susunan huruf dan nombor.",
+    "similar": "Adakah anda maksudkan…"
   },
   "pl": {
-    "lead": "Odkryj swój",
-    "accent": "kolejny serial",
+    "lead": "Wpisz kod",
+    "accent": "z 4 znaków",
     "placeholder": "Szukaj według tytułu, tagu, kodu lub ID treści",
     "search": "Szukaj seriali",
     "title": "Tytuł",
@@ -285,11 +330,14 @@
     "end": "Wyświetlono wszystkie seriale",
     "featured": "Polecane seriale",
     "guide": "Gdzie znaleźć kod",
-    "watch": "Oglądaj dalej"
+    "watch": "Oglądaj dalej",
+    "help": "Kod znajdziesz w pierwszym wierszu opisu filmu na TikToku. Wklej ten wiersz lub wpisz sam kod.",
+    "check": "Nie znaleziono kodu. Sprawdź kolejność liter i cyfr.",
+    "similar": "Czy chodziło Ci o…"
   },
   "pt": {
-    "lead": "Descubra sua",
-    "accent": "próxima série",
+    "lead": "Digite o código",
+    "accent": "de 4 caracteres",
     "placeholder": "Busque por título, tema, código ou ID do conteúdo",
     "search": "Buscar séries",
     "title": "Título",
@@ -303,11 +351,14 @@
     "end": "Todas as séries foram exibidas",
     "featured": "Séries recomendadas",
     "guide": "Onde encontrar o código",
-    "watch": "Continuar assistindo"
+    "watch": "Continuar assistindo",
+    "help": "O código está na primeira linha da descrição do vídeo no TikTok. Cole a linha ou digite só o código.",
+    "check": "Código não encontrado. Confira a ordem das letras e dos números.",
+    "similar": "Você quis dizer…"
   },
   "ro": {
-    "lead": "Descoperă",
-    "accent": "următorul serial",
+    "lead": "Introdu codul",
+    "accent": "de 4 caractere",
     "placeholder": "Caută după titlu, etichetă, cod sau ID de conținut",
     "search": "Caută seriale",
     "title": "Titlu",
@@ -321,11 +372,14 @@
     "end": "Toate serialele au fost afișate",
     "featured": "Seriale recomandate",
     "guide": "Unde găsesc codul",
-    "watch": "Continuă vizionarea"
+    "watch": "Continuă vizionarea",
+    "help": "Codul este pe primul rând al descrierii videoclipului de pe TikTok. Lipește rândul sau scrie doar codul.",
+    "check": "Codul nu a fost găsit. Verifică ordinea literelor și cifrelor.",
+    "similar": "Ai vrut să spui…"
   },
   "ru": {
-    "lead": "Найдите свой",
-    "accent": "следующий сериал",
+    "lead": "Введите код",
+    "accent": "из 4 символов",
     "placeholder": "Поиск по названию, тегу, коду или ID контента",
     "search": "Искать сериалы",
     "title": "Название",
@@ -339,11 +393,14 @@
     "end": "Все сериалы показаны",
     "featured": "Рекомендуемые сериалы",
     "guide": "Где найти код",
-    "watch": "Продолжить просмотр"
+    "watch": "Продолжить просмотр",
+    "help": "Код находится в первой строке описания видео в TikTok. Вставьте эту строку или введите только код.",
+    "check": "Код не найден. Проверьте порядок букв и цифр.",
+    "similar": "Возможно, вы имели в виду…"
   },
   "th": {
-    "lead": "ค้นพบ",
-    "accent": "ซีรีส์เรื่องถัดไป",
+    "lead": "ใส่รหัส",
+    "accent": "4 ตัว",
     "placeholder": "ค้นหาด้วยชื่อเรื่อง แท็ก รหัส หรือ Content ID",
     "search": "ค้นหาซีรีส์",
     "title": "ชื่อเรื่อง",
@@ -357,11 +414,14 @@
     "end": "แสดงซีรีส์ทั้งหมดแล้ว",
     "featured": "ซีรีส์แนะนำ",
     "guide": "ค้นหารหัสได้ที่ไหน",
-    "watch": "ดูต่อ"
+    "watch": "ดูต่อ",
+    "help": "ดูรหัสที่บรรทัดแรกของคำบรรยายวิดีโอ TikTok วางทั้งบรรทัดหรือพิมพ์เฉพาะรหัสได้เลย",
+    "check": "ไม่พบรหัส โปรดตรวจสอบลำดับตัวอักษรและตัวเลข",
+    "similar": "คุณหมายถึงเรื่องนี้ใช่ไหม"
   },
   "tl": {
-    "lead": "Hanapin ang",
-    "accent": "susunod mong drama",
+    "lead": "Ilagay ang code na may",
+    "accent": "4 na character",
     "placeholder": "Maghanap gamit ang pamagat, tag, code o Content ID",
     "search": "Maghanap ng drama",
     "title": "Pamagat",
@@ -375,11 +435,14 @@
     "end": "Naipakita na ang lahat ng drama",
     "featured": "Mga inirerekomendang drama",
     "guide": "Saan makikita ang code",
-    "watch": "Magpatuloy sa panonood"
+    "watch": "Magpatuloy sa panonood",
+    "help": "Nasa unang linya ng caption ng video sa TikTok ang code. I-paste ang linyang iyon o i-type lang ang code.",
+    "check": "Hindi makita ang code. Tingnan ang pagkakasunod ng mga letra at numero.",
+    "similar": "Ito ba ang hinahanap mo?"
   },
   "tr": {
-    "lead": "Sıradaki",
-    "accent": "dizini keşfet",
+    "lead": "4 karakterli",
+    "accent": "kodu gir",
     "placeholder": "Başlık, etiket, kod veya içerik kimliği ara",
     "search": "Dizi ara",
     "title": "Başlık",
@@ -393,11 +456,14 @@
     "end": "Tüm diziler gösterildi",
     "featured": "Önerilen diziler",
     "guide": "Kodu nerede bulabilirim?",
-    "watch": "İzlemeye devam et"
+    "watch": "İzlemeye devam et",
+    "help": "Kod, TikTok video açıklamasının ilk satırında. Satırı yapıştır veya sadece kodu yaz.",
+    "check": "Kod bulunamadı. Harflerin ve rakamların sırasını kontrol et.",
+    "similar": "Bunu mu demek istedin?"
   },
   "vi": {
-    "lead": "Khám phá",
-    "accent": "bộ phim tiếp theo",
+    "lead": "Nhập mã gồm",
+    "accent": "4 ký tự",
     "placeholder": "Tìm theo tên phim, thẻ, mã hoặc ID nội dung",
     "search": "Tìm phim",
     "title": "Tên phim",
@@ -411,6 +477,9 @@
     "end": "Đã hiển thị tất cả phim",
     "featured": "Phim đề xuất",
     "guide": "Tìm mã ở đâu",
-    "watch": "Xem tiếp"
+    "watch": "Xem tiếp",
+    "help": "Tìm mã ở dòng đầu tiên của chú thích video TikTok. Dán cả dòng hoặc chỉ nhập mã.",
+    "check": "Không tìm thấy mã. Hãy kiểm tra thứ tự các chữ cái và số.",
+    "similar": "Có phải bạn muốn tìm…"
   }
 }

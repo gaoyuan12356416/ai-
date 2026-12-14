@@ -7,15 +7,15 @@
 </head>
 <body><main>
 <header><img width="38" height="38" alt="" src="data:image/webp;base64,$logo"><strong>DramaWave</strong></header>
-<h1>$lead <em>$accent</em></h1>
+<h1 id="heading">$lead <em>$accent</em></h1>
 <section class="searchbox" aria-label="$search">
-<form id="form" role="search"><label for="q">$placeholder</label>
-<div class="field"><input id="q" type="search" maxlength="120" enterkeyhint="search" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="$search" dir="auto" aria-controls="suggest"><button class="go" aria-label="$search"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button></div></form>
+<form id="form" role="search"><label class="sr-only" for="q">$lead $accent. $placeholder</label>
+<div class="field"><input id="q" type="search" maxlength="120" enterkeyhint="search" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="$code · $title · $tag · ID" dir="auto" aria-controls="suggest feedback exact"><button class="go" aria-label="$search"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button></div></form>
 <div id="suggest" class="suggest" hidden></div><div id="feedback" role="status" hidden></div>
-<article id="exact" hidden><div class="detail"><img id="exact-cover" alt="" width="64" height="88" hidden><div><strong id="exact-title" dir="auto"></strong><small id="exact-meta" dir="ltr"></small><p id="exact-description" dir="auto"></p></div></div><a id="watch" rel="noreferrer">$watch</a></article>
-<details id="guide"><summary>$guide</summary><img data-guide-src="/tt-drama-code-assets/tt-code-location-guide.0b42fbc64ab4.webp" width="720" height="960" alt="$guide"></details>
+<article id="exact" hidden><div class="detail"><img id="exact-cover" alt="" width="64" height="88" hidden><div><strong id="exact-title" dir="auto"></strong><small id="exact-meta" dir="ltr"></small></div></div><a id="watch" rel="noreferrer">$watch <span aria-hidden="true">→</span></a><p id="exact-description" dir="auto"></p></article>
+<details id="guide"><summary>$guide</summary><div class="guide-line" aria-hidden="true" dir="ltr"><span>🔍</span><b>【<i></i><i></i><i></i><i></i>】</b></div><p>$help</p></details>
 </section>
-<section id="results-section" hidden><h2>$results</h2><div id="results-list" class="grid"></div><button id="results-more" class="more" hidden>$more_text</button></section>
+<section id="results-section" hidden><h2 id="results-title">$results</h2><div id="results-list" class="grid"></div><button id="results-more" class="more" hidden>$more_text</button></section>
 <section id="feed-section"><h2>$featured</h2><div id="feed" class="grid">$cards</div><button id="next" class="more"$next_hidden>$more_text</button><p class="ending" id="ending"$end_hidden>$end</p></section>
 <script type="application/json" id="copy">$copy</script>
 </main></body></html>
