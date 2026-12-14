@@ -57,8 +57,27 @@ class YouTubeNativeTests(unittest.TestCase):
         self.bridge = YouTubeNativeBridge(workflow, client=SimpleNamespace(refresh_access_token=lambda _: "short-token", verify_channel_identity=lambda *_: None))
         self.job = {"id": 1, "generation": 1, "source_key": "youtube:publish:" + str(self.task["id"]), "source_id": str(self.task["id"]), "channel": "youtube", "family": "publish", "stage": "publish"}
         self.claim = {"claim_token": "claim-token-that-is-long"}
+        if self._testMethodName.startswith("test_guide_"):
+            with db(True) as conn:
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(drama_youtube_publish)")}
+                for key in ("production_template", "production_language", "production_input_size", "production_input_sha256"):
+                    if key not in cols:
+                        conn.execute("ALTER TABLE drama_youtube_publish ADD COLUMN " + key + " TEXT DEFAULT ''")
+                conn.execute("UPDATE drama_youtube_publish SET production_template='comment_guide',production_language='ja',production_input_size='0' WHERE id=?", (self.task["id"],))
         self.descriptor = self.bridge.reserve(self.job, self.claim)
         self.counter = 0
+
+    def test_guide_scheduled_requires_render(self):
+        spec = self.descriptor["request"]["production"]
+        self.assertEqual((spec["language"],spec["template"]), ("ja","comment_guide"))
+        receipt = dict(url=self.task["source_url"], sha256="b"*64, size=1024, duration_ms=12000)
+        for bad in ({}, dict(spec,sha256="b"*64,size=900), dict(spec,language="fr",sha256="a"*64,size=900)):
+            with self.assertRaises(AdapterError):
+                self.checkpoint("youtube_source", dict(receipt,production=bad))
+        self.checkpoint("youtube_source", dict(receipt,production=dict(spec,sha256="a"*64,size=900)))
+        task = self.store.youtube_task(self.task["id"])
+        self.assertEqual((task["production_input_sha256"],task["source_sha256"]), ("a"*64,"b"*64))
+        self.operation("youtube_begin_resumable", {"title":"title","description":"description","size":1024,"privacy_status":"private"})
 
     def tearDown(self):
         self.temp.cleanup()

@@ -239,6 +239,10 @@ class YouTubeNativeBridge:
                     descriptor = self._continuation_descriptor(task, continuation, control)
                 else:
                     descriptor = {"kind": "youtube_publish", "mode": "legacy" if task["workflow"] == "legacy" else "reviewed", "account_resource": "youtube:task:" + str(task["id"]), "request": {"title": task["title"], "description": task["description_rendered"], "channel_id": task["channel_id"], "comment_text": task["comment_text"], "publish_at": task["publish_at"]}, "artifact": {"url": task["source_url"], "identity_mode": "source_to_fingerprint", "mime": "video/mp4"}}
+                    if task.get("production_template"):
+                        descriptor["request"]["production"] = {
+                            "template": task["production_template"], "language": task["production_language"],
+                            "sha256": task["production_input_sha256"], "size": int(task["production_input_size"])}
                     if task["workflow"] == "reviewed_thumbnail": descriptor["request"]["approved_cover"] = inline_image(content, mime)
             with self.workflow.db(True) as conn:
                 conn.execute("INSERT INTO pipeline_youtube_claim(source_key,stage,generation,claim_hash,task_json,descriptor_json) VALUES(?,?,?,?,?,?)", (*key, claim_hash(claim), encode(saved), encode(descriptor)))
@@ -292,6 +296,10 @@ class YouTubeNativeBridge:
             # before granting any platform-write intent.
             task, native = self._owned(job, saved)
             if name == "youtube_begin_resumable":
+                if task.get("production_template") and (
+                        not task.get("production_input_sha256") or task["production_input_sha256"] == task["source_sha256"]
+                        or not descriptor.get("request", {}).get("production")):
+                    raise AdapterError("youtube_production_receipt_invalid")
                 privacy = "public" if task["workflow"] == "legacy" else "private"
                 if details != {"title": task["title"], "description": task["description_rendered"], "size": task["source_size"], "privacy_status": privacy} or not task["source_sha256"]:
                     raise AdapterError("youtube_source_identity_changed")
@@ -346,6 +354,26 @@ class YouTubeNativeBridge:
                 conn.execute("INSERT INTO pipeline_youtube_operation VALUES(?,?,?,?,?,?)", (operation["operation_id"], job["source_key"], job["generation"], name, operation["request_sha256"], now()))
             return {"credentials": {"access_token": token}}
 
+    def _record_production(self, task, native, receipt):
+        # The source is the approved original. The upload session must instead
+        # bind to the exact encoded bytes. An old node cannot confirm a raw file.
+        original = receipt.get("production") or {}
+        sha, size = original.get("sha256"), original.get("size")
+        if (original.get("template") != task["production_template"] or original.get("language") != task["production_language"]
+                or not re.fullmatch(r"[0-9a-f]{64}", str(sha or "")) or type(size) is not int or size <= 0
+                or sha == receipt["sha256"]):
+            raise AdapterError("youtube_production_receipt_invalid")
+        with self.workflow.db(True) as conn:
+            changed = conn.execute("""UPDATE drama_youtube_publish
+                SET production_input_sha256=?,production_input_size=?,source_sha256=?,source_size=?,source_duration_ms=?,
+                    status='uploading',video_state='uploading',updated_at_utc=?
+                WHERE id=? AND lease_owner=? AND lease_generation=? AND video_attempt_count=0 AND resumable_session_uri=''
+                AND (production_input_sha256='' OR (production_input_sha256=? AND production_input_size=?))""",
+                (sha, size, receipt["sha256"], receipt["size"], receipt["duration_ms"], utc_now(),
+                 task["id"], native["worker_id"], native["lease_generation"], sha, str(size))).rowcount
+            if changed != 1:
+                raise AdapterError("youtube_source_identity_changed")
+
     def checkpoint(self, job, claim, phase, receipt):
         with self._source_lock(job):
             _, saved, descriptor = self._stored(job, claim)
@@ -361,11 +389,14 @@ class YouTubeNativeBridge:
             if phase == "youtube_source":
                 if receipt.get("url") != task["source_url"] or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256") or "")) or int(receipt.get("size", 0)) <= 0 or int(receipt.get("duration_ms", 0)) <= 0 or task["video_attempt_count"]:
                     raise AdapterError("youtube_source_receipt_invalid")
-                if task["source_sha256"] and (task["source_sha256"] != receipt["sha256"] or task["source_size"] != receipt["size"]):
-                    raise AdapterError("youtube_source_identity_changed")
-                self.store.advance_youtube(task["id"], "uploading", source_sha256=receipt["sha256"], source_duration_ms=receipt["duration_ms"], **native)
-                with self.workflow.db(True) as conn:
-                    conn.execute("UPDATE drama_youtube_publish SET source_size=? WHERE id=?", (receipt["size"], task["id"]))
+                if task.get("production_template"):
+                    self._record_production(task, native, receipt)
+                else:
+                    if receipt.get("production") or (task["source_sha256"] and (task["source_sha256"] != receipt["sha256"] or task["source_size"] != receipt["size"])):
+                        raise AdapterError("youtube_source_identity_changed")
+                    self.store.advance_youtube(task["id"], "uploading", source_sha256=receipt["sha256"], source_duration_ms=receipt["duration_ms"], **native)
+                    with self.workflow.db(True) as conn:
+                        conn.execute("UPDATE drama_youtube_publish SET source_size=? WHERE id=?", (receipt["size"], task["id"]))
             elif phase == "youtube_session":
                 from .executors import NodeExecutors
                 NodeExecutors._validate_youtube_session(receipt.get("session_uri"))

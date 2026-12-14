@@ -161,7 +161,7 @@ class UnstartedCoverTests(unittest.TestCase):
         self.workflow.channel_directory = SimpleNamespace(repository=SimpleNamespace(credential=lambda **_: credential))
         self.bridge.client = SimpleNamespace(refresh_access_token=lambda _: 'offline-token', verify_channel_identity=lambda *_: None)
         self.bridge.begin_operation(job, self.claim, {'operation_id': 'offline-upload-init', 'operation': 'youtube_begin_resumable',
-            'account_resource': 'youtube:channel:' + task['channel_id'], 'request_sha256': 'a' * 64,
+            'account_resource': 'youtube:task:' + str(task['id']), 'request_sha256': 'a' * 64,
             'details': {'title': 'title', 'description': 'description', 'size': 1024, 'privacy_status': 'public'}})
         entered, release = threading.Event(), threading.Event()
         original = self.workflow._prepare_reference
