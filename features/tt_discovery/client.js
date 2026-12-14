@@ -50,7 +50,13 @@
     return e;
   }
   function lazyImage(img) {
-    img.src = img.dataset.src;
+    if (img.parentElement?.tagName==='PICTURE') {
+      for (const source of img.parentElement.querySelectorAll('source[data-srcset]')) {
+        source.srcset=source.dataset.srcset;
+        delete source.dataset.srcset;
+      }
+    }
+    img.src=img.dataset.src;
     delete img.dataset.src;
   }
   const posterObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -58,7 +64,7 @@
       posterObserver.unobserve(e.target);
       lazyImage(e.target);
     }
-  }, {rootMargin:'100px 0px'}) : null;
+  }, {rootMargin:modern?'0px':'100px 0px'}) : null;
   function observePosters(section) {
     for (const img of section.querySelectorAll('img[data-src]')) {
       if (posterObserver) posterObserver.observe(img);
@@ -354,10 +360,10 @@
     loadingFeed=true;
     try {
       const data=await json(api+'feed/'+page.version+'/'+lang+'/1.json');
-      if (data.version!==page.version || data.page!==1) throw new Error('Invalid locale page');
+      if (data.version!==page.version || data.page!==1 || !data.messages?.action) throw new Error('Invalid locale page');
       cancel();
       page.lang=page.initialLocale=lang;
-      Object.assign(copy,config.strings[lang]);
+      Object.assign(copy,data.messages);
       feed.replaceChildren();
       seen.clear();
       for (const item of data.items) {

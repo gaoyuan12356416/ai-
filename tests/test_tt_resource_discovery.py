@@ -9,6 +9,37 @@ from features.tt_discovery.server import folded, search
 
 
 class ResourceDiscoveryTest(unittest.TestCase):
+    def test_mobile_renditions_are_optional_and_lazy(self):
+        item=dict(series='sample',cid='MixedCase0',rank=1,title='Film',cover='https://cdn.usrgrow.com/a.jpg',
+                  tags=[],fallback=False)
+        slots={item['cover']:{'avif':'/small.avif','webp':'/small.webp'}}
+        self.assertNotIn('<picture>',build.markup(item,0))
+        card=build.markup(item,2,mobile=slots)
+        self.assertIn('srcset="/small.avif"',card)
+        self.assertLess(card.index('image/avif'),card.index('image/webp'))
+        self.assertIn('src="https://cdn.usrgrow.com/a.jpg"',card)
+        later=build.markup(item,3,mobile=slots)
+        self.assertIn('data-srcset="/small.avif"',later)
+        self.assertNotIn(' srcset=',later)
+        self.assertIn('data-src="https://cdn.usrgrow.com/a.jpg"',later)
+        with patch.object(build,'urlopen',side_effect=OSError('unavailable')):
+            self.assertEqual(build.phone_posters(item['cover']),{})
+
+    def test_b_page_only_sends_current_language(self):
+        items=[dict(series='123',published='2026-12-14',revenue=1234,codes={},
+                    variants=[dict(cid='MixedCase0',lang='en',title='Autumn',cover='',tags=[])])]
+        with tempfile.TemporaryDirectory() as tmp,patch.object(build,'BASE',Path(tmp)):
+            stats=build.build(items,['2026-12-13'],activate=False)
+            snap=Path(tmp)/'snapshots'/stats['version']
+            for lang in build.LOCALES:
+                page=(snap/'html'/('b-'+lang+'.html')).read_text(encoding='utf8')
+                config=json.loads(page.split('id="copy">')[1].split('</script>')[0])
+                self.assertEqual(list(config['strings']),[lang])
+                messages=json.loads((snap/'feed'/lang/'1.json').read_text(encoding='utf8'))['messages']
+                self.assertEqual(config['strings'][lang],messages)
+                self.assertTrue(messages['action'])
+                self.assertNotIn('"revenue"',page)
+
     def test_income_and_codes_are_grouped_by_resource_before_localization(self):
         ids=['FirstEnglish01','FirstChinese01','SecondEnglish1','ThirdEnglish01']
         versions={'A':{},'B':{},'C':{}}

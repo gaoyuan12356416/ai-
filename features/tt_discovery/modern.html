@@ -7,8 +7,9 @@
 <meta name="format-detection" content="telephone=no">
 <title>DramaWave · $search</title>
 <link rel="icon" href="data:image/webp;base64,$logo">
-<style>$css</style>
-<script defer src="$js"></script></head>
+<script defer fetchpriority="high" src="$js"></script>
+$preload
+<style>$css</style></head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <defs>
@@ -29,7 +30,7 @@
 <main id="app">
  <section id="home">
   <div class="intro">
-   <div class="banner" aria-hidden="true"><img alt="" src="$hero"></div>
+   <div class="banner" aria-hidden="true"><picture>$hero_sources<img alt="" fetchpriority="high" src="$hero"></picture></div>
    <header class="line">
     <button class="brand" id="homeLogo"><img alt="" src="data:image/webp;base64,$logo">DramaWave</button>
     <div class="tools">

@@ -1,6 +1,7 @@
 """Publish complete ranked pages, cached cover thumbnails and their matching search index atomically."""
 import base64
 import hashlib
+from io import BytesIO
 import html
 import json
 import os
@@ -29,6 +30,56 @@ def picture(url):
     return url
 
 
+def encode_phone(data,fmt,hero=False):
+    from PIL import Image
+    with Image.open(BytesIO(data)) as image:
+        image.thumbnail((480,660) if hero else (224,310),Image.Resampling.LANCZOS)
+        buf=BytesIO()
+        if fmt=='avif':
+            image.convert('RGB').save(buf,'AVIF',quality=50 if hero else 52,speed=6,max_threads=1)
+        else:
+            image.convert('RGB').save(buf,'WEBP',quality=68 if hero else 70,method=6)
+        return buf.getvalue()
+
+
+def phone_posters(url):
+    """Build the two phone variants once. A and desktop keep their existing URLs."""
+    name=hashlib.sha256(('phone-224-v2:'+url).encode()).hexdigest()
+    folder=BASE/'assets'/'covers'
+    result={}
+    data=None
+    for fmt in ('avif','webp'):
+        target=folder/(name+'.'+fmt)
+        if not target.is_file():
+            if data is None:
+                full=folder/(hashlib.sha256(url.encode()).hexdigest()+'.webp')
+                try:
+                    if full.is_file():
+                        data=full.read_bytes()
+                    else:
+                        with urlopen(Request(url,headers={'User-Agent':'DramaWave-Cover/1.0'}),timeout=6) as response:
+                            data=response.read(4*1024*1024+1)
+                        if len(data)>4*1024*1024:
+                            return result
+                except (OSError, ValueError):
+                    return result
+            try:
+                tmp=target.with_suffix('.'+fmt+'.tmp')
+                tmp.write_bytes(encode_phone(data,fmt))
+                tmp.replace(target)
+            except (OSError, ValueError, ImportError, KeyError):
+                continue
+        result[fmt]=ASSET_URL+'covers/'+target.name
+    return result
+
+
+def phone_sources(images, lazy=False):
+    # Native source selection avoids requesting both the small image and its fallback.
+    attr='data-srcset' if lazy else 'srcset'
+    return ''.join(f'<source type="image/{fmt}" media="(max-width: 759px)" {attr}="{ESC(images[fmt])}">'
+                   for fmt in ('avif','webp') if fmt in images)
+
+
 def first_thumbnail(url):
     """Cache the first visible posters locally so cold visitors share the HTML connection."""
     name=hashlib.sha256(url.encode()).hexdigest()+'.webp'
@@ -36,7 +87,6 @@ def first_thumbnail(url):
     if not target.is_file():
         try:
             from PIL import Image
-            from io import BytesIO
             with urlopen(Request(url,headers={'User-Agent':'DramaWave-Cover/1.0'}),timeout=8) as response:
                 data=response.read(4*1024*1024+1)
             if len(data)>4*1024*1024:
@@ -71,11 +121,15 @@ def card(r,lang,rank):
                     cover=picture(v['cover']),tags=v['tags'][:3],rank=rank)
 
 
-def markup(item, position):
-    attr='src' if position<2 else 'data-src'
-    priority=' fetchpriority="high"' if position==0 else ''
+def markup(item, position, *, mobile=None):
+    modern=mobile is not None
+    attr='src' if position<(3 if modern else 2) else 'data-src'
+    priority=(' fetchpriority="low"' if modern else ' fetchpriority="high"' if position==0 else '')
     img=(f'<img {attr}="{ESC(item["cover"])}" width="320" height="427" alt="" decoding="async"{priority}>'
          if item['cover'] else '')
+    if mobile and item['cover'] in mobile:
+        sources=phone_sources(mobile[item['cover']],lazy=attr=='data-src')
+        img=f'<picture>{sources}{img}</picture>'
     badge='<span class="language" lang="en">English</span>' if item['fallback'] else ''
     tags=''.join('<span class="tag" dir="auto">'+ESC(t)+'</span>' for t in item['tags'])
     return (f'<button type="button" class="card" data-cid="{ESC(item["cid"])}" data-series="{ESC(item["series"])}" '
@@ -134,7 +188,18 @@ def build(resources, days, *, activate=True):
         return ASSET_URL+filename
     asset=publish('discover','js',script)
     detail_asset=publish('modern','js',modern_script)
-    hero=publish('hero','webp',(STATIC/'hero.webp').read_bytes())
+    full_hero=(STATIC/'hero.webp').read_bytes()
+    hero=publish('hero','webp',full_hero)
+    phone_hero={}
+    for fmt in ('avif','webp'):
+        try:
+            reduced=encode_phone(full_hero,fmt,hero=True)
+            if len(reduced)<len(full_hero):
+                phone_hero[fmt]=publish('mobile',fmt,reduced)
+        except (OSError, ValueError, ImportError, KeyError):
+            continue
+    preload=(f'<link rel="preload" as="image" href="{phone_hero["avif"]}" type="image/avif" '
+             'media="(max-width: 759px)" fetchpriority="high">' if 'avif' in phone_hero else '')
     example=publish('example','webp',(STATIC/'example.webp').read_bytes())
     target=root/version
     stats=dict(version=version,days=days,resources=len(resources),positive=sum(r['revenue']>0 for r in resources),
@@ -149,6 +214,8 @@ def build(resources, days, *, activate=True):
             thumbs=sorted({it['cover'] for items in displays.values() for it in items[:2] if it['cover']})
             with ThreadPoolExecutor(max_workers=6) as pool:
                 local=dict(zip(thumbs,pool.map(first_thumbnail,thumbs)))
+                urls=sorted({it['cover'] for items in displays.values() for it in items[:6] if it['cover']})
+                mobile={local.get(url,url):small for url,small in zip(urls,pool.map(phone_posters,urls)) if small}
             (stage/'html').mkdir()
             with closing(sqlite3.connect(str(stage/'index.sqlite3'))) as db:
                 db.executescript('''CREATE TABLE terms(kind TEXT,value TEXT,norm TEXT,series TEXT,lang TEXT,cid TEXT);
@@ -164,6 +231,10 @@ def build(resources, days, *, activate=True):
                     for start in range(0,max(1,len(items)),PAGE_SIZE):
                         page=1+start//PAGE_SIZE
                         page_data=dict(items=items[start:start+PAGE_SIZE],more=start+PAGE_SIZE<len(items),version=version,page=page)
+                        # Manual language changes already fetch this page. Bundle the matching
+                        # dictionary there, never the other 22 languages in the initial HTML.
+                        if page==1 and lang in translations:
+                            page_data['messages']=translations[lang]
                         (directory/(str(page)+'.json')).write_text(compact(page_data),encoding='utf8')
                     ui=lang if lang in LOCALES else 'en'
                     copy=LOCALES[ui]
@@ -177,9 +248,11 @@ def build(resources, days, *, activate=True):
                     plain=stage/'html'/(lang+'.html')
                     plain.write_text(template.substitute(texts),encoding='utf8')
                     os.link(plain,stage/'html'/('a-'+lang+'.html'))
-                    variant=dict(texts,css=modern_css,js=detail_asset,hero=hero,example=example)
+                    variant=dict(texts,css=modern_css,js=detail_asset,hero=hero,example=example,
+                                 hero_sources=phone_sources(phone_hero),preload=preload,
+                                 cards=''.join(markup(it,i,mobile=mobile) for i,it in enumerate(items[:PAGE_SIZE])))
                     variant.update({key:ESC(value) for key,value in extra[ui].items()})
-                    variant['copy']=compact(dict(strings=translations,clips=clips)).replace('<',r'\u003c')
+                    variant['copy']=compact(dict(strings={ui:translations[ui]},clips=clips)).replace('<',r'\u003c')
                     (stage/'html'/('b-'+lang+'.html')).write_text(modern.substitute(variant),encoding='utf8')
                 db.execute('CREATE INDEX terms_tag ON terms(kind,norm)')
                 db.commit()
