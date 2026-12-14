@@ -15,6 +15,9 @@ OUTRO_NET_SECONDS_CEIL = 11
 
 def guide_caption_template(text):
     """Keep a single copyable code line, preserving the rest of the author's text."""
+    # The create form defaults to "{desc} {code}". Move that trailing token
+    # to the first line. Keep intentional inline references such as "Type {code}".
+    text = re.sub(r"(?m)^[ \t]*\{desc\}[ \t]+\{code\}[ \t]*$", "{desc}", text)
     lines = [line for line in text.splitlines()
              if not re.fullmatch(r"\s*(?:🔍\s*)?(?:【\s*\{code\}\s*】|\{code\})\s*", line)]
     return ("🔍 【{code}】\n" + "\n".join(lines).strip()).rstrip()

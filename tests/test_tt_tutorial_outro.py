@@ -46,6 +46,8 @@ class TutorialOutroTests(unittest.TestCase):
         self.assertEqual(route.source_selection_maximum(1800, 600), 600)
 
     def test_guide_caption(self):
+        self.assertEqual(guide_caption_template("{desc} {code}"), "🔍 【{code}】\n{desc}")
+        self.assertEqual(guide_caption_template("Type {code}"), "🔍 【{code}】\nType {code}")
         for original in ("Story", "🔍 【{code}】\nStory", "Story\n{code}", "【{code}】\nStory"):
             template = guide_caption_template(original)
             self.assertEqual(template, "🔍 【{code}】\nStory")
