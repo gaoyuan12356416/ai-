@@ -36,7 +36,7 @@ def receipt(conn, template_id, slot, request):
     marker = json.loads(row['config_json']).get(MARKER, {})
     if marker.get('request') != request:
         raise StoreError('hit_drama_operation_conflict', '同一操作标识已用于不同剧目或模板版本', 409)
-    return dict(ok=True, run_id=row['id'], idempotent=True, queued=row['queued_tasks'], skipped=row['skipped_tasks'], total_pages=row['total_pages'],
+    return dict(ok=True, run_id=row['id'], idempotent=True, policy=marker.get('pool_policy', ''), requested_candidates=len(marker.get('request', {}).get('candidate_pool', {}).get('ids', [])), queued=row['queued_tasks'], skipped=row['skipped_tasks'], total_pages=row['total_pages'],
                 content_id=marker.get('content_id',''), content_ids=content_ids(marker), languages=marker.get('languages',[]),
                 matched_pages=len(marker.get('page_ids', [])) if 'page_ids' in marker else None,
                 match_policy=marker.get('match_policy', 'legacy_language_only'),
@@ -52,8 +52,8 @@ def publish_drama(runtime, template_id, actor, payload):
         if existing:
             return existing
     _gates(runtime)
-    if template['current_version'] != request['expected_version'] or template['status'] != 'enabled':
-        raise StoreError('fb_auto_version_conflict', '模板已停用或版本已变化，请刷新后重试', 409)
+    if template['current_version'] != request['expected_version']:
+        raise StoreError('fb_auto_version_conflict', '模板版本已变化，请刷新后重试', 409)
     config = json.loads(template['config_json'])
     mysql = runtime.materials.mysql
     from features.fb_video_publish.moboreels import contains

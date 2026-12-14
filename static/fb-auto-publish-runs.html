@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, max-age=0" />
   <meta http-equiv="Pragma" content="no-cache" />
   <title>FB Page 自动发布记录 - AI自动后台</title>
-  <link rel="stylesheet" href="/ui-topbar.css" />
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8" />
   <link rel="stylesheet" href="/x-tag-auto-publish.css?v=20260814language1" />
   <style>
     .filters { grid-template-columns: minmax(170px,2fr) repeat(4,minmax(115px,1fr)) auto; }
@@ -17,6 +17,33 @@
     .detail-dialog pre { max-height:32vh; overflow:auto; white-space:pre-wrap; }
     @media(max-width:1150px){.filters {grid-template-columns:repeat(3,minmax(0,1fr));}}
     @media(max-width:720px){.filters {grid-template-columns:repeat(2,minmax(0,1fr));}}
+    .view-switch {display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0 16px}
+    .view-switch .button[aria-pressed=true] {background:#174fa8;color:white;border-color:#174fa8}
+    .view-switch span {font-size:13px;color:#536576;margin-left:6px}
+    #pageRoot [hidden],#runDetailDialog [hidden]{display:none!important}
+    .filters .field {min-width:0}
+    .filters input,.filters select {min-width:0;max-width:100%}
+    table td {overflow-wrap:anywhere}
+    .receipt {margin-top:6px;max-width:32rem;white-space:pre-wrap;font-size:13px}
+    .receipt summary,#extraPages summary,#configDetails summary {cursor:pointer;font-weight:600;color:#1558a6}
+    .receipt[open] {min-width:min(18rem,68vw)}
+    .receipt p {margin:8px 0;line-height:1.5}
+    #listNote {margin:4px 0 12px;font-size:13px;color:#865206}
+    #runDetailDialog {max-height:90vh;overflow:auto}
+    #runDetailDialog .dialog-head {position:sticky;top:0;background:white;z-index:1}
+    #runDetailDialog .dialog-body{min-width:0}
+    @media(max-width:720px){
+      #pageRoot .filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+      #pageRoot .filters .actions,#pageRoot .filters .field:first-child {grid-column:1/-1}
+      .view-switch span {width:100%;margin:2px 0}
+      .table-wrap table,.table-wrap tbody,.table-wrap td {display:block;min-width:0!important;width:auto!important}
+      .table-wrap {overflow:visible}
+      .table-wrap thead {display:none}
+      .table-wrap tr {display:grid;grid-template-columns:1fr;gap:6px;border-top:1px solid #dbe4f0;padding:12px 0}
+      .table-wrap td {padding:3px!important;border:0!important;white-space:normal}
+      .table-wrap td[data-label]::before {content:attr(data-label);display:block;color:#69768b;font-size:12px}
+      #runDetailDialog .dialog-body {padding:12px}
+    }
   </style>
 </head>
 <body>
@@ -62,10 +89,15 @@
 
         <section class="panel">
           <div class="section-head">
-            <div><h2>运行列表</h2><p>按北京时间筛选。手动执行按提交时间显示，排队和筛选期间每 30 秒刷新。</p></div>
+            <div><h2 id="listTitle">运行列表</h2></div>
             <button id="reloadRuns" class="button" type="button">刷新记录</button>
           </div>
 
+          <div class="view-switch" role="group" aria-label="记录类型">
+            <button type="button" id="batchesView" class="button" aria-pressed="true">按批次</button>
+            <button type="button" id="tasksView" class="button" aria-pressed="false">按任务</button>
+            <span id="scopeNote"></span>
+          </div>
           <form id="runFilters" class="filters">
             <div class="field">
               <label for="filterTemplateId">模板</label>
@@ -91,12 +123,24 @@
               <label for="filterTo">结束日期</label>
               <input id="filterTo" type="date" />
             </div>
+            <div class="field" hidden>
+              <label for="filterPageId">Page ID</label>
+              <input id="filterPageId" inputmode="numeric" pattern="[1-9][0-9]{0,19}" placeholder="精确查询" />
+            </div>
+            <div class="field" hidden>
+              <label for="filterTaskId">任务 ID</label>
+              <input id="filterTaskId" inputmode="numeric" pattern="[1-9][0-9]{0,18}" placeholder="精确查询" />
+            </div>
+            <div class="field" hidden>
+              <label for="filterPlanId">手动计划 ID</label>
+              <input id="filterPlanId" inputmode="numeric" pattern="[1-9][0-9]{0,18}" placeholder="精确查询" />
+            </div>
             <div class="actions">
               <button class="button primary" type="submit">查询</button>
               <button id="resetFilters" class="button" type="button">重置</button>
             </div>
           </form>
-
+          <div id="listNote" role="status" hidden></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -134,7 +178,10 @@
     </div>
     <div class="dialog-body">
       <div id="runDetailFacts" class="detail-grid"></div>
-      <h3>Page 任务</h3>
+      <div class="view-switch">
+        <h3>Page 任务</h3>
+        <label>筛选结果 <select id="detailResult"></select></label>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Page / 任务</th><th>剧 / 素材</th><th>计划发布时间</th><th>准备 / 发布</th><th>状态</th><th>结果 / Facebook 帖子</th></tr></thead>
@@ -145,15 +192,20 @@
         <button class="button" id="taskPrev" type="button">上一页</button>
         <button class="button" id="taskNext" type="button">下一页</button>
       </div></div>
-      <details><summary>模板配置快照</summary><pre id="runSnapshot" class="json-view"></pre></details>
-      <details id="extraPages" hidden><summary>其他 Page 记录</summary><pre id="pageNotes"></pre></details>
+      <details id="configDetails"><summary>模板配置快照</summary><pre id="runSnapshot" class="json-view"></pre></details>
+      <details id="extraPages"><summary>等待素材与已跳过的 Page</summary><pre id="pageNotes"></pre>
+        <div class="pager"><span id="extraPageInfo"></span><div class="pager-actions">
+          <button class="button" id="extraPrev" type="button">上一页</button>
+          <button class="button" id="extraNext" type="button">下一页</button>
+        </div></div>
+      </details>
     </div>
   </dialog>
 
   <script src="/ui-topbar.js"></script>
-  <script src="/quick-nav.js?v=43969bd46e10"></script>
-  <script src="/fb-auto-publish-common.js?v=20260820-list-only-v2"></script>
+  <script src="/quick-nav.js?v=3e6e44f6a699"></script>
+  <script src="/fb-auto-publish-common.js?v=4934cb980598"></script>
   <script src="/fb-auto-publish-run-summary.js?v=20261124v1"></script>
   <script src="/fb-post-address.js?v=20261124-1"></script>
-  <script src="/fb-auto-publish-runs.js?v=20261208-manual-plan"></script>
+  <script src="/fb-auto-publish-runs.js?v=2c17b1dfb49f"></script>
 </body></html>

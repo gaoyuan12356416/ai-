@@ -9,19 +9,12 @@
     unknown:"结果待确认", published:"已发布", failed:"失败", failed_without_retry:"失败（禁止重试）", skipped:"已跳过", cancelled:"已取消"};
   const attemptStates = {accepted:"Meta 已接受", success:"已接受", unknown:"待核对", hold:"待核对",
     definite_failure:"明确失败", credential_failure:"授权失败", started:"已开始"};
-  const urlFields = {template_id:"filterTemplateId", trigger_type:"filterTriggerType", status:"filterStatus",
-    from:"filterFrom", to:"filterTo"};
-  const state = {runs:[], templates:[], selected:[], page:1, detail:null, attempts:new Map(), taskPage:1, loadId:0, detailId:0};
-  const initial = new URLSearchParams(location.search);
-  const pageSize = 20, taskSize = 50;
   const clock = new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",dateStyle:"short",timeStyle:"medium",hour12:false});
-  const day = new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit"});
   const format = (v, fmt=clock) => v && Number.isFinite(Date.parse(v)) ? fmt.format(new Date(v)) : "—";
   const secondary = value => value ? '<div class="secondary">'+esc(value)+'</div>' : "";
   const empty = (cols, text) => '<tr><td class="empty" colspan="'+cols+'">'+esc(text)+'</td></tr>';
   const trigger = t => ({auto:"自动定时",manual:"手动执行"})[t] || t || "—";
   const triggerTime = row => row.submitted_at_utc || row.created_at_utc;
-  const planStates = {pending:"awaiting_selection", preparing:"selecting", cancelled:"cancelled", missed:"stopped", failed:"failed"};
   const planReasons = {fb_auto_catalog_refresh_pending:"等待素材目录刷新", fb_social_revenue_window_not_ready:"等待收入数据补齐",
     fb_auto_metric_window_not_ready:"等待指标数据补齐", fb_auto_manual_template_disabled:"模板已停用", fb_auto_due_slot_template_changed:"模板版本已变更"};
   const openPlan = row => row.isPlan && ["pending","preparing"].includes(row.status);
@@ -38,15 +31,6 @@
       '</td><td>'+esc(openPlan(plan) ? "—" : format(plan.updated_at_utc))+'</td><td>—</td></tr>';
   }
 
-  function writeFilters() {
-    const url = new URL(location.href);
-    for (const [name,id] of Object.entries(urlFields)) {
-      const value = $(id).value;
-      if (value) url.searchParams.set(name,value); else url.searchParams.delete(name);
-    }
-    history.replaceState(null,"",url);
-  }
-
   function templateOptions(runs) {
     const select = $("filterTemplateId"), selected = select.value;
     const names = new Map(runs.map(r => [String(r.template_id),r.name || "未命名模板"]));
@@ -59,15 +43,7 @@
     select.value=selected;
   }
 
-  function renderList() {
-    const all=state.selected, pages=Math.max(1,Math.ceil(all.length/pageSize));
-    state.page=Math.min(pages,Math.max(1,state.page));
-    const items=all.slice((state.page-1)*pageSize,state.page*pageSize);
-    $("totalCount").textContent=all.length;
-    $("activeCount").textContent=all.filter(r=>["running","selecting"].includes(r.display_status)).length;
-    $("completedCount").textContent=all.filter(r=>r.display_status==="completed").length;
-    $("attentionCount").textContent=all.filter(r=>["attention_required","partial_failed","failed"].includes(r.display_status)).length;
-    $("runRows").innerHTML=items.map(r=>{
+  function batchRow(r) {
       if (r.isPlan) return planRow(r);
       const c=r.task_counts;
       const planned=r.schedule_policy==="target_midnight_v1" ? "各 Page 独立排期" : "计划 "+format(r.planned_publish_at_utc);
@@ -77,148 +53,234 @@
         secondary("创建时 "+r.total_pages+" 个 Page，可发 "+r.publishable_pages+"，缺授权 "+r.missing_token_pages)+'</td><td>'+
         summary.status(r)+'</td><td>'+summary.counts(r)+'</td><td>'+esc(format(summary.completed(r)))+
         '</td><td><button type="button" class="button small" data-run="'+esc(r.id)+'">查看详情</button></td></tr>';
-    }).join("") || empty(8,"没有符合条件的运行记录");
-    $("pageInfo").textContent="第 "+state.page+" / "+pages+" 页，共 "+all.length+" 条";
-    $("prevPage").disabled=state.page===1;
-    $("nextPage").disabled=state.page===pages;
   }
 
-  function filterRuns(resetPage=true) {
-    const template=$("filterTemplateId").value, method=$("filterTriggerType").value, status=$("filterStatus").value;
-    const start=$("filterFrom").value, end=$("filterTo").value;
-    $("filterTo").setCustomValidity(start && end && start>end ? "结束日期须大于或等于开始日期" : "");
-    if (!$("runFilters").reportValidity()) return;
-    state.selected=state.runs.filter(r=>{
-      if ((template && String(r.template_id)!==template) || (method && r.trigger_type!==method) ||
-          (status && r.display_status!==status)) return false;
-      const date=format(triggerTime(r),day);
-      return (!start || date>=start) && (!end || date<=end);
-    });
-    if (resetPage) state.page=1;
-    writeFilters();
-    renderList();
-  }
+  const results = {review:"全部待核对", unknown:"结果未知", checking:"其他标记待确认", submitted:"已提交 Meta",
+    published:"已发布",failed:"失败",skipped:"已跳过",waiting:"待制作 / 排队",running:"制作或提交中",ready:"已备好",cancelled:"已取消"};
+  const fields = {template_id:"filterTemplateId",trigger_type:"filterTriggerType",from:"filterFrom",to:"filterTo"};
+  const taskHeaders = ["Page / 任务","剧 / 素材","计划发布时间","准备 / 发布","状态","结果 / Facebook 帖子"];
+  const runHeaders = Array.from($("runRows").closest("table").querySelectorAll("th"), th=>th.textContent);
+  const counts = ["totalCount","activeCount","completedCount","attentionCount"];
+  const state = {templates:[], view:"batches", applied:{}, page:1, requests:new Map(), blocked:false};
+  const initial = new URLSearchParams(location.search);
+  const positive = value => /^[1-9]\d{0,18}$/.test(value || "") ? value : "";
 
-  async function loadTemplateNames() {
-    const names=[];
-    for (let offset=0;;) {
-      const data=await api(API_BASE+"/templates?limit=200&offset="+offset);
-      const items=Array.isArray(data.items) ? data.items : [];
-      for (const t of items) names.push({id:t.id || t.template_id,name:t.name});
-      offset+=items.length;
-      if (items.length<200 || offset>=data.total) break;
-    }
-    state.templates=names;
-    templateOptions(state.runs);
-  }
-
-  async function refresh(quiet=false) {
+  function revoke(status) {
+    state.blocked = true;
+    for (const controller of state.requests.values()) controller.abort();
+    state.requests.clear();
     clearTimeout(refreshTimer);
-    const token=++state.loadId, unique=new Map(), plans=new Map();
-    if (!quiet) {
-      $("runRows").innerHTML=empty(8,"正在读取运行记录…");
-      $("prevPage").disabled=$("nextPage").disabled=true;
-    }
+    $("runDetailDialog").close();
+    $("runDetailDialog").replaceChildren();
+    $("pageRoot").replaceChildren();
+    $("pageRoot").classList.add("hidden");
+    $(status===401 ? "loginGate" : "permissionGate").classList.remove("hidden");
+  }
+
+  async function read(key, params, success, fail) {
+    if (state.blocked) return;
+    state.requests.get(key)?.abort();
+    const controller = new AbortController();
+    state.requests.set(key,controller);
+    const timeout = setTimeout(()=>controller.abort(),20000);
     try {
-      // The authorized FB endpoint pages newest-first. Keep all permitted run summaries
-      // for accurate template options, counters and filters, even beyond its 200-row limit.
-      let offset=0, firstId;
-      while (true) {
-        const response=await api(API_BASE+"/runs?limit=200&offset="+offset);
-        if (token!==state.loadId) return;
-        if (!Array.isArray(response.items)) throw new Error("运行列表返回格式异常");
-        const items=response.items;
-        if (items.length && firstId==null) firstId=Number(items[0].id);
-        for (const r of items) if (Number(r.id)<=firstId) unique.set(String(r.id),r);
-        for (const p of response.manual_plans || []) plans.set(p.manual_plan_id,{
-          ...p,isPlan:true,display_status:planStates[p.status] || "attention_required"});
-        offset+=200;
-        if (offset>=Math.max(Number(response.total)||0,Number(response.manual_plan_total)||0)) break;
-      }
-      for (const r of unique.values()) plans.delete(r.manual_plan_id);
-      state.runs=[...plans.values(),...unique.values()].sort((a,b)=>
-        Date.parse(triggerTime(b))-Date.parse(triggerTime(a)) || (b.id || b.manual_plan_id)-(a.id || a.manual_plan_id));
-      templateOptions(state.runs);
-      filterRuns(!quiet);
-    } catch (err) {
-      if (token!==state.loadId) return;
-      if (quiet && state.runs.length) {
-        $("pageInfo").textContent="刷新失败，暂时显示上次结果 · "+err.message;
-        return;
-      }
-      state.runs=[]; state.selected=[]; renderList();
-      $("runRows").innerHTML=empty(8,"读取失败："+err.message);
-      for (const id of ["totalCount","activeCount","completedCount","attentionCount"]) $(id).textContent="—";
-      $("pageInfo").textContent="读取失败";
+      const data = await api(API_BASE+"/runs?"+new URLSearchParams(params),{signal:controller.signal});
+      if (state.requests.get(key)!==controller) return;
+      if (!data.ok) throw new Error("没有取得完整记录，请刷新。");
+      success(data);
+    } catch (error) {
+      if (state.requests.get(key)!==controller) return;
+      if ([401,403].includes(error.status)) return revoke(error.status);
+      fail(controller.signal.aborted ? "查询超时，请缩小范围或重试。" : error.message);
     } finally {
-      if (token===state.loadId && state.runs.some(openPlan)) refreshTimer=setTimeout(()=>refresh(true),30000);
+      clearTimeout(timeout);
+      if (state.requests.get(key)===controller) state.requests.delete(key);
     }
   }
 
-  function taskResult(t) {
-    const objectId=t.graph_object_id || t.graph_post_id;
-    const address=window.FBPostAddress(t.permalink_url || t.post_url,objectId);
-    const attempts=state.attempts.get(String(t.id)) || [];
-    const history=attempts.map(a=>esc(format(a.created_at_utc)+" · "+(attemptStates[a.result_kind] || a.result_kind)+
-      (a.error_code ? " · "+a.error_code : ""))).join("<br>");
+  function writeUrl() {
+    const q = new URLSearchParams(state.applied);
+    if (state.page>1) q.set("page",state.page);
+    if (state.run) {
+      q.set("run_id",state.run);
+      if (state.detailPage>1) q.set("detail_page",state.detailPage);
+      if ($("detailResult").value) q.set("detail_result",$("detailResult").value);
+    }
+    history.replaceState(history.state,"",location.pathname+"?"+q);
+  }
+
+  function options(node, labels, title) {
+    node.replaceChildren(new Option(title,""));
+    for (const [key,label] of Object.entries(labels)) node.add(new Option(label,key));
+  }
+  function choose(view) {
+    const tasks = view==="tasks";
+    state.view = view;
+    state.fields = tasks ? {...fields,result:"filterStatus",task_id:"filterTaskId",page_id:"filterPageId"}
+                         : {...fields,status:"filterStatus",plan_id:"filterPlanId"};
+    for (const id of ["filterTaskId","filterPageId","filterPlanId"]) {
+      $(id).parentElement.hidden = $(id).disabled = !Object.values(state.fields).includes(id);
+    }
+    $("tasksView").setAttribute("aria-pressed",String(tasks));
+    $("batchesView").setAttribute("aria-pressed",String(!tasks));
+    $("scopeNote").textContent = tasks ? "按北京时间计划日筛选，缺计划时间时使用创建日。待核对含结果未知和其他待确认标记。"
+      : "按北京时间触发日筛选，手动计划按提交时间。排队和筛选期间每 30 秒刷新。";
+    $("listTitle").textContent = tasks ? "发布任务" : "批次与手动计划";
+    const labels = tasks ? ["任务总数","制作或提交中","已发布","待核对"] : ["批次与计划","正在执行","已完成","失败 / 待处理"];
+    counts.forEach((id,i)=>$(id).previousElementSibling.textContent=labels[i]);
+    $("filterStatus").previousElementSibling.textContent = tasks ? "任务结果" : "批次状态";
+    options($("filterStatus"),tasks ? results : states,tasks ? "全部结果" : "全部状态");
+    state.headers = tasks ? ["模板 / 批次", ...taskHeaders, "操作"] : runHeaders;
+    $("runRows").closest("table").tHead.rows[0].innerHTML = state.headers.map(v=>"<th>"+esc(v)+"</th>").join("");
+  }
+
+  function inputs() {
+    const values = {view:state.view};
+    for (const [key,id] of Object.entries(state.fields)) if ($(id).value) values[key] = $(id).value;
+    return values;
+  }
+  function draftNote() {
+    const dirty = JSON.stringify(inputs())!==JSON.stringify(state.applied);
+    $("listNote").hidden = !dirty;
+    $("listNote").textContent = dirty ? "筛选尚未应用，当前数据使用上次查询条件。" : "";
+  }
+  function apply() {
+    const values = inputs();
+    if (values.from && values.to && values.to<values.from) {
+      $("filterTo").setCustomValidity("结束日期不能早于开始日期");
+      $("filterTo").reportValidity();
+      return;
+    }
+    state.applied = values; state.page=1;
+    draftNote(); writeUrl(); refresh();
+  }
+  function pager(prefix, data) {
+    const [info,prev,next] = prefix ? [prefix+"PageInfo",prefix+"Prev",prefix+"Next"] : ["pageInfo","prevPage","nextPage"];
+    $(prev).disabled = !data || data.page<=1;
+    $(next).disabled = !data || data.page>=data.pages;
+    $(info).textContent = data ? "第 "+data.page+" / "+data.pages+" 页，共 "+data.total+" 条" : "正在读取…";
+  }
+  function labelRows(body, headers) {
+    for (const row of body.rows) Array.from(row.cells).forEach((cell,i)=>{
+      if (cell.colSpan===1) cell.dataset.label=headers[i];
+    });
+  }
+
+  function receipt(task) {
+    const address = window.FBPostAddress("",task.graph_object_id);
     return (address ? '<a target="_blank" rel="noopener noreferrer" href="'+esc(address)+'">打开 Facebook 帖子</a>' : "暂无帖子地址")+
-      secondary(objectId && "平台编号 "+objectId)+secondary([t.error_code||t.skip_reason,t.error_message].filter(Boolean).join(" · "))+
-      (history ? '<details><summary>发布尝试（'+attempts.length+'）</summary>'+history+'</details>' : "");
+      secondary(task.graph_object_id && "平台编号 "+task.graph_object_id)+secondary(task.error_code || task.skip_reason)+
+      '<details class="receipt" data-task="'+esc(task.id)+'"><summary>文案、选材与发布尝试</summary><div></div></details>';
   }
-
-  function renderTasks() {
-    const tasks=state.detail.tasks || [], pages=Math.max(1,Math.ceil(tasks.length/taskSize));
-    state.taskPage=Math.max(1,Math.min(pages,state.taskPage));
-    $("runTaskRows").innerHTML=tasks.slice((state.taskPage-1)*taskSize,state.taskPage*taskSize).map(t=>{
-      let selection={};
-      try { selection=JSON.parse(t.selection_json || "{}") || {}; } catch (_) {}
-      const story=selection.story_copy || {};
-      return '<tr><td>'+esc(t.page_id)+secondary("任务 #"+t.id)+'</td><td>'+esc(story.title || t.content_id || "—")+
-        secondary("剧 ID "+(t.content_id || "—")+" · 素材 "+(t.material_id || "—"))+
-        secondary(selection.reason)+'</td><td>'+esc(format(t.planned_publish_at_utc))+'</td><td>'+
-        esc(t.prepared_at_utc ? "已备好 "+format(t.prepared_at_utc) : t.prepared_profile || "—")+
-        secondary(t.completed_at_utc && "任务结束 "+format(t.completed_at_utc))+'</td><td>'+
-        esc(t.unknown_outcome ? "结果待确认" : taskStates[t.schedule_state] || taskStates[t.status] || t.status)+'</td><td>'+
-        taskResult(t)+'</td></tr>';
-    }).join("") || empty(6,"此批次没有生成 Page 任务");
-    $("taskPageInfo").textContent="第 "+state.taskPage+" / "+pages+" 页，共 "+tasks.length+" 条任务";
-    $("taskPrev").disabled=state.taskPage===1; $("taskNext").disabled=state.taskPage===pages;
+  function taskRow(t, list) {
+    const name = esc(t.name)+secondary("批次 #"+t.run_id+" · v"+t.template_version);
+    const status = taskStates[t.schedule_state] || taskStates[t.status] || t.status;
+    return "<tr>"+(list ? "<td>"+name+"</td>" : "")+
+      "<td>"+esc(t.page_id)+secondary("任务 #"+t.id)+"</td><td>剧 "+esc(t.content_id || "—")+
+      secondary("素材 "+(t.material_id || "—"))+"</td><td>"+esc(format(t.planned_publish_at_utc))+
+      (!t.planned_publish_at_utc ? secondary("创建 "+format(t.created_at_utc)) : "")+"</td><td>"+
+      esc(t.prepared_at_utc ? "已备好 "+format(t.prepared_at_utc) : t.prepared_profile || "—")+
+      secondary(t.completed_at_utc && "任务结束 "+format(t.completed_at_utc))+"</td><td>"+
+      esc(status)+(t.unknown_outcome && t.status!=="unknown" ? secondary("结果待确认") : "")+"</td><td>"+
+      receipt(t)+"</td>"+(list ? '<td><button type="button" class="button small" data-run="'+esc(t.run_id)+'">查看批次</button></td>' : "")+"</tr>";
   }
+  function showInfo(details, page) {
+    const box = details.querySelector("div");
+    box.textContent="正在读取…";
+    read(details,{view:"info",task_id:details.dataset.task,page},data=>{
+      box.replaceChildren();
+      for (const value of [data.title, data.message, data.reason && "选材依据 · "+data.reason,
+          data.error, "发布尝试 "+data.total+" 次", ...data.items.map(a=>format(a.created_at_utc)+" · "+
+          (attemptStates[a.result_kind] || a.result_kind)+(a.error_code ? " · "+a.error_code : ""))]) {
+        if (value) box.append(Object.assign(document.createElement("p"),{textContent:value}));
+      }
+      for (const [to,label] of [[page-1,"上一页"],[page+1,"下一页"]]) {
+        if (to>0 && to<=data.pages) box.append(Object.assign(document.createElement("button"),{type:"button",
+          className:"button small",textContent:label,onclick:()=>showInfo(details,to)}));
+      }
+    },message=>box.textContent=message+" 收起再展开可重试。");
+  }
+  document.addEventListener("toggle",event=>{
+    if (event.target.matches("details[data-task]") && event.target.open) showInfo(event.target,1);
+  },true);
 
-  async function showRun(id) {
-    if (!/^[1-9]\d*$/.test(id)) return;
-    const token=++state.detailId, dialog=$("runDetailDialog");
-    state.detail=null;
+  function refresh(quiet=false) {
+    clearTimeout(refreshTimer);
+    if (state.blocked) return;
+    if (quiet && (document.hidden || $("runDetailDialog").open || $("runRows").querySelector("details[open]"))) {
+      refreshTimer=setTimeout(()=>refresh(true),30000);
+      return;
+    }
+    if (!quiet) {
+      $("runRows").innerHTML=empty(8,"正在读取…");
+      counts.forEach(id=>$(id).textContent="—");
+      pager("");
+    }
+    return read("list",{...state.applied,page:state.page},data=>{
+      state.templates=data.templates;
+      templateOptions(data.items);
+      state.page=data.page;
+      [data.total,data.stats.active,data.stats.completed,data.stats.attention].forEach((n,i)=>{
+        $(counts[i]).textContent=Number(n).toLocaleString("zh-CN");
+      });
+      $("runRows").innerHTML=data.items.map(r=>state.view==="tasks" ? taskRow(r,true) : batchRow(r)).join("") ||
+        empty(8,"没有符合条件的记录");
+      labelRows($("runRows"),state.headers);
+      pager("",data);
+      writeUrl(); draftNote();
+      if (data.polling) refreshTimer=setTimeout(()=>refresh(true),30000);
+    },message=>{
+      if (!quiet) $("runRows").innerHTML=empty(8,message);
+      else refreshTimer=setTimeout(()=>refresh(true),30000);
+      $("pageInfo").textContent=quiet ? "刷新失败，显示上次结果。"+message : "读取失败，请重试";
+    });
+  }
+  function loadDetail(page) {
+    if (!state.run || state.blocked) return;
+    const params = {view:"detail",run_id:state.run,page};
+    if ($("detailResult").value) params.result=$("detailResult").value;
+    $("runTaskRows").innerHTML=empty(6,"正在读取 Page 任务…");
+    pager("task");
+    read("detail",params,data=>{
+      const run=data.run;
+      state.detailPage=data.page;
+      $("runDetailSubtitle").textContent=(run.name || "模板")+" · v"+run.template_version+" · "+trigger(run.trigger_type);
+      $("runDetailFacts").innerHTML=summary.status(run)+summary.counts(run)+secondary("触发 "+format(triggerTime(run))+
+        " · 完成 "+format(summary.completed(run)));
+      $("runTaskRows").innerHTML=data.items.map(t=>taskRow(t,false)).join("") || empty(6,"该批次无符合条件的任务");
+      labelRows($("runTaskRows"),taskHeaders);
+      pager("task",data); writeUrl();
+    },message=>{
+      $("runDetailSubtitle").textContent="读取失败";
+      $("runDetailFacts").replaceChildren();
+      $("runTaskRows").innerHTML=empty(6,message);
+      $("taskPageInfo").textContent="关闭后重新进入可重试";
+    });
+  }
+  function showRun(id, page=1, result="") {
+    if (!positive(id) || state.blocked) return;
+    state.run=id;
+    state.detailPage=page;
     $("runDetailTitle").textContent="运行详情 · #"+id;
     $("runDetailSubtitle").textContent="正在读取…";
     $("runDetailFacts").replaceChildren();
-    $("runTaskRows").innerHTML=empty(6,"正在读取 Page 任务…");
-    $("runSnapshot").textContent="—"; $("taskPageInfo").textContent="";
-    $("extraPages").hidden=true;
-    dialog.querySelectorAll("details[open]").forEach(el=>el.open=false);
-    $("taskPrev").disabled=$("taskNext").disabled=true;
-    if (!dialog.open) dialog.showModal();
-    try {
-      const {run}=await api(API_BASE+"/runs/"+encodeURIComponent(id));
-      if (token!==state.detailId || !dialog.open) return;
-      state.detail=run; state.taskPage=1; state.attempts=new Map();
-      for (const a of run.attempts || []) {
-        const key=String(a.task_id);
-        if (!state.attempts.has(key)) state.attempts.set(key,[]);
-        state.attempts.get(key).push(a);
-      }
-      $("runDetailSubtitle").textContent=(run.name || "模板")+" · v"+run.template_version+" · "+trigger(run.trigger_type);
-      $("runDetailFacts").innerHTML=summary.status(run)+summary.counts(run)+secondary("触发 "+format(run.created_at_utc)+
-        " · 完成 "+format(summary.completed(run)));
-      $("runSnapshot").textContent=JSON.stringify(run.config || {},null,2);
-      const notes=[...(run.waiting_pages || []).map(p=>"Page "+p.page_id+" · 等待素材 · "+format(p.next_check_at_utc)),
-        ...(run.skipped_pages || []).map(p=>"Page "+p.page_id+" · 跳过 · "+p.reason)];
-      $("extraPages").hidden=!notes.length; $("pageNotes").textContent=notes.join("\n");
-      renderTasks();
-    } catch (err) {
-      if (token!==state.detailId) return;
-      $("runDetailSubtitle").textContent="读取失败："+err.message; $("runTaskRows").innerHTML=empty(6,"详情暂不可用");
-    }
+    $("runSnapshot").textContent=$("pageNotes").textContent="";
+    for (const name of ["configDetails","extraPages"]) $(name).open=false;
+    $("detailResult").value=result;
+    const dialog=$("runDetailDialog");
+    dialog.showModal(); dialog.scrollTop=0;
+    writeUrl(); loadDetail(page);
+  }
+  function loadExtras(page) {
+    if (!state.run) return;
+    pager("extra"); $("pageNotes").textContent="";
+    read("extras",{view:"extras",run_id:state.run,page},data=>{
+      state.extraPage=data.page;
+      $("pageNotes").textContent=data.items.map(row=>"Page "+row.page_id+" · "+
+        (row.kind==="waiting" ? "等待素材 · "+format(new Date(Number(row.next_check)*1000).toISOString()) :
+        "跳过 · "+(row.reason || "—"))).join("\n") || "暂无其他 Page 记录";
+      pager("extra",data);
+    },message=>$("extraPageInfo").textContent=message);
   }
 
   async function init() {
@@ -230,22 +292,74 @@
     if (!auth.authenticated) { $("loginGate").classList.remove("hidden"); return; }
     if (!(auth.user?.is_admin || auth.user?.permissions?.fb_page_posts)) { $("permissionGate").classList.remove("hidden"); return; }
     $("pageRoot").classList.remove("hidden");
-    for (const [key,label] of Object.entries(states)) $("filterStatus").add(new Option(label,key));
-    const id=initial.get("template_id");
-    if (/^[1-9]\d*$/.test(id || "")) $("filterTemplateId").add(new Option("模板 #"+id,id,false,true));
-    for (const [key,field] of Object.entries(urlFields)) if (key!=="template_id" && initial.has(key)) $(field).value=initial.get(key);
-    void loadTemplateNames().catch(()=>{}); // Runs remain available to users with only history access.
-    await refresh();
-    if (initial.has("run_id")) void showRun(initial.get("run_id"));
+    const id=positive(initial.get("template_id"));
+    if (id) $("filterTemplateId").add(new Option("模板 #"+id,id,false,true));
+    options($("detailResult"),results,"全部结果");
+    choose(initial.get("view")==="tasks" ? "tasks" : "batches");
+    for (const [key,field] of Object.entries(state.fields)) {
+      if (key!=="template_id" && initial.has(key)) $(field).value=initial.get(key);
+    }
+    state.page=Number(positive(initial.get("page")) || 1);
+    state.applied=inputs();
+    if (!$("runFilters").reportValidity()) return;
+    if (state.applied.from && state.applied.to && state.applied.to<state.applied.from) return apply();
+    void refresh();
+    const run=positive(initial.get("run_id"));
+    if (run) showRun(run,Number(positive(initial.get("detail_page")) || 1),initial.get("detail_result") || "");
   }
-  $("runFilters").onsubmit=e=>{e.preventDefault();filterRuns();};
-  $("filterFrom").oninput=$("filterTo").oninput=()=>$("filterTo").setCustomValidity("");
-  $("resetFilters").onclick=()=>{for (const field of Object.values(urlFields)) $(field).value="";filterRuns();};
+  for (const mode of ["batches","tasks"]) {
+    $(mode+"View").onclick=()=>{
+      if (state.view===mode || !$("runFilters").reportValidity()) return;
+      if ($("filterFrom").value && $("filterTo").value && $("filterFrom").value>$("filterTo").value) return apply();
+      choose(mode); apply();
+    };
+  }
+  $("runFilters").onsubmit=event=>{event.preventDefault();apply();};
+  $("runFilters").oninput=()=>{$("filterTo").setCustomValidity("");draftNote();};
+  $("resetFilters").onclick=()=>{
+    for (const id of [...Object.values(fields),"filterTaskId","filterPageId","filterPlanId","filterStatus"]) $(id).value="";
+    $("filterTo").setCustomValidity(""); apply();
+  };
   $("reloadRuns").onclick=()=>refresh();
-  $("prevPage").onclick=()=>{state.page--;renderList();}; $("nextPage").onclick=()=>{state.page++;renderList();};
-  $("runRows").onclick=e=>{const button=e.target.closest("[data-run]");if(button) void showRun(button.dataset.run);};
+  $("prevPage").onclick=()=>{state.page--;writeUrl();refresh();};
+  $("nextPage").onclick=()=>{state.page++;writeUrl();refresh();};
+  $("runRows").onclick=event=>{
+    const button=event.target.closest("[data-run]");
+    if (button) {
+      history.pushState({fbHistoryDetail:true},"",location.href);
+      showRun(button.dataset.run,1,state.applied.result || "");
+    }
+  };
   $("closeRunDetail").onclick=()=>$("runDetailDialog").close();
-  $("runDetailDialog").onclose=()=>{state.detailId++;state.detail=null;const u=new URL(location.href);u.searchParams.delete("run_id");history.replaceState(null,"",u);};
-  $("taskPrev").onclick=()=>{state.taskPage--;renderTasks();}; $("taskNext").onclick=()=>{state.taskPage++;renderTasks();};
+  $("runDetailDialog").onclose=()=>{
+    if (state.blocked || $("runDetailDialog").open) return;
+    for (const key of ["detail","extras","config"]) {
+      state.requests.get(key)?.abort(); state.requests.delete(key);
+    }
+    state.run=null;
+    if (history.state?.fbHistoryDetail) history.back();
+    else writeUrl();
+  };
+  window.addEventListener("popstate",()=>{
+    if (state.blocked) return;
+    const params=new URLSearchParams(location.search), run=positive(params.get("run_id"));
+    if (run && !$("runDetailDialog").open) {
+      showRun(run,Number(positive(params.get("detail_page")) || 1),params.get("detail_result") || "");
+    } else if (!run) $("runDetailDialog").close();
+  });
+  $("detailResult").onchange=()=>loadDetail(1);
+  $("taskPrev").onclick=()=>loadDetail(state.detailPage-1);
+  $("taskNext").onclick=()=>loadDetail(state.detailPage+1);
+  $("configDetails").ontoggle=()=>{
+    if ($("configDetails").open && state.run) {
+      $("runSnapshot").textContent="正在读取…";
+      read("config",{view:"config",run_id:state.run},data=>{
+        $("runSnapshot").textContent=JSON.stringify(data.config,null,2);
+      },message=>$("runSnapshot").textContent=message);
+    }
+  };
+  $("extraPages").ontoggle=()=>{if ($("extraPages").open) loadExtras(1);};
+  $("extraPrev").onclick=()=>loadExtras(state.extraPage-1);
+  $("extraNext").onclick=()=>loadExtras(state.extraPage+1);
   void init();
 })();

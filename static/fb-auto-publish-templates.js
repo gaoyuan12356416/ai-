@@ -74,6 +74,68 @@
     updatePager();
   }
 
+  function manualKey(id) {
+    return "fb-run:" + state.draftNamespace + ":" + state.manualActor + ":" + id;
+  }
+
+  function pendingPlan(id) {
+    try {
+      const raw = localStorage.getItem(manualKey(id));
+      if (!raw) return null;
+      const value = JSON.parse(raw);
+      if (Number.isInteger(value.expected_version) && typeof value.operation_id === "string" &&
+          /^[a-z0-9][a-z0-9._:-]{15,99}$/i.test(value.operation_id)) return value;
+    } catch (_) {}
+    return {invalid:true};
+  }
+
+  function planNotice(id, message, runId, planId) {
+    const panel = ui.byId("planReceipt");
+    const link = document.createElement("a");
+    link.className = "button small link-button";
+    link.href = "/fb-auto-publish-runs.html?template_id=" + id + "&trigger_type=manual" +
+      (runId ? "&run_id=" + runId : planId ? "&plan_id=" + planId : "");
+    link.textContent = runId ? "查看批次 #" + runId : "核对手动记录";
+    panel.hidden = false;
+    panel.replaceChildren(document.createTextNode(message + "  "),link);
+  }
+
+  async function submitManual(item, id, previous) {
+    const key = manualKey(id);
+    const version = ui.templateVersion(item);
+    const current = pendingPlan(id);
+    if (current?.invalid || !state.manualActor) {
+      planNotice(id, "无法安全保存操作编号，请检查登录和浏览器存储。没有发送请求。");
+      return;
+    }
+    if (current?.operation_id !== previous?.operation_id) {
+      planNotice(id,"另一窗口已更新本次操作，请核对记录。");
+      return;
+    }
+    if (current && current.expected_version !== version) {
+      planNotice(id, "上次请求为 v" + current.expected_version + "，当前版本已变化。请先查看手动记录。");
+      return;
+    }
+    const request = current || {expected_version:version,operation_id:ui.operationId()};
+    try {
+      localStorage.setItem(key,JSON.stringify(request));
+    } catch (_) {
+      planNotice(id,"无法保存本次编号，未向服务器提交。");
+      return;
+    }
+    try {
+      const result = await ui.api(ui.API_BASE + "/templates/" + id + "/run-now", {
+        method:"POST",body:JSON.stringify(request),signal:AbortSignal.timeout(45000)
+      });
+      const plan = ui.positiveId(result.due_slot_id);
+      if (!plan || result.operation_id !== request.operation_id) throw new Error("unconfirmed");
+      if (pendingPlan(id)?.operation_id === request.operation_id) localStorage.removeItem(key);
+      planNotice(id,"模板 #" + id + " 的手动计划 #" + plan + (result.idempotent ? " 已核实。" : " 已接收。"), ui.positiveId(result.run_id), plan);
+    } catch (_) {
+      planNotice(id,"模板 #" + id + " 提交结果待确认。刷新后仍可核对同一计划，请勿重建。");
+    }
+  }
+
   function templateRow(item) {
     const config = item.config || {};
     const schedule = scheduleSummary(config);
@@ -83,6 +145,7 @@
     const poolIds = Array.isArray(config.group_ids) ? config.group_ids.map(ui.escapeHtml).join(", ") : "";
     const busy = state.busyIds.has(id) ? " disabled" : "";
     const runDisabled = state.busyIds.has(id) || !enabled ? " disabled" : "";
+    const pending = pendingPlan(id);
     const runTitle = enabled ? "" : ' title="请先启用模板"';
     return [
       '<tr data-template-id="', id, '">',
@@ -97,11 +160,14 @@
       '<td><div class="table-actions">',
       '<a class="button small link-button" href="/fb-auto-publish-template.html?v=20260820-list-only-v2&id=', id, '">编辑</a>',
       '<button class="button small" type="button" data-action="copy" data-template-id="', id, '"', busy, '>复制</button>',
-      '<button class="button small danger" type="button" data-action="delete" data-template-id="', id, '"', busy, '>删除</button>',
-      '<button class="button small" type="button" data-action="run" data-template-id="', id, '"', runDisabled, runTitle, ">手动执行</button>",
+      '<a class="button small link-button" href="/fb-auto-publish-runs.html?template_id=', id, '">记录</a>',
+      '<button class="button small" type="button" data-action="run" data-template-id="', id, '"', runDisabled, runTitle, ">", pending ? "核对本次执行" : "手动执行", "</button>",
+      pending ? '<button type="button" class="button small" data-action="archive" data-template-id="'+id+'"'+busy+'>已人工核对</button>' : "",
+      '<details class="ao-more"><summary>更多操作</summary><div>',
       '<button class="button small primary" type="button" data-action="material" data-template-id="', id, '"', busy, ">爆款素材发布</button>",
       '<button class="button small primary" type="button" data-action="drama" data-template-id="', id, '"', busy, ">爆款剧发布</button>",
-      '<a class="button small link-button" href="/fb-auto-publish-runs.html?template_id=', id, '">记录</a>',
+      '<button class="button small danger" type="button" data-action="delete" data-template-id="', id, '"', busy, '>删除</button>',
+      '</div></details>',
       "</div></td>",
       "</tr>",
     ].join("");
@@ -381,10 +447,21 @@
       await window.CandidatePoolPublish.open("fb", id, "material");
       return;
     }
+    const previous = pendingPlan(id);
+    if (action === "archive") {
+      const checked = await ui.confirmAction("确认已核对手动记录", "仅在已确认上次计划结果时清除本地待核对标记。不会取消服务器计划。");
+      if (checked && previous && pendingPlan(id)?.operation_id === previous.operation_id) {
+        try { localStorage.removeItem(manualKey(id)); } catch (_) { ui.showToast("无法清除本地标记",true); }
+        ui.byId("planReceipt").hidden = true;
+        renderTemplates();
+      }
+      return;
+    }
     const accepted = action === "copy"
       ? await ui.confirmAction("复制模板", "将复制全部模板配置，新模板默认停用，复制后可继续编辑。")
       : action === "delete"
       ? await ui.confirmAction("删除模板", "确认删除“" + (item.name || id) + "”？删除后将从模板列表移除并停止新调度；已生成任务和历史发布记录保留。")
+      : previous ? await ui.confirmAction("核对本次执行", "使用上次操作编号查询或继续同一计划。如果前一次未送达，确认后会提交这次计划。")
       : await ui.confirmAction("确认手动执行", "将创建可追踪的手动计划，由后台异步冻结 Page 和素材。确认继续？");
     if (!accepted) return;
     state.busyIds.add(id);
@@ -405,14 +482,9 @@
         }
         ui.showToast("模板已删除，已生成任务和历史记录保留。");
       } else if (action === "run") {
-        await ui.api(ui.API_BASE + "/templates/" + id + "/run-now", {
-          method: "POST",
-          body: JSON.stringify({
-            expected_version: version,
-            operation_id: ui.operationId(),
-          }),
-        });
-        ui.showToast("手动执行计划已创建，可在发布记录中查看。");
+        const execute = () => submitManual(item,id,previous);
+        if (navigator.locks) await navigator.locks.request(manualKey(id),execute);
+        else await execute();
       }
       listFailed = !(await loadTemplates());
     } catch (error) {
@@ -460,7 +532,11 @@
   void ui.boot({
     onReady: async auth => {
       const user = auth && auth.user || {};
+      state.manualActor = user.user_id || user.open_id || user.id || user.email;
       state.draftNamespace = String(user.tenant_key || "") + ":" + String(user.user_id || user.open_id || user.id || "current");
+      window.addEventListener("storage",event=>{
+        if (event.key?.startsWith("fb-run:") && !state.busyIds.size) renderTemplates();
+      });
       bindEvents();
       await Promise.all([loadGroups(), loadTemplates()]);
     },
