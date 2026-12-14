@@ -2927,6 +2927,28 @@ class TTGPUWorkerTests(unittest.TestCase):
             processor._publish_locked({"job_id": JOB_ID, "title": "🔍 【W9Q1】"})
         self.assertEqual(caught.exception.code, "guide_caption_mismatch")
 
+    def test_direct_outro_guide_short_cut_and_reuse(self):
+        config = make_direct_outro_config(self.root)
+        req = make_prepare(expected_profile=config.profile, source_trim_tail_seconds=0,
+                           source_max_seconds=180, output_max_seconds=198,
+                           code_guide={"code": "K7P2", "handle": "demo.1"})
+        for src, cap in [(180, 600), (580, 198), (179, 198), (180, 199), (180, None)]:
+            bad = dict(req, source_max_seconds=src, output_max_seconds=cap)
+            if cap is None:
+                del bad["output_max_seconds"]
+            with self.assertRaises(worker.TTGPUError):
+                worker.validate_prepare_request(bad, config)
+        processor = self.processor(config=config, runner=FakeRunner([input_probe(595), prepared_probe(197.5)]),
+                                   downloader=make_downloader([]))
+        out = processor.prepare(req)
+        self.assertEqual(out["source_max_seconds"], 180)
+        self.assertEqual(out["code_guide"], req["code_guide"])
+        self.assertEqual(float(out["probe"]["duration"]), 197.5)
+        self.assertTrue(processor.prepare(req)["reused"])
+        with self.assertRaises(worker.TTGPUError) as caught:
+            processor.prepare(dict(req, source_max_seconds=580, output_max_seconds=600))
+        self.assertEqual(caught.exception.code, "prepare_idempotency_conflict")
+
     def test_direct_outro_checks_exact_output_limit_before_storage(self):
         config = make_direct_outro_config(self.root)
         runner = FakeRunner([input_probe(595), input_probe(11.766667), prepared_probe(600.0001)])

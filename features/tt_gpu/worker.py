@@ -2425,6 +2425,9 @@ def build_random_overlay_command(
 # The artwork uses empty slots. Only the validated, frozen caption and handle
 # are written into those slots, in the same pass as the source reminder.
 GUIDE_SECONDS = 17.5
+# Pairs of (source cut, integer delivery ceiling). A 180 s source retains
+# all 180 s before the guide, as in the existing 180 s tutorial template.
+GUIDE_LIMITS = ((580, 600), (180, 198))
 GUIDE_TRANSITION = "code-guide-v1"
 GUIDE_DIR = Path(os.environ.get("TT_POST_GPU_CODE_GUIDE_DIR") or Path(__file__).parent / "code_guide")
 GUIDE_FILES = {
@@ -2439,7 +2442,7 @@ def _checked_guide(request):
     if (not isinstance(guide, dict) or set(guide) != {"code", "handle"}
             or not isinstance(guide["code"], str) or not re.fullmatch(r"[A-Z0-9]{4}", guide["code"])
             or not isinstance(guide["handle"], str) or not re.fullmatch(r"[A-Za-z0-9._]{0,50}", guide["handle"])
-            or request.get("source_max_seconds") != 580 or request.get("output_max_seconds") != 600
+            or (request.get("source_max_seconds"), request.get("output_max_seconds")) not in GUIDE_LIMITS
             or request.get("source_trim_tail_seconds") != 0):
         raise TTGPUError("invalid_request", "invalid code guide identity or duration limits")
     return dict(guide)
