@@ -1,0 +1,20 @@
+[Unit]
+Description=Isolated W2A OneLink phone preview
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/w2a-onelink-preview.env
+WorkingDirectory=/opt/w2a-onelink-preview/current
+ExecStart=/usr/bin/node live-preview.mjs
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
