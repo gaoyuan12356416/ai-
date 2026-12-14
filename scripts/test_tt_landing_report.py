@@ -108,6 +108,14 @@ class BridgeTest(unittest.TestCase):
         self.assertIsNone(private['converted'])
         self.assertIsNone(private['visit_rate'])
         self.assertEqual(private['continued'],2)
+        with closing(database(self.path)) as db:
+            with db: db.execute("INSERT INTO tt_experiment VALUES ('tt-detail-v1','2026-12-02T10:00:10Z')")
+        result=self.view(by=['variant'])
+        self.assertEqual(result['experiment_since'],'2026-12-02T10:00:10Z')
+        self.assertEqual([x['metrics']['pv'] for x in result['experiment']],[1,1])
+        self.assertEqual(result['experiment'][0]['metrics']['outbound'],0)
+        self.assertEqual(next(r['metrics']['outbound'] for r in result['rows'] if r['key']=='warmup'),2)
+        self.assertEqual(result['total']['metrics']['pv'],6)
 
     def test_rotation_and_resume(self):
         compressed=self.root/'access.log-20261203.gz'

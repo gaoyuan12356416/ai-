@@ -58,6 +58,7 @@
       }
       tbody.append(line);
     }
+    if (data.experiment_since) heading.append(node('span','正式统计自 '+date(data.experiment_since)));
     const [a,b]=data.experiment.map(r=>r.metrics.visit_rate);
     if (a!=null && b!=null) {
       const delta=Number((b-a).toFixed(2));

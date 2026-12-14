@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS event(
   route_key TEXT, route_queue TEXT, entry_account TEXT, reason TEXT, PRIMARY KEY(file_key,offset)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS event_time ON event(stamp);
 -- Keep the event schema compatible with the EdgeOne replay and old readers.
+CREATE TABLE IF NOT EXISTS tt_experiment(name TEXT PRIMARY KEY, start TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tt_visit(
   file_key TEXT, offset INTEGER, visit TEXT NOT NULL, arm TEXT NOT NULL, PRIMARY KEY(file_key,offset)) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS tt_assigned ON tt_visit(visit) WHERE arm<>'';

@@ -28,7 +28,7 @@ METRICS = dict(pv='访问 PV', uv='日访客 UV 合计', page_error='入口错�
                click_rate='结果访客点击率', submitted='搜索提交', empty='无匹配结果', details='详情展示',
                previews='试看播放', saved='加入收藏', converted='出站访问数', visit_rate='访问出站率')
 ARMS = {'a':'A · 原版', 'b':'B · 新版'}
-ARM_LABELS = {**ARMS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具'}
+ARM_LABELS = {**ARMS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具', 'warmup':'切换验证期'}
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
@@ -228,18 +228,24 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         measured = spans([(max(a,c),min(b,d)) for a,b in history for c,d in telemetry if max(a,c)<=min(b,d)])
         grouped, names, total = defaultdict(Totals), {}, Totals()
         arms = {k:Totals() for k in ARMS if 'variant' not in cuts or cuts['variant']==k}
+        # Discard cache propagation time from the comparison without rewriting any ledger row.
+        since = ''
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_experiment'").fetchone():
+            active = db.execute("SELECT start FROM tt_experiment WHERE name='tt-detail-v1'").fetchone()
+            since = active[0] if active else ''
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_visit'").fetchone():
             sql = """SELECT e.*, a.visit, CASE WHEN a.arm IS NULL THEN 'ungrouped'
                        WHEN e.traffic='机器人或工具' OR p.traffic='机器人或工具' THEN 'tools'
+                       WHEN p.stamp < :since THEN 'warmup'
                        ELSE a.arm END AS variant
                      FROM event e LEFT JOIN tt_visit v ON v.file_key=e.file_key AND v.offset=e.offset
                      LEFT JOIN tt_visit a ON a.visit=v.visit AND a.arm<>''
                      LEFT JOIN event p ON p.file_key=a.file_key AND p.offset=a.offset
-                     WHERE e.stamp>=? AND e.stamp<=? ORDER BY e.stamp"""
+                     WHERE e.stamp>=:start AND e.stamp<=:end ORDER BY e.stamp"""
         else:
-            sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=? AND stamp<=? ORDER BY stamp"
-        records = db.execute(sql,(start,end))
+            sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=:start AND stamp<=:end ORDER BY stamp"
+        records = db.execute(sql,dict(start=start,end=end,since=since))
         for raw in records:
             visible = scoped(raw, catalog, actor, params)
             if not visible:
@@ -270,6 +276,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
             values['visit_rate'] = values['converted'] = None
         if fields & {'attribution','hour'}:
             values['visit_rate'] = values['converted'] = None
+        if since and b<since and (cuts.get('variant') in ARMS or (grouped_field=='variant' and not stat.count)):
+            values={k:None for k in values}
         return dict(metrics=values,history=h,telemetry=t)
     if group == 'day':
         day = datetime.fromisoformat(params['start'])
@@ -296,7 +304,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         rows.sort(key=lambda r:-(sum(r['metrics'][k] or 0 for k in ('pv','search','featured','outbound','attempts','ready'))))
     comparison = [dict(key=k,label=ARMS[k],**summary(stat,start,end,page=has_page,cohort=cohort,
                        grouped_field='variant')) for k,stat in arms.items()]
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=comparison,
+    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=comparison, experiment_since=since or None,
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,
                 tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only,
