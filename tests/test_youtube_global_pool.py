@@ -1,7 +1,7 @@
 """Real SQLite transactions with temporary media, no external publishes."""
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from unittest.mock import patch
 import unittest
 
@@ -41,6 +41,10 @@ class GlobalTests(unittest.TestCase):
                 card['app_id']='3360'
             return card
         case.catalog.get=same
+        with self.w.db(True) as c:
+            c.execute("INSERT INTO youtube_pool_profile_meta VALUES(1,'2026-10-10','2026-12-13','time','v')")
+            c.executemany("INSERT INTO youtube_pool_classification VALUES(?,'en','{}',0)",
+                          [(cid,) for cid in ['a']+['original-'+str(i) for i in range(100)]])
         self.configure()
 
     def listing(self,state='all',actor=None):
@@ -195,6 +199,46 @@ class GlobalTests(unittest.TestCase):
             self.w.run_once()
         self.assertEqual(self.listing()['counts']['failed'],1)
         self.assertIn('同剧',self.listing()['items'][0]['reason'])
+
+    def test_retry_after_worker_loss_reuses_the_reservation(self):
+        self.add('10')
+        self.post('enable')
+        with patch.object(self.case.planner,'prepare',return_value=False):
+            self.case.planner.tick()
+        with self.w.db(True) as c:
+            row=c.execute("SELECT * FROM youtube_channel_pool_item WHERE state='creating'").fetchone()
+            c.execute("UPDATE youtube_channel_pool_item SET lease_until=0")
+        self.case.planner.tick()
+        self.assertEqual(len(self.case.tasks()),1)
+        self.assertEqual(self.case.tasks()[0]['operation_id'],json.loads(row['request'])['operation_id'])
+        self.assertEqual(self.case.tasks()[0]['publish_at'],row['slot'])
+
+    def test_refresh_and_late_preview_idempotence(self):
+        previews=[self.post('items/preview',material_ids=['10','11']) for i in range(2)]
+        self.assertEqual(self.post('items',preview_id=previews[0]['preview_id'])['accepted'],2)
+        self.assertEqual(self.post('items',preview_id=previews[1]['preview_id'])['accepted'],0)
+        self.assertEqual(self.listing()['counts']['pending'],2)
+        self.configure(channels=self.channels[1:])
+        self.post('enable')
+        self.case.planner.tick()
+        self.assertEqual([r['channel']['id'] for r in self.case.tasks()],['2'])
+        self.configure(channels=self.channels[:1])
+        self.case.planner.tick()
+        self.assertEqual([r['channel']['id'] for r in self.case.tasks()],['2','1'])
+
+    def test_global_unmatched_and_waiting_for_first_snapshot(self):
+        with self.w.db(True) as c:
+            c.execute("DELETE FROM youtube_pool_profile_meta")
+        self.add('10')
+        self.post('enable')
+        self.case.planner.tick()
+        self.assertIn('收入画像',self.listing()['items'][0]['reason'])
+        self.assertEqual(self.case.tasks(),[])
+        self.seed()
+        with self.w.db(True) as c:
+            c.execute("INSERT INTO youtube_pool_profile_meta VALUES(1,'2026-10-10','2026-12-13','time','v')")
+        self.case.planner.tick()
+        self.assertEqual(self.case.tasks()[0]['channel']['id'],'2')
 
     def test_validation(self):
         for changes in [dict(channels=['unknown']),dict(mode='random',daily_count=0),dict(mode='random',daily_count=25),

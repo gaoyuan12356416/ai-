@@ -41,7 +41,7 @@
       } catch(err) { if (number===profileRequest) $('detail').textContent=err.message; }
     }
 
-    let rows=[], data, selected=new Set(), dirty=false, tab='pending', page=1, serial=0, busy=false;
+    let rows=[], data, editVersion, selected=new Set(), dirty=false, tab='pending', page=1, serial=0, busy=false;
     function notice(text='',error=false) {
       $('notice').textContent=text;
       $('notice').hidden=!text;
@@ -122,6 +122,7 @@
       const p=data.pool;
       if (reset || !dirty) {
         dirty=false;
+        editVersion=p.version;
         selected=new Set(p.channels);
         $('mode').value=p.mode;
         $('times').value=p.times.join(', ');
@@ -152,7 +153,8 @@
       if (busy) return;
       lock(true);
       try {
-        await api('/global-pool/'+action,{method:'POST',body:JSON.stringify({...body,expected_version:data.pool.version})});
+        await api('/global-pool/'+action,{method:'POST',body:JSON.stringify({...body,expected_version:action==='settings'?editVersion:data.pool.version})});
+        if (dirty && action!=='settings' && editVersion===data.pool.version) editVersion++;
         await read(action==='settings',text);
       } catch(err) { notice(err.message,true); }
       finally { lock(false); }

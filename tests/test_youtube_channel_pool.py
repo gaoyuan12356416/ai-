@@ -353,12 +353,28 @@ class ChannelPools(unittest.TestCase):
         self.assertEqual(send.call_args.args[1],200)
         self.assertEqual(send.call_args.args[2]['channel_id'],self.key[1])
         handler._youtube_auto_actor.assert_called_once_with('youtubeChannelList')
+        shared='/api/youtube-auto-publish/global-pool'
+        dispatch(handler,urlsplit(shared))
+        self.assertEqual(send.call_args.args[1],200)
+        self.assertEqual(send.call_args.args[2]['pool']['channels'],[])
+        handler._youtube_auto_actor.assert_called_with('youtubeChannelList')
+        dispatch(handler,urlsplit('/api/youtube-auto-publish/channels/1/profile'))
+        self.assertEqual(send.call_args.args[2]['channel_id'],self.key[1])
+        self.assertIn('profile',send.call_args.args[2])
         handler.command='POST'
         handler._youtube_auto_actor.side_effect=[self.actor,None]
         dispatch(handler,urlsplit(url+'/items/preview'))
         handler._youtube_auto_json.assert_not_called()
         handler._youtube_auto_actor.assert_called_with('youtubeAutoPublish')
+        for action in ('items/preview','items','settings','enable'):
+            handler._youtube_auto_actor.side_effect=[self.actor,None]
+            dispatch(handler,urlsplit(shared+'/'+action))
+            handler._youtube_auto_json.assert_not_called()
+            handler._youtube_auto_actor.assert_called_with('youtubeAutoPublish')
         handler._youtube_auto_actor.side_effect=None
+        handler._youtube_auto_json.return_value=dict(expected_version=0,channels=[self.key[1]],mode='random',daily_count=2)
+        dispatch(handler,urlsplit(shared+'/settings'))
+        self.assertEqual(send.call_args.args[1],200)
         handler._youtube_auto_json.return_value=dict(expected_version=0,channel_id=self.key[1],times=['09:00'])
         dispatch(handler,urlsplit(url+'/settings'))
         self.assertEqual(send.call_args.args[1],200)

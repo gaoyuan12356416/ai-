@@ -71,8 +71,8 @@ def candidates(c, tenant, config, now, options):
               and (not templates[ch]['comment_template'] or opts.get('comment_eligible'))}
     plans = calendar(c,tenant,config,now)
     slots = {ch:list(upcoming_slots(plans[ch],now)) for ch in active}
-    occupied = set(c.execute("SELECT channel_id,at_utc FROM youtube_channel_pool_slot WHERE tenant=? AND at_utc>?",
-                             (tenant,iso(now))).fetchall())
+    occupied = c.execute("SELECT channel_id,at_utc FROM youtube_channel_pool_slot WHERE tenant=? AND at_utc>?",
+                             (tenant,iso(now)))
     used = {(ch,at) for ch,at in occupied}
     available = {ch:[at for at in times if (ch,at) not in used] for ch,times in slots.items()}
     return active,templates,available,Counter(ch for ch,at in used)
@@ -109,7 +109,7 @@ def plan(planner,tenant):
             by_lang[language(templates[ch]['language'])].append(ch)
         history = reservations(c,tenant)
         profiles = read_profiles(c,tenant)
-        waiting = hasattr(w.source,'query_runner') and not profile_meta(c)
+        waiting = not profile_meta(c)
         labels = {(cid,lang):json.loads(data) for cid,lang,data in c.execute(
             "SELECT content_id,language,body FROM youtube_pool_classification")}
         desc = c.execute("SELECT description FROM youtube_auto_setting WHERE tenant=?",(tenant,)).fetchone()
@@ -137,11 +137,11 @@ def plan(planner,tenant):
             if reason!=row['reason']:
                 reasons.append((reason,row['id']))
             continue
-        if waiting or (tags is None and hasattr(w.source,'query_runner')):
+        if waiting or tags is None:
             reasons.append(('等待首份频道收入画像' if waiting else '等待更新剧目标签',row['id']))
             continue
-        score,reason = min(rank(profiles.get(ch,{}),tags or {},load[ch],ch) for ch in eligible)
-        ch = score[-1]
+        ch = min(eligible, key=lambda k: rank(profiles.get(k,{}),tags or {},load[k],k)[0])
+        _,reason = rank(profiles.get(ch,{}),tags or {},load[ch],ch)
         slot = slots[ch][0]
         with w.db(True) as c:
             latest = settings(c,tenant)

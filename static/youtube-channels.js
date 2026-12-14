@@ -6,7 +6,7 @@
   const time = value => value ? new Date(value).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '—';
   let auth, rows = [], editor = null, serial = 0, timer, polls = 0;
   async function api(path, options = {}) {
-    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes("pool/") ? 60000 : 12000);
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes('pool/') || path.endsWith('/profile') ? 60000 : 12000);
     try {
       const response = await fetch(path.startsWith('/api/') ? path : BASE + path, {
         credentials:'same-origin',cache:'no-store',...options,signal:controller.signal,
