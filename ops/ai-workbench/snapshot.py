@@ -125,13 +125,29 @@ def main_stats(conn, dates):
     return dict(youtube=videos, queued=queued, done=stats[0], wait=stats[1], processing=stats[2])
 
 
+def cover_totals(conn):
+    # Only classify an owner hold before the first attempt. Never hide pending receipts.
+    states = dict(conn.execute("SELECT state,count(*) FROM cover_sync GROUP BY state"))
+    states['ownerHeld'] = conn.execute("""SELECT count(*) FROM cover_sync
+        WHERE state='custom_pending' AND attempts=0 AND error='person_mapping_not_unique'""").fetchone()[0]
+    return states
+
+
 def daily(now):
     status = json.loads((DATA/'ai-image-daily-v3/status.json').read_text())
     if status['state'] != 'published':
         raise ValueError('unverified')
     date = datetime.strptime(status['report_date'], '%Y-%m-%d').date()
     expected = (now-timedelta(days=1 if now.hour >= 9 else 2)).date()
-    return dict(date=str(date), expected=str(expected), lag=max(0, (expected-date).days), checked=now.isoformat())
+    result = dict(date=str(date), expected=str(expected), lag=max(0, (expected-date).days), checked=now.isoformat())
+    # Older manifests do not guarantee a timestamp with a timezone.
+    try:
+        published = datetime.fromisoformat(str(status.get('published_at') or '').replace('Z', '+00:00'))
+        if published.tzinfo is not None:
+            result['publishedBj'] = published.astimezone(BJ).strftime('%m-%d %H:%M')
+    except ValueError:
+        pass
+    return result
 
 
 def write(path, value):
@@ -148,7 +164,7 @@ def collect(out, now):
     sources = {
         'tt': lambda: read('tt', tt, dates), 'x': lambda: read('x', x, dates),
         'fb': lambda: read('fb', fb, dates), 'main': lambda: read('main', main_stats, dates),
-        'sync': lambda: read('sync', lambda c: dict(c.execute('SELECT state,count(*) FROM cover_sync GROUP BY state'))),
+        'sync': lambda: read('sync', cover_totals),
         'daily': lambda: daily(now),
     }
     for name, build in sources.items():

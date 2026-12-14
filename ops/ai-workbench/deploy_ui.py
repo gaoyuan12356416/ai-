@@ -38,29 +38,40 @@ def install(target, src):
         Path(name).unlink(missing_ok=True)
 
 
-def main(mode, release):
+def main(mode, release, prior=None):
     if mode not in ('apply','rollback','check') or not release.isalnum():
         raise ValueError('invalid mode or version')
     rollback = mode == 'rollback'
     archive = BASE/('ui-'+release)
     built = archive/'built'
+    assets = ASSETS
+    if prior:
+        # Rebuild from the original verified input. Only install the delta from a known release.
+        if not prior.isalnum() or prior == release:
+            raise ValueError('invalid prior release')
+        previous = json.loads((BASE/('source-'+prior)/'ops/ai-workbench/assets.json').read_text())
+        if previous.keys() != ASSETS.keys() or any(previous[k][0] != v[0] for k, v in ASSETS.items()):
+            raise ValueError('different baseline')
+        assets = {k: [previous[k][1], v[1]] for k, v in ASSETS.items()}
     if not rollback:
         for index, root in enumerate(ROOTS):
-            result = build(root,built/str(index))
+            baseline = BASE/('ui-'+prior)/'before'/str(index) if prior else root
+            result = build(baseline,built/str(index))
             if result != ASSETS:
                 raise RuntimeError('baseline or generated files changed: '+str(root))
     steps = []
     for name in (reversed(NAMES) if rollback else NAMES):
-        before, after = ASSETS[name]
+        before, after = assets[name]
         for index, root in enumerate(ROOTS):
             stored = archive/'before'/str(index)/name
             destination = root/name
             src = stored if rollback and before else (None if rollback else built/str(index)/name)
             old, new = (after,before) if rollback else (before,after)
             if (destination.is_symlink() or digest(destination) != old or
-                    (src and digest(src) != new)):
+                    (old != new and src and digest(src) != new)):
                 raise RuntimeError('source or live file changed: '+str(destination))
-            steps.append((destination, src, stored, new, old, built/str(index)/name))
+            if old != new:
+                steps.append((destination, src, stored, new, old, built/str(index)/name))
     if mode == 'check':
         print('baseline and generated hashes match',len(steps))
         return

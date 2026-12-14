@@ -40,9 +40,11 @@ def html(s, name):
     if name != 'social-analytics':
         s = replace(s, '</head>', '<link rel="stylesheet" href="/ai-focus.css?v=1214b">\n</head>')
     if name in ('pipeline-monitor','ai-image-daily','fb-auto-publish-template'):
-        s = replace(s, '<script src="/'+name+'.js', '<script src="/ai-workbench.js?v=1214b"></script>\n<script src="/'+name+'.js')
+        s = replace(s, '<script src="/'+name+'.js', '<script src="/ai-workbench.js?v=1214c"></script>\n<script src="/'+name+'.js')
     for js in SCRIPTS:
         s = re.sub(r'(/'+re.escape(js)+r'\.js)(?:\?[^"]*)?"',r'\1?v=1214b"',s)
+    if name == 'ai-image-daily':
+        s = replace(s, '/ai-image-daily.js?v=1214b', '/ai-image-daily.js?v=1214c')
     return s
 
 
@@ -86,7 +88,8 @@ def script(s, name):
       if (window.AiWorkbench.stale(data) || !data.date) throw new Error();
       el.classList.toggle("warning", data.lag > 0);
       el.textContent = "已发布数据日 " + data.date + " · 应到 " + data.expected +
-        (data.lag ? " · 延迟 " + data.lag + " 天，当前为历史日报" : " · 已按期更新");
+        (data.lag ? " · 落后 " + data.lag + " 天" : " · 已覆盖应到日") +
+        (data.publishedBj ? " · 北京时间 " + data.publishedBj + " 发布" : "");
     } catch (err) {
       if (seq !== checkId || !allowed) return;
       if ([401,403].includes(err.status)) { hideReport("登录或报表权限已变化，请刷新。"); return; }

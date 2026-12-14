@@ -1,5 +1,8 @@
 from datetime import datetime
 import sqlite3
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 import unittest
 
 import snapshot
@@ -7,6 +10,28 @@ import snapshot
 
 class SnapshotTests(unittest.TestCase):
     now = datetime(2026,12,14,11,25,tzinfo=snapshot.BJ)
+
+    def test_only_unattempted_owner_holds_can_be_separated(self):
+        c = sqlite3.connect(':memory:')
+        self.addCleanup(c.close)
+        c.execute('CREATE TABLE cover_sync(state,attempts,error)')
+        c.executemany('INSERT INTO cover_sync VALUES (?,?,?)', [
+            ('custom_pending',0,'person_mapping_not_unique'),
+            ('custom_pending',1,'person_mapping_not_unique'),
+            ('custom_pending',0,'custom_receipt_ledger_missing'),
+            ('confirmed',1,''),('pending',0,'')])
+        self.assertEqual(snapshot.cover_totals(c), dict(ownerHeld=1,custom_pending=3,confirmed=1,pending=1))
+
+    def test_publication_time_is_not_report_date(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(snapshot, 'DATA', Path(tmp)):
+            p = Path(tmp)/'ai-image-daily-v3'/'status.json'
+            p.parent.mkdir()
+            p.write_text('{"state":"published","report_date":"2026-12-13","published_at":"2026-12-14T03:15:20Z"}')
+            self.assertEqual(snapshot.daily(self.now)['publishedBj'], '12-14 11:15')
+            self.assertEqual(snapshot.daily(self.now)['lag'], 0)
+            p.write_text('{"state":"published","report_date":"2026-12-12"}')
+            self.assertNotIn('publishedBj',snapshot.daily(self.now))
+            self.assertEqual(snapshot.daily(self.now)['lag'], 1)
 
     def test_beijing_periods(self):
         self.assertEqual(snapshot.windows(self.now), ('2026-12-06T16:00:00','2026-12-13T16:00:00','2026-12-14T16:00:00'))

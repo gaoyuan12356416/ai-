@@ -131,14 +131,18 @@
     card("X · 标签自动发布", x?.review, "条需核对", x &&
       `今日按预约日统计。${fmt(x.scheduled)} 条已就绪，${fmt(x.timing)} 条时间冲突。结果不明时先核对回执。`,
       "xPostLogs","查发布日志", x?.review || x?.timing);
-    card("YouTube · 封面入库",s && (s.pending || 0) + (s.ready || 0),"张待处理",s &&
-      `全量另有 ${fmt((s.custom_pending||0)+(s.unknown||0)+(s.accepted||0))} 张待核实。${dates} 创建的视频中，${fmt(m ? (m.youtube.unknown||0) : null)} 条结果未知。`,
-      "youtubeAutoPublish","查看发布",s?.custom_pending || m?.youtube?.unknown);
+    const other = (s?.custom_pending || 0) + (s?.unknown || 0) + (s?.accepted || 0);
+    const held = s?.ownerHeld;
+    const pendingText = held == null ? `另有 ${fmt(other)} 张待核实` :
+      `${fmt(held)} 张待核对归属，${fmt(other - held)} 张待查入库结果`;
+    card("YouTube · 封面入库",s && (s.pending || 0) + (s.ready || 0),"张等待入库",s &&
+      `累计确认 ${fmt(s.confirmed || 0)} 张。${pendingText}。${dates} 创建的视频中，${fmt(m ? (m.youtube.unknown||0) : null)} 条结果未知。`,
+      "youtubeAutoPublish","查看发布",other || m?.youtube?.unknown);
     card("封面合成",m?.queued,"条排队中",m &&
       (m.done ? `今天创建并完成 ${fmt(m.done)} 条，平均等待 ${mins(m.wait)}，处理 ${mins(m.processing)}。` : "今日暂无完整耗时样本。"),
       "screenshots","查看任务",m?.wait > m?.processing);
     card("AI 图片日报",data.daily?.lag,"天延迟",data.daily &&
-      `已发布 ${data.daily.date}，应到 ${data.daily.expected}。北京时间 09:00 后按昨日核对。`,
+      `数据日 ${data.daily.date}，应到 ${data.daily.expected}。${data.daily.publishedBj ? "北京时间 " + data.daily.publishedBj + " 发布。" : "北京时间 09:00 后按昨日核对。"}`,
       "aiImageDaily","查看日报",data.daily?.lag);
     panel.append(grid);
   }
