@@ -1,0 +1,67 @@
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import sqlite3
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+from features.gpu_offload.reader import accept_snapshot
+from features.gpu_offload import snapshot_wire as wire
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root/'source'
+        db = sqlite3.connect(self.source)
+        db.executescript("CREATE TABLE catalog(k); CREATE TABLE effects(k); CREATE TABLE titles(k);")
+        db.execute('INSERT INTO effects VALUES(zeroblob(?))',(3*wire.CHUNK,))
+        db.commit()
+        db.close()
+        self.sha = wire.sha_file(self.source)
+        self.manifest = json.dumps(dict(version='version_1', database='snapshots/version_1.sqlite3')).encode()
+        self.head = struct.pack('!I', len(self.manifest))+self.manifest
+        self.pointer = self.root/'current.json'
+        self.pointer.write_bytes(b'previous')
+
+    def install(self, body, codec='gzip', digest=None):
+        stream = self.head+body
+        return accept_snapshot(self.root, io.BytesIO(stream),len(stream),digest or self.sha,codec)
+
+    def test_gzip_and_idempotent_plain(self):
+        with wire.pack(self.source,self.root) as (stream,size,digest):
+            data = stream.read()
+            self.assertEqual(size,len(data))
+            self.assertEqual(digest,self.sha)
+        self.assertEqual(self.install(data)['version'],'version_1')
+        self.assertEqual(wire.sha_file(self.root/'snapshots/version_1.sqlite3'),self.sha)
+        self.assertEqual(self.install(self.source.read_bytes(),'identity')['bytes'],self.source.stat().st_size)
+
+    def test_broken_frames_retain_current(self):
+        data = gzip.compress(self.source.read_bytes())
+        for content in (data[:-1],data+b'junk',data+data,b'bad'):
+            with self.assertRaises((ValueError,zlib.error)):
+                self.install(content)
+        with self.assertRaises(ValueError):
+            self.install(data, digest='a'*64)
+        with self.assertRaises(ValueError):
+            self.install(data,'unsupported')
+        self.assertEqual(self.pointer.read_bytes(),b'previous')
+        self.assertEqual(list((self.root/'snapshots').iterdir()),[])
+
+    def test_limits_and_database_validation(self):
+        with patch.object(wire,'MAX_RAW',32), self.assertRaises(ValueError):
+            self.install(gzip.compress(b'b'*33))
+        with patch.object(wire,'MAX_WIRE',30):
+            with self.assertRaises(ValueError), wire.pack(self.source,self.root):
+                self.fail()
+        with self.assertRaises(sqlite3.Error):
+            self.install(gzip.compress(b'bad sqlite'), digest=hashlib.sha256(b'bad sqlite').hexdigest())
+        self.assertEqual(self.pointer.read_bytes(),b'previous')
