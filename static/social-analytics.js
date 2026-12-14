@@ -5,6 +5,14 @@
   const dimensions = {date:'日期',platform:'渠道',owner:'人员',drama:'剧目',channel:'账号/频道/主页',publish_template:'细分发布模板',link_type:'链接类型',language:'语言'};
   const defaultGroups = ['date','platform'];
   const filterKeys = ['platform','owner','drama','channel','link_type','language','publish_template'];
+  // These are the report's fixed channels, including those with no campaigns.
+  const platformOptions = [
+    {value:'facebook',label:'Facebook'}, {value:'tiktok',label:'TikTok'},
+    {value:'x',label:'X'}, {value:'youtube',label:'YouTube'}
+  ];
+  const optionPageSize = 50;
+  // A filter can have checked values outside the currently visible search results.
+  const selections = Object.fromEntries(filterKeys.map(key => [key,new Set()]));
   const metrics = {
     clicks:{label:'落地页点击',hint:'链接带来的点击次数',color:'#4d7ddd'},
     views:{label:'落地页访问',hint:'落地页访问次数',color:'#829acc'},
@@ -38,21 +46,11 @@
   const refreshControls = window.bindReportRefresh?.({api:API, allowed:() => allowed, denied, reload:async () => {
     if (busy) return null;
     const generation = epoch;
-    const fresh = await request(API + '/options');
-    if (generation !== epoch || !allowed) return null;
-    const selected = new URLSearchParams();
-    for (const input of document.querySelectorAll('#dimension-filters input:checked')) selected.append(input.name,input.value);
-    options = fresh.options;
-    renderFilterOptions();
-    document.querySelectorAll('#dimension-filters .multi-filter').forEach(group => {
-      const values = selected.getAll(group.dataset.dimension);
-      if (!values.length) return;
-      fillFilterOptions(group);
-      const inputs = [...group.querySelectorAll('input[type=checkbox]')];
-      for (const input of inputs) input.checked = values.includes(input.value);
-      const count = inputs.filter(input => input.checked).length;
-      group.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
-    });
+    if (optionsRequest || options.owner) {
+      if (optionsRequest) await optionsRequest;
+      if (generation !== epoch || !allowed || !await loadOptions(true)) return null;
+      renderFilterOptions(selectedFilters());
+    }
     return await loadReport(dirty || !applied ? readQuery() : new URLSearchParams(applied));
   }}) || (() => {});
 
@@ -99,6 +97,7 @@
     ++epoch; ++serial; ++exportSerial;
     reportController?.abort(); exportController?.abort();
     allowed = false; busy = false; exporting = false; applied = null; options = {};
+    for (const values of Object.values(selections)) values.clear();
     clearReport(); $('#dimension-filters').replaceChildren(); $('#filter-fields').disabled = true;
     $('#date-fields')?.setAttribute('disabled','');
     $('#scope-label').textContent = '数据权限不可用';
@@ -163,11 +162,32 @@
     const start = new Date(end); start.setUTCDate(start.getUTCDate()-days+1);
     $('#date-start').value = utcDate(start); $('#date-end').value = utcDate(end);
   }
-  function renderFilterOptions() {
-    $('#dimension-filters').innerHTML = filterKeys.map(key => `<details class="multi-filter" data-dimension="${key}"><summary><span>${dimensions[key]}</span><strong data-count>全部</strong></summary><div class="filter-popover"><input type="search" class="option-search" aria-label="搜索${dimensions[key]}选项" placeholder="搜索${dimensions[key]}"><div class="filter-option-list"></div><button type="button" class="filter-clear">清除选择</button></div></details>`).join('');
+  function selectedFilters(query = new URLSearchParams()) {
+    for (const key of filterKeys) for (const value of selections[key]) query.append(key,value);
+    return query;
   }
-  async function loadOptions() {
-    if (filterKeys.every(key => Array.isArray(options[key]))) return true;
+  function updateFilterCount(detail) {
+    const count = selections[detail.dataset.dimension].size;
+    detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
+  }
+  function renderFilterOptions(query = new URLSearchParams()) {
+    $('#dimension-filters').innerHTML = filterKeys.map(key => `<details class="multi-filter" data-dimension="${key}"><summary><span>${dimensions[key]}</span><strong data-count>全部</strong></summary><div class="filter-popover"><input type="search" class="option-search" aria-label="搜索${dimensions[key]}选项" placeholder="${key === 'drama' ? '输入剧名或剧目 ID' : '搜索' + dimensions[key]}"><div class="filter-option-list"></div><button type="button" class="filter-clear">清除选择</button></div></details>`).join('');
+    for (const detail of document.querySelectorAll('#dimension-filters .multi-filter')) {
+      const key = detail.dataset.dimension, values = new Set(query.getAll(key));
+      selections[key].clear();
+      if (values.size) {
+        // Legacy YouTube URLs used unprefixed account IDs.
+        const legacy = key === 'channel' && query.getAll('platform').length === 1 && query.get('platform') === 'youtube';
+        for (const {value} of options[key]) {
+          if (values.has(value) || (legacy && value.startsWith('youtube:') && values.has(value.slice(8)))) selections[key].add(value);
+        }
+        updateFilterCount(detail);
+      }
+      if (key === 'platform') fillFilterOptions(detail);
+    }
+  }
+  async function loadOptions(refresh = false) {
+    if (!refresh && options.owner) return true;
     if (optionsRequest) return optionsRequest;
     const generation = epoch;
     optionsRequest = request(API + '/options').then(result => {
@@ -179,26 +199,41 @@
     return optionsRequest;
   }
   async function openFilter(detail) {
-    const list = detail.querySelector('.filter-option-list'), generation = epoch;
+    const key = detail.dataset.dimension, list = detail.querySelector('.filter-option-list'), generation = epoch;
+    const search = detail.querySelector('.option-search');
+    if (options[key] || (key === 'drama' && !search.value.trim())) {
+      fillFilterOptions(detail);
+      return;
+    }
+    if (list.getAttribute('aria-busy') === 'true') return;
+    list.setAttribute('aria-busy','true');
+    list.textContent = '正在加载筛选项…';
     try {
-      if (!options[detail.dataset.dimension]) list.textContent = '正在加载筛选项…';
-      if (await loadOptions() && detail.isConnected) {
-        fillFilterOptions(detail);
-        const search = detail.querySelector('.option-search');
-        if (search.value) search.dispatchEvent(new Event('input', {bubbles:true}));
-      }
+      if (await loadOptions() && detail.isConnected && detail.open) fillFilterOptions(detail);
     } catch (error) {
       if (generation !== epoch) return;
       if (error.status === 401 || error.status === 403) denied(error);
       else list.textContent = '筛选项加载失败，请重新展开重试。';
-    }
+    } finally { list.removeAttribute('aria-busy'); }
   }
-  function fillFilterOptions(detail) {
+  function fillFilterOptions(detail, limit = optionPageSize) {
     const list = detail.querySelector('.filter-option-list');
-    if (list.childElementCount || !options[detail.dataset.dimension]) return;
-    const key = detail.dataset.dimension, items = options[key] || [];
-    list.innerHTML = items.map(item => `<label class="filter-option"><input type="checkbox" name="${key}" value="${esc(item.value)}"><span>${esc(item.label || item.value)}</span></label>`).join('') +
-      `<div class="filter-empty" ${items.length ? 'hidden' : ''}>暂无可选项</div>`;
+    const key = detail.dataset.dimension, selected = selections[key], items = options[key] || [];
+    const term = detail.querySelector('.option-search').value.trim().toLowerCase();
+    const searchFirst = key === 'drama' && !term;
+    let matches = items;
+    if (term) matches = items.filter(item => (item.label + ' ' + item.value).toLowerCase().includes(term));
+    else if (searchFirst) matches = items.filter(item => selected.has(item.value));
+    else if (selected.size && items.length > optionPageSize) {
+      matches = items.filter(item => selected.has(item.value)).concat(items.filter(item => !selected.has(item.value)));
+    }
+    const hint = searchFirst ? '输入剧名或剧目 ID 搜索，可多选' : matches.length ? '' : term ? '没有匹配选项' : '暂无可选项';
+    const more = matches.length > limit ? `<button type="button" class="btn btn-secondary" data-more="${limit + optionPageSize}">显示更多（剩余 ${matches.length - limit} 项）</button>` : '';
+    list.innerHTML = (hint ? `<div class="filter-empty">${hint}</div>` : '') + matches.slice(0,limit).map(item => {
+      const id = key === 'drama' && item.label && item.label !== item.value ? ` <small>· ${esc(item.value)}</small>` : '';
+      return `<label class="filter-option"><input type="checkbox" name="${key}" value="${esc(item.value)}" ${selected.has(item.value) ? 'checked' : ''}><span>${esc(item.label || item.value)}${id}</span></label>`;
+    }).join('') + more;
+    if (limit === optionPageSize) list.scrollTop = 0;
   }
   function renderGroupOptions() {
     $('#group-choices').innerHTML = Object.entries(dimensions).map(([key,label]) => `<label class="group-choice"><input type="checkbox" name="group" value="${key}" ${defaultGroups.includes(key) ? 'checked' : ''}><span>${label}</span></label>`).join('');
@@ -217,26 +252,12 @@
   function applyEntryQuery() {
     const query = new URLSearchParams(location.search);
     if (!query.size) return;
-    for (const key of filterKeys) {
-      const values = query.getAll(key);
-      if (!values.length) continue;
-      fillFilterOptions($('#dimension-filters [data-dimension="' + key + '"]'));
-      document.querySelectorAll(`input[name="${key}"]`).forEach(input => {
-        // Saved YouTube report URLs used unprefixed account IDs.
-        input.checked = values.includes(input.value) || (key === 'channel' && query.getAll('platform').length === 1
-          && query.get('platform') === 'youtube' && input.value.startsWith('youtube:') && values.includes(input.value.slice(8)));
-      });
-    }
     const groups = (query.get('group_by') || '').split(',');
     if (groups.length && groups.length <= 3 && new Set(groups).size === groups.length && groups.every(key => Object.hasOwn(dimensions,key))) {
       document.querySelectorAll('[name="group"]').forEach(input => { input.checked = groups.includes(input.value); });
     }
     if (['20','50','100'].includes(query.get('page_size'))) $('#page-size').value = query.get('page_size');
     if (chartMetricKeys.includes(query.get('ranking_metric'))) $('#ranking-metric').value = query.get('ranking_metric');
-    document.querySelectorAll('.multi-filter').forEach(detail => {
-      const count = detail.querySelectorAll('input[type=checkbox]:checked').length;
-      detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
-    });
     updateGroupLimit();
   }
   function entryQuery() {
@@ -251,7 +272,7 @@
     if (!start || !end || start > end) throw new Error('请选择有效的日期范围，开始日期不能晚于结束日期。');
     const groups = selectedGroups(); if (!groups.length || groups.length > 3) throw new Error('请选择 1 至 3 个分组维度。');
     const query = new URLSearchParams({start,end,group_by:groups.join(','),sort:'clicks',direction:'desc',page:'1',page_size:$('#page-size').value,ranking_metric:$('#ranking-metric').value || 'clicks'});
-    for (const key of filterKeys) document.querySelectorAll(`input[name="${key}"]:checked`).forEach(input => query.append(key,input.value));
+    selectedFilters(query);
     const search = $('#report-search').value.trim(); if (search) query.set('search',search);
     return query;
   }
@@ -496,7 +517,8 @@
   async function initialize() {
     const generation = ++epoch; ++serial; ++exportSerial;
     reportController?.abort(); exportController?.abort(); allowed = false; busy = false; exporting = false; dirty = false; entryFiltersEdited = false;
-    clearReport(); options = {}; optionsRequest = null; $('#dimension-filters').replaceChildren();
+    clearReport(); options = {platform:platformOptions}; optionsRequest = null; $('#dimension-filters').replaceChildren();
+    for (const values of Object.values(selections)) values.clear();
     $('#date-fields')?.setAttribute('disabled',''); $('#filter-fields').disabled = true; message('正在核验报表权限…');
     try {
       auth = await request('/api/ui/topbar'); if (generation !== epoch) return;
@@ -506,13 +528,14 @@
       if (!auth.authenticated) { denied({status:401,message:'请先使用飞书登录后台，再查看数据报表。'}); return; }
       initialDateAndSearch();
       $('#date-fields')?.removeAttribute('disabled');
-      renderFilterOptions(); renderGroupOptions(); updateGroupLimit();
+      renderGroupOptions(); updateGroupLimit();
       $('#page-size').value = '50'; $('#ranking-metric').value = 'clicks';
       const entry = new URLSearchParams(location.search);
-      if (!entryApplied && filterKeys.some(key => entry.has(key))) {
+      if (!entryApplied && filterKeys.some(key => entry.has(key) && !options[key])) {
         if (!await loadOptions() || generation !== epoch) return;
       }
       const restore = !entryApplied;
+      renderFilterOptions(restore ? entry : undefined);
       if (restore) applyEntryQuery();
       entryApplied = true;
       await loadReport(restore ? entryQuery() : readQuery(), true);
@@ -522,23 +545,45 @@
   $('#trend-metric').innerHTML = metricOptions; $('#ranking-metric').innerHTML = metricOptions;
   $('#report-filters').addEventListener('submit',event => { event.preventDefault(); if (!allowed) return; try { void loadReport(readQuery()); } catch (error) { message(error.message,'error'); } });
   $('#report-filters').addEventListener('change',event => {
+    if (event.target.classList.contains('option-search')) return;
     if (event.target.name === 'group') updateGroupLimit();
-    const detail = event.target.closest('.multi-filter'); if (detail) { const count = detail.querySelectorAll('input[type=checkbox]:checked').length; detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部'; }
+    const detail = event.target.closest('.multi-filter');
+    if (detail) {
+      const input = event.target, selected = selections[detail.dataset.dimension];
+      if (input.checked) selected.add(input.value); else selected.delete(input.value);
+      updateFilterCount(detail);
+    }
     markDirty();
   });
   $('#report-search').addEventListener('input',markDirty);
   $('#dimension-filters').addEventListener('toggle',event => {
-    if (allowed && event.target.matches('details[open]')) void openFilter(event.target);
+    const detail = event.target;
+    if (!allowed || !detail.matches('details[open]')) return;
+    if (detail.dataset.dimension === 'drama') detail.querySelector('.option-search').focus({preventScroll:true});
+    void openFilter(detail);
   },true);
   $('#dimension-filters').addEventListener('input',event => {
     if (!event.target.classList.contains('option-search')) return;
-    const query = event.target.value.trim().toLowerCase(),detail = event.target.closest('.multi-filter'); let visible = 0;
-    if (!options[detail.dataset.dimension]) return;
-    fillFilterOptions(detail);
-    detail.querySelectorAll('.filter-option').forEach(node => { const match = (node.textContent + ' ' + node.querySelector('input').value).toLowerCase().includes(query); node.hidden = !match; if (match) visible++; });
-    const empty = detail.querySelector('.filter-empty'); empty.hidden = !!visible; empty.textContent = query ? '没有匹配选项' : '暂无可选项';
+    void openFilter(event.target.closest('.multi-filter'));
   });
-  $('#dimension-filters').addEventListener('click',event => { const button = event.target.closest('.filter-clear'); if (!button) return; const detail = button.closest('.multi-filter'); detail.querySelectorAll('input[type=checkbox]').forEach(input => { input.checked = false; }); detail.querySelector('[data-count]').textContent = '全部'; markDirty(); });
+  $('#dimension-filters').addEventListener('keydown',event => {
+    if (event.key === 'Enter' && !event.isComposing && event.target.classList.contains('option-search')) event.preventDefault();
+  });
+  $('#dimension-filters').addEventListener('click',event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const detail = button.closest('.multi-filter');
+    if (button.dataset.more) {
+      fillFilterOptions(detail,Number(button.dataset.more));
+      return;
+    }
+    if (!button.classList.contains('filter-clear')) return;
+    selections[detail.dataset.dimension].clear();
+    detail.querySelector('.option-search').value = '';
+    updateFilterCount(detail);
+    fillFilterOptions(detail);
+    markDirty();
+  });
   document.querySelectorAll('[data-days]').forEach(button => button.addEventListener('click',() => { dateRange(Number(button.dataset.days)); markDirty(); }));
   document.querySelectorAll('[data-range]').forEach(button => button.addEventListener('click',() => { dateRange(1,button.dataset.range === 'today' ? 0 : 1); markDirty(); }));
   $('#reset-filters').addEventListener('click',() => { dateRange(7); $('#report-search').value = ''; renderFilterOptions(); renderGroupOptions(); updateGroupLimit(); markDirty(); });
@@ -552,7 +597,7 @@
   $('#report-content').addEventListener('click',event => { const cell = event.target.closest('[data-gantt-detail]'); if (cell) $('#template-gantt-detail').textContent = cell.dataset.ganttDetail; });
   $('#refreshPage').addEventListener('click',() => { if (allowed && applied) void loadReport(new URLSearchParams(applied), false, dirty); else void initialize(); });
   $('#authButton').addEventListener('click',() => { const currentAuth = auth; if (currentAuth?.authenticated) denied({status:401,message:'正在退出登录…'}); void UiTopbar.handleAuthAction({auth:currentAuth,api:request}); });
-  document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!node.contains(event.target)) node.open = false; }); });
+  document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!event.composedPath().includes(node)) node.open = false; }); });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; }); });
   window.addEventListener('pagehide',() => { ++epoch; ++serial; ++exportSerial; reportController?.abort(); exportController?.abort(); });
   void initialize();
