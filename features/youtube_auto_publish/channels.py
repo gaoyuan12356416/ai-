@@ -213,6 +213,22 @@ class ChannelDirectory:
         finally:
             with self.lock:self.running = False
 
+    def identities(self, local_ids):
+        """One fresh read for the batch, including channels with unusable credentials."""
+        ids = [str(i) for i in local_ids]
+        if not ids or not all(re.fullmatch(r'[1-9][0-9]{0,18}', i) for i in ids):
+            raise WorkflowError('invalid_channel', '请选择有效频道')
+        repo = self.repository
+        try:
+            rows = repo.query_runner(f"""
+                SELECT DISTINCT CAST(ch.id AS CHAR),ch.channel_id
+                  FROM `{repo.schema}`.ads_youtube_channels ch
+                  JOIN `{repo.schema}`.ads_youtube_accounts a ON a.channel_id=ch.id
+                 WHERE CAST(ch.app_id AS UNSIGNED)=1479 AND ch.id IN ({','.join(ids)})""")
+            return {str(local): real for local, real in rows}
+        except Exception:
+            raise WorkflowError('channel_check_unavailable', '无法核对频道身份，请稍后重试', 503) from None
+
     def template_identity(self, local_id):
         """Resolve current product/channel identity without requiring publish eligibility."""
         if not re.fullmatch(r'[1-9][0-9]{0,18}', str(local_id)):

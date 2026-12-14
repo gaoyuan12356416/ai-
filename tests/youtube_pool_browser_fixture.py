@@ -43,6 +43,10 @@ class Handler(SimpleHTTPRequestHandler):
             return super().do_GET()
         if path.endswith('/channel-list'):
             return self.reply(200,fixture.w.channel_list(fixture.actor))
+        if self.command=='POST' and path in ('/api/youtube-auto-publish/channel-list/delete',
+                                            '/api/youtube-auto-publish/channel-list/restore'):
+            return self.reply(200,fixture.w.change_channel_list(fixture.actor,self._youtube_auto_json(262144),
+                                                               remove=path.endswith('/delete')))
         template = re.fullmatch(r'/api/youtube-auto-publish/channels/([1-9]\d*)/template',path)
         if template and self.command=='GET':
             return self.reply(200,fixture.w.get_channel_template(fixture.actor,template.group(1)))

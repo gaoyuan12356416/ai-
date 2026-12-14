@@ -3,7 +3,8 @@ from datetime import datetime, timedelta
 import json
 import secrets
 
-from .channel_pool import BJ, HHMM, classify, iso, utc
+from .channel_pool import BJ, HHMM, classify, iso, utc, release_claims
+from .channel_removal import removal_states
 from .pool_profiles import profile_meta, SCHEMA as PROFILE_SCHEMA
 from .templates import WorkflowError
 
@@ -77,15 +78,6 @@ def stage(row):
     if group=='processing':
         group = {'待审核封面':'review','已预约':'scheduled'}.get(label,'assigned')
     return group,label
-
-
-def release(c,tenant):
-    # Fence only claims that have not committed a preparation.
-    c.execute("""DELETE FROM youtube_channel_pool_slot WHERE item_id IN (SELECT id FROM youtube_channel_pool_item
-                 WHERE tenant=? AND global_pool=1 AND state='creating')""",(tenant,))
-    c.execute("""UPDATE youtube_channel_pool_item SET channel_id='',channel_name='',state='pending',slot=NULL,
-                 claim=NULL,lease_until=0,request=NULL,assignment='',reason=''
-                 WHERE tenant=? AND global_pool=1 AND state='creating'""",(tenant,))
 
 
 class GlobalPool:
@@ -173,7 +165,10 @@ class GlobalPool:
             elif action=='settings':
                 if cfg['enabled'] and not channels:
                     raise WorkflowError('missing_channels','请至少选择一个频道，或先暂停计划')
-                release(c,tenant)
+                states = removal_states(c, tenant)
+                if any(ch in states and states[ch].removed for ch in channels):
+                    raise WorkflowError('identity_changed','有频道已删除，请刷新后重新选择',409)
+                release_claims(c, tenant, shared=True)
                 if mode=='random' and count!=cfg['daily_count']:
                     # Do not redraw today or any day with an already assigned video.
                     tomorrow = days(now)[1]
@@ -192,7 +187,7 @@ class GlobalPool:
                     raise WorkflowError('missing_settings','请先选择频道、设置排期并保存')
                 c.execute("UPDATE youtube_global_pool SET enabled=1 WHERE tenant=?",(tenant,))
             elif action=='pause':
-                release(c,tenant)
+                release_claims(c, tenant, shared=True)
                 c.execute("UPDATE youtube_global_pool SET enabled=0 WHERE tenant=?",(tenant,))
             else:
                 raise WorkflowError('invalid_action','操作不存在',404)

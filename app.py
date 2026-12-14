@@ -93582,7 +93582,8 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         profile = re.fullmatch(r"/channels/([1-9][0-9]{0,18})/(profile)", path)
         # Reads from the publishing form keep its existing navigation authorization.
         nav_key = "youtubeAutoPublish"
-        if channel_pool or global_pool or profile or path == "/channel-list" or (channel_template and self.command == "POST"):
+        channel_action = path in ("/channel-list/delete", "/channel-list/restore")
+        if channel_pool or global_pool or profile or channel_action or path == "/channel-list" or (channel_template and self.command == "POST"):
             nav_key = "youtubeChannelList"
         elif channel_template:
             nav_key = ("youtubeAutoPublish", "youtubeChannelList")
@@ -93613,14 +93614,15 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         task = re.fullmatch(r"/tasks/([0-9a-f]{32})(?:/(review|retry|schedule))?", path)
         cover = re.fullmatch(r"/covers/([0-9a-f]{32})(/thumbnail)?", path)
         get_route = path in ("/bootstrap", "/channels", "/channel-list", "/materials", "/tasks", "/settings") or channel_template or (task and not task.group(2)) or cover
-        post_route = path in ("/tasks", "/covers", "/covers/upload", "/settings", "/channels/verify-thumbnail") or channel_template or (task and task.group(2))
+        post_route = channel_action or path in ("/tasks", "/covers", "/covers/upload", "/settings", "/channels/verify-thumbnail") or channel_template or (task and task.group(2))
         if not ((self.command == "GET" and get_route) or (self.command == "POST" and post_route)):
             self.close_connection = True
             json_response(self, 404, {"error": "not_found"}, no_store=True)
             return
         payload = None
         if self.command == "POST":
-            payload = self._youtube_auto_json(3 * 1024 * 1024 if path in ("/covers", "/covers/upload") else 32 * 1024)
+            limit = 256 * 1024 if channel_action else 32 * 1024
+            payload = self._youtube_auto_json(3 * 1024 * 1024 if path in ("/covers", "/covers/upload") else limit)
             if payload is None:
                 return
         from features.youtube_auto_publish.templates import WorkflowError
@@ -93655,6 +93657,8 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
                     if data:
                         self.wfile.write(data)
                     return
+            elif channel_action:
+                result = service.change_channel_list(actor, payload, remove=path == "/channel-list/delete")
             elif channel_template:
                 result = service.save_channel_template(actor, channel_template.group(1), payload)
             elif path == "/tasks":

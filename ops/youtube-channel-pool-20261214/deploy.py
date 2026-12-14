@@ -63,7 +63,7 @@ def verified_entries():
     return entries
 
 
-def main():
+def main(*, restart_worker=True):
     p = argparse.ArgumentParser()
     p.add_argument('action',choices=['check','apply','rollback'])
     args = p.parse_args()
@@ -139,8 +139,9 @@ def main():
         # Normal systemd ExecStop/ExecStartPost perform the in-flight drain.
         run('systemctl','restart',API)
         stage('api_active')
-        run('systemctl','restart',WORKER)
-        stage('worker_active')
+        if restart_worker:
+            run('systemctl','restart',WORKER)
+            stage('worker_active')
     finally:
         problems=[]
         for lane in LANES:

@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from .templates import WorkflowError
+from .channel_removal import require_listed
 from .pool_history import conflict, content, ensure_free, reservations
 
 BJ = timezone(timedelta(hours=8))
@@ -113,6 +114,20 @@ def classify(row):
         return 'failed', '错过预约'
     return 'processing', {'queued_generation': '等待生成封面', 'generating': '封面生成中',
                           'review': '待审核封面', 'enqueue_pending': '等待提交发布'}.get(row['phase'], '处理中')
+
+
+def release_claims(c, tenant, *, shared, channel_id=None):
+    """Release only uncommitted reservations. A bound task keeps its slot and receipts."""
+    where = "tenant=? AND global_pool=? AND state='creating'"
+    args = [tenant, int(shared)]
+    if channel_id is not None:
+        where += " AND channel_id=?"
+        args.append(channel_id)
+    c.execute(f"""DELETE FROM youtube_channel_pool_slot WHERE item_id IN
+                  (SELECT id FROM youtube_channel_pool_item WHERE {where})""", args)
+    clear_target = "channel_id='',channel_name='',assignment=''," if shared else ""
+    c.execute(f"""UPDATE youtube_channel_pool_item SET {clear_target}state='pending',slot=NULL,
+                  claim=NULL,lease_until=0,request=NULL,reason='' WHERE {where}""", args)
 
 
 class ChannelPool:
@@ -346,6 +361,7 @@ class ChannelPool:
             if not fresh.get('eligible') or fresh['channel_id'] != key[1]:
                 raise WorkflowError('channel_unavailable', '频道暂不可发布，请刷新授权', 409)
         with self.workflow.db(True) as c:
+            require_listed(c, *key)
             c.execute("INSERT OR IGNORE INTO youtube_channel_pool(tenant,channel_id,local_id) VALUES(?,?,?)",
                       (*key, local_id))
             if action == 'items':
@@ -369,12 +385,7 @@ class ChannelPool:
                     if action == 'enable' and not json.loads(row['times']):
                         raise WorkflowError('times_required', '请先保存发布时间')
                     if action == 'pause':
-                        # Cancel an uncommitted reservation only. An existing preparation
-                        # and its approval, notifications and platform receipts stay intact.
-                        c.execute("""DELETE FROM youtube_channel_pool_slot WHERE item_id IN
-                                (SELECT id FROM youtube_channel_pool_item WHERE tenant=? AND channel_id=? AND global_pool=0 AND state='creating')""", key)
-                        c.execute("""UPDATE youtube_channel_pool_item SET state='pending',slot=NULL,claim=NULL,
-                                lease_until=0,request=NULL,reason='' WHERE tenant=? AND channel_id=? AND global_pool=0 AND state='creating'""", key)
+                        release_claims(c, key[0], shared=False, channel_id=key[1])
                     c.execute("""UPDATE youtube_channel_pool SET enabled=?,checked_at=?,reason=''
                                  WHERE tenant=? AND channel_id=?""", (int(action == 'enable'), iso(utc()), *key))
                 elif action in ('move', 'remove'):

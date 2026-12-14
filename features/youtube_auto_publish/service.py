@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from .images import decode_cover
-from . import production
+from . import channel_removal, production
 from .templates import DEFAULT_DESCRIPTION, WorkflowError, has_link_source, long_url, render
 from features.moboreels_library.macro_client import contains_macro, resolve_m_url, MoboreelsLinkError
 from .channel_pool import ChannelPool
@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
  lease_until REAL NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(task_id,version));
 ''')
+            c.executescript(channel_removal.SCHEMA)
         self.channel_templates = ChannelTemplateStore(self.db)
         self.pools = ChannelPool(self)
         from .global_pool import GlobalPool
@@ -195,13 +196,20 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         return {'settings':self.settings(actor)}
 
     def channel_options(self,actor,*,refresh=False):
-        self._actor(actor);_,state=self.source.configuration()
+        tenant, _ = self._actor(actor)
+        _,state=self.source.configuration()
         if self.channel_directory is not None and state['configured']:
             result = self.channel_directory.options(actor,refresh=refresh)
-            return dict(result, channels=decorate_channel_languages(result['channels'], self.channel_templates.all(actor['tenant_key'])))
-        channels=self.channels(actor) if state['configured'] else []
-        safe=[{k:v for k,v in row.items() if k not in ('scopes','youtube_account_id')} for row in channels]
-        return {'channels':decorate_channel_languages(safe, self.channel_templates.all(actor['tenant_key']))}
+        else:
+            result = {'channels': self.channels(actor) if state['configured'] else []}
+        with self.db() as c:
+            removed = {ch for ch, s in channel_removal.removal_states(c, tenant).items() if s.removed}
+        safe = [{k:v for k,v in row.items() if k not in ('scopes','youtube_account_id')}
+                for row in result['channels'] if row['channel_id'] not in removed]
+        return dict(result, channels=decorate_channel_languages(safe, self.channel_templates.all(tenant)))
+
+    def change_channel_list(self, actor, payload, *, remove):
+        return channel_removal.change(self, actor, payload, remove=remove)
 
     def channel_list(self, actor, *, refresh=False):
         tenant, _ = self._actor(actor)
@@ -212,24 +220,31 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         with self.db() as c:
             profiles = read_profiles(c,tenant)
             meta = profile_meta(c)
-        rows = []
+            states = channel_removal.removal_states(c, tenant)
+        rows, deleted = [], []
         for item in result['channels']:
             row = {k: v for k, v in item.items() if k not in ('scopes', 'youtube_account_id')}
             real_id = str(row.get('channel_id') or '')
+            state = states.get(real_id, channel_removal.State())
+            row['removal_version'] = state.version
             row['channel_url'] = 'https://www.youtube.com/channel/' + real_id if re.fullmatch(r'UC[A-Za-z0-9_-]{22}', real_id) else ''
             row['profile'] = summary(profiles.get(real_id,{}))
             row['pool'] = pools.get(real_id) or self.pools.empty_summary()
             row['template'] = self.channel_templates.summary(templates.get(real_id) or self.channel_templates.empty(real_id))
-            rows.append(row)
-        return dict(result, channels=decorate_channel_languages(rows, templates),profile_meta=meta)
+            (deleted if state.removed else rows).append(row)
+        return dict(result, channels=decorate_channel_languages(rows, templates),profile_meta=meta,
+                    deleted_channels=decorate_channel_languages(deleted, templates))
 
     def _template_channel(self, actor, local_id):
-        self._actor(actor)
+        tenant, _ = self._actor(actor)
         if self.channel_directory:
-            return self.channel_directory.template_identity(local_id)
-        row = next((r for r in self.channels(actor) if str(r['id']) == str(local_id)), None)
+            row = self.channel_directory.template_identity(local_id)
+        else:
+            row = next((r for r in self.channels(actor) if str(r['id']) == str(local_id)), None)
         if row is None or not row.get('channel_id'):
             raise WorkflowError('channel_unavailable', '频道不存在或已移除', 404)
+        with self.db() as c:
+            channel_removal.require_listed(c, tenant, row['channel_id'])
         return row
 
     def get_channel_template(self, actor, local_id):
@@ -450,6 +465,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         if channel is None or not channel.get('eligible'):raise WorkflowError('channel_unavailable','请选择授权有效且支持封面设置的频道',409)
         if pool_claim:
             self.pools.check_source(pool_claim, channel, material)
+        else:
+            with self.db() as c:
+                channel_removal.require_listed(c, tenant, channel['channel_id'])
         if request['comment_template'] and not channel.get('comment_eligible'):raise WorkflowError('comment_scope_required','该频道尚未获得首评权限',409)
         # Validate all syntax/required fields before allocating a short link.
         for field in ('title','description','comment'):render(request[field+'_template'],material,field,allow_unresolved=True)
@@ -502,7 +520,10 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         body['status']=state
         with self.db(True) as c:
             if pool_claim:
+                # Removal already released every unbound claim under this same write lock.
                 self.pools.bind(c, pool_claim, task_id)
+            else:
+                channel_removal.require_listed(c, tenant, channel['channel_id'])
             try:c.execute('INSERT INTO youtube_auto_preparation(id,tenant,owner,operation_id,request_sha,state,version,body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(task_id,tenant,owner,op,digest,state,1,encode(body),created,created))
             except sqlite3.IntegrityError:
                 previous=c.execute('SELECT * FROM youtube_auto_preparation WHERE tenant=? AND owner=? AND operation_id=?',(tenant,owner,op)).fetchone()

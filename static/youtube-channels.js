@@ -6,7 +6,7 @@
   const time = value => value ? new Date(value).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '—';
   let auth, rows = [], editor = null, serial = 0, timer, polls = 0;
   async function api(path, options = {}) {
-    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes('pool/') || path.endsWith('/profile') ? 60000 : 12000);
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes('pool/') || path.startsWith('/channel-list/') || path.endsWith('/profile') ? 60000 : 12000);
     try {
       const response = await fetch(path.startsWith('/api/') ? path : BASE + path, {
         credentials:'same-origin',cache:'no-store',...options,signal:controller.signal,
@@ -25,17 +25,83 @@
     for (const r of rows) if (r.channel_id === channelId && value.version >= (r.pool?.version || 0)) r.pool = value;
     renderRows();
   }});
-  const shared = window.createYoutubeGlobalPool({api,esc,time,pool,edit:openEditor});
+  const issues = {language:'缺语种',cover:'缺封面要求',blocked:'授权不可用',checking:'核验中',unknown:'待核实',comment:'缺首评权限'};
+  function channelIssues(r) {
+    const result=[], fields=r.template.configured_fields;
+    if (!r.language) result.push('language');
+    if (!fields.includes('cover_requirements')) result.push('cover');
+    if (!r.eligible) result.push(['checking','blocked'].includes(r.auth_status) ? r.auth_status : 'unknown');
+    else if (fields.includes('comment') && !r.comment_eligible) result.push('comment');
+    return result;
+  }
+  const reason = r => channelIssues(r).map(key=>issues[key]).join(' · ');
+  function matchesStatus(r) {
+    const key=$('#channel-status').value;
+    if (!key) return true;
+    if (key==='verified') return r.eligible;
+    const missing=channelIssues(r);
+    if (key==='ready') return !missing.length;
+    if (key==='unavailable') return !!missing.length;
+    return missing.includes(key);
+  }
+
+  let deleted=[], showingDeleted=false, visibleTargets=[], pending=null, saving=false;
+  const marked=new Set();
+  const markKey=r=>JSON.stringify([r.channel_id,r.id,r.removal_version]);
+  const name=r=>r.name || r.channel_id || '未命名频道';
+  function checkbox(r) {
+    return `<input type="checkbox" data-mark="${esc(markKey(r))}" aria-label="选择删除 ${esc(name(r))}" ${marked.has(markKey(r))?'checked':''} ${r.channel_id?'':'disabled'}>`;
+  }
+  function deleteButton(r,link=false) {
+    return `<button type="button" class="${link?'yg-link channel-remove':'btn btn-danger btn-sm'}" data-delete-channel="${esc(r.id)}" aria-label="删除 ${esc(name(r))}" ${r.channel_id?'':'disabled'}>删除</button>`;
+  }
+  function targets() {
+    return [...new Map(visibleTargets.filter(r=>marked.has(markKey(r))).map(r=>[r.channel_id,r])).values()];
+  }
+  function updateBulk() {
+    const total=targets().length, all=$('#channel-check-all');
+    all.disabled=!visibleTargets.length;
+    all.checked=!!total && visibleTargets.every(r=>marked.has(markKey(r)));
+    all.indeterminate=!!total && !all.checked;
+    $('#channel-delete').disabled=!total;
+    const label=shared.active?'删除所选':'批量删除';
+    $('#channel-delete').textContent=total ? `${label}（${total}）` : label;
+  }
+  function syncSelection(view,enabled) {
+    // Keep deletion strictly scoped to the current filter and the current identities.
+    visibleTargets=enabled ? view.filter(r=>r.channel_id) : [];
+    const keys=new Set(visibleTargets.map(markKey));
+    for (const key of marked) if (!keys.has(key)) marked.delete(key);
+    $('#channel-bulk').hidden=!enabled;
+    updateBulk();
+  }
+  const shared=window.createYoutubeGlobalPool({api,esc,time,pool,edit:openEditor,
+    management:{reason,matchesStatus,checkbox,deleteButton,syncSelection}});
   function renderRows(checking=false) {
     if (shared.active) { shared.channels(rows,checking); return; }
-    const query = $('#channel-search').value.trim().toLowerCase();
-    const visible = rows.filter(r => (r.name + ' ' + r.channel_id + ' ' + r.id).toLowerCase().includes(query));
-    $('#channel-count').textContent = `共 ${rows.length} 个频道${query ? ' · 匹配 ' + visible.length + ' 个' : ''}`;
-    $('#channel-table').innerHTML = visible.length ? visible.map(r => {
-      const t = r.template, status = {verified:'鉴权通过',checking:'核验中',blocked:'不可发布',unknown:'待核实'}[r.auth_status] || '待核实';
-      const url = /^https:\/\/www\.youtube\.com\/channel\/UC[A-Za-z0-9_-]{22}$/.test(r.channel_url || '') ? r.channel_url : '';
-      return `<tr><td>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(r.name || '未命名频道')} ↗</a>` : `<strong>${esc(r.name || '未命名频道')}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></td><td>${esc(r.language_label || '未设置语种')}</td><td><span class="badge badge-${r.eligible ? 'green' : r.auth_status === 'blocked' ? 'red' : 'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td><td>${r.comment_eligible ? '已授权' : r.auth_status === 'verified' ? '未授权' : '待核实'}</td><td><div class="template-tags">${t.configured_fields.length ? t.configured_fields.map(f => `<span class="badge badge-blue">${esc(names[f])}</span>`).join('') : '<span class="channel-meta">未配置 · 保留原值</span>'}</div></td><td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td><td>${shared.column(r,false)}</td><td>${shared.column(r,true)}</td><td>${pool.summary(r.pool)}</td><td><div class="yp-actions"><button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button><button class="btn btn-secondary btn-sm yp-open" data-pool="${esc(r.id)}">素材池</button></div></td></tr>`;
-    }).join('') : '<tr><td colspan="10" class="channel-empty">暂无匹配的频道</td></tr>';
+    const query=$('#channel-search').value.trim().toLowerCase();
+    const source=showingDeleted?deleted:rows;
+    const visible=source.filter(r=>matchesStatus(r) && (r.name+' '+r.channel_id+' '+r.id).toLowerCase().includes(query));
+    $('#channel-content h2').textContent=showingDeleted?'已删除频道':'全部频道';
+    $('#show-deleted').textContent=showingDeleted?'返回频道列表':`已删除（${deleted.length}）`;
+    $('#channel-count').textContent=`共 ${source.length} 个频道${query || $('#channel-status').value ? ' · 匹配 ' + visible.length + ' 个' : ''}`;
+    syncSelection(visible,!showingDeleted);
+    $('#channel-table').innerHTML=visible.map(r=>{
+      const t=r.template, status=r.eligible?'鉴权通过':issues[r.auth_status] || '待核实';
+      const url=/^https:\/\/www\.youtube\.com\/channel\/UC[A-Za-z0-9_-]{22}$/.test(r.channel_url || '') ? r.channel_url : '';
+      const title=esc(r.name || '未命名频道');
+      const actions=showingDeleted ? `<button type="button" class="btn btn-secondary btn-sm" data-restore-channel="${esc(r.id)}">恢复</button>`
+        : `<button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button><button class="btn btn-secondary btn-sm yp-open" data-pool="${esc(r.id)}">素材池</button>${deleteButton(r)}`;
+      return `<tr>
+        <td><div class="yg-channel-name">${showingDeleted?'':checkbox(r)}<div>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${title} ↗</a>` : `<strong>${title}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></div></div></td>
+        <td>${esc(r.language_label || '未设置语种')}</td>
+        <td><span class="badge badge-${r.eligible?'green':r.auth_status==='blocked'?'red':'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td>
+        <td>${r.comment_eligible?'已授权':r.auth_status==='verified'?'未授权':'待核实'}</td>
+        <td><div class="template-tags">${t.configured_fields.length?t.configured_fields.map(f=>`<span class="badge badge-blue">${esc(names[f])}</span>`).join(''):'<span class="channel-meta">未配置 · 保留原值</span>'}</div></td>
+        <td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td>
+        <td>${showingDeleted?'—':shared.column(r,false)}</td><td>${showingDeleted?'—':shared.column(r,true)}</td>
+        <td>${pool.summary(r.pool)}</td><td><div class="yp-actions">${actions}</div></td></tr>`;
+    }).join('') || '<tr><td colspan="10" class="channel-empty">暂无匹配的频道</td></tr>';
   }
   async function loadChannels(force = false, polling = false) {
     clearTimeout(timer); const current = ++serial;
@@ -47,6 +113,7 @@
       if (result.error) throw new Error(result.error);
       const previous = new Map(rows.map(r => [r.channel_id,r.pool]));
       rows = result.channels;
+      deleted = result.deleted_channels || [];
       for (const r of rows) {
         const saved = previous.get(r.channel_id);
         if (saved && saved.version > (r.pool?.version || 0)) r.pool = saved;
@@ -55,7 +122,7 @@
       if (result.checking && polls++ < 40) { message('正在核验频道授权，模板仍可编辑。'); timer = setTimeout(() => loadChannels(false,true),1500); }
       else if (result.checking) message('核验尚未完成，请稍后刷新频道状态。');
       else $('#page-message').classList.add('hidden');
-    } catch (error) { if (current === serial) { message(error.message, true); if (error.status === 401 || error.status === 403) { rows = []; if (shared.active) shared.channels([],true); $('#channel-content').classList.add('hidden'); } } }
+    } catch (error) { if (current === serial) { message(error.message, true); if (error.status === 401 || error.status === 403) { rows = []; deleted = []; if (shared.active) shared.channels([],true); $('#channel-content').classList.add('hidden'); } } }
   }
   function editorMessage(text, error = false) {
     $('#template-message').className = text ? 'template-message note-box ' + (error ? 'note-error' : 'note-blue') : '';
@@ -116,7 +183,88 @@
       button.addEventListener('click', () => { const input = $('#' + node.dataset.target); input.setRangeText(button.textContent,input.selectionStart,input.selectionEnd,'end'); input.focus(); }); node.appendChild(button);
     }
   });
-  $('#channel-search').addEventListener('input',renderRows);
+  const dialog=$('#channel-confirm'), commit=$('#channel-commit'), cancel=$('#channel-cancel');
+  function confirmChannels(list,restore=false) {
+    if (!list.length || dialog.open) return;
+    const action=restore?'恢复':'删除';
+    pending={list,restore,action};
+    $('#channel-confirm-title').textContent=`确认${action} ${list.length} 个频道？`;
+    $('#channel-confirm-help').textContent=restore
+      ? '恢复到当前团队的频道列表。原有模板和素材会保留，发布计划需要手动重新启用。'
+      : '将从当前团队的频道列表和全局素材池移除，并暂停对应的单频道素材池。已创建的任务照常处理，YouTube 频道和视频不受影响。可在频道列表的「已删除」中恢复。';
+    $('#channel-confirm-list').innerHTML=list.map(r=>`<li><div><strong>${esc(name(r))}</strong><small>${esc(r.channel_id)}</small></div>
+      <span class="yg-status ${reason(r)?'yg-warning':'yg-good'}">${esc(reason(r)||'可参与')}</span></li>`).join('');
+    $('#channel-confirm-error').hidden=true;
+    commit.className='btn '+(restore?'btn-primary':'btn-danger');
+    commit.textContent='确认'+action;
+    commit.disabled=false;
+    dialog.showModal();
+  }
+  cancel.onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if (saving) e.preventDefault();};
+  dialog.onclose=()=>{pending=null;};
+  commit.onclick=async()=>{
+    if (!pending || saving) return;
+    const {list,restore,action}=pending;
+    const error=$('#channel-confirm-error');
+    const current=new Map((restore?deleted:rows).map(r=>[markKey(r),r]));
+    if (list.some(r=>!current.has(markKey(r)) || reason(current.get(markKey(r)))!==reason(r))) {
+      error.textContent='频道或状态已变化，请关闭后重新选择。';
+      error.hidden=false;
+      commit.disabled=true;
+      return;
+    }
+    const channels=list.map(r=>({id:String(r.id),channel_id:r.channel_id,version:r.removal_version}));
+    saving=commit.disabled=cancel.disabled=true;
+    commit.textContent=action+'中…';
+    try {
+      const result=await api('/channel-list/'+(restore?'restore':'delete'),{method:'POST',body:JSON.stringify({channels})});
+      const changed=new Set(result.changed);
+      // Discard older polling results before drawing the updated directory.
+      clearTimeout(timer); ++serial;
+      if (restore) deleted=deleted.filter(r=>!changed.has(r.channel_id));
+      else rows=rows.filter(r=>!changed.has(r.channel_id));
+      renderRows();
+      await Promise.all([loadChannels(),shared.active && shared.afterRemoval(result)]);
+      const toast=document.createElement('div');
+      toast.className='toast '+(result.skipped.length?'toast-error':'toast-success');
+      toast.textContent=`已${action} ${changed.size} 个频道`+(result.skipped.length?`，${result.skipped.length} 个频道已变更，已跳过。`:'。');
+      $('#toast-root').replaceChildren(toast);
+      setTimeout(()=>toast.remove(),5000);
+      dialog.close();
+    } catch (err) {
+      error.textContent=err.status && err.status<500 ? err.message : '操作结果待核对，请关闭后刷新频道列表。';
+      error.hidden=false;
+      commit.textContent='确认'+action;
+    } finally { saving=cancel.disabled=false; }
+  };
+  $('#channel-check-all').onchange=e=>{
+    marked.clear();
+    if (e.target.checked) for (const r of visibleTargets) marked.add(markKey(r));
+    document.querySelectorAll('[data-mark]').forEach(el=>{el.checked=marked.has(el.dataset.mark);});
+    updateBulk();
+  };
+  $('#channel-delete').onclick=()=>confirmChannels(targets());
+  document.addEventListener('change',e=>{
+    const key=e.target.dataset.mark;
+    if (!key) return;
+    if (e.target.checked) marked.add(key); else marked.delete(key);
+    updateBulk();
+  });
+  document.addEventListener('click',e=>{
+    const button=e.target.closest('[data-delete-channel],[data-restore-channel]');
+    if (!button) return;
+    const {deleteChannel,restoreChannel}=button.dataset;
+    const row=(restoreChannel?deleted:rows).find(r=>String(r.id)===(restoreChannel || deleteChannel));
+    if (row) confirmChannels([row],!!restoreChannel);
+  });
+  $('#show-deleted').onclick=()=>{
+    showingDeleted=!showingDeleted;
+    $('#channel-search').value=$('#channel-status').value='';
+    renderRows();
+  };
+  $('#channel-status').onchange=()=>renderRows();
+  $('#channel-search').addEventListener('input',()=>renderRows());
   $('#channel-table').addEventListener('click',event => { const button = event.target.closest('[data-edit]'); if (button) openEditor(button.dataset.edit);
     const profile = event.target.closest('[data-profile]');
     if (profile) shared.profile(rows.find(row=>String(row.id)===profile.dataset.profile));

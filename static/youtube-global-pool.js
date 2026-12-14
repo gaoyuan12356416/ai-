@@ -1,6 +1,7 @@
 (() => {
   'use strict';
-  window.createYoutubeGlobalPool = ({api,esc,time,pool,edit}) => {
+  window.createYoutubeGlobalPool = ({api,esc,time,pool,edit,management}) => {
+    const {reason:unavailable,matchesStatus,checkbox,deleteButton,syncSelection}=management;
     const active = new URLSearchParams(location.search).get('pool')==='global';
     const $ = id => document.getElementById('yg-'+id);
     const btn = (id,name,primary=false) => `<button type="button" id="yg-${id}" class="btn btn-${primary?'primary':'secondary'} btn-sm">${name}</button>`;
@@ -52,17 +53,11 @@
       $('controls').disabled=value || !data;
       $('tools').disabled=value || !data;
     }
-    function unavailable(r) {
-      const reasons = [];
-      if (!r.language) reasons.push('缺语种');
-      if (!r.template.configured_fields.includes('cover_requirements')) reasons.push('缺封面要求');
-      if (!r.eligible) reasons.push(r.auth_status==='checking'?'核验中':'授权不可用');
-      else if (r.template.configured_fields.includes('comment') && !r.comment_eligible) reasons.push('缺首评权限');
-      return reasons.join(' · ');
-    }
+    let deleting=false;
     function filterRows() {
       const keyword=$('find').value.trim().toLowerCase(), lang=$('lang').value;
       return rows.filter(r=>(!keyword || (r.name+' '+r.channel_id+' '+r.id).toLowerCase().includes(keyword))
+        && matchesStatus(r)
         && (!lang || (lang==='none'?!r.language:r.language===lang))
         && (!$('selected').checked || selected.has(r.channel_id)));
     }
@@ -75,14 +70,14 @@
       const chosen=selectedRows();
       const ready=chosen.filter(r=>!unavailable(r)).length;
       $('count').textContent=directoryReady
-        ? `已选 ${chosen.length} 个 · 可参与 ${ready} 个 · 显示 ${shown} / ${rows.length} 个频道`
+        ? `${deleting?'计划已选':'已选'} ${chosen.length} 个 · 可参与 ${ready} 个 · 显示 ${shown} / ${rows.length} 个频道`
         : '正在读取频道列表…';
     }
     function channelRow(r) {
       const reason=unavailable(r), p=r.profile;
       const themes=p?.available ? p.themes.slice(0,2).map(t=>t.name).join(' / ') : '';
       return `<tr>
-        <td><label class="yg-channel-name"><input type="checkbox" data-channel="${esc(r.channel_id)}" ${selected.has(r.channel_id)?'checked':''}>
+        <td><label class="yg-channel-name">${deleting ? checkbox(r) : `<input type="checkbox" data-channel="${esc(r.channel_id)}" ${selected.has(r.channel_id)?'checked':''}>`}
           <span><strong>${esc(r.name || '未命名频道')}</strong><small>${esc(r.channel_id)}</small></span></label></td>
         <td>${esc(r.language_label || '未设置语种')}</td>
         <td><span class="yg-status ${reason?'yg-warning':'yg-good'}">${esc(reason||'可参与')}</span></td>
@@ -91,12 +86,20 @@
         <td><div class="yg-row-actions">
           <button type="button" class="yg-link" data-profile="${esc(r.id)}">查看画像</button>
           <button type="button" class="yg-link" data-template="${esc(r.id)}">编辑模板</button>
+          ${deleteButton(r,true)}
         </div></td></tr>`;
     }
     function renderChannels() {
       if (!data) return;
       const view=filterRows();
       renderCount(view.length);
+      syncSelection(view,deleting);
+      $('participation').hidden=deleting;
+      $('rules').hidden=deleting;
+      $('remove-help').hidden=!deleting;
+      $('manage').textContent=deleting?'退出批量删除':'批量删除';
+      $('selection').classList.toggle('yg-deleting',deleting);
+      $('column').textContent=deleting?'选择要删除的频道':'频道';
       const empty=!directoryReady?'正在读取频道列表…':rows.length?'暂无匹配的频道':'频道列表中暂无频道';
       $('channels').innerHTML=view.map(channelRow).join('') || `<tr><td class="yg-no-channels" colspan="6">${empty}</td></tr>`;
       updateControls();
@@ -204,13 +207,15 @@
             <small>随机模式下各频道独立排期，同一天至少间隔 60 分钟。当天随机时点及已安排任务保持不变。</small></div>
           </div>
           <details id="yg-selection"><summary>参与频道　<span id="yg-count"></span></summary>
-            <p>只匹配同语种频道。先看受众和题材，再给无画像频道、历史收入较低的频道补位。频道配置不全时自动跳过。</p>
+            <p id="yg-rules">只匹配同语种频道。先看受众和题材，再给无画像频道、历史收入较低的频道补位。频道配置不全时自动跳过。</p>
+            <p id="yg-remove-help" hidden>请勾选要删除的频道。仅删除当前筛选结果中勾选的频道，原来的参与勾选不会带入。</p>
             <div class="yg-filters"><input id="yg-find" class="input" placeholder="搜索频道名称或 ID" aria-label="搜索频道名称或 ID">
             <select class="select" aria-label="频道语种" id="yg-lang"></select><label><input id="yg-selected" type="checkbox"> 仅已选</label>
-            ${btn('all','全选筛选结果')+btn('ready','选中可参与频道')+btn('clear','清空选择')}</div>
+            <div class="yp-actions" id="yg-participation">${btn('all','全选筛选结果')+btn('ready','选中可参与频道')+btn('clear','清空选择')}</div>
+            <button type="button" class="btn btn-danger btn-sm" id="yg-manage">批量删除</button></div>
             <div class="yg-channel-scroll" role="region" aria-label="参与频道列表" tabindex="0">
               <table class="yg-channel-table" aria-label="参与频道">
-                <thead><tr><th scope="col">频道</th><th scope="col">语种</th><th scope="col">参与状态</th>
+                <thead><tr><th scope="col" id="yg-column">频道</th><th scope="col">语种</th><th scope="col">参与状态</th>
                   <th scope="col">受众方向</th><th scope="col">偏好题材</th><th scope="col">操作</th></tr></thead>
                 <tbody id="yg-channels"></tbody>
               </table>
@@ -235,7 +240,12 @@
       $('paste').onclick=()=>{ $('pastebox').hidden=!$('pastebox').hidden; $('ids').focus(); };
       $('preview').onclick=()=>pool.globalImport(options,$('ids').value.split(/[\s,，;；]+/).filter(Boolean));
       for (const id of ['mode','times','daily']) $(id).oninput=()=>{dirty=true;updateControls();};
-      $('find').oninput=$('lang').onchange=$('selected').onchange=renderChannels;
+      const status=document.getElementById('channel-status');
+      $('lang').after(status);
+      syncSelection([],false);
+      $('manage').before(document.getElementById('channel-bulk'));
+      $('manage').onclick=()=>{deleting=!deleting;renderChannels();};
+      $('find').oninput=$('lang').onchange=$('selected').onchange=status.onchange=renderChannels;
       $('channels').onchange=e=>{
         const key=e.target.dataset.channel;
         if (!key) return;
@@ -272,6 +282,14 @@
       await read(true);
       $('selection').open=!data?.pool.channels.length;
     }
-    return {init,channels,profile,column,active};
+    async function afterRemoval(result) {
+      for (const ch of result.changed) selected.delete(ch);
+      // Keep unsaved schedule edits. Do not absorb an intervening editor's version.
+      if (editVersion===result.previous_pool_version) editVersion=result.pool.version;
+      data.pool=result.pool;
+      if (!result.skipped.length) deleting=false;
+      await read();
+    }
+    return {init,channels,profile,column,active,afterRemoval};
   };
 })();

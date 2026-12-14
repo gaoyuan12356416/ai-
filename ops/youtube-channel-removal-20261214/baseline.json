@@ -1,0 +1,11 @@
+{
+  "features/youtube_auto_publish/channels.py": "8179ce584bf60228f8eb7c86dc259ecbf605a0401b5c1bbeba452fd3810a7a03",
+  "features/youtube_auto_publish/channel_pool.py": "553a32a1aa0e5fc3742f291c5f238ef11a899b48f746bdcf8ad7419faf2f3d5b",
+  "features/youtube_auto_publish/global_pool.py": "4784581058b2bef93346df1569c552c8154749ceb92e9e0d397be160879ef015",
+  "features/youtube_auto_publish/service.py": "f0ecefc1ffb116af87d8b9ee8002fbb2f69626eee4586e00807918a681c4d4df",
+  "static/youtube-global-pool.css": "f6c3a00651a8ab3424c3aa8b97c72cee2cd247c80aea1a23dd6bdfd69f22e159",
+  "static/youtube-global-pool.js": "381ce7d1113f114b3fa970e7439a707cbb66857c23a661296c905dd479209a22",
+  "static/youtube-channels.js": "9699460f4cb0753752bb18be422db2cd00db6df5c991221d464cd1cab8684491",
+  "static/youtube-channels.html": "d48373c4be8f8081b3c56a21cb6f281bbce41748f66f9d61ae4b28e344b9e92b",
+  "app.py": "f33747926a0105c8aea0ad87da9303edb2765ab174a9e888615b48aa9231c1ca"
+}

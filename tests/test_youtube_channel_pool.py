@@ -382,6 +382,17 @@ class ChannelPools(unittest.TestCase):
         self.assertEqual(send.call_args.args[1],409)
         dispatch(handler,urlsplit(url+'/fake'))
         self.assertEqual(send.call_args.args[1],404)
+        directory = '/api/youtube-auto-publish/channel-list/'
+        for action,version in [('delete',0),('restore',1)]:
+            handler._youtube_auto_json.return_value=dict(channels=[dict(id='1',channel_id=self.key[1],version=version)])
+            dispatch(handler,urlsplit(directory+action))
+            handler._youtube_auto_actor.assert_called_with('youtubeChannelList')
+            self.assertEqual(send.call_args.args[1],200)
+            self.assertEqual(send.call_args.args[2]['changed'],[self.key[1]])
+        handler._youtube_auto_json.reset_mock()
+        handler._youtube_auto_actor.return_value=None
+        dispatch(handler,urlsplit(directory+'delete'))
+        handler._youtube_auto_json.assert_not_called()
 
     def test_beijing_exact_boundary_and_next_day(self):
         now=datetime(2026,12,31,15,30,0,tzinfo=timezone.utc)
