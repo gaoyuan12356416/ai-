@@ -61,6 +61,11 @@ h2 .icon{width:22px;height:23px;margin-left:-2px}
 .poster img{width:100%;height:100%;object-position:top center;transition:transform .36s ease}
 .name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;font-weight:600;line-height:1.3;font-size:clamp(13px,3.57vw,16px);letter-spacing:-.018em;max-width:100%;color:#f6f4f6}
 #picks .card:nth-child(n+4){display:none}
+/* Match the responsive picks row before the deferred script arranges it. */
+#feed[data-seeded]>.card:nth-child(-n+3){display:none}
+@media(min-width:540px){#feed[data-seeded]>.card:nth-child(-n+4){display:none}}
+@media(min-width:760px){#feed[data-seeded]>.card:nth-child(-n+5){display:none}}
+@media(min-width:1060px){#feed[data-seeded]>.card:nth-child(-n+6){display:none}}
 #categories{display:flex;align-items:center;gap:8px;padding:4px var(--side) 5px;overflow:auto;scrollbar-width:none;margin:23px calc(-1 * var(--side)) 11px;scroll-padding:var(--side)}
 #categories::-webkit-scrollbar{display:none}
 #categories button{height:34px;color:#ccc8d0;background:#232227;border-radius:22px;font-size:14px;font-weight:550;white-space:nowrap;flex:0 0 auto;letter-spacing:-.012em;padding:0 16px}

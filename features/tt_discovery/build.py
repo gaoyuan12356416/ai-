@@ -248,9 +248,10 @@ def build(resources, days, *, activate=True):
                     plain=stage/'html'/(lang+'.html')
                     plain.write_text(template.substitute(texts),encoding='utf8')
                     os.link(plain,stage/'html'/('a-'+lang+'.html'))
+                    modern_cards=[markup(it,i,mobile=mobile) for i,it in enumerate(items[:PAGE_SIZE])]
                     variant=dict(texts,css=modern_css,js=detail_asset,hero=hero,example=example,
                                  hero_sources=phone_sources(phone_hero),preload=preload,
-                                 cards=''.join(markup(it,i,mobile=mobile) for i,it in enumerate(items[:PAGE_SIZE])))
+                                 picks_html=''.join(modern_cards[:6]),cards=''.join(modern_cards))
                     variant.update({key:ESC(value) for key,value in extra[ui].items()})
                     variant['copy']=compact(dict(strings={ui:translations[ui]},clips=clips)).replace('<',r'\u003c')
                     (stage/'html'/('b-'+lang+'.html')).write_text(modern.substitute(variant),encoding='utf8')

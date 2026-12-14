@@ -55,6 +55,7 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
       card.hidden=!all && i<n;
       if(card.hidden) picks.append(clone(card));
     });
+    feed.removeAttribute('data-seeded');
     observePosters(picks);
   }
   window.addEventListener('resize',()=>arrange());
