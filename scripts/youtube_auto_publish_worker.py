@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import app
+from features.youtube_auto_publish.pool_planner import PoolPlanner, current_operator
 from features.youtube_auto_publish.worker_runtime import PreparationLane
 from features.youtube_auto_publish.runtime import build_service,readonly_runner
 from features.youtube_auto_publish.engine import ReviewedYouTubePublishEngine,ReviewedYouTubeHTTPClient
@@ -55,6 +56,9 @@ def main():
     enabled=lambda: not STOP and os.environ.get('YOUTUBE_AUTO_ENABLED','0')=='1' and os.environ.get('YOUTUBE_LIVE_ENABLED','0')=='1'
     preparation=PreparationLane(os.environ.get('YOUTUBE_AUTO_PREPARATION_WORKERS','2'),enabled=enabled)
     preparation.start(workflow,worker_id)
+    pools=PoolPlanner(workflow,lambda item: current_operator(app,workflow,item),enabled=enabled)
+    pools.thread.start()
+    logging.info("YouTube channel pool planner started; interval=60s, horizon=24h")
     logging.info('YouTube %s slots=%s started','enqueue planner' if dispatch_enabled else 'preparation',preparation.workers)
     try:
         while not STOP:
@@ -73,6 +77,7 @@ def main():
                 time.sleep(1)
     finally:
         # Stop new claims, then drain already claimed generation/enqueue work.
+        pools.close()
         preparation.close()
     return 0
 

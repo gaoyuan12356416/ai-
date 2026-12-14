@@ -93569,9 +93569,10 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         prefix = "/api/youtube-auto-publish"
         path = parsed.path[len(prefix):]
         channel_template = re.fullmatch(r"/channels/([1-9][0-9]{0,18})/template", path)
+        channel_pool = re.fullmatch(r"/channels/([1-9][0-9]{0,18})/pool(?:/([a-z/]+))?", path)
         # Reads from the publishing form keep its existing navigation authorization.
         nav_key = "youtubeAutoPublish"
-        if path == "/channel-list" or (channel_template and self.command == "POST"):
+        if channel_pool or path == "/channel-list" or (channel_template and self.command == "POST"):
             nav_key = "youtubeChannelList"
         elif channel_template:
             nav_key = ("youtubeAutoPublish", "youtubeChannelList")
@@ -93579,6 +93580,14 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         if actor is None:
             self.close_connection = True
             return
+        if channel_pool:
+            if self.command == "POST" and channel_pool.group(2) in ("items/preview", "items", "enable"):
+                actor = self._youtube_auto_actor("youtubeAutoPublish")
+                if actor is None:
+                    self.close_connection = True
+                    return
+            from features.youtube_auto_publish.pool_routes import dispatch
+            return dispatch(self, parsed, actor, channel_pool, globals())
         if path == "/short-links" or path.startswith("/short-links/"):
             from features.youtube_auto_publish.manual_link_routes import dispatch
             return dispatch(self, parsed, actor, globals())

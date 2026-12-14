@@ -6,7 +6,7 @@
   const time = value => value ? new Date(value).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '—';
   let auth, rows = [], editor = null, serial = 0, timer, polls = 0;
   async function api(path, options = {}) {
-    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 12000);
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes("/pool/") ? 60000 : 12000);
     try {
       const response = await fetch(path.startsWith('/api/') ? path : BASE + path, {
         credentials:'same-origin',cache:'no-store',...options,signal:controller.signal,
@@ -21,6 +21,10 @@
     $('#page-message').className = 'note-box ' + (error ? 'note-error' : 'note-blue');
     $('#page-message').textContent = text;
   }
+  const pool = window.createYoutubeChannelPool({api, esc, time, updated: (channelId, value) => {
+    for (const r of rows) if (r.channel_id === channelId && value.version >= (r.pool?.version || 0)) r.pool = value;
+    renderRows();
+  }});
   function renderRows() {
     const query = $('#channel-search').value.trim().toLowerCase();
     const visible = rows.filter(r => (r.name + ' ' + r.channel_id + ' ' + r.id).toLowerCase().includes(query));
@@ -28,8 +32,8 @@
     $('#channel-table').innerHTML = visible.length ? visible.map(r => {
       const t = r.template, status = {verified:'鉴权通过',checking:'核验中',blocked:'不可发布',unknown:'待核实'}[r.auth_status] || '待核实';
       const url = /^https:\/\/www\.youtube\.com\/channel\/UC[A-Za-z0-9_-]{22}$/.test(r.channel_url || '') ? r.channel_url : '';
-      return `<tr><td>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(r.name || '未命名频道')} ↗</a>` : `<strong>${esc(r.name || '未命名频道')}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></td><td>${esc(r.language_label || '未设置语种')}</td><td><span class="badge badge-${r.eligible ? 'green' : r.auth_status === 'blocked' ? 'red' : 'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td><td>${r.comment_eligible ? '已授权' : r.auth_status === 'verified' ? '未授权' : '待核实'}</td><td><div class="template-tags">${t.configured_fields.length ? t.configured_fields.map(f => `<span class="badge badge-blue">${esc(names[f])}</span>`).join('') : '<span class="channel-meta">未配置 · 保留原值</span>'}</div></td><td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td><td><button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button></td></tr>`;
-    }).join('') : '<tr><td colspan="7" class="channel-empty">暂无匹配的频道</td></tr>';
+      return `<tr><td>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(r.name || '未命名频道')} ↗</a>` : `<strong>${esc(r.name || '未命名频道')}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></td><td>${esc(r.language_label || '未设置语种')}</td><td><span class="badge badge-${r.eligible ? 'green' : r.auth_status === 'blocked' ? 'red' : 'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td><td>${r.comment_eligible ? '已授权' : r.auth_status === 'verified' ? '未授权' : '待核实'}</td><td><div class="template-tags">${t.configured_fields.length ? t.configured_fields.map(f => `<span class="badge badge-blue">${esc(names[f])}</span>`).join('') : '<span class="channel-meta">未配置 · 保留原值</span>'}</div></td><td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td><td>${pool.summary(r.pool)}</td><td><div class="yp-actions"><button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button><button class="btn btn-secondary btn-sm yp-open" data-pool="${esc(r.id)}">素材池</button></div></td></tr>`;
+    }).join('') : '<tr><td colspan="8" class="channel-empty">暂无匹配的频道</td></tr>';
   }
   async function loadChannels(force = false, polling = false) {
     clearTimeout(timer); const current = ++serial;
@@ -39,7 +43,13 @@
       if (current !== serial) return;
       if (!Array.isArray(result.channels)) throw new Error('频道列表响应不完整，请重试');
       if (result.error) throw new Error(result.error);
-      rows = result.channels; renderRows(); $('#channel-content').classList.remove('hidden');
+      const previous = new Map(rows.map(r => [r.channel_id,r.pool]));
+      rows = result.channels;
+      for (const r of rows) {
+        const saved = previous.get(r.channel_id);
+        if (saved && saved.version > (r.pool?.version || 0)) r.pool = saved;
+      }
+      renderRows(); $('#channel-content').classList.remove('hidden');
       if (result.checking && polls++ < 40) { message('正在核验频道授权，模板仍可编辑。'); timer = setTimeout(() => loadChannels(false,true),1500); }
       else if (result.checking) message('核验尚未完成，请稍后刷新频道状态。');
       else $('#page-message').classList.add('hidden');
@@ -95,7 +105,9 @@
     }
   });
   $('#channel-search').addEventListener('input',renderRows);
-  $('#channel-table').addEventListener('click',event => { const button = event.target.closest('[data-edit]'); if (button) openEditor(button.dataset.edit); });
+  $('#channel-table').addEventListener('click',event => { const button = event.target.closest('[data-edit]'); if (button) openEditor(button.dataset.edit);
+    const target = event.target.closest('[data-pool]');
+    if (target) pool.open(rows.find(row => String(row.id) === target.dataset.pool), target); });
   $('#close-template').addEventListener('click',closeEditor);
   $('#template-dialog').addEventListener('cancel',event => { event.preventDefault(); closeEditor(); });
   $('#reload-template').addEventListener('click',() => { if (editor && !editor.loading && !editor.saving) void readTemplate(editor); });

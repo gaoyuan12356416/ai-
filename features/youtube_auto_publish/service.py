@@ -14,6 +14,7 @@ from pathlib import Path
 from .images import decode_cover
 from .templates import DEFAULT_DESCRIPTION, WorkflowError, has_link_source, long_url, render
 from features.moboreels_library.macro_client import contains_macro, resolve_m_url, MoboreelsLinkError
+from .channel_pool import ChannelPool
 from .channel_templates import ChannelTemplateStore
 from .dispatch_cover import offer_if_queued
 from .channel_languages import decorate as decorate_channel_languages
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
  PRIMARY KEY(task_id,version));
 ''')
         self.channel_templates = ChannelTemplateStore(self.db)
+        self.pools = ChannelPool(self)
 
     @contextmanager
     def db(self, write=False):
@@ -202,11 +204,13 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         tenant, _ = self._actor(actor)
         result = self.channel_directory.options(actor, refresh=refresh) if self.channel_directory else {'channels': self.channels(actor)}
         templates = self.channel_templates.all(tenant)
+        pools = self.pools.summaries(tenant)
         rows = []
         for item in result['channels']:
             row = {k: v for k, v in item.items() if k not in ('scopes', 'youtube_account_id')}
             real_id = str(row.get('channel_id') or '')
             row['channel_url'] = 'https://www.youtube.com/channel/' + real_id if re.fullmatch(r'UC[A-Za-z0-9_-]{22}', real_id) else ''
+            row['pool'] = pools.get(real_id) or self.pools.empty_summary()
             row['template'] = self.channel_templates.summary(templates.get(real_id) or self.channel_templates.empty(real_id))
             rows.append(row)
         return dict(result, channels=decorate_channel_languages(rows, templates))
@@ -394,7 +398,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             result['revision']=revision
         return result
 
-    def create_task(self,actor,payload,*,regular_media=None):
+    def create_task(self,actor,payload,*,regular_media=None,pool_claim=None):
         tenant,owner=self._actor(actor)
         if not self.enabled:raise WorkflowError('feature_disabled','YouTube 自动发布暂未启用',503)
         if not isinstance(payload,dict):raise WorkflowError('invalid_request','请求格式无效')
@@ -433,6 +437,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             channels=self.channels(actor)
             channel=next((x for x in channels if str(x['id'])==str(request['channel_id'])),None)
         if channel is None or not channel.get('eligible'):raise WorkflowError('channel_unavailable','请选择授权有效且支持封面设置的频道',409)
+        if pool_claim:
+            self.pools.check_source(pool_claim, channel, material)
         if request['comment_template'] and not channel.get('comment_eligible'):raise WorkflowError('comment_scope_required','该频道尚未获得首评权限',409)
         # Validate all syntax/required fields before allocating a short link.
         for field in ('title','description','comment'):render(request[field+'_template'],material,field,allow_unresolved=True)
@@ -480,6 +486,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                 state = 'review'
         body['status']=state
         with self.db(True) as c:
+            if pool_claim:
+                self.pools.bind(c, pool_claim, task_id)
             try:c.execute('INSERT INTO youtube_auto_preparation(id,tenant,owner,operation_id,request_sha,state,version,body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(task_id,tenant,owner,op,digest,state,1,encode(body),created,created))
             except sqlite3.IntegrityError:
                 previous=c.execute('SELECT * FROM youtube_auto_preparation WHERE tenant=? AND owner=? AND operation_id=?',(tenant,owner,op)).fetchone()

@@ -5,23 +5,24 @@
 <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
 <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8">
 <link rel="stylesheet" href="/youtube-channels.css?v=20261015-cover-requirements-v1">
+<link rel="stylesheet" href="/youtube-channel-pool.css?v=20261214-1">
 </head><body>
 <div class="app">
   <aside class="sidebar">
     <div class="brand"><div class="brand-mark">剧</div><div><strong>AI自动后台</strong><small>内容制作与发布管理</small></div></div>
     <nav id="quickNav" class="nav" aria-label="后台主导航"></nav>
-    <div class="sidebar-note"><strong>YouTube 频道列表</strong><span>频道信息与共用发布模板</span></div>
+    <div class="sidebar-note"><strong>YouTube 频道列表</strong><span>频道模板与素材池</span></div>
   </aside>
   <main class="main">
     <header class="topbar">
-      <div><h1>YouTube 频道列表</h1><p>为每个频道配置文案和封面要求，新建发布时自动带入。</p></div>
+      <div><h1>YouTube 频道列表</h1><p>设置频道模板和素材池，按北京时间安排视频发布。</p></div>
       <div class="toolbar"><div class="user-card" id="userCard"></div><button class="btn btn-secondary" id="authButton">登录</button><button class="btn btn-secondary" id="refreshPage">刷新频道状态</button></div>
     </header>
     <div id="page-message" class="note-box note-blue" role="status">正在加载频道…</div>
     <section id="channel-content" class="panel hidden" aria-label="YouTube 频道">
       <div class="panel-heading"><div><h2>全部频道</h2><span id="channel-count"></span></div><a class="btn btn-primary" href="/youtube-publish.html">前往发布</a></div>
-      <div class="list-toolbar"><p class="channel-rule">共用模板 · 只覆盖已填写字段 · 单次发布仍可修改</p><label class="search-input"><input id="channel-search" placeholder="搜索频道名称或 ID" aria-label="搜索频道名称或 ID"></label></div>
-      <div class="table-scroll"><table class="task-list channel-list"><thead><tr><th>频道</th><th>语种</th><th>发布授权</th><th>首评权限</th><th>自定义模板</th><th>最后修改</th><th>操作</th></tr></thead><tbody id="channel-table"></tbody></table></div>
+      <div class="list-toolbar"><p class="channel-rule">同一频道共用模板和素材池，发布前仍需审核封面。</p><label class="search-input"><input id="channel-search" placeholder="搜索频道名称或 ID" aria-label="搜索频道名称或 ID"></label></div>
+      <div class="table-scroll"><table class="task-list channel-list"><thead><tr><th>频道</th><th>语种</th><th>发布授权</th><th>首评权限</th><th>自定义模板</th><th>模板修改</th><th>素材池状态</th><th>操作</th></tr></thead><tbody id="channel-table"></tbody></table></div>
     </section>
     <footer class="page-footer">AI自动后台 · YouTube 社媒</footer>
   </main>
@@ -45,5 +46,6 @@
 <div id="toast-root" aria-live="polite"></div>
 <script src="/quick-nav.js?v=3e6e44f6a699"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/youtube-channels.js?v=20261201-mobo-code"></script>
+<script src="/youtube-channel-pool.js?v=20261214-1"></script>
+<script src="/youtube-channels.js?v=20261214-1"></script>
 </body></html>

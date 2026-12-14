@@ -76,9 +76,13 @@ class MaterialSource:
             return '', {'configured':False,'message':'素材筛选规则待配置，请等待管理员提供最终 SQL。'}
         return validate_sql(text), {'configured':True,'message':''}
 
-    def _read(self, sql, material_id='', search='', uploader_id='', moboreels=False, compact=False):
+    def _read(self, sql, material_id='', search='', uploader_id='', moboreels=False, compact=False, ids=()):
         projection = ','.join("'%s',COALESCE(CAST(pool.`%s` AS CHAR),'')" % (key,key) for key in COLUMNS)
         condition = "1=1"
+        if ids:
+            if len(ids) > 100 or not all(re.fullmatch(r'[1-9][0-9]{0,18}', mid) for mid in ids):
+                raise WorkflowError('invalid_material_id', '素材标识无效')
+            condition += " AND pool.id IN (" + ','.join(ids) + ")"
         if material_id:
             if re.fullmatch(r'[1-9][0-9]{0,18}', material_id) is None:
                 raise WorkflowError('invalid_material_id','素材标识无效')
@@ -100,7 +104,7 @@ class MaterialSource:
             if direct_path and direct_path.is_file():
                 direct_sql = validate_sql(direct_path.read_text(encoding='utf-8-sig'))
                 visibility = "(pool.intake_deleted=0 AND pool.receipt='')"
-                if material_id or re.fullmatch(r'[1-9][0-9]{0,18}', search):
+                if material_id or ids or re.fullmatch(r'[1-9][0-9]{0,18}', search):
                     # An already selected original ID stays valid after the external importer
                     # retires it, only when its receipt proves the exact live successor.
                     visibility = "(" + visibility + " OR (pool.intake_deleted=1 AND pool.receipt_id IS NOT NULL))"
@@ -215,6 +219,18 @@ class MaterialSource:
                 self.cache=(cache_key,time.monotonic(),self._read(sql,search=search,uploader_id=uploader_id,compact=compact))
             rows=[dict(row) for row in self.cache[2]]
         return dict(state,items=rows,uploaders=uploaders)
+
+    def pool_cards(self, ids):
+        """Exact bounded reads of both library sources, independent of list pagination."""
+        sql, state = self.configuration()
+        if not sql:
+            raise WorkflowError('material_source_unconfigured', state['message'], 409)
+        cards = {}
+        for start in range(0, len(ids), 100):
+            page = ids[start:start + 100]
+            for item in self._read(sql, ids=page, compact=True):
+                cards[item['id']] = item
+        return cards
 
     def get(self, material_id, *, moboreels=False):
         sql, state = self.configuration()
