@@ -201,22 +201,23 @@ def enrich_logs(result):
 def read_hit_origin(task_id):
     """Fixed read-only SQL as the Auto owner, including SQLite WAL sidecars."""
     import subprocess
+    from .hit_timing import ORIGIN_SQL, origin_for_publisher
     if type(task_id) is not int or not 0 < task_id < 2**63:
         raise Error('invalid_request', '', 400)
     code = ("import sqlite3,json,sys; "
             "c=sqlite3.connect(sys.argv[1]+'?mode=ro',uri=True,timeout=5); "
             "c.row_factory=sqlite3.Row; "
-            "r=c.execute('SELECT t.account_id,t.material_id,t.selection_json,t.scheduled_at_utc,r.status AS run_status FROM x_auto_task t JOIN x_auto_run r ON r.id=t.run_id WHERE t.id=?',(int(sys.argv[2]),)).fetchone(); "
+            "r=c.execute(sys.argv[3],(int(sys.argv[2]),)).fetchone(); "
             "print(json.dumps(dict(r) if r else None)); c.close()")
     try:
         result = subprocess.run(['/usr/sbin/runuser','-u','x-post-daily','--','/usr/bin/python3','-c',code,
-                                 lane_paths()['X_AUTO_POST_DB_PATH'].as_uri(),str(task_id)],
+                                 lane_paths()['X_AUTO_POST_DB_PATH'].as_uri(),str(task_id),ORIGIN_SQL],
                                 capture_output=True,text=True,timeout=10,check=True,
                                 env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
         if len(result.stdout)>2*1024*1024:
             raise ValueError()
-        origin = json.loads(result.stdout)
-        if origin and origin.pop('run_status', '') == 'canceled':
+        origin = origin_for_publisher(json.loads(result.stdout))
+        if origin and origin.get('run_status', '') == 'canceled':
             raise Error('x_auto_run_terminated', '本次运行已手动终止', 409)
         return origin
     except (OSError,ValueError,subprocess.SubprocessError):

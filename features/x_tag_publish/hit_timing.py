@@ -5,6 +5,62 @@ import json
 import sqlite3
 
 
+TARGET_POLICY = 'target_midnight_v1'
+TIMING_POLICIES = {'template_release_time_v1', 'profile_one_to_one_release_minus_30m_v1'}
+ORIGIN_SQL = """
+    SELECT t.account_id,t.material_id,t.selection_json,t.scheduled_at_utc,
+           t.schedule_policy,t.status AS task_status,t.unknown_outcome,
+           r.status AS run_status,r.schedule_policy AS run_policy,
+           CASE WHEN t.schedule_policy='target_midnight_v1' THEN r.blacklist_snapshot_json END AS snapshot
+    FROM x_auto_task t JOIN x_auto_run r ON r.id=t.run_id WHERE t.id=?
+"""
+
+
+def origin_for_publisher(row):
+    """Only the relevant immutable account slot crosses the broker boundary."""
+    if not row:
+        return None
+    origin = dict(row)
+    snapshot = origin.pop('snapshot', None)
+    if origin['schedule_policy'] == TARGET_POLICY:
+        try:
+            slots = json.loads(snapshot)['target_random']['account_times']
+            origin['account_slot'] = slots[str(origin['account_id'])]
+        except (ValueError, KeyError, TypeError):
+            origin['account_slot'] = None
+    return origin
+
+
+def _instant(value):
+    if not isinstance(value, str):
+        raise ValueError()
+    parsed = datetime.fromisoformat(value[:-1]+'+00:00' if value.endswith('Z') else value)
+    if parsed.utcoffset() is None:
+        raise ValueError()
+    return parsed.astimezone(timezone.utc)
+
+
+def validated_due(origin, timing):
+    """Mirror the reservation in XAutoStore. Never accept arbitrary later times."""
+    from features.x_posts.service import XPostError
+    try:
+        due = _instant(timing['publish_at_utc'])
+        stored = _instant(origin['scheduled_at_utc'])
+        if origin.get('schedule_policy') == TARGET_POLICY or origin.get('run_policy') == TARGET_POLICY:
+            if (origin.get('schedule_policy') != TARGET_POLICY or origin.get('run_policy') != TARGET_POLICY
+                    or timing.get('policy') not in TIMING_POLICIES):
+                raise ValueError()
+            due = max(due, _instant(origin['account_slot']))
+            if (origin['task_status'] not in {'reserved', 'preparing', 'ready', 'retry_wait', 'publishing', 'reconciling'}
+                    or origin['unknown_outcome'] != 0 or origin['run_status'] == 'canceled'):
+                raise XPostError('x_auto_hit_origin_invalid', '自动任务已结束或发布结果待核对', 409)
+        if stored != due:
+            raise ValueError()
+        return due
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+        raise XPostError('x_auto_hit_timing_invalid', '预约时间与冻结任务不一致', 409) from None
+
+
 _origin_reader = None
 
 
@@ -40,8 +96,9 @@ def assert_due(auto_db, post_store, queue_id, now=None):
     else:
         with closing(sqlite3.connect(str(auto_db)+'?mode=ro', uri=True, timeout=5)) as conn:
             conn.row_factory = sqlite3.Row
-            found = conn.execute('SELECT account_id,material_id,selection_json,scheduled_at_utc FROM x_auto_task WHERE id=?', (task_id,)).fetchone()
-            row = dict(found) if found else None
+            row = origin_for_publisher(conn.execute(ORIGIN_SQL, (task_id,)).fetchone())
+    if row and row.get('run_status') == 'canceled':
+        raise XPostError('x_auto_run_terminated', '本次运行已手动终止', 409)
     if not row:
         raise XPostError('x_auto_hit_origin_invalid', '自动发布来源不存在', 409)
     selection = json.loads(row['selection_json'] or '{}')
@@ -50,8 +107,6 @@ def assert_due(auto_db, post_store, queue_id, now=None):
         return
     if str(row['account_id']) != str(queue['account_id']) or str(row['material_id']) != str(queue['material_id']):
         raise XPostError('x_auto_hit_origin_invalid', '自动发布来源与队列不一致', 409)
-    due = datetime.fromisoformat(timing['publish_at_utc'])
-    if due != datetime.fromisoformat(row['scheduled_at_utc']):
-        raise XPostError('x_auto_hit_timing_invalid', '预约时间与冻结任务不一致', 409)
+    due = validated_due(row, timing)
     if (now or datetime.now(timezone.utc)) < due:
         raise XPostError('x_auto_hit_not_due', '爆款发布尚未到预约时间', 409)
