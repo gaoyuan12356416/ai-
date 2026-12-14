@@ -3685,7 +3685,11 @@ MODULE_PERMISSIONS = {
     "fb_ad_asset_delete": "Meta 剧集广告删除",
     "voiceover_drama_tasks": "配音剧语种任务",
     "x_accounts": "X账号授权管理",
+    "tt_accounts": "TikTok账号授权管理",
+    "x_material_effects": "X素材效果",
     "tt_posts": "TikTok 社媒发布",
+    "tt_promotion_channels": "TT 频道管理（新版）",
+    "tt_promotion_auto": "TT 自动发布（新版）",
     "fb_page_posts": "Facebook Page 自动发布",
     "youtube_auto_publish": "YouTube 自动发布",
     "social_analytics": "社媒数据报表",
@@ -3752,7 +3756,11 @@ DEFAULT_USER_PERMISSIONS = {
     "fb_ad_asset_delete": False,
     "voiceover_drama_tasks": False,
     "x_accounts": False,
+    "tt_accounts": False,
+    "x_material_effects": False,
     "tt_posts": False,
+    "tt_promotion_channels": False,
+    "tt_promotion_auto": False,
     "fb_page_posts": False,
     "youtube_auto_publish": False,
     "social_analytics": False,
@@ -22691,11 +22699,14 @@ def upload_file_to_cos(path, *, return_receipt=False, checkpoint_job_id=None):
             WORK_ROOT, ".runtime", "uploads", upload_job_id,
             hashlib.sha256(object_key.encode("utf-8")).hexdigest() + ".json",
         )
+        from features.drama_synthesis.storage_targets import checkpoint_target
+        upload_bucket, upload_domain = checkpoint_target(checkpoint_path, COS_BUCKET, COS_DOMAIN)
+        object_url = "https://" + upload_domain.strip().strip("/") + "/" + object_key.lstrip("/")
         receipt = resume_upload(
             # The SDK otherwise retries POST internally, outside the durable
             # create/complete fences. Retry only via the verified checkpoint.
             get_cos_client(timeout=max(COS_UPLOAD_TIMEOUT, COS_MULTIPART_TIMEOUT), retry=0),
-            bucket=COS_BUCKET, key=object_key, path=path,
+            bucket=upload_bucket, key=object_key, path=path,
             checkpoint_path=checkpoint_path, progress_callback=media_upload_progress,
             content_type=guess_content_type(path), acl="public-read",
         )
@@ -43474,6 +43485,9 @@ def list_products(force=False):
 
 
 
+    from features.moboreels_library.synthesis import include_product
+    items = include_product(items)
+
     with PRODUCT_CACHE_LOCK:
 
 
@@ -63319,6 +63333,9 @@ def pick_drama_variant(content_id, app_id=None):
 
 
 def fetch_drama_episodes(content_id, app_id=None):
+    if str(app_id or "").strip() == "3360":
+        from features.moboreels_library.synthesis import fetch_episodes
+        return fetch_episodes(content_id)
 
 
 
@@ -94667,6 +94684,10 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
                 json_response(self, status, payload, no_store=True)
             return
 
+        if parsed.path == "/api/tt-accounts" or parsed.path.startswith("/api/tt-accounts/"):
+            from features.tt_accounts.routes import dispatch
+            return dispatch(self, parsed, globals())
+
         if parsed.path == "/api/x-accounts/config":
             if not self._require_cookie_module("x_accounts"):
                 return
@@ -98121,7 +98142,7 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
 
         fb_auto_template_match = re.fullmatch(
             re.escape(FB_AUTO_ADMIN_PREFIX)
-            + r"/templates(?:/[1-9][0-9]*(?:/(?:enable|disable|run-now))?)?",
+            + r"/templates(?:/[1-9][0-9]*(?:/(?:copy|delete|enable|disable|run-now))?)?",
             parsed.path,
         )
         if fb_auto_template_match:
@@ -98134,6 +98155,8 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
             session = self._session() or {}
             action_suffix = parsed.path.rsplit("/", 1)[-1]
             action = {
+                "copy": "copy_fb_auto_publish_template",
+                "delete": "delete_fb_auto_publish_template",
                 "enable": "enable_fb_auto_publish_template",
                 "disable": "disable_fb_auto_publish_template",
                 "run-now": "run_fb_auto_publish_template",
@@ -99846,6 +99869,10 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
                     no_store=True,
                 )
             return
+
+        if parsed.path == "/api/tt-accounts" or parsed.path.startswith("/api/tt-accounts/"):
+            from features.tt_accounts.routes import dispatch
+            return dispatch(self, parsed, globals())
 
         if parsed.path == "/api/x-accounts/authorize":
             if not self._require_cookie_module("x_accounts"):
