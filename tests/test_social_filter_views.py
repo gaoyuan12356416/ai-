@@ -46,6 +46,10 @@ class FilterViews(unittest.TestCase):
                 self.assertEqual(actual.status, 200)
                 self.assertEqual(json.loads(actual.body), original)
                 self.assertEqual({d['value'] for d in original['options']['drama']}, expected)
+                for fields in ('owner,link_type,language,publish_template', 'drama', 'channel', 'drama,owner'):
+                    partial = self.reader.render(actor, '/api/social-analytics/options', snapshot, option_fields=fields)
+                    self.assertEqual(json.loads(partial.body)['options'],
+                                     {name: original['options'][name] for name in fields.split(',')})
             with patch.object(warehouse_reader, 'catalogs', side_effect=AssertionError):
                 views.prepare(self.root, options_only=True)
         for actor in [dict(self.user, user_id='unseen'), dict(ACTOR, _system_report=True),

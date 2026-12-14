@@ -38,7 +38,7 @@ class LocalReports:
         snapshot = warehouse_reader.current(self.root)
         return snapshot if snapshot[0]['version'] == state['version'] else None
 
-    def render(self, actor, target, snapshot):
+    def render(self, actor, target, snapshot, *, option_fields=''):
         parsed = validate_target(target)
         if parsed.path not in self.paths:
             raise ValueError('unsupported_local_report')
@@ -48,6 +48,11 @@ class LocalReports:
             capture = Capture(actor)
 
             def reply(handler, status, payload, **unused):
+                # Project only the already authorized options. Older clients get the full catalog.
+                if status == 200 and parsed.path == '/api/social-analytics/options' and option_fields:
+                    fields = set(option_fields.split(','))
+                    selected = {key: items for key, items in payload['options'].items() if key in fields}
+                    payload = dict(payload, options=selected)
                 handler.status = status
                 handler.headers['Content-Type'] = 'application/json; charset=utf-8'
                 handler.wfile.write(json.dumps(payload, ensure_ascii=False).encode('utf-8'))

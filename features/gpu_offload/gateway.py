@@ -184,7 +184,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise Denied(403, 'navigation_item_unavailable')
                 if choose_origin:
                     if local and snapshot:
-                        response = local.render(actor, self.path, snapshot)
+                        response = local.render(actor, self.path, snapshot,
+                                                option_fields=self.headers.get('X-Social-Options', ''))
                         if response is not None:
                             route, outcome = 'cpu-origin-optimized', 'computed'
                             return self.reply(response)
