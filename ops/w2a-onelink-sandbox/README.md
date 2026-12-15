@@ -1,5 +1,13 @@
 # OneLink phone test
 
+## Direct navigation from the TT Bio page
+
+The isolated TT preview copies the two active TT interfaces at deployment. Its builder checks their asset digests, the shared resolver guard and the selected public site. It reads only common OneLink settings from the verified site once. The browser resolves each selection using the original TT API and verifies the original target before generating a direct OneLink. No intermediary HTML or HTTP redirect is used on exit. The detail, preview and card paths retain their original tap behavior.
+
+Use the entry ending in /tt for the detail view and /tt-a for the card view. A code query preselects a real four-character post code. An af_dp query preselects an exact content ID. Optional test campaign fields apply only to that ID in Search. A new code always keeps its frozen attribution. Neither mode follows a link on load. The preview counts UI actions per tab in sessionStorage. It does not send official TT landing events, W2A clicks or pixel events. Tapping the actual OneLink can count in AppsFlyer. Avoid credentials in any URL.
+
+Run node --test preview.test.mjs tt-direct.test.mjs. Then run node tt-build.mjs DISCOVERY_ROOT WEB_ROOT OUTPUT KEY APPROVED_SITE VERIFIED_CID. Render tt.nginx.in once per arm, replacing KEY, PUBLIC, ARM and ENTRY. Keep the generated files outside Git and the default web root. Test both routes with external navigation intercepted. To remove, verify and withdraw only the new Nginx include, validate configuration and reload. Rebuild if the asset digests, original snapshot or OneLink campaign settings change.
+
 ## Dynamic preview
 
 The live preview uses two exact Nginx paths on the AI host, ending in /go and /web. Each request reads the configured W2A page's public link payload and Pixel identifier. The server always uses the configured HTTPS source. It never follows an incoming URL or forwards user credentials. Both modes use the same attribution and deep-link builders as the templates. The HTML preview omits standalone Pixel events and the W2A click log. Actual visits to the resulting OneLink can count as real clicks.

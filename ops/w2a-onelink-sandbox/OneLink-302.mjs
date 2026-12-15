@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 // The W2A server chooses the app, OneLink origin, campaign and in-app route.
-function makeOneLink(row, pixel, query, cookies, now) {
+export function makeOneLink(row, pixel, query, cookies, now) {
   if (!row || Number(row.tp) === 1) throw Error('Missing AppsFlyer data');
   const url = new URL(row.l);
   if (url.origin !== 'https://dramawave.onelink.me' || url.username || url.password ||

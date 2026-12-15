@@ -1,0 +1,33 @@
+location = /@KEY@/@ENTRY@ {
+    if ($host != ai.yingliangads.com) { return 404; }
+    root @PUBLIC@;
+    try_files /@ARM@-$tt_discovery_lang.html /@ARM@-other.html =503;
+    default_type text/html;
+    access_log off;
+    etag off;
+    if_modified_since off;
+    sub_filter '__TT_PREVIEW_IP__' '$remote_addr';
+    gzip on;
+    add_header Cache-Control "private, no-store" always;
+    add_header Vary "Accept-Language" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header X-TT-Preview "@ARM@" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' https://ads-cdn.yingliang.tech https://cdn.usrgrow.com https://static.mydramawave.com https://static-v1.mydramawave.com https://static-v2.mydramawave.com https://static-v10.mydramawave.com data:; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    limit_except GET { deny all; }
+}
+location = /@KEY@/tt-@ARM@.js {
+    if ($host != ai.yingliangads.com) { return 404; }
+    alias @PUBLIC@/@ARM@.js;
+    default_type application/javascript;
+    access_log off;
+    etag off;
+    if_modified_since off;
+    gzip on;
+    gzip_types application/javascript;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    limit_except GET { deny all; }
+}
