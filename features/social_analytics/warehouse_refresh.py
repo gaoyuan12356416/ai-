@@ -1,4 +1,4 @@
-"""Hourly full-history report refresh: gated source -> ads_ai -> verified serving copy."""
+"""Incremental web report refresh with daily reconciliation: gated source -> ads_ai -> verified serving copy."""
 import argparse
 import contextlib
 import json
@@ -175,13 +175,16 @@ def query_batches(reader, catalog, platform, site, windows, first):
             yield from pool.map(read_batch, batches[offset:offset + workers])
 
 
-def collect(env, reader, start=None, end=None):
+def collect(env, reader, start=None, end=None, *, baseline=None):
     catalog, errors = read_catalogs(env, list(PLATFORMS))
     if errors:
         raise RuntimeError('publication_catalog_unavailable')
     from .publish_templates import freeze_labels
     freeze_labels(catalog, env)
     end = end or datetime.now(timezone.utc).date().isoformat()
+    if baseline is not None:
+        start = baseline.plan(catalog, end)
+        print(encoded(dict(event='refresh_window', base=baseline.version, start=start, end=end)), flush=True)
     dates = [row['date'] for row in catalog if row.get('date') and eligible(row, end)]
     if start is None and 'tiktok' in PLATFORMS:
         first_effect = reader.query(["SELECT HEX(JSON_OBJECT('date',CAST(dt AS CHAR))) "
@@ -193,78 +196,98 @@ def collect(env, reader, start=None, end=None):
         raise ValueError('invalid_collection_range')
     restricted, _, _, _ = restrict(catalog, [], end)
     accepted, coverage, iaa_coverage = [], {}, {}
-    for platform, spec in PLATFORMS.items():
-        for source in spec['sources']:
-            site = source['site_id']
-            source_dates = [row['date'] for row in restricted if row['platform'] == platform
-                            and site in effect_sites(row) and row.get('date')]
-            first = start if platform == 'tiktok' else max(start, min(source_dates, default=start))
-            # Coverage includes earlier dates: the source, not publication activity, proves a zero.
-            windows = list(periods(start, end, days=1 if platform == 'facebook' else 4))
-            source_rows, populated = [], set()
-            for batch, rows in query_batches(reader, catalog, platform, site, windows, first):
-                counts, seen = {}, set()
-                for row in rows:
-                    kind = row.pop('kind')
-                    if row.get('site_id') != site or not batch[0][0] <= row['date'] <= batch[-1][1]:
-                        raise RuntimeError('source_range_mismatch')
-                    if kind == 'coverage':
-                        populated.add(row['date'])
-                        continue
-                    if kind != 'metric':
-                        raise RuntimeError('source_row_kind_invalid')
-                    identity = (row['date'], row.get('campaign_id'), row.get('adset_id'), row.get('ad_id'))
-                    if platform == 'tiktok':
-                        identity += (row.get('campaign'),)
-                    if identity in seen or any(row.get(field) is None for field in FIELDS):
-                        raise RuntimeError('source_metric_invalid')
-                    seen.add(identity)
-                    add(empty(), row)
-                    window = next(begin for begin, stop in batch if begin <= row['date'] <= stop)
-                    counts[window] = counts.get(window, 0) + 1
-                    if counts[window] > 50000:
-                        raise RuntimeError('source_window_overflow')
-                    row['platform'] = platform
-                    source_rows.append(row)
-                print(encoded(dict(event='source_batch', source=source_key(platform, site),
-                                   start=batch[0][0], end=batch[-1][1], rows=len(rows))), flush=True)
-            if platform == 'tiktok':
-                from .tiktok_scope import keyed, reconcile_insight_cents
-                reconcile_insight_cents(source_rows)
-            covered = []
-            if end >= FIRST_DAY:
-                daily = defaultdict(list)
-                for row in source_rows:
-                    daily[row['date']].append(row)
-                keys = ('campaign_id', 'adset_id', 'ad_id') if platform == 'facebook' else ('campaign_id',)
+    sources = [(platform, source['site_id']) for platform, spec in PLATFORMS.items() for source in spec['sources']]
+
+    def fetch(pair):
+        platform, site = pair
+        source_dates = [row['date'] for row in restricted if row['platform'] == platform
+                        and site in effect_sites(row) and row.get('date')]
+        first = start if platform == 'tiktok' else max(start, min(source_dates, default=start))
+        # Coverage includes earlier dates: the source, not publication activity, proves a zero.
+        windows = list(periods(start, end, days=1 if platform == 'facebook' else 4))
+        source_rows, populated = [], set()
+        for batch, rows in query_batches(reader, catalog, platform, site, windows, first):
+            counts, seen = {}, set()
+            for row in rows:
+                kind = row.pop('kind')
+                if row.get('site_id') != site or not batch[0][0] <= row['date'] <= batch[-1][1]:
+                    raise RuntimeError('source_range_mismatch')
+                if kind == 'coverage':
+                    populated.add(row['date'])
+                    continue
+                if kind != 'metric':
+                    raise RuntimeError('source_row_kind_invalid')
+                identity = (row['date'], row.get('campaign_id'), row.get('adset_id'), row.get('ad_id'))
                 if platform == 'tiktok':
-                    keys = ('campaign_id', 'campaign')
-                for day, _ in periods(max(start, FIRST_DAY), end, days=1):
-                    print(encoded(dict(event='bill_read', date=day, site=site)), flush=True)
-                    bills = daily_campaign_bills(reader.query, day, site)
-                    if any(r["ad_events"] for r in bills) and not any(r["purchase_events"] for r in bills):
-                        bills.extend(daily_campaign_bills(reader.query, day, site, provisional_purchases=True))
-                    if platform == 'tiktok':
-                        allocate_tiktok_cents(bills)
-                        if bills:
-                            populated.add(day)
-                    daily[day], settled = merge_settled(daily[day], bills, keys, empty())
-                    if settled:
-                        covered.append(day)
-                source_rows = [row for batch in daily.values() for row in batch]
+                    identity += (row.get('campaign'),)
+                if identity in seen or any(row.get(field) is None for field in FIELDS):
+                    raise RuntimeError('source_metric_invalid')
+                seen.add(identity)
+                add(empty(), row)
+                window = next(begin for begin, stop in batch if begin <= row['date'] <= stop)
+                counts[window] = counts.get(window, 0) + 1
+                if counts[window] > 50000:
+                    raise RuntimeError('source_window_overflow')
+                row['platform'] = platform
+                source_rows.append(row)
+            print(encoded(dict(event='source_batch', source=source_key(platform, site),
+                               start=batch[0][0], end=batch[-1][1], rows=len(rows))), flush=True)
+        if platform == 'tiktok':
+            from .tiktok_scope import keyed, reconcile_insight_cents
+            reconcile_insight_cents(source_rows)
+        covered = []
+        if end >= FIRST_DAY:
+            daily = defaultdict(list)
+            for row in source_rows:
+                daily[row['date']].append(row)
+            keys = ('campaign_id', 'adset_id', 'ad_id') if platform == 'facebook' else ('campaign_id',)
             if platform == 'tiktok':
-                source_rows = [keyed(row) for row in source_rows]
-            iaa_coverage[source_key(platform, site)] = covered
-            _, facts, _, audit = restrict(catalog, source_rows, end)
+                keys = ('campaign_id', 'campaign')
+            for day, _ in periods(max(start, FIRST_DAY), end, days=1):
+                print(encoded(dict(event='bill_read', date=day, site=site)), flush=True)
+                bills = daily_campaign_bills(reader.query, day, site)
+                if any(r["ad_events"] for r in bills) and not any(r["purchase_events"] for r in bills):
+                    bills.extend(daily_campaign_bills(reader.query, day, site, provisional_purchases=True))
+                if platform == 'tiktok':
+                    allocate_tiktok_cents(bills)
+                    if bills:
+                        populated.add(day)
+                daily[day], settled = merge_settled(daily[day], bills, keys, empty())
+                if settled:
+                    covered.append(day)
+            source_rows = [row for batch in daily.values() for row in batch]
+        if platform == 'tiktok':
+            source_rows = [keyed(row) for row in source_rows]
+        return source_key(platform, site), source_rows, sorted(populated), covered
+
+    # A short window has a single batch per source. Read at most two at
+    # once. Longer ranges already parallelize within the Facebook reader.
+    short = (date.fromisoformat(end) - date.fromisoformat(start)).days < 7
+    if short:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(fetch, sources))
+        # One full-catalog collision/eligibility pass for all five sources.
+        raw = (row for _, rows, _, _ in batches for row in rows)
+        _, accepted, _, _ = restrict(catalog, raw, end)
+        for key, rows, days, covered in batches:
+            coverage[key], iaa_coverage[key] = days, covered
+            print(encoded(dict(event='window_complete', source=key, rows=len(rows))), flush=True)
+    else:
+        for key, rows, days, covered in map(fetch, sources):
+            _, facts, _, audit = restrict(catalog, rows, end)
             accepted.extend(facts)
-            coverage[source_key(platform, site)] = sorted(populated)
-            print(encoded(dict(event='source_complete', source=source_key(platform, site),
-                               rows=len(facts), included=audit['included_totals'])), flush=True)
+            coverage[key], iaa_coverage[key] = days, covered
+            print(encoded(dict(event='source_complete', source=key, rows=len(facts),
+                               included=audit['included_totals'])), flush=True)
     ids = sorted({row['drama'] for row in restricted if row.get('drama')})
+    titles = {key: baseline.titles[key] for key in ids if baseline and key in baseline.titles
+              and baseline.titles[key].get('drama_english_status') != 'unavailable'}
+    missing = [key for key in ids if key not in titles]
     try:
-        titles = collect_titles(reader, ids)
+        if missing:
+            titles.update(collect_titles(reader, missing))
     except Exception:
-        titles = {value: dict(drama_english_name='', drama_english_status='unavailable') for value in ids}
+        titles.update({value: dict(drama_english_name='', drama_english_status='unavailable') for value in missing})
     print(encoded(dict(event='titles_complete', rows=len(titles))), flush=True)
     return dict(catalog=catalog, metrics=accepted, coverage=coverage, iaa_coverage=iaa_coverage, titles=titles,
                 start=start, end=end, catalog_errors=dict(errors), source_metadata=errors.source_metadata)
@@ -354,13 +377,22 @@ class Writer:
             with contextlib.suppress(Exception):
                 self.db.close()
 
-    def write_batch(self, sql, rows):
+    def write_batch(self, sql, rows, *, clone=False):
         import pymysql
         for attempt in range(3):
             try:
+                # A copy is a single bounded DML statement, so the server can
+                # commit it atomically without another round trip. A regular
+                # executemany may split and still needs its explicit commit.
+                if self.db.get_autocommit() != clone:
+                    self.db.autocommit(clone)
                 with self.db.cursor() as cursor:
-                    cursor.executemany(sql, rows)
-                self.db.commit()
+                    if clone:
+                        cursor.execute(sql, rows)
+                    else:
+                        cursor.executemany(sql, rows)
+                if not clone:
+                    self.db.commit()
                 return
             except pymysql.err.OperationalError as exc:
                 if not exc.args or exc.args[0] not in {2002, 2003, 2006, 2013} or attempt == 2:
@@ -384,7 +416,7 @@ class Writer:
                            (version, 'collecting', started, '{}'))
         self.db.commit()
 
-    def write(self, values):
+    def write(self, values, baseline=None):
         for table, rows in values.items():
             if table not in TABLES[:-1]:
                 raise ValueError('table_not_allowed')
@@ -393,13 +425,27 @@ class Writer:
                        'version,row_key,platform,site_id,tenant,owner,dt,payload_json')
             if not rows:
                 continue
-            sql = ('INSERT INTO ads_ai.' + table + '(' + columns + ') VALUES(' + ','.join(['%s'] * len(rows[0])) +
+            total, version, width = len(rows), rows[0][0], len(rows[0])
+            if baseline is not None:
+                blocks, rows = baseline.partition(table, rows)
+                # This fixed warehouse DML only copies rows in the same dedicated
+                # table. All discovery, verification and source reads use 63350.
+                for lower, upper, skip in blocks:
+                    omit = (' AND row_key NOT IN (' + ','.join(['%s'] * len(skip)) + ')') if skip else ''
+                    clone = ('INSERT INTO ads_ai.' + table + '(' + columns + ') SELECT %s,' +
+                             columns.split(',', 1)[1] + ' FROM ads_ai.' + table + ' FORCE INDEX(PRIMARY)'
+                             ' WHERE version=%s AND row_key BETWEEN %s AND %s' + omit +
+                             ' ORDER BY row_key LIMIT 1000 ON DUPLICATE KEY UPDATE row_key=VALUES(row_key)')
+                    self.write_batch(clone, (version, baseline.version, lower, upper, *skip), clone=True)
+            sql = ('INSERT INTO ads_ai.' + table + '(' + columns + ') VALUES(' + ','.join(['%s'] * width) +
                    ') ON DUPLICATE KEY UPDATE row_key=VALUES(row_key)')
             # PyMySQL additionally splits at its ~1 MiB statement limit.
             # One bounded transaction per 1,000 rows avoids repeated commit RTTs.
             for offset in range(0, len(rows), 1000):
                 self.write_batch(sql, rows[offset:offset + 1000])
-            print(encoded(dict(event='warehouse_written', table=table, rows=len(rows))), flush=True)
+            print(encoded(dict(event='warehouse_written', table=table, rows=total, changed=len(rows))), flush=True)
+        if self.db.get_autocommit():
+            self.db.autocommit(False)
 
     def finish(self, version, manifest, status='verified'):
         with self.db.cursor() as cursor:
@@ -453,7 +499,7 @@ def verify(reader, version, values):
         time.sleep(3)
 
 
-def snapshot(root, version, data, manifest):
+def snapshot(root, version, data, manifest, *, verified=None):
     folder = Path(root) / 'snapshots'
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (version + '.sqlite3')
@@ -465,12 +511,16 @@ def snapshot(root, version, data, manifest):
           CREATE TABLE titles(content_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
           CREATE TABLE metadata(key TEXT PRIMARY KEY,payload TEXT NOT NULL);''')
         with db:
-            # Feed SQLite one encoded row at a time. The collected source rows
-            # already occupy memory; another full JSON batch can exceed the
-            # collector's memory limit before the snapshot is published.
-            db.executemany('INSERT OR IGNORE INTO catalog VALUES(?,?)', ((digest(row), encoded(row)) for row in data['catalog']))
-            db.executemany('INSERT INTO effects VALUES(?,?,?,?)',
-                           ((row['platform'], row['date'], fact_key(row), encoded(row)) for row in data['metrics']))
+            # Stream the exact serialized payloads already checked on the replica.
+            if verified is not None:
+                catalog = ((row[1], row[-1]) for row in verified[CATALOG_TABLE])
+                metrics = ((platform, row[2], row[1], row[-1]) for platform, table in FACT_TABLES.items()
+                           for row in verified[table])
+            else:
+                catalog = ((digest(row), encoded(row)) for row in data['catalog'])
+                metrics = ((row['platform'], row['date'], fact_key(row), encoded(row)) for row in data['metrics'])
+            db.executemany('INSERT OR IGNORE INTO catalog VALUES(?,?)', catalog)
+            db.executemany('INSERT INTO effects VALUES(?,?,?,?)', metrics)
             db.executemany('INSERT INTO titles VALUES(?,?)', ((key, encoded(value)) for key, value in data['titles'].items()))
             db.execute('INSERT INTO metadata VALUES(?,?)', ('manifest', encoded(manifest)))
         if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
@@ -481,7 +531,7 @@ def snapshot(root, version, data, manifest):
     return path
 
 
-def refresh(env, root, start=None, end=None):
+def refresh(env, root, start=None, end=None, *, full=False):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     reader = Reader(env)
@@ -490,22 +540,33 @@ def refresh(env, root, start=None, end=None):
     atomic_json(root / 'status.json', dict(status='collecting', version=version, started_at=started))
     writer = None
     try:
-        data = collect(dict(env, SOCIAL_ANALYTICS_WAREHOUSE_ROOT=str(root)), reader, start, end)
+        from .warehouse_incremental import verified_base
+        # The regular 04:05 Beijing run reconciles all past corrections and
+        # English titles. Explicit maintenance ranges retain the original path.
+        baseline = None
+        if not (full or start or end) and datetime.fromisoformat(started).hour != 20:
+            baseline = verified_base(root, reader)
+        data = collect(dict(env, SOCIAL_ANALYTICS_WAREHOUSE_ROOT=str(root)), reader, start, end, baseline=baseline)
+        if baseline is not None:
+            baseline.extend(data)
         values = table_rows(data, version)
+        if sum(len(values[t]) for t in FACT_TABLES.values()) != len(data['metrics']):
+            raise RuntimeError('warehouse_duplicate_effect')
         manifest = {key: data[key] for key in ('start', 'end', 'coverage', 'catalog_errors', 'source_metadata')}
         manifest['iaa_coverage'] = data.get('iaa_coverage', {})
         manifest.update(version=version, started_at=started, generated_at=now(),
                         database='snapshots/' + version + '.sqlite3', tables={table: len(rows) for table, rows in values.items()})
+        manifest['refresh_start'] = baseline.cut if baseline else data['start']
+        print(encoded(dict(event='warehouse_writing', version=version, start=manifest['refresh_start'])), flush=True)
         writer = Writer(env)
         writer.start(version, started)
-        writer.write(values)
+        writer.write(values, baseline=baseline)
         verify(reader, version, values)
-        # The warehouse copy has been verified. Release its serialized batches
-        # before creating the serving copy from the original source rows.
-        del values
+        del data['catalog'], data['metrics'], baseline
         print(encoded(dict(event='warehouse_verified', version=version)), flush=True)
         manifest['generated_at'] = now()
-        snapshot(root, version, data, manifest)
+        snapshot(root, version, data, manifest, verified=values)
+        del values
         writer.finish(version, manifest)
         previous = json.loads((root / 'current.json').read_text()) if (root / 'current.json').exists() else None
         if previous:
@@ -544,6 +605,7 @@ def main(argv=None):
     parser.add_argument('--env-file', default='/root/drama_material_service/.env')
     parser.add_argument('--start')
     parser.add_argument('--end')
+    parser.add_argument('--full', action='store_true')
     parser.add_argument('--install-schema', action='store_true')
     args = parser.parse_args(argv)
     import fcntl
@@ -563,7 +625,7 @@ def main(argv=None):
                 writer.close()
             print(encoded(dict(event='schema_installed', tables=TABLES)))
         else:
-            refresh(env, args.root, args.start, args.end)
+            refresh(env, args.root, args.start, args.end, full=args.full)
     return 0
 
 
