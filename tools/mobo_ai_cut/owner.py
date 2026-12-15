@@ -223,7 +223,7 @@ def make_one(row, src, root, history, meta, n):
 
 def work(rt, cos, d, meta, deadline):
     history = past()
-    from mobo_editor import selection
+    from mobo_editor import selection, EditorBusy
 
     raw = load(d / "pool.json") or select(rt, d)
     # Keep the original input order fixed across restarts once chosen.
@@ -257,7 +257,15 @@ def work(rt, cos, d, meta, deadline):
                     nxt = start_next(executor)
                 current(rt, row)
                 note("study ready", n, sid, src["dur"])
-                slot = make_one(row, src, root, history[sid], meta, n)
+                while True:
+                    try:
+                        slot = make_one(row, src, root, history[sid], meta, n)
+                        break
+                    except EditorBusy:
+                        note("max capacity wait", sid)
+                        if time.time() + 300 > deadline:
+                            return reconcile_day(rt, cos, d, True)
+                        time.sleep(300)
                 p = d / ("slot-%02d.json" % n)
                 require(not p.exists(), "number reserved")
                 require(all(x["qa"]["sha"] != slot["qa"]["sha"] for x in slots(d)), "duplicate file")

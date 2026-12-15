@@ -13,8 +13,12 @@ from report import view, slots
 
 WORK = ROOT / "mobo-editor"
 MODEL = "gpt-6.3-astra"
-BACKUP = "gpt-6-sol"
+EFFORT = "max"
 NAME = "mobo-editor"
+
+
+class EditorBusy(RuntimeError):
+    """Retry this item without switching model or throwing away its review evidence."""
 
 
 def json_answer(raw):
@@ -67,8 +71,9 @@ def call(prompt, images=(), *, stage, unit=""):
     }
     directory = WORK / "receipts" / day
     directory.mkdir(exist_ok=True, parents=True)
-    for model in [MODEL, BACKUP]:
-        rec.update(model=model)
+    model = MODEL
+    rec.update(model=model, effort=EFFORT)
+    for attempt in range(2):
         with tempfile.TemporaryDirectory(prefix=stage + "-", dir=WORK) as td:
             dest = Path(td) / "result.json"
             args = [
@@ -88,7 +93,7 @@ def call(prompt, images=(), *, stage, unit=""):
                 "-c",
                 "features.multi_agent=false",
                 "-c",
-                'model_reasoning_effort="medium"',
+                f'model_reasoning_effort="{EFFORT}"',
                 "-m",
                 model,
                 "-o",
@@ -101,7 +106,7 @@ def call(prompt, images=(), *, stage, unit=""):
                 )
                 args.extend(["-i", str(f)])
             cmd = subprocess.run(
-                args + ["-"], input=req.encode(), capture_output=True, env=env, cwd=WORK, timeout=360
+                args + ["-"], input=req.encode(), capture_output=True, env=env, cwd=WORK, timeout=720
             )
             for raw in cmd.stdout.splitlines():
                 try:
@@ -117,8 +122,11 @@ def call(prompt, images=(), *, stage, unit=""):
                 limited = any(
                     msg.find(x) >= 0 for x in [b"rate limit", b"usage limit", b"429 too many", b"capacity"]
                 )
-                if limited and model == MODEL:
-                    continue
+                if limited:
+                    if not attempt:
+                        time.sleep(45)
+                        continue
+                    raise EditorBusy("mobo-editor max temporarily unavailable")
                 raise RuntimeError("mobo-editor unavailable, no automatic approval")
             result = json_answer(dest.read_text("utf-8"))
             rec.update(
@@ -128,9 +136,9 @@ def call(prompt, images=(), *, stage, unit=""):
             save(directory / (str(time.time_ns()) + "-" + stage + ".json"), rec)
             if stage in ("selection", "recap", "review"):
                 result["editor_run"] = {
-                    k: rec.get(k) for k in ("role", "stage", "model", "thread", "at", "evidence")
+                    k: rec.get(k) for k in ("role", "stage", "model", "effort", "thread", "at", "evidence")
                 }
-            print("mobo-editor", stage, model, rec.get("thread", "--"), flush=True)
+            print("mobo-editor", stage, model, EFFORT, rec.get("thread", "--"), flush=True)
             return result
     raise RuntimeError("no AI result")
 

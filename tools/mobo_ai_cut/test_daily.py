@@ -37,6 +37,43 @@ class EditingTests(unittest.TestCase):
         )
         self.m["pass"] = True
 
+    def test_editor_max_for_every_stage(self):
+        import mobo_editor as ed
+
+        def done(args, **kwargs):
+            self.assertEqual(args[args.index("-m") + 1], "gpt-6.3-astra")
+            self.assertIn('model_reasoning_effort="max"', args)
+            Path(args[args.index("-o") + 1]).write_text("{}", encoding="utf8")
+            return SimpleNamespace(stdout=b'{"type":"turn.completed"}', returncode=0)
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(ed, "WORK", Path(temp)),
+            patch.object(ed.subprocess, "run", side_effect=done),
+        ):
+            for stage in ("selection", "cut", "refine", "review", "recap"):
+                ed.call("test", stage=stage)
+            records = list(Path(temp).glob("receipts/*/*.json"))
+            self.assertEqual(len(records), 5)
+            self.assertTrue(all(load(p)["effort"] == "max" for p in records))
+
+    def test_editor_rate_limit_does_not_downgrade(self):
+        import mobo_editor as ed
+
+        busy = SimpleNamespace(stdout=b"", stderr=b"usage limit", returncode=1)
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(ed, "WORK", Path(temp)),
+            patch.object(ed.time, "sleep"),
+            patch.object(ed.subprocess, "run", return_value=busy) as run,
+        ):
+            with self.assertRaises(ed.EditorBusy):
+                ed.call("test", stage="cut")
+            self.assertEqual(run.call_count, 2)
+            for invocation in run.call_args_list:
+                self.assertIn("gpt-6.3-astra", invocation.args[0])
+                self.assertIn('model_reasoning_effort="max"', invocation.args[0])
+
     def test_select(self):
         base = dict(
             story_id="1",
