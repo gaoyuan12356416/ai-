@@ -33,15 +33,22 @@
     }
     void refresh();
   }
-  function comparison(previous = !data.experiment?.length) {
+  function comparison(selected) {
     el('experiment')?.remove();
-    const rows = previous ? data.previous_experiment : data.experiment;
-    if (!rows?.length) return;
-    const fixed = data.sticky && !previous;
+    const periods=[
+      {label:data.abc_since?'A/B/C':'固定 A/B',rows:data.experiment,from:data.experiment_since,abc:!!data.abc_since,fixed:data.sticky},
+      {label:'历史固定 A/B',rows:data.sticky_experiment,from:data.sticky_since,to:data.abc_since,fixed:true},
+      {label:'历史按次 A/B',rows:data.previous_experiment,from:data.previous_since,to:data.sticky_since||data.experiment_since}
+    ].filter(p=>p.rows?.length);
+    const period=periods.find(p=>p.label===selected)||periods[0];
+    if (!period) return;
+    const {rows,fixed,abc,from,to}=period;
     const box=node('section',''), heading=node('div',''), scroll=node('div',''), grid=node('table','');
     box.id='tt-experiment';
-    const title=node('strong','中间页 A/B 对比');
-    heading.append(title,node('span',fixed
+    const title=node('strong','中间页 '+period.label+' 对比');
+    heading.append(title,node('span',abc
+      ? '首访 A、B、C 等概率分组 · 回访沿用首次版本'
+      : fixed
       ? '首访 A、B 各 50% · 同一浏览器回访时沿用首次版本'
       : '历史数据 · 每次打开随机分组 · A、B 各 50%'));
     const columns=['pv','uv','converted','visit_rate','ready','submitted','search','rate','shown','continued','opened','outbound','details','previews','saved','page_error'];
@@ -57,26 +64,29 @@
       });
       first.append(action);line.append(first);
       for (const key of columns) {
-        const v=['a','random_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
+        const v=['a','random_a','abc_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
         line.append(node('td',fmt(key,v)));
       }
       tbody.append(line);
     }
-    const since = previous ? data.previous_since : data.experiment_since;
-    if (since) heading.append(node('span',previous
-      ? date(since)+' 至 '+date(data.experiment_since)+' 前'
-      : '统计自 '+date(since)));
-    if (data.experiment?.length && data.previous_experiment?.length) {
-      const toggle=node('button',previous?'查看固定分组':'查看按次分流历史');
+    if (from) heading.append(node('span',to ? date(from)+' 至 '+date(to)+' 前' : '统计自 '+date(from)));
+    if (abc && rows.length===3 && rows.every(row=>row.metrics.pv!=null)) {
+      const total=rows.reduce((sum,row)=>sum+row.metrics.pv,0);
+      if(total)heading.append(node('span','实际 PV 占比 '+rows.map(row=>
+        row.key.slice(-1).toUpperCase()+' '+(100*row.metrics.pv/total).toFixed(1)+'%').join(' · ')));
+    }
+    for (const other of periods.filter(p=>p!==period)) {
+      const toggle=node('button','查看'+other.label);
       toggle.type='button';
       toggle.className='btn btn-secondary';
-      toggle.addEventListener('click',()=>comparison(!previous));
+      toggle.addEventListener('click',()=>comparison(other.label));
       heading.append(toggle);
     }
-    const [a,b]=rows.map(r=>r.metrics.visit_rate);
-    if (a!=null && b!=null) {
-      const delta=Number((b-a).toFixed(2));
-      heading.append(node('b','新版出站率较原版 '+(delta>0?'+':'')+delta+' 个百分点'));
+    const rates=new Map(rows.map(r=>[r.key.slice(-1).toUpperCase(),r.metrics.visit_rate]));
+    for(const [target,base] of [['B','A'],['C','A'],['C','B']]){
+      if(rates.get(base)==null || rates.get(target)==null)continue;
+      const delta=Number((rates.get(target)-rates.get(base)).toFixed(2));
+      heading.append(node('b',target+' 较 '+base+' 出站率 '+(delta>0?'+':'')+delta+' 个百分点'));
     }
     grid.append(thead,tbody);scroll.className='tt-scroll';scroll.append(grid);
     box.append(heading,scroll,

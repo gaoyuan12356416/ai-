@@ -5,6 +5,7 @@ from io import BytesIO
 import html
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -13,7 +14,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from string import Template
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from urllib.request import Request, urlopen
 
 from .server import BASE, STATIC, LOCALES, PAGE_SIZE, folded, language, compact
@@ -152,6 +153,55 @@ def index_terms(db, resources):
         db.executemany('INSERT INTO terms VALUES(?,?,?,?,?,?)',sorted(docs))
 
 
+def resolver_guard(path):
+    """Reuse the exact public validator without fetching an extra script at detail open."""
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!='b6278f6fbcff38bd06ce1fcff4e848010a6ce126392e4f3cc8c4a1ca1b919a39':
+        raise ValueError('Review changed TT resolver before embedding its checks')
+    src=data.decode('utf8')
+    def part(start,end):
+        return src[src.index('  '+start):src.index('  '+end)]
+    return ('const validateTT=(()=>{\n'+part('const TARGET_ORIGIN','const FEATURED_COVER_HOSTS')+
+            part('function normalizeQuery(','function normalizeOrigin(')+
+            part('function normalizeSafeToken(','function isSafeFeaturedCover(')+
+            'return normalizeCodeResolvePayload;\n})();\n').encode()
+
+
+def experiment(resources):
+    # Public route fields only. No viewer data, completed deep links or cookies in snapshots.
+    release=json.loads((BASE/'abc-v1.json').read_text(encoding='utf8'))
+    cfg=release['settings']
+    target=urlsplit(cfg['row']['l'])
+    keys={'is_retargeting','af_reengagement_window','af_inactivity_window','af_click_lookback'}
+    if (set(cfg)!={'source','pixel','row'} or
+        set(cfg['row'])!={'l','pid','sub5','stid','gld','lb','tp','aip'} or
+        target.scheme!='https' or target.netloc!='dramawave.onelink.me' or target.fragment or
+        not re.fullmatch(r'/[\w-]+(?:/[\w-]*)?',target.path) or
+        any(k not in keys for k,v in parse_qsl(target.query,keep_blank_values=True)) or
+        not cfg['row']['pid'] or cfg['row']['tp']==1 or not cfg['source'].startswith('https://')):
+        raise ValueError('Invalid TT public OneLink settings')
+    base=release['media']
+    if not re.fullmatch(r'/tt-discovery-assets/episodes/[0-9a-f]{20}/',base):
+        raise ValueError('Invalid TT media release')
+    cards=release['cards']
+    for c in cards:
+        if (set(c)!={'code','content_id','title','language','description','cover_url','poster','routes'} or
+            c['poster']!=base+c['code']+'.webp' or set(c['routes'])!={'code','content_id'} or
+            any(set(route)!={'c','af_c_id','af_adset','af_adset_id','af_ad','af_ad_id','af_channel'}
+                for route in c['routes'].values())):
+            raise ValueError('Invalid public episode card')
+    ids=[card['content_id'] for card in cards]
+    codes=[card['code'] for card in cards]
+    if (not cards or len(set(ids))!=len(ids) or len(set(codes))!=len(codes) or
+        not all(re.fullmatch(r'[A-Za-z0-9_-]{10,32}',cid) for cid in ids) or
+        not all(re.fullmatch(r'[A-Z0-9]{4}',code) for code in codes)):
+        raise ValueError('Invalid episode identities')
+    # A withdrawn or recycled code must go back through the live resolver.
+    published={(code,cid) for r in resources for code,cid in r['codes'].items()}
+    pinned=[c for c in cards if (c['code'],c['content_id']) in published]
+    return dict(settings=cfg,episodes=dict(base=base,ids=ids,codes=codes),pinned=pinned)
+
+
 def build(resources, days, *, activate=True):
     modern=Template((STATIC/'modern.html').read_text(encoding='utf8'))
     modern_css=(STATIC/'modern.css').read_text(encoding='utf8').strip()
@@ -162,18 +212,22 @@ def build(resources, days, *, activate=True):
     template=Template((STATIC/'page.html').read_text(encoding='utf8'))
     style=(STATIC/'page.css').read_text(encoding='utf8').strip()
     script=(STATIC/'client.js').read_bytes()
-    modern_script=(STATIC/'modern.js').read_bytes()+b'\n'+script
+    release=experiment(resources)
     logo=base64.b64encode((STATIC/'logo.webp').read_bytes()).decode()
     bridge_files=list(GUIDE_ASSETS.glob('tt-drama-code-search.*.js'))
     if len(bridge_files)!=1:
         raise RuntimeError('Expected one versioned exact resolver asset')
     bridge='/tt-drama-code-assets/'+bridge_files[0].name
+    modern_script=b'\n'.join([resolver_guard(bridge_files[0]),(STATIC/'onelink.js').read_bytes(),
+                              (STATIC/'episode.js').read_bytes(),(STATIC/'modern.js').read_bytes(),script])
     langs=set(LOCALES)|{'other'}|{language(v['lang']) for r in resources for v in r['variants']}
     fingerprint=hashlib.sha256(compact([days,resources]).encode())
     for name in ['build.py','server.py','page.css','page.html','client.js','locales.json','logo.webp','source.py',
                  'modern.html','modern.css','modern.js','modern.json','hero.webp','example.webp','previews.json']:
         fingerprint.update((STATIC/name).read_bytes())
     fingerprint.update(bridge.encode())
+    fingerprint.update(modern_script)
+    fingerprint.update(compact(release).encode())
     version=fingerprint.hexdigest()[:24]
     root=BASE/'snapshots'
     root.mkdir(parents=True,exist_ok=True)
@@ -253,8 +307,11 @@ def build(resources, days, *, activate=True):
                                  hero_sources=phone_sources(phone_hero),preload=preload,
                                  picks_html=''.join(modern_cards[:6]),cards=''.join(modern_cards))
                     variant.update({key:ESC(value) for key,value in extra[ui].items()})
-                    variant['copy']=compact(dict(strings={ui:translations[ui]},clips=clips)).replace('<',r'\u003c')
-                    (stage/'html'/('b-'+lang+'.html')).write_text(modern.substitute(variant),encoding='utf8')
+                    variant['copy']=compact(dict(strings={ui:translations[ui]},clips=clips,**release)).replace('<',r'\u003c')
+                    for arm in ('b','c'):
+                        viewer=' data-viewer="__TT_VIEWER__"' if arm=='c' else ''
+                        content=modern.substitute(variant,arm=arm,viewer=viewer)
+                        (stage/'html'/(arm+'-'+lang+'.html')).write_text(content,encoding='utf8')
                 db.execute('CREATE INDEX terms_tag ON terms(kind,norm)')
                 db.commit()
                 if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':

@@ -23,7 +23,7 @@ ROOT = Path('/mnt/data-disk/tt-landing-analytics')
 DB = ROOT / 'events.sqlite3'
 LOCALES = set('ar cs de el en es fr hi id it ja ko ms pl pt ro ru th tl tr vi zh-hans zh-tw'.split())
 EVENTS = set('page_ready guide invalid attempt result continue featured_open featured_list ui_error detail preview save query_submit search_empty'.split())
-ARM = re.compile(rb' "tt=([ab]):([0-9a-f]{32})" "eo=[^"]*"\s*$')
+ARM = re.compile(rb' "tt=([ab]|abc_[abc]):([0-9a-f]{32})" "eo=[^"]*"\s*$')
 RESOLVER_VISIT = re.compile(rb' "visit=([0-9a-f]{32})" "eo=[^"]*"\s*$')
 CODE = re.compile(r'[A-Za-z0-9]{4}\Z')
 CONTENT = re.compile(r'[A-Za-z0-9_-]{10,32}\Z')
@@ -271,7 +271,7 @@ def ingest(db, path, key, routes):
             pending = not lines[-1].endswith(b'\n')
             if pending:
                 lines.pop()
-            batch, visits = [], []
+            batch, visits, abc = [], [], []
             for line in lines:
                 if any(token in line for token in TARGETS):
                     try:
@@ -284,12 +284,18 @@ def ingest(db, path, key, routes):
                         batch.append((event_key,event_offset,*(event[k] for k in FIELDS)))
                         if event.get('visit'):
                             visits.append((event_key,event_offset,event['visit'],event.get('arm','')))
+                            if event.get('arm','').startswith('abc_'):
+                                abc.append(event['stamp'])
                 offset += len(line)
             if lines:
                 last = line_time(lines[-1]) or last
                 with db:
                     db.executemany('INSERT OR IGNORE INTO event VALUES (' + ','.join('?' for _ in range(len(FIELDS)+2))+')', batch)
                     db.executemany('INSERT OR IGNORE INTO tt_visit VALUES (?,?,?,?)', visits)
+                    if abc:
+                        db.execute("""INSERT INTO tt_experiment VALUES ('tt-detail-abc-v1',?)
+                                      ON CONFLICT(name) DO UPDATE SET start=excluded.start
+                                      WHERE excluded.start<tt_experiment.start""",(min(abc),))
                     db.execute('INSERT OR REPLACE INTO cursor VALUES (?,?,?,?)',(file_key,offset,first,last))
             if pending:
                 break

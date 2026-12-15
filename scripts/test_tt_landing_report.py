@@ -134,6 +134,32 @@ class BridgeTest(unittest.TestCase):
             ingest(db,self.log,self.key,self.routes)
         self.assertEqual(self.view()['total']['metrics']['pv'],4)
 
+    def test_abc_is_separate_from_both_ab_periods_and_delayed_clicks_follow_visit(self):
+        old,a,b,c,tool=[v*32 for v in '12345']
+        with self.log.open('ab') as log:
+            for second,arm,visit in [(8,'a','f'*32),(9,'b',old),(10,'abc_a',a),
+                                     (11,'abc_b',b),(12,'abc_c',c),(13,'abc_c',tool)]:
+                raw=line(second,'/tt-code?variant=abc_c').rstrip()
+                if visit==tool: raw=raw.replace(b'Mobile Safari',b'HeadlessChrome')
+                log.write(raw+f' "tt={arm}:{visit}" "eo=-"\n'.encode())
+            for visit in [old,c,c]:
+                log.write(line(14,'/api/public/tt-landing/event?event=continue&visit='+visit,204,'POST'))
+        with closing(database(self.path)) as db:
+            ingest(db,self.log,self.key,self.routes)
+            with db:
+                db.executemany("INSERT INTO tt_experiment VALUES (?,?)",
+                    [('tt-detail-v1','2026-12-02T10:00:07Z'),('tt-detail-sticky-v1','2026-12-02T10:00:09Z')])
+        result=self.view(by=['variant'])
+        self.assertEqual(result['abc_since'],'2026-12-02T10:00:10Z')
+        self.assertEqual([r['key'] for r in result['experiment']],['abc_a','abc_b','abc_c'])
+        self.assertEqual([r['metrics']['pv'] for r in result['experiment']],[1,1,1])
+        self.assertEqual([r['metrics']['converted'] for r in result['experiment']],[0,0,1])
+        self.assertEqual(result['sticky_experiment'][1]['metrics']['outbound'],1)
+        self.assertEqual(result['previous_experiment'][0]['metrics']['pv'],1)
+        self.assertEqual(self.view(cut=['variant:abc_c'])['total']['metrics']['outbound'],2)
+        self.assertEqual(self.view(cut=['variant:b'])['experiment'],[])
+        self.assertEqual(self.view(start=['2026-12-01'],end=['2026-12-01'])['experiment'],[])
+
     def test_sticky_split_follows_page_time_and_keeps_individual_visits(self):
         before,first,again,other = [c*32 for c in '1234']
         with self.log.open('ab') as log:

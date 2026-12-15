@@ -29,7 +29,8 @@ METRICS = dict(pv='访问 PV', uv='日访客 UV 合计', page_error='入口错�
                previews='试看播放', saved='加入收藏', converted='出站访问数', visit_rate='访问出站率')
 ARMS = {'a':'A · 原版', 'b':'B · 新版'}
 PREVIOUS_ARMS = {'random_' + key: label + '（按次分流）' for key, label in ARMS.items()}
-VARIANTS = {**ARMS, **PREVIOUS_ARMS}
+ABC_ARMS = {'abc_a':'A · 原版', 'abc_b':'B · 详情页 → W2A', 'abc_c':'C · 详情页 → OneLink'}
+VARIANTS = {**ARMS, **PREVIOUS_ARMS, **ABC_ARMS}
 ARM_LABELS = {**VARIANTS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具', 'warmup':'切换验证期'}
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
@@ -236,11 +237,13 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
             starts = dict(db.execute("SELECT name,start FROM tt_experiment"))
         since = starts.get('tt-detail-v1', '')
         sticky = starts.get('tt-detail-sticky-v1', '')
+        abc = starts.get('tt-detail-abc-v1', '')
         arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_visit'").fetchone():
             sql = """SELECT e.*, a.visit, CASE WHEN a.arm IS NULL THEN 'ungrouped'
                        WHEN e.traffic='机器人或工具' OR p.traffic='机器人或工具' THEN 'tools'
+                       WHEN a.arm IN ('abc_a','abc_b','abc_c') THEN a.arm
                        WHEN p.stamp < :since THEN 'warmup'
                        WHEN p.stamp < :sticky THEN 'random_' || a.arm
                        ELSE a.arm END AS variant
@@ -264,7 +267,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
             key = e[group] or ''
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
             if group == 'variant':
-                names[key] = ARM_LABELS[key]
+                names[key] = ARM_LABELS[key] + ('（历史固定 A/B）' if abc and key in ARMS else '')
             if e['variant'] in arms:
                 arms[e['variant']].add(e)
             grouped[key].add(e)
@@ -282,7 +285,9 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         if fields & {'attribution','hour'}:
             values['visit_rate'] = values['converted'] = None
         if ((b<since and (cuts.get('variant') in VARIANTS or (grouped_field=='variant' and not stat.count)))
-                or (b<sticky and cuts.get('variant') in ARMS)):
+                or (b<sticky and cuts.get('variant') in ARMS)
+                or (b<abc and cuts.get('variant') in ABC_ARMS)
+                or (abc and a>=abc and cuts.get('variant') in ARMS and not stat.count)):
             values={k:None for k in values}
         return dict(metrics=values,history=h,telemetry=t)
     if group == 'day':
@@ -311,10 +316,13 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
     def comparison(labels, first):
         return [dict(key=k,label=label,**summary(arms[k],max(start,first),end,page=has_page,
                      cohort=cohort,grouped_field='variant')) for k,label in labels.items() if k in arms]
-    active = comparison(ARMS,sticky or since) if end>=sticky else []
+    fixed = comparison(ARMS,sticky or since) if end>=sticky and (
+        not abc or start<abc or any(arms[k].count for k in ARMS if k in arms)) else []
+    active = (comparison(ABC_ARMS,abc) if end>=abc else []) if abc else fixed
     previous = comparison(PREVIOUS_ARMS,since) if start<sticky else []
     return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active,
-                experiment_since=sticky or since or None, sticky=bool(sticky),
+                experiment_since=abc or sticky or since or None, sticky=bool(sticky or abc),
+                abc_since=abc or None, sticky_since=sticky or None, sticky_experiment=fixed if abc else [],
                 previous_experiment=previous, previous_since=since or None,
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,

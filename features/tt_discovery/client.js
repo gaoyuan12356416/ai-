@@ -3,7 +3,8 @@
   const $ = id => document.getElementById(id);
   const page = document.documentElement.dataset;
   const config = JSON.parse($('copy').textContent);
-  const modern = page.arm === 'b';
+  const modern = page.arm === 'b' || page.arm === 'c';
+  const params = new URLSearchParams(location.search);
   const copy = modern ? {...config.strings[page.initialLocale]} : config;
   const visit = /^[a-f0-9]{32}$/.test(page.visit) ? page.visit : '';
   let detail;
@@ -124,11 +125,22 @@
       .catch(error => {bridgePromise=null;throw error;});
     return bridgePromise;
   }
-  async function resolve(q, source, signal, expected) {
+  async function resolve(q, source, signal, expected, initial) {
     const url='/api/public/tt-code/resolve?'+new URLSearchParams({query:q,source});
-    const [rules,payload]=await Promise.all([bridge(),json(url,signal,visit?{'X-TT-Visit':visit}:{})]);
-    const item=rules.normalizeCodeResolvePayload(payload,q,source);
+    const headers=visit?{'X-TT-Visit':visit}:{};
+    let item;
+    if (modern) {
+      // Only an explicit incoming detail URL can use the snapshot. Normal
+      // searches, saved items and recommendations always resolve live.
+      const card=initial && source==='Search' && config.pinned.find(c=>q===c.code || q===c.content_id);
+      const payload=card ? pinnedRoute(card,q,source,config.settings.source) : await json(url,signal,headers);
+      item=validateTT(payload,q,source);
+    } else {
+      const [rules,payload]=await Promise.all([bridge(),json(url,signal,headers)]);
+      item=rules.normalizeCodeResolvePayload(payload,q,source);
+    }
     if (expected && item.content_id!==expected) throw new Error('The selected short code changed');
+    if (page.arm==='c') return directTTLink(item,source,config.settings,params,navigator.userAgent,page.viewer,Date.now());
     return item;
   }
   function closeSuggest() {suggest.hidden=true;suggest.replaceChildren();}
@@ -156,7 +168,7 @@
     const timer=setTimeout(()=>controller.abort('timeout'),8000);
     return {controller, stop:()=>clearTimeout(timer)};
   }
-  async function openItem(q, source, expected, rank, displayResult=false, via='card') {
+  async function openItem(q, source, expected, rank, displayResult=false, via='card', initial=false) {
     if (pickRequest) pickRequest.abort();
     const token=serial, task=lookupRequest();
     pickRequest=task.controller;
@@ -164,7 +176,8 @@
     if (rank && source==='Featured') Object.assign(fields,{rank, list:'dynamic',lang:page.lang});
     track('attempt',fields);
     try {
-      const item=await resolve(q,source,task.controller.signal,expected);
+      if (modern) detail.warm(q);
+      const item=await resolve(q,source,task.controller.signal,expected,initial);
       if (token!==serial || task.controller!==pickRequest) return false;
       const event={...fields,cid:item.content_id,mode:item.route_mode};
       if (modern) {
@@ -246,7 +259,7 @@
       observePosters($('results-list'));
     }
   }
-  async function submit(text,kind='',expected='') {
+  async function submit(text,kind='',expected='',initial=false) {
     const q=kind?text.trim():cleanQuery(text);
     const token=cancel();
     if (!q) return;
@@ -255,14 +268,14 @@
     if (code) input.value=q;
     input.blur();
     $('guide').open=false;
-    track('query_submit',{source:'Search'});
+    if (!initial) track('query_submit',{source:'Search'});
     searchRequest=new AbortController();
     const {signal}=searchRequest;
     const cleaned=code && text.trim().toUpperCase()!==q;
     const via=expected?'correction':cleaned?'cleaned':'submit';
     if (exact) {
       try {
-        if (await openItem(q,'Search',expected,0,true,via)) return;
+        if (await openItem(q,'Search',expected,0,true,via,initial)) return;
       } catch (error) {
         if (token!==serial) return;
         if (error.status!==404) {
@@ -401,5 +414,9 @@
   },{rootMargin:'160px 0px'}).observe($('next'));
   observePosters(feed);
   track('page_ready');
+  if (modern) {
+    const q=presetTT(params);
+    if(q) {input.value=q;submit(q,'','',true);}
+  }
   track('featured_list',{source:'Featured',list:'dynamic',lang:page.lang,fallback:String(!!feed.querySelector('.language'))});
 })();

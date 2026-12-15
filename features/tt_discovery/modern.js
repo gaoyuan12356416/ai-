@@ -1,5 +1,5 @@
 'use strict';
-// B uses the same ranked catalog and validated live destinations as A.
+// B and C render the same detail, recommendations and player.
 function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCard,changeLanguage,
                           outbound,closeSuggest,cancel,schedule,submit,status,input,feed}) {
   const sheet=$('sheet'), video=$('video'), saves=new Map();
@@ -83,7 +83,9 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
     if (sheet.showModal) sheet.showModal(); else sheet.setAttribute('open','');
     sheet.scrollTop=0;
   }
+  const episode=createEpisodePlayer($,video,config.episodes);
   function clearVideo(){
+    episode.clear();
     if(video.hasAttribute('src')){video.pause();video.removeAttribute('src');video.load();}
   }
   function close() {
@@ -153,9 +155,10 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
   $('preview').onclick=()=>{
     const {item,event}=current;
     $('movieTitle').textContent=item.title;
-    $('movieLink').href=item.target_url;
-    showSheet('movie',copy.preview);
+    const full=episode.supports(item.content_id);
+    showSheet('movie',full?episode.title:copy.preview);
     video.onplaying=()=>{video.onplaying=null;track('preview',event);};
+    if(full){episode.open(item.content_id);return;}
     video.src=config.clips[item.content_id];
     video.play().catch(()=>{});
   };
@@ -172,6 +175,7 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
       Array.from($('results-list').children).find(c=>c.dataset.cid===item.content_id);
     const tags=origin?Array.from(origin.querySelectorAll('.tag'),t=>t.textContent):[];
     current={item,event,tags};
+    $('movieLink').href=item.target_url;
     $('exact-title').textContent=item.title;
     $('exact-description').textContent=item.description;
     $('codeTag').hidden=!isCode;
@@ -184,19 +188,39 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
       if(fallback)cover.src=fallback.dataset.src||fallback.src;
       else cover.hidden=true;
     };
-    if(item.cover_url)cover.src=item.cover_url;else cover.removeAttribute('src');
-    $('preview').hidden=!config.clips[item.content_id];
+    const local=config.pinned.find(c=>c.content_id===item.content_id && c.cover_url===item.cover_url);
+    if(local){
+      const original=cover.onerror;
+      cover.onerror=()=>{cover.onerror=original;cover.src=local.poster;};
+      cover.fetchPriority='high';cover.src=local.poster.slice(0,-4)+'avif';
+    } else if(item.cover_url)cover.src=item.cover_url;else cover.removeAttribute('src');
+    const full=episode.supports(item.content_id);
+    $('preview').querySelector('span').textContent=full?episode.label:copy.preview;
+    $('preview').hidden=!(full||config.clips[item.content_id]);
     $('actions').classList.toggle('with-preview',!$('preview').hidden);
     bookmark();
     const others=$('others');
     others.replaceChildren(...cards.filter(c=>c.dataset.cid!==item.content_id).slice(0,6).map(clone));
     $('related').hidden=!others.children.length;
     $('home').hidden=true;$('exact').hidden=false;
-    observePosters(others);
+    for(const img of others.querySelectorAll('img'))img.fetchPriority='low';
+    if(!full)observePosters(others);
+    else {
+      const list=others.firstElementChild;
+      const loadOthers=()=>{
+        window.removeEventListener('scroll',loadOthers);
+        clearTimeout(delay);
+        if(opened && list===others.firstElementChild)observePosters(others);
+      };
+      const delay=setTimeout(loadOthers,1200);
+      window.addEventListener('scroll',loadOthers,{once:true,passive:true});
+    }
     window.scrollTo(0,0);
     $('exact-title').focus({preventScroll:true});
+    episode.prepare(item.content_id);
   }
   function back() {
+    episode.clear();
     if(!opened)return;
     opened=false;
     if(sheet.open)close();
@@ -215,5 +239,5 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
   $('goSearch').onclick=()=>leave(true);
   window.addEventListener('popstate',()=>{if(opened)back();});
   localize();
-  return {show,back,results};
+  return {show,back,results,warm:episode.warm};
 }

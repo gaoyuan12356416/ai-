@@ -9,6 +9,16 @@ from features.tt_discovery.server import folded, search
 
 
 class ResourceDiscoveryTest(unittest.TestCase):
+    def fixture(self, root):
+        base='/tt-discovery-assets/episodes/'+'a'*20+'/'
+        row=dict(l='https://dramawave.onelink.me/demo?is_retargeting=true',pid='test',sub5=3,
+                 stid=1,gld='',lb='7d',tp=0,aip=False)
+        settings=dict(source='https://example.org/test',pixel='',row=row)
+        fields=dict(c='example',af_c_id='1',af_adset='',af_adset_id='',af_ad='',af_ad_id='',af_channel='TT')
+        card=dict(code='B000',content_id='ENdrama0000',title='Sample',language='en',description='',cover_url='',
+                  poster=base+'B000.webp',routes=dict(code=fields,content_id=dict(fields,af_channel='Search')))
+        (Path(root)/'abc-v1.json').write_text(json.dumps(dict(media=base,cards=[card],settings=settings)))
+
     def test_mobile_renditions_are_optional_and_lazy(self):
         item=dict(series='sample',cid='MixedCase0',rank=1,title='Film',cover='https://cdn.usrgrow.com/a.jpg',
                   tags=[],fallback=False)
@@ -29,11 +39,15 @@ class ResourceDiscoveryTest(unittest.TestCase):
         items=[dict(series='123',published='2026-12-14',revenue=1234,codes={},
                     variants=[dict(cid='MixedCase0',lang='en',title='Autumn',cover='',tags=[])])]
         with tempfile.TemporaryDirectory() as tmp,patch.object(build,'BASE',Path(tmp)):
+            self.fixture(tmp)
             stats=build.build(items,['2026-12-13'],activate=False)
             snap=Path(tmp)/'snapshots'/stats['version']
             for lang in build.LOCALES:
                 page=(snap/'html'/('b-'+lang+'.html')).read_text(encoding='utf8')
+                direct=(snap/'html'/('c-'+lang+'.html')).read_text(encoding='utf8')
+                self.assertEqual(direct,page.replace('data-arm="b"','data-arm="c" data-viewer="__TT_VIEWER__"'))
                 config=json.loads(page.split('id="copy">')[1].split('</script>')[0])
+                self.assertEqual(config['pinned'],[])
                 self.assertEqual(list(config['strings']),[lang])
                 messages=json.loads((snap/'feed'/lang/'1.json').read_text(encoding='utf8'))['messages']
                 self.assertEqual(config['strings'][lang],messages)
@@ -84,8 +98,12 @@ class ResourceDiscoveryTest(unittest.TestCase):
             resources.append(dict(series=str(100+i),revenue=100-i,published='2026-11-30',
                                   codes={'B%03d'%i:cid, 'K%03d'%i:cid},variants=variants))
         with tempfile.TemporaryDirectory() as temp, patch.object(build,'BASE',Path(temp)):
+            self.fixture(temp)
             stats=build.build(resources,['2026-11-30','2026-12-01','2026-12-02'],activate=False)
             snapshot=Path(temp)/'snapshots'/stats['version']
+            page=(snapshot/'html'/'c-en.html').read_text(encoding='utf8')
+            config=json.loads(page.split('id="copy">')[1].split('</script>')[0])
+            self.assertEqual([c['code'] for c in config['pinned']],['B000'])
             a,b=[json.loads((snapshot/'feed'/'zh-hans'/(str(n)+'.json')).read_text(encoding='utf8')) for n in (1,2)]
             self.assertEqual([x['rank'] for x in a['items']+b['items']],list(range(1,16)))
             self.assertTrue(a['more'])
