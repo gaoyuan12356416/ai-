@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {Script,runInNewContext} from 'node:vm';
 import {fastEntry} from './tt-fast-browser.mjs';
+import {pinnedRoute} from './tt-pinned.mjs';
 
 export const hash=(s,format='hex')=>createHash('sha256').update(s).digest(format);
 export function check(value,why){if(!value)throw Error(why);}
@@ -40,15 +41,18 @@ export function bundle(source,guard){
   s=once(s,'  const entryParams=new URLSearchParams(location.search);',[
     '  const entryParams=new URLSearchParams(location.search);',
     fastEntry.toString(),
-    '  const fast=fastEntry($,page,entryParams,copy);',
+    pinnedRoute.toString(),
+    '  const fast=fastEntry($,page,entryParams,copy,settings.source,pinnedRoute);',
     '  const validateTT='+guardSource(guard)+';'
   ].join('\n'));
   s=once(s,between(s,'  function bridge() {','    if (expected && item.content_id!==expected)'),[
     '  async function resolve(q, source, signal, expected, initial) {',
     '    const payload=await fast.lookup(q,source,signal,initial);',
-    "    if(initial && payload.item?.code!==q)throw Error('Code changed');",
+    "    if(initial && initial.code===q && payload.item?.code!==q)throw Error('Code changed');",
     '    const item=validateTT(payload,q,source);',''
   ].join('\n'));
+  s=once(s,'navigator.userAgent,page.viewer,Date.now()','navigator.userAgent,fast.viewer,Date.now()');
+  s=once(s,"? ip : '', sub4:ua","? ip : undefined, sub4:ua");
   s=once(s,"    $('movieLink').href=item.target_url;","    fast.link(item);");
   s=once(s,'    if(item.cover_url)cover.src=item.cover_url;else cover.removeAttribute(\'src\');',[
     '    const local=fast.card;',
@@ -74,7 +78,7 @@ export function bundle(source,guard){
   ].join('\n'));
   s=once(s,'return {show,back,results,warm:episode.warm};','return {show,back,finish,results,warm:episode.warm};');
   s=once(s,'    detail.warm(q);\n    try {\n      const item=await resolve(q,source,task.controller.signal,expected);',[
-    '    const initial=fast.take(q,source), instant=initial && fast.cached;',
+    '    const initial=fast.take(q,source), instant=initial && fast.cached && !initial.routes;',
     '    try {',
     '      const request=resolve(q,source,task.controller.signal,initial?.content_id||expected,initial);',
     '      if(instant){',
@@ -85,7 +89,16 @@ export function bundle(source,guard){
   ].join('\n'));
   s=once(s,"        $('watch').href=item.target_url;\n        detail.show(item,event);",[
     '        if(instant)detail.finish(item,event);',
-    '        else {fast.link(item);detail.show(item,event);}'
+    '        else {fast.link(item);detail.show(item,event);}',
+    '        // Some older webviews omit navigation response metrics. Enrich only',
+    '        // the matching active view. Never wait or change a click in progress.',
+    '        if(initial?.routes && !fast.viewer){',
+    '          const refresh=lookupRequest();',
+    '          resolve(q,source,refresh.controller.signal,item.content_id).then(updated=>{',
+    '            if(token===serial && task.controller===pickRequest && selection===event)',
+    '              detail.finish(updated,event);',
+    '          }).catch(()=>{}).finally(refresh.stop);',
+    '        }'
   ].join('\n'));
   s=once(s,'      return true;\n    } finally {task.stop();}',[
     '      return true;',

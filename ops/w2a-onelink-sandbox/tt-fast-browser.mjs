@@ -1,17 +1,22 @@
-// Included in the existing B page, never in production /tt. Only a validated
-// live response can supply destination + attribution, including on repeat visits.
-export function fastEntry($, page, entry, copy) {
+// Included in the isolated B preview. An exact versioned pilot can carry its
+// validated public attribution fields. Other selections use the live resolver.
+export function fastEntry($, page, entry, copy, origin, pinned) {
   const seed=$('pilotSeed');
   const card=seed?JSON.parse(seed.textContent):null;
   const cached=!!page.lookup;
   if(cached && !entry.has('code') && !entry.has('af_dp'))entry.set('code',card.code);
-  let first=true;
+  let first=true,viewer=page.viewer;
   function take(q,source) {
     if(!first)return null;
     first=false;
-    return card && source==='Search' && q===card.code ? card : null;
+    return card && source==='Search' && (q===card.code || (card.routes && q===card.content_id))?card:null;
   }
   async function lookup(q,source,signal,initial) {
+    if(cached && initial?.routes){
+      const boot=pinned(initial,q,source,origin,performance);
+      viewer=boot.viewer;
+      return boot.payload;
+    }
     const live=$('pilotLive');
     if(!cached && initial && live) {
       let data;
@@ -25,9 +30,9 @@ export function fastEntry($, page, entry, copy) {
     });
     if(!response.ok)throw Object.assign(Error('Lookup failed'),{status:response.status});
     if(cached){
-      const viewer=response.headers.get('X-TT-Viewer');
-      if(!/^[0-9a-f:.]{3,45}$/i.test(viewer))throw Error('Missing request context');
-      page.viewer=viewer;
+      const address=response.headers.get('X-TT-Viewer');
+      if(!/^[0-9a-f:.]{3,45}$/i.test(address))throw Error('Missing request context');
+      viewer=address;
     }
     return response.json();
   }
@@ -48,5 +53,5 @@ export function fastEntry($, page, entry, copy) {
         (/^zh/i.test(document.documentElement.lang)?'正在获取观看链接…':'Loading link…'):copy.out;
     }
   }
-  return {cached,card,take,lookup,link};
+  return {cached,card,take,lookup,link,get viewer(){return viewer;}};
 }
