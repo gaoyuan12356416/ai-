@@ -2953,6 +2953,8 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertNotIn("TMP1", graph)
         self.assertIn("adelay=27360000S", graph)
         self.assertNotIn("fontsize='round", graph)
+        self.assertIn("setparams=range=limited[outv]", graph)
+        self.assertEqual(command[command.index("-color_range")+1], "tv")
         self.assertIn("fps=30,split[sharp]", graph)
         for label in ("blurred", "hero", "winter", "clear", "defocused", "return", "scene"):
             self.assertIn("fps=30[" + label + "]", graph)

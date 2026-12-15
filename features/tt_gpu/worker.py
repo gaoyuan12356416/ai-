@@ -2657,7 +2657,10 @@ def _build_cinema_command(config, source, output, seconds, has_audio, guide, sto
         "[mask]crop=720:1280:0:1280,scale=in_range=tv:out_range=full,format=gray[alpha]",
         "[rgb][alpha]alphamerge[art]",
         "[bg][art]overlay=shortest=1:format=yuv420," + _cinema_labels(config, guide, skip) + "[taught]",
-        ("[head][taught]concat=n=2:v=1:a=0" if prefix else "[taught]null") + ",settb=1/30,setpts=N[outv]",
+        # The alpha matte is full range. Do not propagate its pixel-range
+        # metadata to either the film or the final HEVC delivery stream.
+        ("[head][taught]concat=n=2:v=1:a=0" if prefix else "[taught]null")
+        + ",settb=1/30,setpts=N,scale=out_range=tv,format=yuv420p,setparams=range=limited[outv]",
     ]
     start = max(0, frames-66)
     length = max(1, frames-start-min(5, frames//5))
@@ -2675,7 +2678,7 @@ def _build_cinema_command(config, source, output, seconds, has_audio, guide, sto
         config.ffmpeg_bin, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
         "-t", end, "-i", str(source), "-i", str(GUIDE_DIR / "cinema.mp4"),
         "-i", str(GUIDE_DIR / "score.flac"), "-filter_complex_threads", "3",
-        "-filter_complex", ";".join(parts), "-map", "[outv]", "-map", "[outa]",
+        "-filter_complex", ";".join(parts), "-map", "[outv]", "-map", "[outa]", "-color_range", "tv",
         *_encoder_arguments(config), "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
         "-g", "60", "-keyint_min", "60", "-flags", "+cgop", "-c:a", "aac",
         "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", AUDIO_BITRATE,
