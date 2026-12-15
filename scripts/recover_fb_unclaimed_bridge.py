@@ -55,7 +55,7 @@ def original_mobo(job, task, handoff):
     m=material['material']
     require(not material.get('link') and '{{m_url}}' in material['message_template']
             and str(m['material_id'])==task['material_id'] and str(m['content_id'])==task['content_id']
-            and str(m['moboreels_story_id'])==task['content_id'] and m['media_url']==task['media_url']
+            and str(m.get('moboreels_story_id',m['content_id']))==task['content_id'] and m['media_url']==task['media_url']
             and task['content_id'].isdigit() and float(m['duration_seconds'])>600,'mobo_snapshot_mismatch')
     name=m['material_name']
     require(re.fullmatch('CODEX_MOBO_'+key[1]+'_'+key[2]+'_[0-9]{2}_'+task['content_id']+r'_[a-z]+\.mp4',name)

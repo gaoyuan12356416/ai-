@@ -142,6 +142,14 @@ class OriginalTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     recovery.original_mobo(job,dict(task,**{key:wrong}),self.handoff)
 
+    def test_unclaimed_pre_link_material(self):
+        data=json.loads(self.task['moboreels_json'])
+        del data['material']['moboreels_story_id']
+        recovery.original_mobo(self.job,dict(self.task,moboreels_json=json.dumps(data)),self.handoff)
+        data['material']['content_id']='999'
+        with self.assertRaises(ValueError):
+            recovery.original_mobo(self.job,dict(self.task,moboreels_json=json.dumps(data)),self.handoff)
+
     def test_mobo_dispatch_source_must_match(self):
         for key,wrong in [('batch_key','fb:auto:15'),('owner_user_id','200'),('source_status','failed'),
                           ('artifact_json',json.dumps(dict(url='other',profile='source')))]:
