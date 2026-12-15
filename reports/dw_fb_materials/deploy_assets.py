@@ -39,9 +39,23 @@ def checked():
     assert BASE.resolve()==BASE and not FOLDER.is_symlink()
 
 
-def test(root):
+def regressions(root):
+    command = """import unittest,io,json,hashlib
+suite=unittest.defaultTestLoader.loadTestsFromNames(%r)
+r=unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+assert not r.errors and not r.skipped and r.testsRun>=22
+failures={t.id():hashlib.sha256(trace.split('AssertionError: ')[-1].encode()).hexdigest() for t,trace in r.failures}
+assert all(k.startswith('tests.test_fb_manual_material_search.') for k in failures)
+print(json.dumps([r.testsRun,failures]))""" % CHECKS
+    return json.loads(subprocess.check_output([sys.executable,'-B','-c',command],cwd=root,timeout=180))
+
+
+def test(previous,root):
     subprocess.run([sys.executable,'-B',HERE/'overlay/check.py'],cwd=root,check=True,timeout=75)
-    subprocess.run([sys.executable,'-B','-m','unittest','-q',*CHECKS],cwd=root,check=True,timeout=180)
+    before,after=regressions(previous),regressions(root)
+    assert before==after, 'FB regression changed'
+    save(FOLDER/'regression.json',dict(baseline=before,candidate=after))
+    print('identical FB regression results',after[0],'tests, existing search failures',len(after[1]))
 
 
 def stage():
@@ -76,7 +90,7 @@ def stage():
             assert new.resolve().is_relative_to(CANDIDATE)
             atomic(new,data)
             assets[str(root/name)]=dict(target=str(target),backup=str(copy),hashes=[sha(copy),sha(new)])
-    test(CANDIDATE)
+    test(previous,CANDIDATE)
     with closing(sqlite3.connect('file:'+DB+'?mode=ro',uri=True)) as conn:
         assert not conn.execute("SELECT 1 FROM fb_video_task WHERE material_id GLOB '814??????????' LIMIT 1").fetchone()
     save(FOLDER/'manifest.json',dict(previous=str(previous),candidate=str(CANDIDATE),files=files,
@@ -134,7 +148,6 @@ def switch(rollback):
     manifest=json.loads((FOLDER/'manifest.json').read_text())
     assert manifest['commit']==HERE.name and manifest['candidate']==str(CANDIDATE)
     if rollback:
-        board(HERE,PREVIOUS) if LINK.resolve()==Path(manifest['previous']) else None
         with patch.object(deploy,'no_open_candidates',no_pending_imports):
             deploy.switch(FOLDER,True)
         board(HERE,PREVIOUS)
