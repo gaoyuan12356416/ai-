@@ -1,0 +1,46 @@
+# The only HTML that is safe for the existing static-asset cache is the
+# versioned, language-specific copy. No resolver URLs or per-request values.
+location ^~ @PREFIX@ {
+    if ($host != ai.yingliangads.com) { return 404; }
+    alias @PUBLIC@/edge/;
+    autoindex off;
+    access_log off;
+    gzip on;
+    gzip_comp_level 6;
+    add_header Cache-Control "public, max-age=3600, s-maxage=86400";
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header X-TT-Preview "b" always;
+    @CSP@
+    limit_except GET { deny all; }
+}
+
+# Same public resolver and client gate as TT. Credentials and TT visits must
+# never be forwarded. The viewer is used only for this request's OneLink.
+location = /@KEY@/tt-lookup {
+    if ($host != ai.yingliangads.com) { return 404; }
+    access_log off;
+    proxy_pass http://127.0.0.1:8787/api/public/tt-code/resolve;
+    proxy_http_version 1.1;
+    proxy_pass_request_headers off;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_set_header Accept "application/json";
+    proxy_set_header Accept-Encoding "";
+    proxy_connect_timeout 1s;
+    proxy_read_timeout 4s;
+    proxy_cache off;
+    proxy_hide_header Set-Cookie;
+    proxy_hide_header Access-Control-Allow-Origin;
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control "private, no-store" always;
+    add_header X-TT-Viewer $remote_addr;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    limit_except GET { deny all; }
+}
