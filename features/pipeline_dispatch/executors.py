@@ -917,9 +917,11 @@ class NodeExecutors:
             artifact = _artifact(artifact)
         video_id, session_uri = str(request.get("video_id") or ""), str(request.get("session_uri") or "")
         cover = request.get("approved_cover")
+        treatment = request.get("production") or {}
+        automatic = not legacy and treatment.get("template")=="shorts_180_v1" and treatment.get("automatic") is True
         with tempfile.TemporaryDirectory(dir=self.work_root) as temp:
             root = Path(temp)
-            if not legacy: (root / "cover").write_bytes(image_bytes(cover))
+            if not legacy and not automatic: (root / "cover").write_bytes(image_bytes(cover))
             if not video_id:
                 if artifact.get("identity_mode") == "source_to_fingerprint":
                     media = root / "video.mp4"
@@ -943,15 +945,31 @@ class NodeExecutors:
                     production = request.get("production")
                     if production:
                         from .youtube_production import render
-                        if production["template"] != "comment_guide":
+                        if production["template"] not in ("comment_guide","shorts_180_v1"):
                             raise ExecutionError("youtube_production_template_invalid")
                         if production.get("sha256") and (artifact["sha256"], artifact["size"]) != (production["sha256"], production["size"]):
                             raise ExecutionError("youtube_source_identity_changed")
                         context.phase("render")
                         try:
-                            media, output = render(media, media_info, production["language"], self.config["backend"], context.check)
+                            if production["template"] == "shorts_180_v1":
+                                from features.youtube_auto_publish import shorts_render
+                                target = root/"shorts.mp4"
+                                shorts_render.render(media,target,code=production["code"],language=production["language"],
+                                                     heartbeat=context.check,backend=self.config["backend"])
+                                media = target
+                                info = shorts_render.probe(media)
+                                if not 0 < info["duration_ms"] <= 180000 or not 0 < info["width"] <= info["height"]:
+                                    raise ExecutionError("youtube_shorts_render_invalid")
+                                fingerprint = hashlib.sha256()
+                                with media.open("rb") as stream:
+                                    for chunk in iter(lambda: stream.read(1024*1024), b""):
+                                        fingerprint.update(chunk)
+                                output = dict(sha256=fingerprint.hexdigest(),size=media.stat().st_size,
+                                              duration_ms=info["duration_ms"],width=info["width"],height=info["height"])
+                            else:
+                                media, output = render(media, media_info, production["language"], self.config["backend"], context.check)
                         except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                            raise ExecutionError("youtube_comment_guide_render_failed") from exc
+                            raise ExecutionError("youtube_shorts_render_failed" if production["template"]=="shorts_180_v1" else "youtube_comment_guide_render_failed") from exc
                         source_receipt["production"] = dict(production, sha256=artifact["sha256"], size=artifact["size"])
                         source_receipt.update(output)
                         artifact.update(output)
@@ -991,10 +1009,11 @@ class NodeExecutors:
                         comment_id = api.publish_comment(credential["access_token"], video_id=video_id, comment_text=request["comment_text"], channel_id=request["channel_id"])
                     context.checkpoint("youtube_comment", {"video_id": video_id, "comment_id": comment_id})
                 return {"video_id": video_id, "comment_id": comment_id, "status": "published"}
-            context.phase("thumbnail")
-            with context.operation("youtube_thumbnail", {"video_id": video_id, "sha256": cover["sha256"]}) as credential:
-                api.set_thumbnail(credential["access_token"], video_id=video_id, content=(root / "cover").read_bytes(), mime_type=cover["mime"])
-            context.checkpoint("youtube_thumbnail", {"video_id": video_id, "sha256": cover["sha256"], "status": "set"})
+            if not automatic:
+                context.phase("thumbnail")
+                with context.operation("youtube_thumbnail", {"video_id": video_id, "sha256": cover["sha256"]}) as credential:
+                    api.set_thumbnail(credential["access_token"], video_id=video_id, content=(root / "cover").read_bytes(), mime_type=cover["mime"])
+                context.checkpoint("youtube_thumbnail", {"video_id": video_id, "sha256": cover["sha256"], "status": "set"})
             deadline = time.monotonic() + 9000
             while True:
                 context.phase("platform_processing")
