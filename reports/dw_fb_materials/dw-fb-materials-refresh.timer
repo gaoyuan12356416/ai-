@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly D0 refresh for the DramaWave FB B group report
+
+[Timer]
+OnCalendar=*-*-* *:05:00 Asia/Shanghai
+AccuracySec=5s
+Persistent=true
+Unit=dw-fb-materials-refresh.service
+
+[Install]
+WantedBy=timers.target

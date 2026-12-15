@@ -1,0 +1,16 @@
+proxy_http_version 1.1;
+proxy_set_header Host ai.yingliangads.com;
+proxy_set_header Cookie $http_cookie;
+proxy_set_header Authorization "";
+proxy_set_header X-API-Token "";
+proxy_set_header Connection "";
+proxy_cache off;
+proxy_no_cache 1;
+proxy_cache_bypass 1;
+proxy_connect_timeout 3s;
+proxy_read_timeout 45s;
+client_max_body_size 12k;
+gzip on;
+gzip_min_length 1024;
+gzip_types application/json;
+gzip_vary on;

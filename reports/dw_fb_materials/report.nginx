@@ -1,0 +1,17 @@
+# Both the former artifact and the new report go through the cookie and live group check.
+location = /reports/dw-fb-materials {
+    proxy_pass http://127.0.0.1:19372/reports/dw-fb-materials/;
+    include /etc/nginx/snippets/dw-fb-materials-proxy.inc;
+}
+location ^~ /reports/dw-fb-materials/ {
+    proxy_pass http://127.0.0.1:19372;
+    include /etc/nginx/snippets/dw-fb-materials-proxy.inc;
+}
+location = /reports/codex-artifacts/__LEGACY__ {
+    proxy_pass http://127.0.0.1:19372/legacy/;
+    include /etc/nginx/snippets/dw-fb-materials-proxy.inc;
+}
+location ^~ /reports/codex-artifacts/__LEGACY__/ {
+    proxy_pass http://127.0.0.1:19372/legacy/;
+    include /etc/nginx/snippets/dw-fb-materials-proxy.inc;
+}

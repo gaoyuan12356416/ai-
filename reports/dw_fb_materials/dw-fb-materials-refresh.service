@@ -1,0 +1,18 @@
+[Unit]
+Description=Rebuild the private DramaWave Facebook material report
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/dw-fb-material-board/current
+ExecStart=/usr/bin/python3 -u update.py
+TimeoutStartSec=56min
+UMask=0077
+Nice=12
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+MemoryMax=6G
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true

@@ -1,0 +1,19 @@
+[Unit]
+Description=Feishu group 114 private material report
+After=network.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/data-disk/dw-fb-material-board/current
+ExecStart=/usr/bin/python3 -u webapp.py
+UMask=0077
+Restart=on-failure
+RestartSec=5
+MemoryMax=2304M
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
