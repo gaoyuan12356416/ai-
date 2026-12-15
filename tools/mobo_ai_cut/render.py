@@ -37,7 +37,11 @@ def render(row, cut, root, folder, tag, num):
         for j, (e, a, b) in enumerate(cut[name]):
             overlay = None
             if j == 0:
-                overlay = ["hook", min(150, round((b - a) * 25))] if name == "cold" else ["back", 48]
+                overlay = (
+                    ["hook", min(150, round((b - a) * 25))]
+                    if name == "cold"
+                    else (None if cut.get("source_transition") is True else ["back", 48])
+                )
             stamps.append([e, a, b, overlay])
     ep, start, stop = cut["body"][-1]
     spec = dict(

@@ -66,6 +66,18 @@ class EditingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checked(self.cut, self.row, self.src)
 
+    def test_recut_starts_with_better_take(self):
+        from director import best_previous
+
+        feedback = [
+            (self.cut, self.m),
+            ({**self.cut, "title_zh": "other"}, {**self.m, "rubric": [20, 20, 16, 13, 13]}),
+        ]
+        result = best_previous(feedback)
+        self.assertEqual(result["previous"], self.cut)
+        self.assertEqual(result["at_output_seconds_episode_in_out"][-1], [324, 2, 0, 310])
+        self.assertIsNone(best_previous([(self.cut, {**self.m, "safe": False})]))
+
     def test_near_copy(self):
         a = checked(self.cut, self.row, self.src)
         self.assertTrue(too_close(a, {**a, "cold": [[1, 120, 129]], "body": [[1, 10, 315], [2, 0, 341]]}))

@@ -124,6 +124,26 @@ def too_close(cut, other):
     )
 
 
+def best_previous(feedback):
+    valid = [
+        (x, m) for x, m in feedback if x and isinstance(m, dict) and m.get("safe") is True and m.get("rubric")
+    ]
+    if not valid:
+        return None
+    cut, mark = max(valid, key=lambda pair: sum(pair[1]["rubric"]))
+    start = 0
+    timeline = []
+    for ep, a, b in cut["cold"] + cut["body"]:
+        timeline.append([round(start, 2), ep, a, b])
+        start += b - a
+    return dict(
+        previous=cut,
+        critique=mark.get("reason"),
+        fix=mark.get("fix"),
+        at_output_seconds_episode_in_out=timeline,
+    )
+
+
 def write_cut(row, source, root, history, feedback):
     packet = json.dumps(prompt_data(row, source), ensure_ascii=False, separators=(",", ":"))
     require(len(packet) < 85000, "transcript too long")
@@ -134,6 +154,15 @@ def write_cut(row, source, root, history, feedback):
 - hook 和 close 为对应语种，最多两行，以 | 换行，每行最多约 26 个拉丁字符或 13 个中日韩文字。close 是具体未解问题，另有平台 CTA，不用再写平台名。title_zh 是内部选片用的自然中文短标题。angle 和 payoff 用中文指出本次开场原因及付费悬念发生的具体情节。按此结构给出方案，所有区间均填 [整数集号,入秒,出秒] 的数组。
 {"suitable":true,"cold":[[3,10.2,16.6]],"body":[[1,5.2,0],[2,0,0]],"hook":"...","close":"...","title_zh":"...","angle":"...","payoff":"..."}
 """
+    best = best_previous(feedback)
+    brief += """
+制作前推敲至少三个真实可行的开场，把最适合付费的具体问题放到第一句。两行文案须一眼看懂，明确人物或冲突，让转折尽早发生。原片已有回忆时间卡时填 source_transition 为 true 以避免额外叠字，否则为 false。hook 每个事实都要有画面或对白支撑，例如角色手持空瓶时不能说她什么都没交。避免把转写的不确定拼写写入新文案。每次删支线以反问方式检查，后文对谁的反应是否找不到动机，原片的最大冲突是否提前泄底，围观者是否重复说同一件事。结尾文案要具体到观众已经看懂的一个行动或选择。
+"""
+    if best:
+        brief += (
+            "返工请保留上轮最好的结构，只修复具体扣分点。保留有力的开局和结尾以及未受影响的原始片段时间码。有必要才换视角。成片时间和原剧集内时间不同，请对照下列映射。"
+            + json.dumps(best, ensure_ascii=False)
+        )
     prompt = (
         brief
         + "\n已有版本和复审意见\n"

@@ -214,7 +214,24 @@ def audio(edl, nd, sd, endtone):
             "sound.m4a",
         ]
     )
-    print("sound", lev, pk, gain, flush=True)
+    measured, peak = measure("sound.m4a")
+    if not (-17 <= measured <= -13 and peak < -0.1):
+        measured, peak = repair_mix(nd)
+    print("sound", lev, pk, gain, "aac", measured, peak, flush=True)
+
+
+def repair_mix(nd):
+    # AAC can overshoot even when PCM passes. Return to the source mix, not the encoded file.
+    expr = (
+        "loudnorm=I=-14.5:TP=-4:LRA=10,aresample=48000,alimiter=limit=0.58:level=0:latency=1,apad,atrim=end_sample=%s"
+        % (nd * 1920)
+    )
+    cmd(base() + ["-i", "mix.wav", "-af", expr, "-ar", "48000", "-c:a", "aac", "-b:a", "224k", "safe.m4a"])
+    measured, peak = measure("safe.m4a")
+    if not (-17 <= measured <= -13 and peak < 0):
+        raise ValueError("unsafe audio after normalization")
+    Path("safe.m4a").replace("sound.m4a")
+    return measured, peak
 
 
 def produce(spec):
@@ -261,10 +278,21 @@ def produce(spec):
                     [s, a + off, count, hashlib.sha256(Path(art).read_bytes()).hexdigest() if art else None]
                 )
                 f = "p" + hashlib.md5(key.encode()).hexdigest()[:13] + ".mp4"
+                if not Path(f).exists():
+                    for prev in Path("../..").glob("v[123]/take01/" + f):
+                        if prev.resolve() == Path(f).resolve():
+                            continue
+                        try:
+                            checkv(str(prev), count)
+                            os.link(prev, f)
+                            break
+                        except (OSError, ValueError, AssertionError):
+                            continue
                 if Path(f).exists():
                     try:
                         checkv(f, count)
                     except Exception:
+                        Path(f).unlink(missing_ok=True)
                         raw(s, a + off, count, f, art)
                 else:
                     rawfast(s, a + off, count, f, art)
