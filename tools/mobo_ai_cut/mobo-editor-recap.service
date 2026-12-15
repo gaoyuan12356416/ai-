@@ -1,0 +1,12 @@
+[Unit]
+Description=Mobo editor Codex daily receipt review
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mobo-ai-cut/current
+ExecStart=/usr/bin/python3 -u mobo_editor.py recap --day yesterday
+UMask=0077
+Nice=12
+TimeoutStartSec=15min
+Environment=PYTHONUTF8=1 TMPDIR=/mnt/data-disk/mobo-ai-cut/tmp

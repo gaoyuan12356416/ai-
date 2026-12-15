@@ -78,6 +78,25 @@ class EditingTests(unittest.TestCase):
         self.assertEqual(result["at_output_seconds_episode_in_out"][-1], [324, 2, 0, 310])
         self.assertIsNone(best_previous([(self.cut, {**self.m, "safe": False})]))
 
+    def test_server_editor_filters_candidate_ids(self):
+        from mobo_editor import selection
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "mobo_editor.call",
+                return_value={
+                    "picks": [{"sid": "9"}, {"sid": "3", "angle": "first"}, {"sid": "3", "angle": "last"}]
+                },
+            ) as call,
+        ):
+            source = [{"sid": str(i)} for i in range(1, 4)]
+            d = Path(tmp) / "20261215"
+            got = selection(d, source)
+            self.assertEqual([r["sid"] for r in got], ["3", "1", "2"])
+            self.assertEqual(selection(d, source), got)
+            self.assertEqual(call.call_count, 1)
+
     def test_near_copy(self):
         a = checked(self.cut, self.row, self.src)
         self.assertTrue(too_close(a, {**a, "cold": [[1, 120, 129]], "body": [[1, 10, 315], [2, 0, 341]]}))

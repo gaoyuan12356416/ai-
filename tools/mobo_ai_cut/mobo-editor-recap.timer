@@ -1,0 +1,11 @@
+[Unit]
+Description=Review the previous Mobo production day on the CPU server
+
+[Timer]
+OnCalendar=*-*-* 08:05:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=true
+Unit=mobo-editor-recap.service
+
+[Install]
+WantedBy=timers.target

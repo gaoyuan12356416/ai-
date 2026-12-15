@@ -223,7 +223,16 @@ def make_one(row, src, root, history, meta, n):
 
 def work(rt, cos, d, meta, deadline):
     history = past()
-    plan = load(d / "pool.json") or select(rt, d)
+    from mobo_editor import selection
+
+    raw = load(d / "pool.json") or select(rt, d)
+    # Keep the original input order fixed across restarts once chosen.
+    queue = d / "queue.json"
+    if not queue.exists():
+        plan = selection(d, raw)
+        save(queue, plan)
+    else:
+        plan = load(queue)
     candidates = iter(candidate_queue(d, plan, history))
     errors = 0
 
