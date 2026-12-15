@@ -6,10 +6,11 @@
   <meta http-equiv="Cache-Control" content="no-store, max-age=0" />
   <meta http-equiv="Pragma" content="no-cache" />
   <title>FB Page 自动发布模板 - AI自动后台</title>
-  <link rel="stylesheet" href="/ui-topbar.css" />
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8" />
   <link rel="stylesheet" href="/fb-auto-publish.css?v=compact-plan-20261111-v1" />
+<link rel="stylesheet" href="/ai-focus.css?v=cf4d492b6326">
 </head>
-<body>
+<body class="ao-layout ao-fb-edit">
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
@@ -52,7 +53,7 @@
           <div class="notice-mark">i</div>
           <div>
             <strong>保存只更新模板配置，不会立即发布。</strong>
-            已启用模板可直接编辑；保存成功后自动停用，并返回模板列表。
+            已启用模板可直接编辑；保存后保留自动发布状态，已有任务继续按原配置执行。
           </div>
         </section>
 
@@ -118,6 +119,11 @@
             </div>
             <div class="field wide">
               <label class="required">Page 池（Post 与 AD 均可）</label>
+              <div id="poolNotice" role="alert" hidden>
+                <p id="poolNoticeText"></p>
+                <button type="button" class="button small" id="retryPools">重新读取 Page 池</button>
+                <label><input type="checkbox" id="allowRemovedPools"> 确认从模板移除当前不可见的池</label>
+              </div>
               <div id="poolList" class="pool-list">加载中…</div>
             </div>
             <div class="field wide">
@@ -212,11 +218,13 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/ui-topbar.js"></script>
-  <script src="/quick-nav.js?v=20261126-material-channels"></script>
-  <script src="/fb-auto-publish-common.js?v=20261119-fast1"></script>
+  <script src="/quick-nav.js?v=3e6e44f6a699"></script>
+  <script src="/fb-auto-publish-common.js?v=4934cb980598"></script>
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
   <script src="/material-product-picker.js?v=20261118products1"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/fb-auto-publish-template.js?v=20261204-independent-save"></script>
+  <script src="/ai-workbench.js?v=89d7b04084a6"></script>
+<script src="/fb-auto-publish-template.js?v=daba18d86249"></script>
+<script src="/ai-focus.js?v=1214b"></script>
 </body>
 </html>
