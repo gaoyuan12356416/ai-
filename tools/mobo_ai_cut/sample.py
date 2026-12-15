@@ -1,0 +1,112 @@
+"""Acquire only free episodes, extract dialogue and visual evidence, keep actual media local."""
+import subprocess
+from pathlib import Path
+import json
+import os
+import shutil
+import functools
+import tempfile
+from urllib.parse import urlsplit
+from concurrent.futures import ThreadPoolExecutor
+
+from common import current,save,load,require,sha
+
+def cmd(args):
+    try:
+        return subprocess.check_output(args,stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,timeout=1000)
+    except subprocess.CalledProcessError as e:
+        raise ValueError(e.stderr[-240:].decode('utf8','replace'))from None
+
+def probe(path):
+    return json.loads(cmd(['ffprobe','-v','error','-of','json','-show_streams',str(path)]))['streams']
+
+def download(row,epi,root):
+    import requests
+    i=int(epi['epis_no']);u=epi['epis_url']
+    p=urlsplit(u)
+    require(1<=i<row['pay'] and p.scheme=='https' and p.hostname.endswith('.cdreader.com'),'free source validation')
+    f=root/('e%02d.mp4'%i)
+    if not f.is_file():
+        require(shutil.disk_usage(str(root)).free>35*1024**3,'disk reserve')
+        with requests.get(u,stream=True,timeout=(8,45),allow_redirects=False) as r:
+            require(r.status_code==200,'source status %s'%r.status_code)
+            temp=f.with_suffix('.part')
+            with temp.open('wb') as out:
+                for b in r.iter_content(262144):
+                    out.write(b)
+            require(not r.headers.get('Content-Length') or temp.stat().st_size==int(r.headers['Content-Length']),'short read')
+            temp.replace(f)
+    video,audio=probe(f)[:2]
+    require(video['codec_name']=='h264'and video['r_frame_rate']=='25/1' and video['height']==1920 and video['width']==1080 and audio['codec_type']=='audio','incompatible source')
+    nf=int(video['nb_frames'])
+    require(abs(float(video['duration'])-nf/25)<.08,'variable frame rate')
+    save(f.with_suffix('.json'),dict(story_id=row['sid'],streams=[video,audio]))
+    return {'ep':i,'dur':round(nf/25,2)}
+
+@functools.lru_cache(1)
+def engine():
+    from faster_whisper import WhisperModel
+    return WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+
+def transcribe(video,dest,lang):
+    if dest.exists():return load(dest)
+    wav=dest.with_suffix('.wav')
+    cmd(['ffmpeg','-v','error','-nostdin','-y','-i',str(video),'-vn','-ar','16000','-ac','1',str(wav)])
+    segments,info=engine().transcribe(str(wav),language=lang,beam_size=1,word_timestamps=True,
+                vad_filter=True,condition_on_previous_text=False)
+    lines=[]
+    for s in segments:
+        if not s.text.strip()or s.no_speech_prob>.84:continue
+        words=[[round(float(w.start),2),round(float(w.end),2),w.word]for w in s.words if w.probability>.20]
+        lines.append([round(float(s.start),2),round(float(s.end),2),s.text.strip(),words])
+    wav.unlink(missing_ok=True)
+    rec={'language':info.language,'lines':lines}
+    save(dest,rec)
+    return rec
+
+def contact(src,out,duration,step=10):
+    """Chronological overview with timestamps, no interpolation."""
+    from PIL import Image,ImageDraw,ImageFont
+    if out.exists():return
+    count=min(36,max(4,round(duration/step)))
+    pts=[round(k*duration/count,1)for k in range(count)]
+    frames=cmd(['ffmpeg','-v','error','-threads','3','-i',str(src),'-an','-filter_threads','2',
+        '-vf','fps=%s/%s:start_time=0:round=up,scale=126:224:flags=fast_bilinear'%(count,round(duration)),
+        '-pix_fmt','rgb24','-f','rawvideo','-'])
+    stride=126*224*3
+    sheet=Image.new('RGB',(126*6,244*((count+5)//6)))
+    font=ImageFont.truetype('/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',14)
+    draw=ImageDraw.Draw(sheet)
+    for j,sec in enumerate(pts):
+        i=min(j,len(frames)//stride-1)
+        x=(j%6)*126;y=(j//6)*244
+        sheet.paste(Image.frombytes('RGB',(126,224),frames[i*stride:i*stride+stride]),(x,y+20))
+        draw.text((x+5,y+1),'%s  %.1fs'%(src.stem,sec),font=font,fill='#FFCF65')
+    sheet.save(out,quality=86)
+
+def study(rt,row,root):
+    import time
+    current(rt,row)
+    r=root/'r01';r.mkdir(parents=True,exist_ok=True)
+    if (root/'source.json').exists():
+        return load(root/'source.json')
+    eps=[e for e in rt.ct.episodes(row['sid'],refresh=True)['list'] if 0<e['epis_no']<row['pay']]
+    eps=eps[:12]
+    require([e['epis_no']for e in eps]==list(range(1,len(eps)+1)) and eps,'free episode gap')
+    with ThreadPoolExecutor(2) as pool:
+        facts=list(pool.map(lambda e:download(row,e,r),eps))
+    duration=sum(e['dur']for e in facts)
+    require(duration>612,'insufficient free duration')
+    spoken=None
+    for ep in facts:
+        stem='e%02d'%ep['ep']
+        src=r/(stem+'.mp4')
+        rec=transcribe(src,r/(stem+'.speech'),spoken)
+        if len(rec['lines'])>=6:spoken=rec['language']
+        contact(src,r/(stem+'.jpg'),ep['dur'])
+        ep['lines']=rec['lines']
+        ep['language']=rec['language']
+    require(sum(len(e['lines']) for e in facts)>10,'dialogue evidence unavailable')
+    data=dict(sid=row['sid'],dur=round(duration,2),episodes=facts)
+    save(root/'source.json',data)
+    return data
