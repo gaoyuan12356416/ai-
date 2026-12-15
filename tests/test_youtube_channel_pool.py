@@ -213,6 +213,61 @@ class ChannelPools(unittest.TestCase):
         self.assertIn('已改变',self.listing('failed')['items'][0]['reason'])
         self.assertEqual(self.tasks()[0]['publish_at'],iso(self.now+timedelta(hours=23)))
 
+    def test_review_title_only_changes_this_task_and_reaches_publisher(self):
+        self.add(['17'])
+        self.enable(['09:00'])
+        self.planner.tick()
+        task_id = self.tasks()[0]['id']
+        self.w.run_once()
+        self.w.run_once()
+        before = self.w.get_task(self.actor, task_id)['task']
+        old_list = self.w.list_tasks(self.actor, compact=True)
+        title = '💖 เจ้าสาวแห่งไททานิก'
+        edit = dict(action='edit_title', version=1, title='  ' + title + '  ', title_revision=0)
+        saved = self.w.review(dict(self.other, role='admin'), task_id, edit)['task']
+        self.assertEqual((saved['title'], saved['title_revision'], saved['status']), (title, 1, 'review'))
+        for key in ('current_version', 'versions', 'cover_url', 'publish_at', 'schedule_version',
+                    'description', 'comment', 'material', 'channel', 'can_review'):
+            self.assertEqual(saved[key], before[key], key)
+        self.assertEqual(self.w.get_channel_template(self.actor, '1')['template']['title_template'], '{name}')
+        self.assertEqual(self.tasks()[0]['request']['title_template'], '{name}')
+        self.assertEqual(self.w.list_tasks(self.actor, compact=True, since=old_list['revision'])['items'][0]['title'], title)
+        self.assertFalse(self.w.run_once()['claimed'])
+        self.assertEqual(self.sent, ['ada'])
+        for stale in (edit, dict(action='approve', version=1), dict(action='manual', version=1)):
+            with self.assertRaises(WorkflowError) as error:
+                self.w.review(self.actor, task_id, stale)
+            self.assertEqual(error.exception.code, 'title_conflict')
+        self.w.review(self.actor, task_id, dict(action='approve', version=1, title_revision=1))
+        self.w.run_once()
+        with self.w.db() as c:
+            row = c.execute('SELECT title, publish_at, operator_user_id FROM drama_youtube_publish').fetchone()
+            self.assertEqual(tuple(row), (title, before['publish_at'], 'ada'))
+        with self.assertRaises(WorkflowError):
+            self.w.review(self.actor, task_id, dict(edit, title_revision=1, title='Too late'))
+
+    def test_review_title_validation_and_cover_version(self):
+        self.add(['17'])
+        self.enable(['09:00'])
+        self.planner.tick()
+        task_id = self.tasks()[0]['id']
+        self.w.run_once()
+        edit = dict(action='edit_title', version=1, title='New')
+        for actor, payload in ((self.other, edit), (dict(self.actor, tenant_key='other', role='admin'), edit),
+                               (self.actor, dict(edit, version=2)), (self.actor, dict(edit, title=' ')),
+                               (self.actor, dict(edit, title='🍎' * 101)), (self.actor, dict(edit, title='{unknown}'))):
+            with self.assertRaises(WorkflowError):
+                self.w.review(actor, task_id, payload)
+        self.assertEqual(self.tasks()[0]['title'], 'Title 17')
+        self.w.review(self.actor, task_id, dict(edit, title='🍎' * 100))
+        self.w.review(self.actor, task_id, dict(action='reject', version=1, title_revision=1, feedback='Try again'))
+        self.w.run_once()
+        self.w.run_once()
+        after = self.w.get_task(self.actor, task_id)['task']
+        self.assertEqual((after['title'], after['current_version'], after['status']), ('🍎' * 100, 2, 'review'))
+        with self.assertRaises(WorkflowError):
+            self.w.review(self.actor, task_id, dict(edit, title_revision=1))
+
     def test_unknown_outcomes_and_published_cannot_reenter(self):
         self.add(['17'])
         self.enable(['09:00'])

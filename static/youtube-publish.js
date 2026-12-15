@@ -12,7 +12,7 @@
     if (local && raw.startsWith('blob:')) return raw;
     try { const u = new URL(raw, location.origin); return raw && ['http:','https:'].includes(u.protocol) ? u.href : ''; } catch (_) { return ''; }
   }
-  const paths = {plus:'M12 5v14M5 12h14',search:'m21 21-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0',x:'m6 6 12 12M6 18 18 6',check:'m5 12 4 4L19 6',upload:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',image:'M4 3h16v18H4zM4 16l5-5 4 4 3-3 4 4M8 7h.01',arrow:'M5 12h14m-6-6 6 6-6 6',play:'m9 5 10 7-10 7z',spark:'m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7z',retry:'M3 11a9 9 0 1 1 2.5 7M3 4v7h7',warning:'m12 3 10 18H2zM12 9v5m0 3v.1',video:'M3 5h13v14H3zM16 10l5-3v10l-5-3',folder:'M3 6h7l2 3h9v11H3z',chevron:'m9 5 7 7-7 7',info:'M12 11v6m0-10v.1M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0'};
+  const paths = {pencil:'M14 5l5 5M4 20l4.5-1L21 6.5 17.5 3 5 15.5 4 20Z',plus:'M12 5v14M5 12h14',search:'m21 21-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0',x:'m6 6 12 12M6 18 18 6',check:'m5 12 4 4L19 6',upload:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',image:'M4 3h16v18H4zM4 16l5-5 4 4 3-3 4 4M8 7h.01',arrow:'M5 12h14m-6-6 6 6-6 6',play:'m9 5 10 7-10 7z',spark:'m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7z',retry:'M3 11a9 9 0 1 1 2.5 7M3 4v7h7',warning:'m12 3 10 18H2zM12 9v5m0 3v.1',video:'M3 5h13v14H3zM16 10l5-3v10l-5-3',folder:'M3 6h7l2 3h9v11H3z',chevron:'m9 5 7 7-7 7',info:'M12 11v6m0-10v.1M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0'};
   const icon = name => `<svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] || paths.info}"/></svg>`;
   const statuses = {queued:['等待执行','blue'],queued_generation:['等待生成封面','blue'],generating:['封面生成中','blue'],review:['待审核封面','amber'],enqueue_pending:['等待上传发布','blue'],enqueue_failed:['提交发布失败','red'],uploading:['上传发布中','blue'],processing:['视频处理中','blue'],published:['已发布','green'],generation_failed:['封面生成失败','red'],thumbnail_failed:['封面设置失败','red'],upload_failed:['视频上传失败','red'],processing_failed:['视频处理失败','red'],publish_failed:['视频发布失败','red'],comment_failed:['首评失败','amber'],failed:['执行失败','red']};
   Object.assign(statuses,{scheduled:['已预约','blue'],schedule_missed:['已错过预约时间','amber'],schedule_pending:['预约变更待确认','amber'],cancelled:['已取消发布','gray']});
@@ -721,6 +721,49 @@
     return shell(v,'选择发布素材','按素材 ID 倒序排列，每个任务选择一条视频素材。',body,`<span class="footer-hint">${v.selected ? '已选择：' + esc(v.selected.name) : '尚未选择素材'}</span><div class="inline-actions"><button class="btn btn-secondary" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="confirm-material" ${!v.selected || !configured || v.detailLoading || v.selected.metadata_pending ? 'disabled' : ''}>${v.detailLoading ? '正在读取素材详情…' : '确认选择'}</button></div>`,true);
   }
   function previewView(v) { const m = v.material; return shell(v,'素材预览',esc(m.name),`${safeUrl(m.url) ? `<video class="material-video" controls preload="metadata" ${safeUrl(m.thumbnail_url) ? `poster="${esc(safeUrl(m.thumbnail_url))}"` : ''} src="${esc(safeUrl(m.url))}"></video>` : '<div class="note-box note-amber">该素材暂无可用的视频预览链接。</div>'}<div class="summary-grid"><div class="summary-item"><span>素材名称</span><strong>${esc(m.name)}</strong></div><div class="summary-item"><span>素材 ID</span><strong>${esc(m.id)}</strong></div><div class="summary-item"><span>时长 / 大小</span><strong>${esc(m.duration || '—')} / ${esc(m.size || '—')}</strong></div><div class="summary-item"><span>语言</span><strong>${esc(m.language || '—')}</strong></div></div>`,'<button class="btn btn-secondary" data-action="close-modal">返回素材列表</button>',true); }
+  function reviewTitle(t, isCurrent) {
+    return `<div class="review-title"><strong dir="auto">${esc(t.title)}</strong>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="edit-review-title" ${isCurrent ? '' : 'disabled'}>
+        ${icon('pencil')}修改标题</button></div>`;
+  }
+  function titleEditor(v) {
+    const t = task(v.id), r = resolve(v.value,t.material);
+    const length = chars(r.value), max = limit('title');
+    const error = !length ? '请填写视频标题' : length > max ? '标题不能超过 100 个字符' :
+      r.unknown.length || r.missing.length ? '无法替换此宏参数，请直接填写发布标题' : '';
+    return shell(v,'修改标题','只修改本次发布的视频标题，封面图片和预约时间保持不变。',
+      `<div class="field">
+        <div class="field-counter">${label('视频标题',true,'review-title-input')}<span class="field-hint" id="review-title-count">${length} / ${max}</span></div>
+        <textarea class="textarea" rows="3" id="review-title-input" dir="auto" aria-describedby="review-title-count review-title-hint" aria-invalid="${!!error}">${esc(v.value)}</textarea>
+        <span id="review-title-hint" class="${error ? 'error-message' : 'field-hint'} review-title-preview" aria-live="polite">${esc(error || (r.used.length ? '发布标题为「' + r.value + '」' : '保存后仍需审核封面。'))}</span>
+      </div>`,
+      `<button class="btn btn-secondary" data-action="close-modal">取消</button>
+       <button class="btn btn-primary" data-action="save-review-title" ${error || v.blocked || r.value === t.title ? 'disabled' : ''}>${busy ? '保存中…' : '保存标题'}</button>`);
+  }
+  async function saveReviewTitle(v) {
+    if (busy || v.type !== 'titleEditor' || v.blocked) return;
+    busy = true; v.error = ''; renderModals();
+    try {
+      const data = await post('/tasks/' + encodeURIComponent(v.id) + '/review',{
+        action:'edit_title', version:v.version, title_revision:v.revision, title:v.value.trim()
+      });
+      upsert(data.task,true);
+      busy = false; closeModal(); renderList();
+      toast('标题已保存，封面仍待审核。');
+    } catch (error) {
+      v.error = error.message;
+      if (error.code === 'title_conflict' || error.code === 'review_conflict' || error.uncertain) {
+        try {
+          const latest = await loadTask(v.id);
+          v.blocked = !latest.can_review || latest.status !== 'review' || latest.current_version !== v.version;
+          v.revision = latest.title_revision || 0;
+          v.error = v.blocked ? '任务状态或封面已变化，请返回重新查看。' :
+            '当前标题为「' + latest.title + '」。已保留你的输入，请核对后再操作。';
+          renderList();
+        } catch (_) { v.error += ' 暂时无法核对最新标题。'; }
+      }
+    } finally { busy = false; renderModals(); }
+  }
   function reviewView(v) {
     const t = task(v.id); if (!t) return shell(v,'审核封面','正在加载任务…','');
     if (!t.can_review || t.status !== 'review') return detailsView(v);
@@ -730,7 +773,7 @@
     let inline = '';
     if (v.mode === 'reject') inline = `<div class="review-inline-panel"><div class="split-row"><strong>修改意见</strong><span class="badge badge-amber">必填</span></div><textarea id="reject-reason" class="textarea" maxlength="2000" rows="3" placeholder="请说明需要调整的人物、背景、文字或构图。">${esc(v.feedback || '')}</textarea><div class="inline-actions"><button class="btn btn-secondary btn-sm" data-action="cancel-review-mode">取消</button><button class="btn btn-primary btn-sm" data-action="confirm-reject">确认打回并重做</button></div></div>`;
     if (v.mode === 'manual') inline = `<div class="review-inline-panel"><strong>手动替换封面</strong>${coverInput(v.manualCover,'manual')}<div class="inline-actions"><button class="btn btn-secondary btn-sm" data-action="cancel-review-mode">取消</button><button class="btn btn-primary btn-sm" data-action="confirm-manual" ${!v.manualCover ? 'disabled' : ''}>确认替换并上传</button></div></div>`;
-    return shell(v,'审核封面','确认视觉效果，或提出修改意见后重新生成。',`<div class="review-task-heading"><div><strong>${esc(t.title)}</strong><span class="task-subtitle">${esc(t.channel?.name)} · ${esc(t.id)}</span></div>${badge(t.status)}</div>${productionSummary(t)}<div class="review-layout"><div><div class="review-image">${reviewUrl ? image(reviewUrl,'封面预览') : '<div class="cover-empty" role="status">暂无有效生成封面</div>'}<span class="image-corner-badge">${isCurrent ? '当前封面' : '历史版本'} V${esc(requestedVersion)}</span></div><div class="review-image-meta"><span>16:9 横版封面</span><span>V${esc(requestedVersion)} · ${esc(time(version?.created_at))}</span></div><div class="note-box note-blue">${icon('info')}<span>${missedSchedule(t) ? '当前预约已过期。通过封面审核后仍需重新定时或选择立即发布。' : t.publish_at ? '通过即确认最终封面。系统将提前私享上传、设置封面并等待预约时间公开。' : '通过即为最终发布确认。系统将先私享上传视频，设置封面并完成处理后再公开。'}</span></div>${inline}</div><aside class="review-side">${scheduleCard(t,true)}${taskReference(t)}${failureNotice(t)}<h3>封面要求</h3><p class="review-requirements">${esc(t.requirements || '本地上传封面')}</p><h3>版本记录 <span class="task-subtitle">${versions(t).length} 个版本</span></h3><div class="version-list">${[...versions(t)].reverse().map(x => `<button class="version-item ${Number(x.number) === Number(version?.number) ? 'selected' : ''}" data-action="view-version" data-id="${esc(x.number)}">${image(x.url,'封面版本 ' + x.number,'version-thumb')}<span><strong>V${esc(x.number)}${Number(x.number) === Number(t.current_version) ? ' · 当前版本' : ''}</strong><small>${esc(x.feedback || '首次生成')}</small><small>${esc(time(x.created_at))}</small></span></button>`).join('')}</div><div class="note-box"><strong>当前素材</strong><span>${esc(t.material?.name)}</span><span>${esc(t.material?.duration || '—')} · ${esc(t.channel?.language || '—')}</span></div></aside></div>`,`<span class="footer-hint">${isCurrent ? missedSchedule(t) ? '通过后仍需重新安排发布时间' : esc(scheduleSummary(t)) : '正在查看历史版本，切回当前版本后处理'}</span><div class="review-actions"><button class="btn btn-secondary" data-action="reject" ${!isCurrent ? 'disabled' : ''}>${icon('retry')}打回重做</button><button class="btn btn-secondary" data-action="manual" ${!isCurrent ? 'disabled' : ''}>${icon('upload')}手动上传</button><button class="btn btn-primary" data-action="approve" ${!isCurrent || !reviewUrl || v.mode ? 'disabled' : ''}>${icon('check')}通过</button></div>`,true);
+    return shell(v,'审核封面','确认视觉效果，或提出修改意见后重新生成。',`<div class="review-task-heading"><div>${reviewTitle(t,isCurrent)}<span class="task-subtitle">${esc(t.channel?.name)} · ${esc(t.id)}</span></div>${badge(t.status)}</div>${productionSummary(t)}<div class="review-layout"><div><div class="review-image">${reviewUrl ? image(reviewUrl,'封面预览') : '<div class="cover-empty" role="status">暂无有效生成封面</div>'}<span class="image-corner-badge">${isCurrent ? '当前封面' : '历史版本'} V${esc(requestedVersion)}</span></div><div class="review-image-meta"><span>16:9 横版封面</span><span>V${esc(requestedVersion)} · ${esc(time(version?.created_at))}</span></div><div class="note-box note-blue">${icon('info')}<span>${missedSchedule(t) ? '当前预约已过期。通过封面审核后仍需重新定时或选择立即发布。' : t.publish_at ? '通过即确认最终封面。系统将提前私享上传、设置封面并等待预约时间公开。' : '通过即为最终发布确认。系统将先私享上传视频，设置封面并完成处理后再公开。'}</span></div>${inline}</div><aside class="review-side">${scheduleCard(t,true)}${taskReference(t)}${failureNotice(t)}<h3>封面要求</h3><p class="review-requirements">${esc(t.requirements || '本地上传封面')}</p><h3>版本记录 <span class="task-subtitle">${versions(t).length} 个版本</span></h3><div class="version-list">${[...versions(t)].reverse().map(x => `<button class="version-item ${Number(x.number) === Number(version?.number) ? 'selected' : ''}" data-action="view-version" data-id="${esc(x.number)}">${image(x.url,'封面版本 ' + x.number,'version-thumb')}<span><strong>V${esc(x.number)}${Number(x.number) === Number(t.current_version) ? ' · 当前版本' : ''}</strong><small>${esc(x.feedback || '首次生成')}</small><small>${esc(time(x.created_at))}</small></span></button>`).join('')}</div><div class="note-box"><strong>当前素材</strong><span>${esc(t.material?.name)}</span><span>${esc(t.material?.duration || '—')} · ${esc(t.channel?.language || '—')}</span></div></aside></div>`,`<span class="footer-hint">${isCurrent ? missedSchedule(t) ? '通过后仍需重新安排发布时间' : esc(scheduleSummary(t)) : '正在查看历史版本，切回当前版本后处理'}</span><div class="review-actions"><button class="btn btn-secondary" data-action="reject" ${!isCurrent ? 'disabled' : ''}>${icon('retry')}打回重做</button><button class="btn btn-secondary" data-action="manual" ${!isCurrent ? 'disabled' : ''}>${icon('upload')}手动上传</button><button class="btn btn-primary" data-action="approve" ${!isCurrent || !reviewUrl || v.mode ? 'disabled' : ''}>${icon('check')}通过</button></div>`,true);
   }
   function copyField(t, field, title) { const template = t[field + '_template']; return `<h3>${title}</h3>${template && /\{(?:url|desc|name)\}/.test(template) ? `<div class="detail-template"><span class="field-hint">提交时的文案模板</span><p>${esc(template)}</p><span class="field-hint">服务端替换后固定的发布内容</span></div>` : ''}<p>${esc(t[field] || (field === 'comment' ? '未填写，已跳过' : '—'))}</p>`; }
   function timeline(t) { return `<div class="timeline">${(Array.isArray(t.steps) ? t.steps : []).map((s,i) => { const cls = {success:'complete',completed:'complete',complete:'complete',done:'complete',running:'active',active:'active',failed:'error',error:'error',skipped:'skipped'}[s.status] || ''; return `<div class="timeline-step ${cls}"><span class="timeline-dot">${cls === 'complete' ? icon('check') : cls === 'error' ? icon('x') : i + 1}</span><div><strong>${esc(s.label)}</strong><p>${esc(s.message || (s.status === 'pending' ? '等待执行' : ''))}</p></div><span class="step-result">${esc({success:'完成',completed:'完成',complete:'完成',done:'完成',running:'执行中',active:'执行中',failed:'失败',error:'失败',skipped:'已跳过',pending:'待执行'}[s.status] || s.status)}</span></div>`; }).join('') || '<p class="field-hint">暂无执行阶段记录</p>'}</div>`; }
@@ -766,7 +809,7 @@
     const active = document.activeElement, activeId = active?.id;
     const offsets = [...root.querySelectorAll('.modal-body')].map(node => ({node,top:node.scrollTop,left:node.scrollLeft}));
     let selection; try { selection = [active.selectionStart,active.selectionEnd,active.selectionDirection]; } catch (_) {}
-    const views = {regular:regularUi?.view,publish:publishView,picker:pickerView,preview:previewView,review:reviewView,details:detailsView,settings:settingsView,verifyThumbnail:verifyThumbnailView,schedule:scheduleView,shareX:shareXView};
+    const views = {regular:regularUi?.view,publish:publishView,picker:pickerView,preview:previewView,review:reviewView,titleEditor,details:detailsView,settings:settingsView,verifyThumbnail:verifyThumbnailView,schedule:scheduleView,shareX:shareXView};
     const changed = syncMarkup(root,stack.map(v => v.loadingTask || v.taskLoadFailed ? taskLoadingView(v) : views[v.type](v)).join(''),String(busy));
     document.body.style.overflow = 'hidden';
     if (!changed && !focus) return;
@@ -872,7 +915,7 @@
     busy = true; v.error = ''; renderModals();
     try {
       const asset = action === 'manual' ? await uploadCover(v.manualCover) : null;
-      const data = await post('/tasks/' + encodeURIComponent(t.id) + '/review',{action,version:Number(v.version || t.current_version),feedback:v.feedback?.trim() || '',cover_asset_id:asset?.id || '',...(t.regular_media && action === 'approve' ? {review_token:v.regularReviewToken} : {})});
+      const data = await post('/tasks/' + encodeURIComponent(t.id) + '/review',{action,version:Number(v.version || t.current_version),title_revision:t.title_revision || 0,feedback:v.feedback?.trim() || '',cover_asset_id:asset?.id || '',...(t.regular_media && action === 'approve' ? {review_token:v.regularReviewToken} : {})});
       upsert(data.task,true); releaseCover(v.manualCover); v.manualCover = null; v.mode = '';
       if (t.regular_media && action === 'manual') {
         v.type='review'; v.version=data.task.current_version; v.viewVersion=v.version; busy=false; renderModals();
@@ -881,7 +924,13 @@
       v.type = 'details'; busy = false; renderModals(); toast(action === 'reject' ? '已打回重做，生成新封面后将再次提醒审核。' : data.task.status === 'schedule_missed' ? '封面已确认，请重新安排发布时间。' : '封面已确认，任务进入上传发布流程。'); void loadTasks(true);
     } catch (error) {
       v.error = error.message;
-      if (error.status === 409) { try { const latest = await loadTask(t.id); v.version = latest.current_version; v.viewVersion = latest.current_version; v.mode = ''; v.error = '当前封面已更新或已被处理，已重新加载最新状态。请重新查看后操作。'; } catch (refreshError) { v.error += ' 最新状态加载失败：' + refreshError.message; } }
+      if (error.status === 409) {
+        try {
+          const latest = await loadTask(t.id);
+          v.version = latest.current_version; v.viewVersion = latest.current_version; v.mode = '';
+          v.error = error.code === 'title_conflict' ? '已加载最新标题，请核对后再操作。' : '当前封面已更新或已被处理，已重新加载最新状态。请重新查看后操作。';
+        } catch (refreshError) { v.error += ' 最新状态加载失败：' + refreshError.message; }
+      }
     } finally { busy = false; renderModals(); }
   }
   async function saveSchedule() {
@@ -932,7 +981,11 @@
               v.type = 'review'; v.version = updated.current_version; v.viewVersion = updated.current_version;
             }
             renderModals();
-          } else if (!v.mode && Number(updated.current_version) !== Number(v.version)) { v.error = '任务封面已更新，请查看最新版本后审核。'; v.version = updated.current_version; v.viewVersion = updated.current_version; renderModals(); } else if (old?.status !== updated.status || old?.schedule_version !== updated.schedule_version || old?.schedule_state !== updated.schedule_state || JSON.stringify(old?.schedule_control) !== JSON.stringify(updated.schedule_control) || !updated.can_review) renderModals(); } catch (_) {}
+          } else if (!v.mode && Number(updated.current_version) !== Number(v.version)) {
+            v.error = '任务封面已更新，请查看最新版本后审核。'; v.version = updated.current_version; v.viewVersion = updated.current_version; renderModals();
+          } else if (old?.title_revision !== updated.title_revision) {
+            v.error = '标题已更改，请核对最新标题后再操作。'; renderModals();
+          } else if (old?.status !== updated.status || old?.schedule_version !== updated.schedule_version || old?.schedule_state !== updated.schedule_state || JSON.stringify(old?.schedule_control) !== JSON.stringify(updated.schedule_control) || !updated.can_review) renderModals(); } catch (_) {}
         } else if (!v && !state.listLoading) await loadTasks(true);
       } finally { pollInFlight = false; if (state.ready) schedulePoll(); }
     },6000);
@@ -976,13 +1029,27 @@
     else if (action === 'view-version') { v.viewVersion = Number(id); if (v.viewVersion === Number(task(v.id)?.current_version)) v.version = v.viewVersion; v.mode = ''; v.error = ''; renderModals(); }
     else if (action === 'reject' || action === 'manual') { v.mode = action; v.error = ''; renderModals(); if (action === 'reject') $('#reject-reason')?.focus(); }
     else if (action === 'cancel-review-mode') { v.mode = ''; v.error = ''; renderModals(); }
+    else if (action === 'edit-review-title') {
+      const t = task(v.id);
+      if (t.can_review && t.status === 'review' && !t.regular_media) {
+        v.error = '';
+        openModal('titleEditor',{id:t.id,value:t.title,version:t.current_version,revision:t.title_revision || 0});
+        $('#review-title-input')?.focus();
+      }
+    }
+    else if (action === 'save-review-title') void saveReviewTitle(v);
     else if (action === 'approve') review('approve');
     else if (action === 'confirm-reject') review('reject');
     else if (action === 'confirm-manual') review('manual');
     else if (action === 'retry') retryTask();
     else if (action === 'save-settings') saveSettings();
   });
-  document.addEventListener('input', event => { const el = event.target; if (el.dataset.field && draft) { draft[el.dataset.field] = el.value; delete draft.errors[el.dataset.field]; if (['title','description','comment'].includes(el.dataset.field)) { delete draft.errors.reference; refreshCopyPreviews(); } if (el.dataset.field === 'publishAt') renderModals(); } if (el.id === 'x-share-description' && top()?.type === 'shareX' && !shareXLocked(top())) { top().description = el.value; top().error = ''; scheduleShareXPreview(top()); } if (el.id === 'x-share-account-search' && top()?.type === 'shareX') { top().accountSearch = el.value; shareXRender(top()); } if (el.id === 'schedule-publish-at' && top()?.type === 'schedule') { top().publishAt = el.value; top().operationId = uid(); top().dateError = ''; } if (el.id === 'default-description') { top().value = el.value; refreshPreview('description',true); } if (el.id === 'reject-reason') top().feedback = el.value; if (el.id === 'material-search') { const v = top(); v.search = el.value; ++materialSerial; clearTimeout(materialPollTimer); clearTimeout(materialTimer); materialTimer = setTimeout(() => { if (stack.includes(v)) loadMaterials(v); },280); } rememberCaret(el); });
+  document.addEventListener('input', event => {
+    const el = event.target;
+    if (el.id === 'review-title-input' && top()?.type === 'titleEditor') {
+      top().value = el.value; renderModals(); return;
+    }
+    if (el.dataset.field && draft) { draft[el.dataset.field] = el.value; delete draft.errors[el.dataset.field]; if (['title','description','comment'].includes(el.dataset.field)) { delete draft.errors.reference; refreshCopyPreviews(); } if (el.dataset.field === 'publishAt') renderModals(); } if (el.id === 'x-share-description' && top()?.type === 'shareX' && !shareXLocked(top())) { top().description = el.value; top().error = ''; scheduleShareXPreview(top()); } if (el.id === 'x-share-account-search' && top()?.type === 'shareX') { top().accountSearch = el.value; shareXRender(top()); } if (el.id === 'schedule-publish-at' && top()?.type === 'schedule') { top().publishAt = el.value; top().operationId = uid(); top().dateError = ''; } if (el.id === 'default-description') { top().value = el.value; refreshPreview('description',true); } if (el.id === 'reject-reason') top().feedback = el.value; if (el.id === 'material-search') { const v = top(); v.search = el.value; ++materialSerial; clearTimeout(materialPollTimer); clearTimeout(materialTimer); materialTimer = setTimeout(() => { if (stack.includes(v)) loadMaterials(v); },280); } rememberCaret(el); });
   document.addEventListener('change', event => { const el = event.target; if (el.dataset.shareAccount && top()?.type === 'shareX' && !shareXLocked(top())) { const v = top(), accountId = Number(el.dataset.shareAccount), account = v.accounts.find(a => Number(a.id) === accountId); if (account && shareXAccountEligible(account)) { if (el.checked && v.selected.size < 20) v.selected.add(accountId); else v.selected.delete(accountId); shareXRender(v); } } if (el.id === 'material-uploader' && top()?.type === 'picker') { const v = top(); v.uploaderId = el.value; ++materialSerial; clearTimeout(materialPollTimer); clearTimeout(materialTimer); void loadMaterials(v); } if (el.id === 'studio-thumbnail-confirm' && top()?.type === 'verifyThumbnail') { top().confirmed = el.checked; renderModals(); } if (el.dataset.field && draft) { draft[el.dataset.field] = el.value; if (el.dataset.field === 'channelId') void applyChannelTemplate(); if (el.dataset.field === 'production') { draft.productionEdited = true; renderModals(); } } if (el.dataset.file) readFile(el.files[0],el.dataset.file); });
   ['keyup','mouseup','select','focusout'].forEach(name => document.addEventListener(name,event => rememberCaret(event.target)));
   document.addEventListener('keydown', event => {

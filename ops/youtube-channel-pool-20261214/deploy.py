@@ -47,7 +47,8 @@ def atomic(target, data, reference):
 
 def verified_entries():
     baseline = json.loads((HERE/'baseline.json').read_text())
-    sources = NEW + [name for name in baseline if name != 'app.py'] + ['app.py']
+    # Install the main entrypoint last, only for releases that change it.
+    sources = NEW + sorted(baseline, key=lambda name: name == 'app.py')
     entries = []
     for source in sources:
         after = sha(REPO/source)

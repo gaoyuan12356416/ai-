@@ -534,7 +534,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
 
     def review(self,actor,task_id,payload):
         action=payload.get('action');feedback=str(payload.get('feedback') or '').strip()
-        if action not in ('approve','reject','manual'):raise WorkflowError('invalid_review','审核操作无效')
+        if action not in ('approve','reject','manual','edit_title'):raise WorkflowError('invalid_review','审核操作无效')
         if action=='reject' and (not feedback or len(feedback)>2000):raise WorkflowError('feedback_required','请填写 1–2000 字修改意见')
         with self.db(True) as c:
             row,body=self._row(c,task_id,actor)
@@ -543,6 +543,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                 from .regular import review_token
                 if self._actor(actor) != (row['tenant'], row['owner']):
                     raise WorkflowError('regular_owner_required','请由创建这条任务的运营完成最终确认',403)
+                if action == 'edit_title':
+                    raise WorkflowError('regular_review_required','请在普通视频确认页修改标题',409)
                 if action == 'approve':
                     token = payload.get('review_token')
                     if token and token == body.get('regular_approval'):
@@ -554,8 +556,19 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             reviewable=row['state']=='review' or (row['state']=='schedule_missed' and body.get('schedule_resume_state')=='review')
             if not (reviewable or (action=='manual' and row['state']=='generation_failed')) or version!=row['version'] or self._ledger(body,c):
                 raise WorkflowError('review_conflict','当前版本已处理或已更新，请刷新后查看',409)
+            # Editing text keeps the cover version and its review link valid.
+            # A stale window must not approve or replace a title it hasn't seen.
+            revision = body.get('title_revision', 0)
+            if not ordinary and payload.get('title_revision', 0) != revision:
+                raise WorkflowError('title_conflict','视频标题已更改，请核对最新标题后再操作',409)
             current=body['versions'][-1]
-            if action=='reject':
+            if action == 'edit_title':
+                title = payload.get('title')
+                value = render(title, body['material'], 'title')
+                if value != body['title']:
+                    body.update(title=value, title_template=title.strip(), title_revision=revision + 1)
+                    self._save(c, body)
+            elif action=='reject':
                 body['current_version']+=1
                 body['versions'].append({'number':body['current_version'],'asset_id':'','feedback':feedback,'created_at':now(),'source':'ai','approved':False})
                 state='queued_generation'
@@ -582,11 +595,13 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                     state='enqueue_pending'
                     if ordinary:
                         body['regular_approval'] = payload['review_token']
-            if is_due(body.get('publish_at')):
-                self._mark_schedule_missed(c,body,state)
-            else:
-                body['error']={};self._save(c,body,state)
-        offer_if_queued(body)
+            if action != 'edit_title':
+                if is_due(body.get('publish_at')):
+                    self._mark_schedule_missed(c,body,state)
+                else:
+                    body['error']={};self._save(c,body,state)
+        if action == 'reject':
+            offer_if_queued(body)
         return {'task':self._dto(body,actor)}
 
     def schedule(self,actor,task_id,payload):

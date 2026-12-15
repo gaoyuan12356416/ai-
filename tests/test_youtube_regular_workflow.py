@@ -140,6 +140,9 @@ class Ordinary(unittest.TestCase):
         self.assertEqual(self.reg.prepare(self.actor,self.base)['task']['id'],task['id'])
         self.assertEqual(self.workflow.run_once()['claimed'],False)
         old={'action':'approve','version':1,'review_token':task['review_token']}
+        with self.assertRaises(WorkflowError) as invalid:
+            self.workflow.review(self.actor,task['id'],dict(action='edit_title',version=1,title='Bypass'))
+        self.assertEqual(invalid.exception.code, 'regular_review_required')
         edited=edit_title(self.workflow,self.actor,task['id'],{'title':'Second title','review_token':old['review_token']})['task']
         self.assertEqual(edited['title'],'Second title')
         with self.assertRaises(WorkflowError):

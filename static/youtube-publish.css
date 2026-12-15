@@ -82,3 +82,8 @@ body{background:radial-gradient(circle at top left,rgba(36,87,255,.12),transpare
 .regular-candidate span { flex: 1 1 230px; overflow-wrap: anywhere; }
 .regular-candidate small { display: block; margin-top: 4px; }
 @media(max-width:640px) { .regular-grid { grid-template-columns: 1fr; } }
+.review-task-heading > div { min-width: 0; }
+.review-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.review-title strong, .review-title-preview { overflow-wrap: anywhere; }
+.review-title .btn { color: var(--brand); padding: 4px 10px; min-height: 28px; border-radius: 8px; }
+.review-title .ui-icon { width: 14px; height: 14px; }
