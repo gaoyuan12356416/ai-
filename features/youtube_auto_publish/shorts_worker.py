@@ -67,6 +67,9 @@ def plan(w,resolve,now):
                 with w.db() as c:
                     used = set(r[0] for r in c.execute("""SELECT at_utc FROM youtube_shorts_slot
                         WHERE template_id=? AND local_id=? AND at_utc>?""",(t['id'],local,iso(now))))
+                    channel = t['config']['channel_map'][local]
+                    used.update(r[0] for r in c.execute("""SELECT at_utc FROM youtube_channel_pool_slot
+                        WHERE tenant=? AND channel_id=? AND at_utc>?""",(t['tenant'],channel,iso(now))))
                     slot = next((v for v in upcoming(t,local,now) if v not in used),None)
                 if not slot:
                     continue

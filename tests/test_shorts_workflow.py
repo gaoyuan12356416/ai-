@@ -215,6 +215,21 @@ class Shorts(unittest.TestCase):
         self.one()
         self.assertEqual(self.count('drama_youtube_publish'),1)
 
+    def test_skip_existing_pool_slot(self):
+        self.cfg['schedule']['times']=['08:00','18:00']
+        self.cfg['channel_ids']=['1']
+        t=self.make()
+        t=db.save(self.w,self.actor,t['id'],'enable',dict(version=1))['template']
+        now=utc()
+        first,second=list(upcoming(t,'1',now))
+        with self.w.db(True) as c:
+            c.execute('INSERT INTO youtube_channel_pool_slot(tenant,channel_id,at_utc) VALUES(?,?,?)',
+                      ('test',self.channels[0]['channel_id'],first))
+        with patch('features.youtube_auto_publish.shorts_worker.source_for',return_value=self.src):
+            plan(self.w,lambda _:self.actor,now)
+        with self.w.db() as c:
+            self.assertEqual(c.execute('SELECT scheduled_at FROM youtube_shorts_job').fetchone()[0],second)
+
     def test_schedule_and_cancel(self):
         later=iso(utc()+timedelta(hours=8))
         rows=self.run_batch(mode='serial',material_ids=['110','111','112'],content_id='abc1234567',publish_at=later)['rows']
