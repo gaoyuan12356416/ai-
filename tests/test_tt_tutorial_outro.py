@@ -35,6 +35,13 @@ class TutorialOutroTests(unittest.TestCase):
                 self.assertIs(selected.gpu_client, gpu)
                 self.assertEqual((selected.source_trim_tail_seconds, selected.source_max_seconds), (0, limit))
                 self.assertEqual(selected.code_guide, key in (CODE_GUIDE, CODE_GUIDE_180S, CODE_GUIDE_600S))
+                cinema = key in (CODE_GUIDE_180S, CODE_GUIDE_600S)
+                self.assertEqual(selected.cinema_guide, cinema)
+                if selected.code_guide:
+                    expected = {"code": "WY23", "handle": "poster.01"}
+                    if cinema:
+                        expected["style"] = "cinema-v1"
+                    self.assertEqual(selected.guide_identity("🔍 【WY23】\nStory", "@poster.01"), expected)
                 reserve = 18 if selected.code_guide else 11
                 if key in ("tutorial_outro_600s", CODE_GUIDE, CODE_GUIDE_600S):
                     self.assertEqual(selected.output_max_seconds, 600)

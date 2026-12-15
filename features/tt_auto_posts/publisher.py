@@ -46,7 +46,8 @@ from .selector import (
     TwoStageSelector,
 )
 from .tutorial_outro import (
-    CODE_GUIDE_TEMPLATES, CODE_GUIDE_NET_SECONDS_CEIL, OUTRO_NET_SECONDS_CEIL,
+    CODE_GUIDE_180S, CODE_GUIDE_600S, CODE_GUIDE_TEMPLATES,
+    CODE_GUIDE_NET_SECONDS_CEIL, OUTRO_NET_SECONDS_CEIL,
     OUTPUT_LIMITS, SOURCE_LIMITS, guide_fields,
 )
 from .validation import (
@@ -93,6 +94,13 @@ class VideoTemplateRoute:
     source_max_seconds: Optional[int] = None
     output_max_seconds: Optional[int] = None
     code_guide: bool = False
+    cinema_guide: bool = False
+
+    def guide_identity(self, caption, username):
+        fields = guide_fields(caption, username)
+        if self.cinema_guide:
+            fields["style"] = "cinema-v1"
+        return fields
 
     def check_output_duration(self, duration):
         if self.output_max_seconds is not None and not (0 < (duration or 0) <= self.output_max_seconds):
@@ -492,7 +500,8 @@ class AutoPostExecutor:
         if source_limit is not None:
             return replace(route, source_trim_tail_seconds=0.0, source_max_seconds=source_limit,
                            output_max_seconds=OUTPUT_LIMITS.get(template_key),
-                           code_guide=template_key in CODE_GUIDE_TEMPLATES)
+                           code_guide=template_key in CODE_GUIDE_TEMPLATES,
+                           cinema_guide=template_key in (CODE_GUIDE_180S, CODE_GUIDE_600S))
         return route
 
     def _now(self) -> datetime:
@@ -690,7 +699,7 @@ class AutoPostExecutor:
             cut_options["output_max_seconds"] = video_route.output_max_seconds
         if video_route.code_guide:
             try:
-                cut_options["code_guide"] = guide_fields(caption, self._guide_username(task))
+                cut_options["code_guide"] = video_route.guide_identity(caption, self._guide_username(task))
             except ValueError as exc:
                 raise AutoPostExecutionError("tt_auto_missing_guide_code", str(exc), 409) from exc
         prepared = video_route.gpu_client.prepare(
