@@ -40,6 +40,11 @@ export function createEpisodePlayer($, video, site) {
     return library;
   }
   function supports(id){return site.ids.includes(id);}
+  function warm(q){
+    const i=site.codes.indexOf(q.toUpperCase());
+    const id=i<0?q:site.ids[i];
+    if(supports(id))prepare(id);
+  }
   function clear(){
     const old=active;
     active=null;
@@ -182,5 +187,5 @@ export function createEpisodePlayer($, video, site) {
     play(s);
     if(s.mode==='mp4' && video.error)retryButton(s,words[6],()=>{video.load();play(s);});
   }
-  return {clear,prepare,open,supports,label:words[0],title:words[1]};
+  return {clear,prepare,warm,open,supports,label:words[0],title:words[1]};
 }

@@ -15,6 +15,8 @@ export function attachEpisodes(source,site){
   check(/^\/tt-discovery-assets\/tt-vod\/[\da-f]{20}\/$/.test(site.base),'Invalid episode base');
   check(site.ids.length===2 && new Set(site.ids).size===2 &&
     site.ids.every(id=>/^[A-Za-z0-9_-]{10,32}$/.test(id)),'Select two resolved dramas');
+  check(site.codes.length===2 && new Set(site.codes).size===2 &&
+    site.codes.every(code=>/^[A-Z0-9]{4}$/.test(code)),'Verify both exact codes');
   let s=once(source,'  function clearVideo(){',[
     createEpisodePlayer.toString(),
     '  const episode=createEpisodePlayer($,video,'+JSON.stringify(site)+');',
@@ -36,8 +38,26 @@ export function attachEpisodes(source,site){
     '    episode.prepare(item.content_id);'
   ].join('\n'));
   s=once(s,'    opened=false;\n    if(sheet.open)close();', '    episode.clear();\n    opened=false;\n    if(sheet.open)close();');
+  // Speculative reads are restricted to these two public test fixtures.
+  // Showing the episode and assigning the CTA still require a validated response.
+  s=once(s,'  return {show,back,results};','  return {show,back,results,warm:episode.warm};');
+  s=once(s,"    track('attempt',fields);","    track('attempt',fields);\n    detail.warm(q);");
   new Script(s);
   return s;
+}
+
+export function warmHeaders({ids,codes,base}){
+  const lines=['    set $tt_pilot_hint "";'];
+  for(const [i,code] of codes.entries()){
+    const path=base+ids[i]+'/';
+    const hints=['<'+base+'hls.light.min.js>; rel=preload; as=script'];
+    for(const f of ['master.m3u8','360/stream.m3u8','360/s0000.ts']){
+      hints.push('<'+path+f+'>; rel=preload; as=fetch; crossorigin=anonymous');
+    }
+    lines.push('    if ($arg_code = '+code+') { set $tt_pilot_hint "'+hints.join(', ')+'"; }');
+  }
+  lines.push('    add_header Link $tt_pilot_hint;');
+  return lines.join('\n')+'\n';
 }
 
 export function checkPackage(dir){
@@ -61,9 +81,11 @@ export function checkPackage(dir){
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
-  const [current,dest,base,vod,...ids]=process.argv.slice(2);
+  const [current,dest,base,vod,headers,...pairs]=process.argv.slice(2);
+  const ids=pairs.map(pair=>pair.split('=')[1]);
+  const codes=pairs.map(pair=>pair.split('=')[0]);
   const old=readFileSync(current,'utf8');
-  const source=attachEpisodes(old,{base,ids});
+  const source=attachEpisodes(old,{base,ids,codes});
   for(const id of ids)console.log(id,checkPackage(join(vod,id)).toFixed(3));
   for(const [name,digest] of [
     ['hls.light.min.js','f7e2119b620b9e46b765e9fb85c4ef8a6295b07cf29b87907425103d76518a7f'],
@@ -72,4 +94,5 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
     check(createHash('sha256').update(readFileSync(join(vod,name))).digest('hex')===digest,'Verify hls.js 1.7.5 distribution');
   }
   writeFileSync(dest,source);
+  writeFileSync(headers,warmHeaders({base,ids,codes}));
 }

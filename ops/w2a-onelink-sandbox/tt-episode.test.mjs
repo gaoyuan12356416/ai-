@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {attachEpisodes,checkPackage} from './tt-episode-build.mjs';
+import {attachEpisodes,checkPackage,warmHeaders} from './tt-episode-build.mjs';
 
 test('Attach only to the expected, validated B interface',()=>{
   const body=[
@@ -12,13 +12,17 @@ test('Attach only to the expected, validated B interface',()=>{
     '    video.src=config.clips[item.content_id];',
     '    {',
     "    $('preview').hidden=!config.clips[item.content_id];",
-    '    }','    opened=false;','    if(sheet.open)close();'
+    '    }','    opened=false;','    if(sheet.open)close();',
+    "    track('attempt',fields);",'  return {show,back,results};'
   ].join('\n');
   const original='function example(){\n'+body+'\n}';
-  const site={base:'/tt-discovery-assets/tt-vod/00000000000000000000/',ids:['samplecid1','samplecid2']};
+  const site={base:'/tt-discovery-assets/tt-vod/00000000000000000000/',ids:['samplecid1','samplecid2'],codes:['SMP1','SMP2']};
   const output=attachEpisodes(original,site);
   assert.ok(output.includes('episode.prepare(item.content_id)'));
   assert.ok(output.includes('episode.open(item.content_id)'));
+  assert.ok(output.includes('detail.warm(q)'));
+  assert.ok(warmHeaders(site).includes('/samplecid1/360/s0000.ts'));
+  assert.throws(()=>attachEpisodes(original,{...site,codes:['SMP1','SMP1']}));
   assert.ok(output.includes('video.src=config.clips[item.content_id]'));
   assert.throws(()=>attachEpisodes(original,{...site,base:'https://example.com/'}));
   assert.throws(()=>attachEpisodes(original,{...site,base:'/dw-00000000/tt-vod/00000000000000000000/'}));
