@@ -317,7 +317,7 @@ def rawfast(i, ss, count, name, img=None):
     ]
     a = min([k for k in keys if k >= ss] + [F])
     b = max([k for k in keys + [F] if k <= ss + count] + [0])
-    if b - a < 475 or (0 < a - ss < 5) or (0 < ss + count - b < 5):
+    if b - a < 80 or (0 < a - ss < 5) or (0 < ss + count - b < 5):
         return raw(i, ss, count, name)
     try:
         ls = []

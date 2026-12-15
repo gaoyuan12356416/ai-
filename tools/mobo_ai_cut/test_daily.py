@@ -1,0 +1,146 @@
+import unittest
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch, Mock
+from types import SimpleNamespace
+from common import now, load
+from selection import rank_pool
+from director import checked, verdict, too_close
+import library
+
+
+class EditingTests(unittest.TestCase):
+    def setUp(self):
+        self.cut = dict(
+            suitable=True,
+            cold=[[2, 110, 119]],
+            body=[[1, 0, 315], [2, 0, 310]],
+            hook="We met again.",
+            close="Who is he?",
+            angle="重逢后的选择",
+            payoff="门外的真相",
+            title_zh="失去记忆的他",
+        )
+        self.src = {"episodes": [dict(ep=i, dur=380, lines=[]) for i in (1, 2)]}
+        self.row = dict(pay=3)
+        self.q = dict(sha="a", duration=640, frames=16000, delta=0, peak=-1.5, lufs=-15.4, observations=[])
+        self.m = dict(
+            sha="a",
+            rubric=[22, 22, 18, 14, 14],
+            safe=True,
+            reason="揭晓前切出",
+            opening="男主打电话",
+            ending="电话接通了",
+        )
+        self.m["pass"] = True
+
+    def test_select(self):
+        base = dict(
+            story_id="1",
+            lang_id=3,
+            is_show=1,
+            payepisfrom=7,
+            story_name="Story",
+            source_publish_time=str(now().date()),
+        )
+        rows = [
+            base,
+            {**base, "story_id": "2", "is_show": 0},
+            {**base, "story_id": "3", "source_publish_time": "2099-01-01"},
+            {**base, "story_id": "4", "payepisfrom": 1},
+        ]
+        results = rank_pool(
+            {r["story_id"]: r for r in rows}, [{"1": {"rec_age": 0, "spend7": 20, "paid7": 1}}], {}, now()
+        )
+        self.assertEqual([r["sid"] for r in results], ["1"])
+        self.assertEqual(results[0]["lane"], "推荐")
+
+    def test_excludes_paid(self):
+        self.cut["cold"] = [[3, 0, 9]]
+        with self.assertRaises(ValueError):
+            checked(self.cut, self.row, self.src)
+
+    def test_no_short_body(self):
+        self.cut["body"] = [[1, 0, 300], [2, 0, 300]]
+        with self.assertRaises(ValueError):
+            checked(self.cut, self.row, self.src)
+
+    def test_near_copy(self):
+        a = checked(self.cut, self.row, self.src)
+        self.assertTrue(too_close(a, {**a, "cold": [[1, 120, 129]], "body": [[1, 10, 315], [2, 0, 341]]}))
+        self.assertFalse(too_close(a, dict(cold=[[4, 12, 18]], body=[[5, 12, 318], [6, 2, 330]])))
+
+    def test_rubric(self):
+        self.assertTrue(verdict(self.q, self.m))
+        self.assertFalse(verdict(self.q, {**self.m, "rubric": [22, 22, 18, 13, 14]}))
+        self.assertFalse(verdict(self.q, {**self.m, "safe": False}))
+        self.assertFalse(verdict(self.q, {**self.m, "pass": False}))
+        for change in [dict(delta=0.16), dict(sha="altered"), dict(observations=["black"]), dict(peak=1)]:
+            with self.assertRaises(ValueError):
+                verdict({**self.q, **change}, self.m)
+
+    def test_unknown_outcome_is_never_reposted(self):
+        client = Mock()
+        client.return_value.post.side_effect = TimeoutError()
+        slot = dict(req={}, row={}, state="online")
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.dict(
+                sys.modules, {"features.video_editing.material_source": SimpleNamespace(MaterialSource=client)}
+            ),
+            patch.object(library, "valid_owner"),
+            patch.object(library, "current"),
+            patch.object(library, "reconcile", return_value=False),
+        ):
+            f = Path(home) / "slot.json"
+            with self.assertRaises(TimeoutError):
+                library.advance(SimpleNamespace(app=None), None, f, slot)
+            saved = load(f)
+            self.assertEqual(saved["state"], "uncertain")
+            library.advance(SimpleNamespace(app=None), None, f, saved)
+            self.assertEqual(client.return_value.post.call_count, 1)
+
+    def test_waiting_for_backend(self):
+        req = {
+            k: k
+            for k in [
+                "category",
+                "language",
+                "name",
+                "url",
+                "content_sign",
+                "user_id",
+                "initiator",
+                "remark",
+                "tag_name",
+            ]
+        }
+        req["content_id"] = "12"
+        x = dict(state="accepted", req=req, receipt="8", qa=self.q)
+        row = {
+            **req,
+            "product": "社媒moboreel",
+            "type": 2,
+            "data_source_id": "12",
+            "data_source": 6,
+            "is_delete": 0,
+            "video_duration": 0,
+            "id": 5,
+        }
+        rt = SimpleNamespace(
+            q=lambda s: [row], sql=SimpleNamespace(receipt=lambda k: [dict(id=8, source_id=5, source_type=3)])
+        )
+        with patch.dict(sys.modules, {"features.video_editing.material_source": SimpleNamespace(_literal=str)}):
+            library.reconcile(rt, x)
+            self.assertEqual(x["state"], "waiting_duration")
+            row["video_duration"] = 640
+            self.assertTrue(library.reconcile(rt, x))
+            self.assertEqual(x["state"], "verified")
+            row["remark"] = "wrong"
+            with self.assertRaises(ValueError):
+                library.reconcile(rt, x)
+
+
+if __name__ == "__main__":
+    unittest.main()

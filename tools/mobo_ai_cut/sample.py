@@ -1,6 +1,7 @@
 """Acquire only free episodes, extract dialogue and visual evidence, keep actual media local."""
 
 import subprocess
+import re
 import json
 import shutil
 import functools
@@ -114,15 +115,16 @@ def contact(src, out, duration, step=10):
     """Chronological overview with timestamps, no interpolation."""
     from PIL import Image, ImageDraw, ImageFont
 
-    if out.exists():
-        return
+    black = out.with_suffix(".black")
+    if out.exists() and black.exists():
+        return load(black)
     count = min(36, max(4, round(duration / step)))
     pts = [round(k * duration / count, 1) for k in range(count)]
-    frames = cmd(
+    scan = subprocess.run(
         [
             "ffmpeg",
             "-v",
-            "error",
+            "info",
             "-threads",
             "3",
             "-i",
@@ -131,14 +133,27 @@ def contact(src, out, duration, step=10):
             "-filter_threads",
             "2",
             "-vf",
-            "fps=%s/%s:start_time=0:round=up,scale=126:224:flags=fast_bilinear" % (count, round(duration)),
+            "scale=126:224:flags=fast_bilinear,blackdetect=d=0.45:pix_th=0.05:pic_th=0.98,fps=%s/%s:start_time=0:round=up"
+            % (count, round(duration)),
             "-pix_fmt",
             "rgb24",
             "-f",
             "rawvideo",
             "-",
-        ]
+        ],
+        capture_output=True,
+        check=True,
+        timeout=520,
+        stdin=subprocess.DEVNULL,
     )
+    frames = scan.stdout
+    gaps = [
+        [float(a), float(b)]
+        for a, b in re.findall(
+            r"black_start:([0-9.]+) black_end:([0-9.]+)", scan.stderr.decode(errors="ignore")
+        )
+    ]
+    save(black, gaps)
     stride = 126 * 224 * 3
     sheet = Image.new("RGB", (126 * 6, 244 * ((count + 5) // 6)))
     font = ImageFont.truetype("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf", 14)
@@ -150,6 +165,7 @@ def contact(src, out, duration, step=10):
         sheet.paste(Image.frombytes("RGB", (126, 224), frames[i * stride : i * stride + stride]), (x, y + 20))
         draw.text((x + 5, y + 1), "%s  %.1fs" % (src.stem, sec), font=font, fill="#FFCF65")
     sheet.save(out, quality=86)
+    return gaps
 
 
 def study(rt, row, root):
@@ -172,7 +188,7 @@ def study(rt, row, root):
         rec = transcribe(src, r / (stem + ".speech"), spoken)
         if len(rec["lines"]) >= 6:
             spoken = rec["language"]
-        contact(src, r / (stem + ".jpg"), ep["dur"])
+        ep["black"] = contact(src, r / (stem + ".jpg"), ep["dur"])
         ep["lines"] = rec["lines"]
         ep["language"] = rec["language"]
     require(sum(len(e["lines"]) for e in facts) > 10, "dialogue evidence unavailable")

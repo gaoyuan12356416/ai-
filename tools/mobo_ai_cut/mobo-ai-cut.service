@@ -1,0 +1,25 @@
+[Unit]
+Description=MoboReels AI editing and reviewed material intake
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=7200
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mobo-ai-cut/current
+ExecStart=/usr/bin/python3 -u owner.py run
+UMask=0077
+Nice=10
+CPUQuota=820%
+CPUWeight=35
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Environment=OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE PYTHONUTF8=1
+Environment=TMPDIR=/mnt/data-disk/mobo-ai-cut/tmp
+TimeoutStartSec=24h
+TimeoutStopSec=110
+Restart=on-failure
+RestartPreventExitStatus=3
+RestartSec=360
+KillMode=control-group

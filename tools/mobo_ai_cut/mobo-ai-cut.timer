@@ -1,0 +1,11 @@
+[Unit]
+Description=Start MoboReels creative batch after morning synchronization
+
+[Timer]
+OnCalendar=*-*-* 08:25:00 Asia/Shanghai
+Persistent=true
+AccuracySec=30s
+Unit=mobo-ai-cut.service
+
+[Install]
+WantedBy=timers.target
