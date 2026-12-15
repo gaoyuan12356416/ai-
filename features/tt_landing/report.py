@@ -167,6 +167,8 @@ class Totals:
         if e.get('variant') in VARIANTS and e.get('visit'):
             if k == 'page' and e['result'] == '成功':
                 self.people['visits'].add(e['visit'])
+                if e.get('later_exit'):
+                    self.people['exits'].add(e['visit'])
             elif k in ('continue','featured_open'):
                 self.people['exits'].add(e['visit'])
                 if e.get('token'):
@@ -289,6 +291,18 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         start = max(start, first)
         in_range = bool(first and start<=end)
         arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
+        # The conversion denominator is openings, so a next-day exit also
+        # converts the original opening. Do not move clicks or bills backwards.
+        later_exits = set()
+        if (in_range and not scoped_only and not term and not params['search']
+                and not any(v for k,v in params['filters'].items() if k!='platform')
+                and cuts.keys() <= {'day','variant'} and history and start[:10]<history[-1][1][:10]):
+            later_exits = {r[0] for r in db.execute(f"""
+                SELECT DISTINCT a.visit FROM event e {ORIGIN}
+                WHERE e.stamp>=:tomorrow AND p.stamp BETWEEN :start AND :end
+                AND e.kind IN ('continue','featured_open') AND substr(e.stamp,1,10)>substr(p.stamp,1,10)
+                AND {IN_EXPERIMENT}""", dict(periods,start=start,end=end,
+                    tomorrow=shifted(start[:10]+'T00:00:00Z',86400)))}
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
         sql = f"""SELECT e.*, a.visit, x.token, CASE
                    WHEN a.arm IN ('a','b') AND p.stamp<:sticky THEN 'random_' || a.arm
@@ -307,6 +321,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 continue
             if any(e[dim] != value for dim,value in cuts.items()):
                 continue
+            if e['kind']=='page' and e['visit'] in later_exits:
+                e['later_exit'] = True
             # An install on a later UTC day is proof even when there were
             # no site installations on the exit day itself.
             if e.get('token') and (e['token'] in outcomes.get('totals', {}) or

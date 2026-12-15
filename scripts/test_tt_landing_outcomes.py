@@ -202,6 +202,29 @@ class Attribution(unittest.TestCase):
         self.assertEqual(data['experiment'][0]['metrics']['revenue'],0.4321)
         self.assertIsNone(data['experiment'][1]['metrics']['activations'])
 
+    def test_midnight_exit_converts_its_opening_once_and_keeps_the_bill_on_exit_day(self):
+        yesterday=(FIRST_DAY-timedelta(days=1)).isoformat()
+        with closing(database(self.path)) as db, db:
+            opened=yesterday+'T23:59:38Z'
+            db.execute("UPDATE tt_experiment SET start=?",(opened,))
+            db.execute("UPDATE instrumentation SET start=?",(opened,))
+            db.execute("UPDATE cursor SET first=?",(opened,))
+            db.execute("UPDATE event SET stamp=? WHERE kind='page' AND stamp=?",(opened,DAY+'T10:00:01Z'))
+        self.reader.query.side_effect=[[],[bill('install'),bill('af_purchase',units=5000)]]
+        refresh(self.reader,self.root,FIRST_DAY)
+        def daily(end):
+            return render(self.admin,dict(start=[yesterday],end=[end]),path=self.path,catalog=self.catalog)
+        first=daily(yesterday)['total']['metrics']
+        self.assertEqual((first['pv'],first['converted'],first['visit_rate']),(1,1,100))
+        self.assertEqual(first['outbound'],0)
+        self.assertIsNone(first['revenue'])
+        both=daily(DAY)
+        self.assertEqual(both['rows'][0]['metrics']['converted'],1)
+        self.assertEqual(both['rows'][1]['metrics']['revenue'],0.5)
+        self.assertEqual(both['total']['metrics']['converted'],3)
+        self.assertEqual(sum(r['metrics']['converted'] for r in both['rows']),3)
+        self.assertEqual(self.view()['total']['metrics']['revenue'],0.5)
+
     def test_reject_mismatched_unproven_or_ambiguous_bills(self):
         for records in [
             [bill('install',token='f'*24)],

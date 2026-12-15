@@ -25,7 +25,7 @@
   function outcomeText(key, values) {
     if (['activations','revenue'].includes(key) && values[key]==null) {
       if (values.tracked && !values.eligible) return '待回传';
-      if ((values.converted || values.outbound) && !values.tracked) return '无标识';
+      if (values.outbound && !values.tracked) return '无标识';
     }
     return fmt(key,values[key]);
   }
@@ -120,7 +120,7 @@
       node('p','按打开页面时的版本归因，按 UTC 出站日累计激活及其后续内购和广告收入（USD）。无标识或待回传均不计为零。'),
       node('p','出站激活率 = 有激活的出站访问 ÷ 可核对出站访问。仅纳入带标识且已进入回传时段的访问。'));
     box.append(
-      node('p','出站率按有出站点击的访问数 ÷ 访问 PV 计算。同一次打开多次点击只算一次，详情和试看不算出站。'),
+      node('p','出站率 = 有出站的访问数 ÷ 访问 PV。同一次打开多次点击只算一次，跨日出站记回打开日。出站动作和转化按出站日统计。'),
       node('p',fixed?'分组由浏览器 Cookie 保存。更换浏览器或清除 Cookie 后可能重新分组。日访客 UV 为估算值。':'按次分流期间，同一访客可能进入两组。'),
       node('p','仅比较可关联到版本的访问与操作，剔除已识别的机器人和工具。搜索提交含剧名和题材，命中率按搜索查找接口统计。点击版本看每日明细，选择“中间页版本”分组可导出对比。'));
     el('kpis').after(box);
