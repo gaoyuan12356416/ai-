@@ -102,7 +102,8 @@ def build_days(db, days, rescue, *, force=False):
             token.update((CACHE / (day+'.'+kind+'.gz')).read_bytes())
         stamp = token.hexdigest()
         f = FACTS / (day+'.gz')
-        if not force and f.exists() and (FACTS/(day+'.sha')).read_text().strip()==stamp:
+        marker = FACTS/(day+'.sha')
+        if not force and f.exists() and marker.exists() and marker.read_text().strip()==stamp:
             results[day] = f
             continue
         s = time.monotonic()
@@ -114,7 +115,7 @@ def build_days(db, days, rescue, *, force=False):
         totals = [sum(r[i] for r in groups.values()) for i in range(7)]
         LOG.info('facts %s materials=%d totals=%s seconds=%.1f',day,len(groups),totals,time.monotonic()-s)
         archive(f,compact(groups))
-        (FACTS/(day+'.sha')).write_text(stamp)
+        marker.write_text(stamp)
         results[day] = f
         del groups
     return results

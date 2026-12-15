@@ -27,6 +27,12 @@ def fetch(cn, params, root=ROOT):
     arg = lambda name: str(params.get(name,'')).strip()
     last = arg('end') or (days[-2] if len(days)>1 else days[0])
     first = arg('start') or last
+    preset = arg('preset')
+    if preset=='yesterday':
+        first = last = days[max(0,len(days)-2)]
+    elif preset in ('today','month','week'):
+        last = days[-1]
+        first = days[0] if preset=='month' else days[max(0,len(days)-7)] if preset=='week' else last
     if first not in days or last not in days or first>last:
         raise ValueError('请选择已更新的日期范围')
     if any(len(str(v))>500 for v in params.values()):
@@ -50,20 +56,20 @@ def fetch(cn, params, root=ROOT):
         cond.append('m.added=1')
     elif arg('scope')=='changed':
         cond.append('m.changed=1')
-    active = False
-    for kind in ('ad','video','creative','post','any'):
+    for kind in ('ad','video','creative','post'):
         q = arg(kind)
         if not q:
             continue
+        full_story = kind=='post' and re.fullmatch(r'[0-9]{1,20}_[0-9]{1,20}', q)
+        if full_story:
+            q = q.split('_')[1]
         if not NUMERIC.fullmatch(q):
             raise ValueError('编号只支持完整数字')
-        sql = 'SELECT mid,ref FROM lookup WHERE value=?'
-        keys = (q,)
-        if kind != 'any':
-            sql = 'SELECT mid,ref FROM lookup WHERE kind=? AND value=?'
-            keys = (kind,q)
-        hits = dict(cn.execute(sql,keys))
-        if kind in ('ad','any') and int(q)<2**63:
+        hits = dict(cn.execute('SELECT mid,ref FROM lookup WHERE kind=? AND value=?',(kind,q)))
+        if full_story:
+            hits = {mid:ref for mid,ref in hits.items() if json.loads(ref or cn.execute(
+                'SELECT ref FROM material WHERE mid=?',(mid,)).fetchone()[0])[4]==arg('post')}
+        if kind=='ad' and int(q)<2**63:
             with closing(sqlite3.connect('file:'+str(root/'catalog.db')+'?mode=ro',uri=True,timeout=3)) as index:
                 candidates = [mid for mid, in index.execute('SELECT mid FROM ads WHERE ad=? AND mid>0',(int(q),))]
             actual = set()
@@ -81,7 +87,6 @@ def fetch(cn, params, root=ROOT):
                     ref_override[mid] = json.loads(ref)
         else:
             cond.append('0')
-        active = True
     mode_day = arg('view')=='day'
     where = ' AND '.join(cond)
     table = 'daily d'
@@ -111,7 +116,7 @@ def fetch(cn, params, root=ROOT):
         if mid in ref_override:
             own = cn.execute("SELECT 1 FROM members WHERE mid=? AND day BETWEEN ? AND ? AND instr(ids,?)>0 LIMIT 1",
                              (mid,period or first,period or last,' '+ref[0]+' ')).fetchone() is not None
-        exact_ad = arg('ad') or (arg('any') if arg('any') in (ref[0],) else '')
+        exact_ad = arg('ad')
         result.append(dict(mid=mid,day=period,cid=cid,name=name,series=series,title=title,lang=lang,
                      added=added,changed=changed,ref=ref,same=bool(own and not ref[8] and (not exact_ad or ref[0]==exact_ad)),
                      figures=[sp,iaa,iap,users,orders,adcount,matched]))

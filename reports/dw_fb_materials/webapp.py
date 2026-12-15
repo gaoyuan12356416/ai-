@@ -50,13 +50,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404)
         code = authorize(self.headers.get('Cookie',''),membership=GROUP)
         if code==401 and ispage:
-            return self.reply(302,redirect='/api/auth/feishu/login?next='+BASE)
+            return self.reply(302,redirect='/api/auth/feishu/login?next='+BASE+'#_')
         if code!=200:
             return self.reply(code,{401:'请先登录',403:'当前账号无权限访问该报表',503:'暂时无法核验权限，请稍后重试'}[code])
         if ispage and self.command in ('GET','HEAD'):
             if path!=BASE:
-                return self.reply(302,redirect=BASE)
-            return self.reply(200,Path(__file__).with_name('index.html').read_bytes(),'text/html; charset=utf-8')
+                return self.reply(302,redirect=BASE+'#_')
+            html = Path(__file__).with_name('index.html').read_bytes()
+            script = Path(__file__).with_name('board.js').read_bytes()
+            return self.reply(200,html.replace(b'/*__SCRIPT__*/',script),'text/html; charset=utf-8')
         if self.command!='POST' or ispage:
             return self.reply(405)
         if (self.headers.get_content_type()!='application/json' or
