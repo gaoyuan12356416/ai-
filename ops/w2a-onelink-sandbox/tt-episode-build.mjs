@@ -12,7 +12,7 @@ function once(text,from,to){
 }
 
 export function attachEpisodes(source,site){
-  check(/^\/dw-[\da-f]{8}\/tt-vod\/[\da-f]{20}\/$/.test(site.base),'Invalid episode base');
+  check(/^\/tt-discovery-assets\/tt-vod\/[\da-f]{20}\/$/.test(site.base),'Invalid episode base');
   check(site.ids.length===2 && new Set(site.ids).size===2 &&
     site.ids.every(id=>/^[A-Za-z0-9_-]{10,32}$/.test(id)),'Select two resolved dramas');
   let s=once(source,'  function clearVideo(){',[

@@ -15,12 +15,13 @@ test('Attach only to the expected, validated B interface',()=>{
     '    }','    opened=false;','    if(sheet.open)close();'
   ].join('\n');
   const original='function example(){\n'+body+'\n}';
-  const site={base:'/dw-00000000/tt-vod/00000000000000000000/',ids:['samplecid1','samplecid2']};
+  const site={base:'/tt-discovery-assets/tt-vod/00000000000000000000/',ids:['samplecid1','samplecid2']};
   const output=attachEpisodes(original,site);
   assert.ok(output.includes('episode.prepare(item.content_id)'));
   assert.ok(output.includes('episode.open(item.content_id)'));
   assert.ok(output.includes('video.src=config.clips[item.content_id]'));
   assert.throws(()=>attachEpisodes(original,{...site,base:'https://example.com/'}));
+  assert.throws(()=>attachEpisodes(original,{...site,base:'/dw-00000000/tt-vod/00000000000000000000/'}));
   assert.throws(()=>attachEpisodes(original,{...site,ids:['samplecid1','samplecid1']}));
   assert.throws(()=>attachEpisodes(original.replace('showSheet','showOther'),site));
 });

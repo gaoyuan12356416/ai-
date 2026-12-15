@@ -1,5 +1,5 @@
 # Only public, content-versioned playback files, player bundle and license live here.
-location ^~ /@KEY@/tt-vod/@MEDIA@/ {
+location ^~ /tt-discovery-assets/tt-vod/@MEDIA@/ {
     if ($host != ai.yingliangads.com) { return 404; }
     alias @VOD@/;
     types {
