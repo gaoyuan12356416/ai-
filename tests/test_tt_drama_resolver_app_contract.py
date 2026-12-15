@@ -126,10 +126,16 @@ class ResolverAppContractTests(unittest.TestCase):
             self.assertIn("try_files /$"+"{tt_page_arm}-$tt_discovery_lang.html /$"+"{tt_page_arm}-other.html =503;",entry)
             self.assertIn("sub_filter '__TT_VISIT__' '$request_id';",entry)
             self.assertIn("access_log /var/log/nginx/access.log tt_page;",entry)
+            self.assertIn("add_header Set-Cookie $tt_arm_cookie;",entry)
+            self.assertIn('add_header Vary "Accept-Language, Cookie" always;',entry)
+            self.assertIn('add_header Cache-Control "no-store" always;',entry)
         experiment = (ROOT / "deploy/nginx/tt-landing-experiment.conf").read_text(encoding="utf-8")
-        self.assertIn("map $request_id $tt_page_arm",experiment)
+        self.assertIn("map $request_id $tt_first_arm",experiment)
         self.assertIn("~^[0-7] a;",experiment)
         self.assertIn("default b;",experiment)
+        self.assertRegex(experiment, r"map \$cookie_tt_detail_v1 \$tt_page_arm\s*\{\s*a a;\s*b b;\s*default \$tt_first_arm;")
+        self.assertIn('GET "tt_detail_v1=$tt_page_arm; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax";',experiment)
+        self.assertIn('"tt=$tt_page_arm:$request_id"',experiment)
         self.assertNotIn(
             "alias /usr/share/nginx/html/tt-drama-search.html;",
             primary_block,

@@ -28,7 +28,9 @@ METRICS = dict(pv='访问 PV', uv='日访客 UV 合计', page_error='入口错�
                click_rate='结果访客点击率', submitted='搜索提交', empty='无匹配结果', details='详情展示',
                previews='试看播放', saved='加入收藏', converted='出站访问数', visit_rate='访问出站率')
 ARMS = {'a':'A · 原版', 'b':'B · 新版'}
-ARM_LABELS = {**ARMS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具', 'warmup':'切换验证期'}
+PREVIOUS_ARMS = {'random_' + key: label + '（按次分流）' for key, label in ARMS.items()}
+VARIANTS = {**ARMS, **PREVIOUS_ARMS}
+ARM_LABELS = {**VARIANTS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具', 'warmup':'切换验证期'}
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
@@ -138,7 +140,7 @@ class Totals:
 
     def add(self, e):
         k, visitor = e['kind'], e['visitor']
-        if e.get('variant') in ARMS and e.get('visit'):
+        if e.get('variant') in VARIANTS and e.get('visit'):
             if k == 'page' and e['result'] == '成功':
                 self.people['visits'].add(e['visit'])
             elif k in ('continue','featured_open'):
@@ -227,17 +229,20 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                          if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge_delivery'").fetchone() else {})
         measured = spans([(max(a,c),min(b,d)) for a,b in history for c,d in telemetry if max(a,c)<=min(b,d)])
         grouped, names, total = defaultdict(Totals), {}, Totals()
-        arms = {k:Totals() for k in ARMS if 'variant' not in cuts or cuts['variant']==k}
-        # Discard cache propagation time from the comparison without rewriting any ledger row.
-        since = ''
+        # Split by the opening's time, including actions arriving after the switch.
+        # Never move an existing visit between arms or rewrite the event ledger.
+        starts = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_experiment'").fetchone():
-            active = db.execute("SELECT start FROM tt_experiment WHERE name='tt-detail-v1'").fetchone()
-            since = active[0] if active else ''
+            starts = dict(db.execute("SELECT name,start FROM tt_experiment"))
+        since = starts.get('tt-detail-v1', '')
+        sticky = starts.get('tt-detail-sticky-v1', '')
+        arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_visit'").fetchone():
             sql = """SELECT e.*, a.visit, CASE WHEN a.arm IS NULL THEN 'ungrouped'
                        WHEN e.traffic='机器人或工具' OR p.traffic='机器人或工具' THEN 'tools'
                        WHEN p.stamp < :since THEN 'warmup'
+                       WHEN p.stamp < :sticky THEN 'random_' || a.arm
                        ELSE a.arm END AS variant
                      FROM event e LEFT JOIN tt_visit v ON v.file_key=e.file_key AND v.offset=e.offset
                      LEFT JOIN tt_visit a ON a.visit=v.visit AND a.arm<>''
@@ -245,7 +250,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                      WHERE e.stamp>=:start AND e.stamp<=:end ORDER BY e.stamp"""
         else:
             sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=:start AND stamp<=:end ORDER BY stamp"
-        records = db.execute(sql,dict(start=start,end=end,since=since))
+        records = db.execute(sql,dict(start=start,end=end,since=since,sticky=sticky))
         for raw in records:
             visible = scoped(raw, catalog, actor, params)
             if not visible:
@@ -272,11 +277,12 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
             for metric in values.keys() - SUPPORT[field]:
                 values[metric] = None
         # The denominator must only contain measured experiment page loads.
-        if grouped_field != 'variant' and cuts.get('variant') not in ARMS:
+        if grouped_field != 'variant' and cuts.get('variant') not in VARIANTS:
             values['visit_rate'] = values['converted'] = None
         if fields & {'attribution','hour'}:
             values['visit_rate'] = values['converted'] = None
-        if since and b<since and (cuts.get('variant') in ARMS or (grouped_field=='variant' and not stat.count)):
+        if ((b<since and (cuts.get('variant') in VARIANTS or (grouped_field=='variant' and not stat.count)))
+                or (b<sticky and cuts.get('variant') in ARMS)):
             values={k:None for k in values}
         return dict(metrics=values,history=h,telemetry=t)
     if group == 'day':
@@ -302,9 +308,14 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         rows.sort(key=lambda r:r['key'])
     else:
         rows.sort(key=lambda r:-(sum(r['metrics'][k] or 0 for k in ('pv','search','featured','outbound','attempts','ready'))))
-    comparison = [dict(key=k,label=ARMS[k],**summary(stat,start,end,page=has_page,cohort=cohort,
-                       grouped_field='variant')) for k,stat in arms.items()]
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=comparison, experiment_since=since or None,
+    def comparison(labels, first):
+        return [dict(key=k,label=label,**summary(arms[k],max(start,first),end,page=has_page,
+                     cohort=cohort,grouped_field='variant')) for k,label in labels.items() if k in arms]
+    active = comparison(ARMS,sticky or since) if end>=sticky else []
+    previous = comparison(PREVIOUS_ARMS,since) if start<sticky else []
+    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active,
+                experiment_since=sticky or since or None, sticky=bool(sticky),
+                previous_experiment=previous, previous_since=since or None,
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,
                 tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only,

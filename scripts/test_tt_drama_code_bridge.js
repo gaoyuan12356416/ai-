@@ -808,11 +808,12 @@ for (const entry of [primaryNginx,codeNginx]) {
   ok(entry.includes("try_files /${tt_page_arm}-$tt_discovery_lang.html /${tt_page_arm}-other.html =503;"));
   ok(entry.includes("sub_filter '__TT_VISIT__' '$request_id';"));
   ok(entry.includes('add_header X-TT-Variant $tt_page_arm always;'));
+  ok(entry.includes("add_header Set-Cookie $tt_arm_cookie;"));
+  ok(entry.includes('add_header Vary "Accept-Language, Cookie" always;'));
 }
 ok(!primaryNginx.includes("alias /usr/share/nginx/html/tt-drama-search.html;"));
 ok(primaryNginx.includes('add_header Pragma "no-cache" always;'));
 ok(primaryNginx.includes("add_header Content-Language $tt_drama_code_locale always;"));
-ok(primaryNginx.includes('add_header Vary "Accept-Language" always;'));
 ok(primaryNginx.includes("gzip on;"));
 ok(primaryNginx.includes('add_header X-Frame-Options "DENY" always;'));
 ok(primaryNginx.includes("limit_except GET"));

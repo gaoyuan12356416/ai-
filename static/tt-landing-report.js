@@ -33,19 +33,23 @@
     }
     void refresh();
   }
-  function comparison() {
+  function comparison(previous = !data.experiment?.length) {
     el('experiment')?.remove();
-    if (!data.experiment?.length) return;
+    const rows = previous ? data.previous_experiment : data.experiment;
+    if (!rows?.length) return;
+    const fixed = data.sticky && !previous;
     const box=node('section',''), heading=node('div',''), scroll=node('div',''), grid=node('table','');
     box.id='tt-experiment';
     const title=node('strong','中间页 A/B 对比');
-    heading.append(title,node('span','每次打开独立分流 · 原版 50% / 新版 50%'));
+    heading.append(title,node('span',fixed
+      ? '首访 A、B 各 50% · 同一浏览器回访时沿用首次版本'
+      : '历史数据 · 每次打开随机分组 · A、B 各 50%'));
     const columns=['pv','uv','converted','visit_rate','ready','submitted','search','rate','shown','continued','opened','outbound','details','previews','saved','page_error'];
     const tr=node('tr',''),thead=node('thead',''),tbody=node('tbody','');
     const names={search:'搜索查找',converted:'有出站的访问',visit_rate:'出站率',shown:'搜索结果展示'};
     for (const label of ['版本',...columns.map(k=>names[k]||data.columns[k])]) tr.append(node('th',label));
     thead.append(tr);
-    for (const row of data.experiment) {
+    for (const row of rows) {
       const line=node('tr',''),first=node('td',''),action=node('button',row.label);
       action.type='button';action.title='按版本查看每天的明细';
       action.addEventListener('click',()=>{
@@ -53,13 +57,23 @@
       });
       first.append(action);line.append(first);
       for (const key of columns) {
-        const v=row.key==='a' && ['details','previews','saved'].includes(key)?null:row.metrics[key];
+        const v=['a','random_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
         line.append(node('td',fmt(key,v)));
       }
       tbody.append(line);
     }
-    if (data.experiment_since) heading.append(node('span','正式统计自 '+date(data.experiment_since)));
-    const [a,b]=data.experiment.map(r=>r.metrics.visit_rate);
+    const since = previous ? data.previous_since : data.experiment_since;
+    if (since) heading.append(node('span',previous
+      ? date(since)+' 至 '+date(data.experiment_since)+' 前'
+      : '统计自 '+date(since)));
+    if (data.experiment?.length && data.previous_experiment?.length) {
+      const toggle=node('button',previous?'查看固定分组':'查看按次分流历史');
+      toggle.type='button';
+      toggle.className='btn btn-secondary';
+      toggle.addEventListener('click',()=>comparison(!previous));
+      heading.append(toggle);
+    }
+    const [a,b]=rows.map(r=>r.metrics.visit_rate);
     if (a!=null && b!=null) {
       const delta=Number((b-a).toFixed(2));
       heading.append(node('b','新版出站率较原版 '+(delta>0?'+':'')+delta+' 个百分点'));
@@ -67,7 +81,8 @@
     grid.append(thead,tbody);scroll.className='tt-scroll';scroll.append(grid);
     box.append(heading,scroll,
       node('p','出站率按有出站点击的访问数 ÷ 访问 PV 计算。同一次打开多次点击只算一次，详情和试看不算出站。出站点击无法证明安装或付费。'),
-      node('p','仅比较可关联到版本的访问与操作，剔除已识别的机器人和工具。日访客可能跨组。搜索提交含剧名和题材，命中率按搜索查找接口统计。点击版本看每日明细，选择“中间页版本”分组可导出对比。'));
+      node('p',fixed?'分组由浏览器 Cookie 保存。更换浏览器或清除 Cookie 后可能重新分组。日访客 UV 为估算值。':'按次分流期间，同一访客可能进入两组。'),
+      node('p','仅比较可关联到版本的访问与操作，剔除已识别的机器人和工具。搜索提交含剧名和题材，命中率按搜索查找接口统计。点击版本看每日明细，选择“中间页版本”分组可导出对比。'));
     el('kpis').after(box);
   }
   function summary() {

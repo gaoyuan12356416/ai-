@@ -134,6 +134,39 @@ class BridgeTest(unittest.TestCase):
             ingest(db,self.log,self.key,self.routes)
         self.assertEqual(self.view()['total']['metrics']['pv'],4)
 
+    def test_sticky_split_follows_page_time_and_keeps_individual_visits(self):
+        before,first,again,other = [c*32 for c in '1234']
+        with self.log.open('ab') as log:
+            # The same browser returns through the other entry. Each PV has its own visit.
+            for second,path,arm,visit in [(9,'/tt','b',before),(10,'/tt','a',first),
+                                          (11,'/tt-code','a',again),(12,'/tt','b',other)]:
+                log.write(line(second,path).rstrip()+f' "tt={arm}:{visit}" "eo=-"\n'.encode())
+            for visit in [before,again,again]:
+                log.write(line(13,'/api/public/tt-landing/event?event=continue&visit='+visit,204,'POST'))
+        with closing(database(self.path)) as db:
+            ingest(db,self.log,self.key,self.routes)
+            with db:
+                db.executemany("INSERT INTO tt_experiment VALUES (?,?)",
+                               [('tt-detail-v1','2026-12-02T10:00:08Z'),
+                                ('tt-detail-sticky-v1','2026-12-02T10:00:10Z')])
+        result=self.view(by=['variant'])
+        self.assertTrue(result['sticky'])
+        self.assertEqual(result['experiment_since'],'2026-12-02T10:00:10Z')
+        self.assertEqual(result['previous_since'],'2026-12-02T10:00:08Z')
+        a,b=[r['metrics'] for r in result['experiment']]
+        self.assertEqual((a['pv'],a['uv'],a['converted'],a['visit_rate']),(2,1,1,50))
+        self.assertEqual((b['pv'],b['outbound'],b['visit_rate']),(1,0,0))
+        old=result['previous_experiment'][1]['metrics']
+        self.assertEqual((old['pv'],old['outbound'],old['visit_rate']),(1,1,100))
+        self.assertEqual(result['total']['metrics']['pv'],6)
+        self.assertEqual({r['key'] for r in result['rows']},{'a','b','random_b','ungrouped'})
+        history=self.view(cut=['variant:random_b'])
+        self.assertEqual(history['experiment'],[])
+        self.assertEqual(history['total']['metrics']['visit_rate'],100)
+        self.assertEqual(self.view(cut=['variant:b'])['previous_experiment'],[])
+        self.assertEqual(self.view(start=['2026-12-01'],end=['2026-12-01'])['experiment'],[])
+        self.assertEqual(self.view(start=['2026-12-03'],end=['2026-12-03'])['previous_experiment'],[])
+
     def test_deferred_routing(self):
         with closing(database(self.path)) as db:
             with db: db.execute("UPDATE event SET route_queue='',route_key=''")
