@@ -95,10 +95,15 @@ def audit(n):
         "-",
     ]
     # One full decode covers both the technical audit and the visual review.
+    # Sample the opening every second and the actual rewind down to individual frames.
+    opening = list(range(0, 30 * 25, 25))
+    if sp.get("structure") == "flashback":
+        opening += [st + off for off in (-38, -5, -2, -1, 0, 1, 2, 5, 16, 33, 50, 75, 100)]
     points = sorted(
         set(
             [int(t * 25) + offset for t in trans for offset in (-12, 8) if 0 <= int(t * 25) + offset < nf]
             + list(range(0, nf, max(125, nf // 112)))
+            + opening
             + [25, 49, 72, nf - 107, nf - 61]
         )
     )
@@ -139,10 +144,11 @@ def audit(n):
         x[x.find("]") + 1 :].strip()[:120]
         for x in lines.splitlines()
         if any(
-            k in x.lower() for k in ["silence_", "black_start", "freeze_", "corrupt", "invalid", "error while"]
+            k in x.lower()
+            for k in ["silence_", "black_start", "freeze_", "corrupt", "invalid", "error while"]
         )
     ]
-    segments = [(0, 24)] + [(du - 16, du)] + [(max(0, s - 1.2), s + 1.3) for s in trans if 24 < s < du - 16]
+    segments = [(0, 32)] + [(du - 16, du)] + [(max(0, s - 1.2), s + 1.3) for s in trans if 32 < s < du - 16]
     cmd(
         base()
         + [

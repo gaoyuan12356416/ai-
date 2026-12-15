@@ -28,7 +28,10 @@ def probe(name):
 def checkv(name, nb):
     v = probe(name)["streams"][0]
     assert (
-        int(v["nb_frames"]) == nb and v["r_frame_rate"] == "25/1" and v["width"] == 1080 and v["height"] == 1920
+        int(v["nb_frames"]) == nb
+        and v["r_frame_rate"] == "25/1"
+        and v["width"] == 1080
+        and v["height"] == 1920
     ), (name, nb, v.get("nb_frames"), v.get("r_frame_rate"))
 
 
@@ -78,7 +81,19 @@ def encode():
     ]
 
 
-def raw(i, ss, count, name, img=None):
+def wash(edge, count):
+    """A single 5-frame, low-opacity white wash straddling the cut. No inserted frames."""
+    if edge is None:
+        return ""
+    levels = {"out": (0.06, 0.16), "in": (0.26, 0.16, 0.06)}[edge]
+    offset = count - len(levels) if edge == "out" else 0
+    return "".join(
+        "drawbox=x=0:y=0:w=iw:h=ih:color=white@%.2f:t=fill:enable='eq(n,%d)'," % (alpha, offset + j)
+        for j, alpha in enumerate(levels)
+    )
+
+
+def raw(i, ss, count, name, img=None, edge=None):
     enc = base() + ["-threads", "3", "-ss", str(ss / 25), "-i", i]
     if img:
         t = count / 25
@@ -92,13 +107,17 @@ def raw(i, ss, count, name, img=None):
             "-filter_complex_threads",
             "2",
             "-filter_complex",
-            "[0:v]format=yuv420p,setpts=PTS-STARTPTS[a];[1:v]format=rgba,fade=t=in:st=0:d=0.12:alpha=1,fade=t=out:st=%.3f:d=0.28:alpha=1[b];[a][b]overlay=0:0:shortest=1,setsar=1[out]"
+            "[0:v]"
+            + wash(edge, count)
+            + "format=yuv420p,setpts=PTS-STARTPTS[a];[1:v]format=rgba,fade=t=in:st=0:d=0.12:alpha=1,fade=t=out:st=%.3f:d=0.28:alpha=1[b];[a][b]overlay=0:0:shortest=1,setsar=1[out]"
             % max(0.2, t - 0.32),
             "-map",
             "[out]",
         ]
     else:
         enc += ["-map", "0:v:0"]
+        if edge:
+            enc += ["-vf", wash(edge, count) + "format=yuv420p"]
     cmd(enc + ["-frames:v", str(count)] + encode() + [name])
     checkv(name, count)
 
@@ -271,11 +290,26 @@ def produce(spec):
             b = min(c, stamp[1]) if stamp else 0
             if 0 < c - b < 8 and b:
                 b = c
-            for off, count, art in [(0, b, "../%02d_%s.png" % (n, stamp[0]) if b else None), (b, c - b, None)]:
+            for off, count, art in [
+                (0, b, "../%02d_%s.png" % (n, stamp[0]) if b else None),
+                (b, c - b, None),
+            ]:
                 if count == 0:
                     continue
+                edge = None
+                if spec.get("transition") == "soft":
+                    if j == 0 and off + count == c:
+                        edge = "out"
+                    elif j == 1 and off == 0:
+                        edge = "in"
                 key = json.dumps(
-                    [s, a + off, count, hashlib.sha256(Path(art).read_bytes()).hexdigest() if art else None]
+                    [
+                        s,
+                        a + off,
+                        count,
+                        hashlib.sha256(Path(art).read_bytes()).hexdigest() if art else None,
+                        edge,
+                    ]
                 )
                 f = "p" + hashlib.md5(key.encode()).hexdigest()[:13] + ".mp4"
                 if not Path(f).exists():
@@ -293,7 +327,9 @@ def produce(spec):
                         checkv(f, count)
                     except Exception:
                         Path(f).unlink(missing_ok=True)
-                        raw(s, a + off, count, f, art)
+                        raw(s, a + off, count, f, art, edge)
+                elif edge:
+                    raw(s, a + off, count, f, art, edge)
                 else:
                     rawfast(s, a + off, count, f, art)
                 items.append("file '%s'" % f)
@@ -320,7 +356,10 @@ def rawfast(i, ss, count, name, img=None):
     if v["profile"] != "High" or v["level"] != 40 or v["has_b_frames"] != 2:
         return raw(i, ss, count, name)
     if ss == 0 and count == F:
-        cmd(base() + ["-i", i, "-map", "0:v:0", "-an", "-c:v", "copy", "-video_track_timescale", "25000", name])
+        cmd(
+            base()
+            + ["-i", i, "-map", "0:v:0", "-an", "-c:v", "copy", "-video_track_timescale", "25000", name]
+        )
         return checkv(name, count)
     keys = [
         int(round(float(a.split(",")[0]) * 25))

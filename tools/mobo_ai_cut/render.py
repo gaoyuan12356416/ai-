@@ -28,21 +28,24 @@ def working(p):
         os.chdir(previous)
 
 
+def timeline(cut):
+    """Position titles on real story frames. Never add a time cue to a linear opening."""
+    stamps = []
+    for e, a, b in cut["cold"] + cut["body"]:
+        overlay = None
+        if not stamps:
+            overlay = ["hook", min(150, round((b - a) * 25))]
+        elif len(stamps) == 1 and cut["cold"] and cut["transition"] in ("label", "soft"):
+            overlay = ["back", 48]
+        stamps.append([e, a, b, overlay])
+    return stamps
+
+
 def render(row, cut, root, folder, tag, num):
     lang, country, earlier, cta = LANG[row["lang_id"]]
     key = int(sha(row["sid"] + cut["angle"])[:8], 16)
     tone = key % 4
-    stamps = []
-    for name in ["cold", "body"]:
-        for j, (e, a, b) in enumerate(cut[name]):
-            overlay = None
-            if j == 0:
-                overlay = (
-                    ["hook", min(150, round((b - a) * 25))]
-                    if name == "cold"
-                    else (None if cut.get("source_transition") is True else ["back", 48])
-                )
-            stamps.append([e, a, b, overlay])
+    stamps = timeline(cut)
     ep, start, stop = cut["body"][-1]
     spec = dict(
         n=1,
@@ -58,6 +61,8 @@ def render(row, cut, root, folder, tag, num):
         desc=cut["angle"],
         end=[ep, max(start, stop - 0.54)],
         list=stamps,
+        structure=cut["structure"],
+        transition=cut["transition"],
         tone=tone,
         file=f"{tag}_{num:02}_{row['sid']}_{lang}.mp4",
     )
@@ -69,6 +74,8 @@ def render(row, cut, root, folder, tag, num):
     save(folder / "plan.json", cut)
     with working(folder):
         for label, copy in [("hook", cut["hook"]), ("back", earlier), ("end", cut["close"])]:
+            if label == "back" and cut["transition"] not in ("label", "soft"):
+                continue
             art(1, lang, label, copy.split("|"), colors[key % len(colors)], cta, split_title(row["name"]))
         sound(tone)
         if not Path("cut01.json").exists():

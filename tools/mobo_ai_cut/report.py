@@ -53,6 +53,7 @@ def view(d):
         "scores": [sum(x["mark"]["rubric"]) for x in done],
         "languages": dict(Counter(x["row"]["lang"] for x in done)),
         "stories": len({x["row"]["sid"] for x in done}),
+        "structures": dict(Counter(x["cut"].get("structure", "legacy") for x in done)),
         "watch": load(d / "published.json", {}).get("url"),
         "signals": load(d / "signals.json", {}),
         "time": now().isoformat(),
@@ -103,6 +104,9 @@ def export(d, cos=None):
             "文件名",
             "COS播放器直链",
             "SHA256",
+            "开场结构",
+            "闪回方式",
+            "衔接检查",
         ]
     )
     for slot in rows:
@@ -144,9 +148,17 @@ def export(d, cos=None):
             req["name"],
             url,
             q["sha"],
+            {"flashback": "单段高光后闪回", "linear": "顺叙"}.get(c.get("structure"), "旧版"),
+            {"none": "无", "native": "原片", "label": "时间提示", "soft": "柔白加时间提示"}.get(
+                c.get("transition"), ""
+            ),
+            m.get("continuity", ""),
         ]
         writer.writerow(
-            ["'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v for v in row]
+            [
+                "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v
+                for v in row
+            ]
         )
         if slot["state"] == "verified":
             public.append(

@@ -31,6 +31,8 @@ class EditingTests(unittest.TestCase):
             safe=True,
             reason="揭晓前切出",
             opening="男主打电话",
+            opening_coherent=True,
+            continuity="第9秒从未接来电回到最初的约定",
             ending="电话接通了",
         )
         self.m["pass"] = True
@@ -55,6 +57,49 @@ class EditingTests(unittest.TestCase):
         )
         self.assertEqual([r["sid"] for r in results], ["1"])
         self.assertEqual(results[0]["lane"], "推荐")
+
+    def test_linear_has_no_fake_time_jump(self):
+        from render import timeline
+
+        a = checked({**self.cut, "cold": [], "transition": "soft"}, self.row, self.src)
+        self.assertEqual(a["structure"], "linear")
+        self.assertEqual(a["transition"], "none")
+        self.assertEqual([x[3] for x in timeline(a)], [["hook", 150], None])
+        self.assertTrue(too_close(a, a))
+        self.assertTrue(too_close(a, self.cut))
+        self.assertTrue(too_close(self.cut, a))
+
+    def test_reject_pair_of_teasers(self):
+        for cold in ([[2, 100, 105], [2, 109, 119]], [[2, 110, 119], [1, 130, 135]], [[1, 0, 17]]):
+            with self.assertRaises(ValueError):
+                checked({**self.cut, "cold": cold}, self.row, self.src)
+
+    def test_rewind_cue(self):
+        from render import timeline
+
+        for mode in ["native", "label", "soft"]:
+            a = checked({**self.cut, "transition": mode}, self.row, self.src)
+            self.assertEqual(a["structure"], "flashback")
+            self.assertEqual(
+                [x[3] for x in timeline(a)], [["hook", 150], None if mode == "native" else ["back", 48], None]
+            )
+        with self.assertRaises(ValueError):
+            checked({**self.cut, "transition": "none"}, self.row, self.src)
+
+    def test_wash_only_on_rewind_edge(self):
+        from splice import wash
+
+        self.assertEqual(wash(None, 10), "")
+        self.assertIn("eq(n,8)", wash("out", 10))
+        self.assertIn("eq(n,0)", wash("in", 10))
+        self.assertEqual((wash("out", 10) + wash("in", 10)).count("drawbox"), 5)
+
+    def test_confusing_start_cannot_pass(self):
+        best = {**self.m, "rubric": [25, 25, 20, 15, 15]}
+        self.assertFalse(verdict(self.q, {**best, "opening_coherent": False}))
+        self.assertFalse(verdict(self.q, {**best, "continuity": ""}))
+        del best["opening_coherent"]
+        self.assertFalse(verdict(self.q, best))
 
     def test_excludes_paid(self):
         self.cut["cold"] = [[3, 0, 9]]
@@ -118,7 +163,8 @@ class EditingTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as home,
             patch.dict(
-                sys.modules, {"features.video_editing.material_source": SimpleNamespace(MaterialSource=client)}
+                sys.modules,
+                {"features.video_editing.material_source": SimpleNamespace(MaterialSource=client)},
             ),
             patch.object(library, "valid_owner"),
             patch.object(library, "current"),
@@ -162,7 +208,9 @@ class EditingTests(unittest.TestCase):
         rt = SimpleNamespace(
             q=lambda s: [row], sql=SimpleNamespace(receipt=lambda k: [dict(id=8, source_id=5, source_type=3)])
         )
-        with patch.dict(sys.modules, {"features.video_editing.material_source": SimpleNamespace(_literal=str)}):
+        with patch.dict(
+            sys.modules, {"features.video_editing.material_source": SimpleNamespace(_literal=str)}
+        ):
             library.reconcile(rt, x)
             self.assertEqual(x["state"], "waiting_duration")
             row["video_duration"] = 640
