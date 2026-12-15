@@ -45,7 +45,10 @@ ExecStart=/usr/bin/python3 -B -m features.yt_landing.%s
     else:
         service+='Type=oneshot\nNice=10\nTimeoutStartSec=8min\nReadWritePaths=/mnt/data-disk/yt-landing\n'
         if name=='routes':
-            service+='ReadWritePaths=/root/drama_material_service/data\n'
+            # SQLite mode=ro may need to create its missing WAL/SHM files at the
+            # resolved data mount. The published path traverses a storage symlink.
+            data=Path('/root/drama_material_service/data/drama_material_jobs.sqlite3').resolve(strict=True).parent
+            service+='ReadWritePaths='+str(data)+'\n'
         if reader:
             service+='EnvironmentFile=/etc/tt-drama-featured.env\n'
     return service
