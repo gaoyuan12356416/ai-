@@ -1,6 +1,8 @@
 """Lifetime target-account drama capacity across X template runs."""
 from collections import Counter
 from contextlib import closing
+from pathlib import Path
+import sqlite3
 
 LIMIT = 2
 
@@ -11,13 +13,26 @@ def automatic_selection(snapshot):
                    ('hit_drama_publish', 'hit_material_publish', 'candidate_pool'))
 
 
+def _legacy_reader(path):
+    """The retired account DB lives on a read-only mount in x-tag-auto.
+
+    SQLite can try to create -shm/-wal even for mode=ro on a checkpointed
+    WAL database. Never ignore an existing WAL or a rollback journal.
+    """
+    from features.x_material_effects.reuse import readonly
+    db = Path(path).resolve()
+    if any(Path(str(db) + suffix).exists() for suffix in ('-wal', '-journal')):
+        return readonly(db)
+    return sqlite3.connect(db.as_uri() + '?mode=ro&immutable=1', uri=True, timeout=10)
+
+
 def full(conn, db_path, account_id, content_id=None):
     """Count one task once, including pending delivery and ambiguous attempts.
 
     The old automatic publisher is retired. Its receipts still count for
     accounts that moved to Tag. Keep offline/test stores self-contained.
     """
-    from features.x_material_effects.reuse import AUTO_PATHS, readonly
+    from features.x_material_effects.reuse import AUTO_PATHS
 
     sql = """
         SELECT COALESCE(json_extract(selection_json,'$.drama.catalog'),'dramawave') AS catalog,
@@ -41,6 +56,6 @@ def full(conn, db_path, account_id, content_id=None):
 
     add(conn)
     if str(db_path) == AUTO_PATHS['tag']:
-        with closing(readonly(AUTO_PATHS['ordinary'])) as old:
+        with closing(_legacy_reader(AUTO_PATHS['ordinary'])) as old:
             add(old)
     return {key for key, n in counts.items() if n >= LIMIT}

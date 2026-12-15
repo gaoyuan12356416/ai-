@@ -44,6 +44,27 @@ class Limit(unittest.TestCase):
         self.reserve(self.task('mobo'), '103', 'moboreels')
         self.assertFalse(self.store.full_dramas('641'))
 
+    def test_legacy_readonly_mount_without_sidecars_and_with_pending_wal(self):
+        import sqlite3
+        from contextlib import closing
+        from features.x_auto_posts.drama_limit import _legacy_reader
+        path = self.db_path.parent / 'retired.sqlite3'
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+            db.execute('CREATE TABLE receipts(n)')
+            db.commit()
+        self.assertFalse(path.with_name(path.name + '-wal').exists())
+        with closing(_legacy_reader(path)) as reader:
+            self.assertEqual(reader.execute('SELECT count(*) FROM receipts').fetchone()[0], 0)
+            self.assertFalse(path.with_name(path.name + '-wal').exists())
+            with self.assertRaises(sqlite3.OperationalError):
+                reader.execute('INSERT INTO receipts VALUES(42)')
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('INSERT INTO receipts VALUES(1)')
+            db.commit()
+            with closing(_legacy_reader(path)) as reader:
+                self.assertEqual(reader.execute('SELECT n FROM receipts').fetchone()[0], 1)
+
     def test_history_old_lane_unknown_and_definitive_failure(self):
         original = self.store
         self.store = db.XPostAutoStore(self.db_path.parent / 'legacy.sqlite3', now_fn=self.clock)

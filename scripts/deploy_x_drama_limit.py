@@ -11,7 +11,7 @@ sys.path.insert(0, str(SOURCE))
 from scripts import deploy_mobo_upcoming as owner
 from scripts import deploy_hit_drama as release
 
-owner.BASE = '6bf5f422343d4c9de15e9def9d501cdf04ad22e1'
+owner.BASE = 'c4ba8fc630660f8458dd1218f5b6077e75cf7c61'
 LINK, _, DB = release.settings('x')
 FILES = ['features/x_auto_posts/' + name + '.py' for name in
          ('core', 'publisher', 'selector', 'service', 'drama_limit')]
@@ -31,9 +31,8 @@ def stage(folder, commit):
     owner.preserve_tree_owners(previous, candidate)
     for name in FILES:
         assert not (previous/name).is_symlink()
-        assert (previous/name).is_file() == (name != 'features/x_auto_posts/drama_limit.py')
-        if (previous/name).is_file():
-            assert (previous/name).read_bytes() == owner.git('show',owner.BASE+':'+name).stdout, name
+        assert (previous/name).is_file()
+        assert (previous/name).read_bytes() == owner.git('show',owner.BASE+':'+name).stdout, name
         info['files'][name] = owner.overlay(candidate, previous, folder, commit, name)
         assert release.sha(candidate/name) == release.sha(SOURCE/name)
         (candidate/name).chmod(0o644)
