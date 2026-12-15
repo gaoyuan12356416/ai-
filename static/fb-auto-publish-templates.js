@@ -144,6 +144,9 @@
     const enabled = isEnabled(item);
     const poolIds = Array.isArray(config.group_ids) ? config.group_ids.map(ui.escapeHtml).join(", ") : "";
     const busy = state.busyIds.has(id) ? " disabled" : "";
+    const productText = config.material_products?.includes("社媒moboreel")
+      ? config.material_products.map(p => p === "社媒moboreel" ? "社媒 MoboReels" : p).join("、")
+      : config.product || "—";
     const runDisabled = state.busyIds.has(id) || !enabled ? " disabled" : "";
     const pending = pendingPlan(id);
     const runTitle = enabled ? "" : ' title="请先启用模板"';
@@ -151,7 +154,7 @@
       '<tr data-template-id="', id, '">',
       "<td><strong>", ui.escapeHtml(item.name || config.name || ("模板 " + id)), "</strong><br><small>v", version, " · ",
       ui.escapeHtml(({random_overlay: "随机排重模板", original: "不制作（使用原视频）"})[config.video_template] || "视频模板缺失"), "</small></td>",
-      "<td>", ui.escapeHtml(config.product || "—"), " / ", poolIds || "未选择 Page 池", "</td>",
+      "<td>", ui.escapeHtml(productText), " / ", poolIds || "未选择 Page 池", "</td>",
       '<td><div class="template-status-control"><span class="badge ', enabled ? "success" : "warning", '">', enabled ? "已启用" : "已停用", '</span>',
       '<button class="template-status-switch" type="button" role="switch" aria-checked="', String(enabled),
       '" aria-busy="', String(state.busyIds.has(id)), '" aria-label="', ui.escapeHtml(item.name || config.name || ("模板 " + id)),

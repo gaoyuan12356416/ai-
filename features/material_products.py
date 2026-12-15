@@ -1,7 +1,9 @@
 """Material product filters shared by automatic publishing templates."""
 
 DEFAULT = "Dramawave"
-KNOWN = {p.casefold(): p for p in (DEFAULT, "Moboreels", "Moboshort", "DramawaveSource")}
+SOCIAL_MOBO = "社媒moboreel"
+MOBO_PRODUCTS = frozenset({"moboreels", "moboshort", SOCIAL_MOBO})
+KNOWN = {p.casefold(): p for p in (DEFAULT, "Moboreels", "Moboshort", "DramawaveSource", SOCIAL_MOBO)}
 
 
 def normalize(values):

@@ -6,7 +6,7 @@ from functools import cmp_to_key
 import re
 
 POLICY = 'fb-mobo-profile-paid-unique-v2'
-PRODUCTS = {'moboreels', 'moboshort'}
+from features.material_products import MOBO_PRODUCTS as PRODUCTS
 
 
 def priority(config):

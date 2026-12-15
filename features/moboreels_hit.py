@@ -5,7 +5,7 @@ MOBO_APP_ID = 2373
 LANGUAGES = {2:"zh-Hant",3:"en",4:"es",5:"pt-br",6:"fr",7:"ru",8:"it",9:"ja",
              10:"ar",11:"id",12:"th",13:"vi",14:"ko",15:"fil",16:"de",17:"hi",18:"bn",21:"ms",22:"tr"}
 
-MOBO_PRODUCTS = frozenset({'moboreels', 'moboshort'})
+from features.material_products import MOBO_PRODUCTS
 
 
 def institution_id():

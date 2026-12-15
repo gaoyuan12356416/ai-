@@ -154,7 +154,7 @@ def _schedule(raw: Any) -> Dict[str, Any]:
 
 def normalize_template_payload(raw: Any) -> Dict[str, Any]:
     value = _mapping(raw, "模板")
-    from features.material_products import selected
+    from features.material_products import SOCIAL_MOBO, selected
     try:
         products = list(selected(value))
     except ValueError as exc:
@@ -177,6 +177,8 @@ def normalize_template_payload(raw: Any) -> Dict[str, Any]:
         raise ValidationError("fb_auto_message_template_invalid", "发布文案疑似包含凭证信息")
     if "{{m_url}}" in message and "{{url}}" in message:
         raise ValidationError("fb_auto_message_template_invalid", "Moboreels文案不可混用{{url}}，请仅使用{{m_url}}")
+    if SOCIAL_MOBO in products and "{{m_url}}" not in message:
+        raise ValidationError("fb_auto_message_template_invalid", "社媒 MoboReels 需使用 {{m_url}} 生成本剧追剧链接", 409)
     macros = MACRO_RE.findall(message)
     remainder = MACRO_RE.sub("", message)
     if "{{" in remainder or "}}" in remainder or set(macros) - ALLOWED_MACROS:

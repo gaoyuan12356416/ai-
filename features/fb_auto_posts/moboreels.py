@@ -69,17 +69,16 @@ def candidate_snapshot(repo, config):
     from .repositories import CandidateSnapshot, MaterialCandidate, RepositoryError, _https
     validate_rules(config)
     from .mobo_paid_metrics import priority
-    from features.moboreels_hit import LANGUAGES, classify_story
+    from features.moboreels_hit import LANGUAGES, MOBO_PRODUCTS, classify_story
     from features.moboreels_upcoming import language_key
     paid_batch = priority(config)
     institution = moboreels.institution_id()
     rule=config["material_rule"]
-    from features.material_products import selected
+    from features.material_products import SOCIAL_MOBO, selected
     products=selected(config)
     language=str(config["language"])
     review = config.get('_mobo_reviews', {}).get(language)
     if review is not None:
-        from features.moboreels_hit import MOBO_PRODUCTS
         # A numeric story ID alone cannot attach another product's video to a Mobo link.
         products = tuple(p for p in products if p.casefold() in MOBO_PRODUCTS)
         if not products:
@@ -120,7 +119,7 @@ def candidate_snapshot(repo, config):
     language_ids={"zh-tw":2,"en":3,"es":4,"pt":5,"fr":6,"ru":7,"it":8,"ja":9,"ar":10,"id":11,"th":12,"vi":13,"ko":14,"tl":15,"de":16,"hi":17,"bn":18,"ms":21,"tr":22}
     source_language_sql="LOWER(TRIM(s.language))=%s"
     language_params=[language]
-    if review is not None or paid_batch:
+    if review is not None or paid_batch or (SOCIAL_MOBO in products and {p.casefold() for p in products} <= MOBO_PRODUCTS):
         key = language_key(language)
         aliases = sorted({code for code in (language,key,'jp','ja','pt','pt-br','tl','fil','zh-tw','zh-hant')
                           if language_key(code) == key})

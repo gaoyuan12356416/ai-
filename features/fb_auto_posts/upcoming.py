@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from features import moboreels_upcoming as catalog
 from features.fb_video_publish.moboreels import contains
-from features.material_products import selected
+from features.material_products import MOBO_PRODUCTS, selected
 from .languages import page_language
 from .repositories import RepositoryError
 from .strategy import daily_limit
@@ -16,7 +16,7 @@ def enabled(config):
     hit = config.get('hit_drama_publish') or {}
     return (contains(config.get('message_template')) and (not hit or bool(hit.get('candidate_pool')))
             and not config.get('hit_material_publish') and catalog.applies(config.get('drama_launch_window_days', 0))
-            and any(p.casefold() in {'moboreels', 'moboshort'} for p in selected(config)))
+            and any(p.casefold() in MOBO_PRODUCTS for p in selected(config)))
 
 
 def discover(repo, config, now):
