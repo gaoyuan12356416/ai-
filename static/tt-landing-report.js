@@ -3,12 +3,18 @@
   const el = id => document.getElementById('tt-' + id);
   const panel = el('landing');
   if (!panel) return;
+  const outcomes=['tracked','eligible','activations','activated_visits','activation_rate','orders','iap','iaa','revenue'];
   const metrics = {
+    outcomes: ['pv','converted',...outcomes],
     lookup: ['pv','uv','page_error','search','featured','other','search_uv','hit','miss','limited','failed','rate','matched'],
     actions: ['ready','lists','guide','invalid','attempts','ui_errors','shown','continued','opened','outbound','click_rate','submitted','empty','details','previews','saved','converted','visit_rate']
   };
   const allowed = new Set(['start','end','owner','platform','drama','channel','link_type','language','publish_template','search']);
-  const fmt = (k,v) => v == null ? '—' : Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate'].includes(k) ? '%' : '');
+  const fmt = (k,v) => {
+    if (v == null) return '—';
+    if (['iap','iaa','revenue'].includes(k)) return '$'+Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
+    return Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate','activation_rate'].includes(k) ? '%' : '');
+  };
   const date = s => s ? s.replace('T',' ').replace('Z',' UTC') : '尚无数据';
   const node = (tag, str) => { const item=document.createElement(tag); item.textContent=str; return item; };
   let base, authFailure, ctrl, data, page=0, group='day', term='', firstAnchor=true;
@@ -51,21 +57,28 @@
       : fixed
       ? '首访 A、B 各 50% · 同一浏览器回访时沿用首次版本'
       : '历史数据 · 每次打开随机分组 · A、B 各 50%'));
-    const columns=['pv','uv','converted','visit_rate','ready','submitted','search','rate','shown','continued','opened','outbound','details','previews','saved','page_error'];
+    const columns=['pv','uv','converted','visit_rate',
+      ...(abc?['tracked','eligible','activations','activation_rate','revenue','orders','iap','iaa']:[]),
+      'ready','submitted','search','rate','shown','continued','opened','outbound','details','previews','saved','page_error'];
     const tr=node('tr',''),thead=node('thead',''),tbody=node('tbody','');
-    const names={search:'搜索查找',converted:'有出站的访问',visit_rate:'出站率',shown:'搜索结果展示'};
+    const names={search:'搜索查找',converted:'有出站的访问',visit_rate:'出站率',shown:'搜索结果展示',
+      tracked:'带标识出站',eligible:'可核对出站',revenue:'归因收入',iap:'内购收入',iaa:'广告收入'};
     for (const label of ['版本',...columns.map(k=>names[k]||data.columns[k])]) tr.append(node('th',label));
     thead.append(tr);
     for (const row of rows) {
       const line=node('tr',''),first=node('td',''),action=node('button',row.label);
       action.type='button';action.title='按版本查看每天的明细';
       action.addEventListener('click',()=>{
+        if (abc) el('view').value='outcomes';
         cuts.set('variant',{value:row.key,label:row.label});group='day';void refresh();
       });
       first.append(action);line.append(first);
       for (const key of columns) {
         const v=['a','random_a','abc_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
-        line.append(node('td',fmt(key,v)));
+        const cell=node('td','');
+        const value=fmt(key,v);
+        cell.append(['activations','revenue'].includes(key)?node('strong',value):value);
+        line.append(cell);
       }
       tbody.append(line);
     }
@@ -89,8 +102,17 @@
       heading.append(node('b',target+' 较 '+base+' 出站率 '+(delta>0?'+':'')+delta+' 个百分点'));
     }
     grid.append(thead,tbody);scroll.className='tt-scroll';scroll.append(grid);
-    box.append(heading,scroll,
-      node('p','出站率按有出站点击的访问数 ÷ 访问 PV 计算。同一次打开多次点击只算一次，详情和试看不算出站。出站点击无法证明安装或付费。'),
+    box.append(heading,scroll);
+    if (abc) {
+      const info=data.outcomes||{};
+      const started=info.since ? date(info.since)+' 起按出站日归因。' : '';
+      const latest=info.through ? '站点最新激活时间为 '+date(info.through)+'。' : '激活回传暂不可用。';
+      const ads=info.iaa_day ? '最近广告账单为 '+info.iaa_day+' UTC。' : '广告收入待结算。';
+      box.append(node('p',started+latest+ads+'归因收入为这些激活后续产生的内购和广告收入（USD）。'),
+        node('p','出站激活率 = 有激活的出站访问 ÷ 可核对出站访问。仅纳入带标识且已进入回传时段的访问。旧访问和待回传数据以「—」显示。'));
+    } else box.append(node('p','历史 A/B 分流期间未记录出站归因标识，无法按版本核对激活与收入。'));
+    box.append(
+      node('p','出站率按有出站点击的访问数 ÷ 访问 PV 计算。同一次打开多次点击只算一次，详情和试看不算出站。'),
       node('p',fixed?'分组由浏览器 Cookie 保存。更换浏览器或清除 Cookie 后可能重新分组。日访客 UV 为估算值。':'按次分流期间，同一访客可能进入两组。'),
       node('p','仅比较可关联到版本的访问与操作，剔除已识别的机器人和工具。搜索提交含剧名和题材，命中率按搜索查找接口统计。点击版本看每日明细，选择“中间页版本”分组可导出对比。'));
     el('kpis').after(box);
@@ -98,7 +120,7 @@
   function summary() {
     comparison();
     const t=data.total.metrics;
-    el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound'].map(k => {
+    el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound','activations','revenue'].map(k => {
       const card=node('div',''); card.append(node('span',data.columns[k]),node('strong',fmt(k,t[k]))); return card;
     }));
     const select=el('group');
@@ -108,12 +130,15 @@
     el('period').textContent=base.get('start')+' 至 '+base.get('end')+' · UTC · '+through;
     const notes=['历史访问和查找从 '+date(data.first)+' 起可用','浏览器互动从 '+date(data.tracking_since)+' 起采集'];
     if (!data.site_visible) notes.push('当前账号仅查看自己能归属到帖的记录');
+    if (data.outcomes?.refreshed) notes.push('激活与收入上次核对时间为 '+date(data.outcomes.refreshed));
     if (data.edge_delivery?.last_received) notes.push('CDN 访问日志最近接收于 '+date(data.edge_delivery.last_received)+'，近期数据可能随日志补齐');
     el('coverage').textContent=notes.join('。')+'。';
     const status=[];
     if (data.total.history!=='full') status.push(data.total.history==='none'?'所选期间没有可用日志':'所选期间日志仅覆盖部分时段，合计为已观测数量');
     if (data.total.telemetry!=='full') status.push(data.total.telemetry==='none'?'所选期间尚无页面互动采集':'页面互动仅覆盖部分时段');
     if (data.scoped) status.push('当前范围展示可唯一归属的记录');
+    if (data.outcomes?.refreshed && Date.now()-Date.parse(data.outcomes.refreshed)>45*60*1000) status.push('激活与收入刷新延迟，显示上次核对结果');
+    if (data.outcomes?.through && Date.now()-Date.parse(data.outcomes.through)>2*60*60*1000 && base.get('end')>=data.outcomes.through.slice(0,10)) status.push('站点最新激活距今已超过两小时，近期转化可能尚未回传');
     if (data.through && Date.now()-Date.parse(data.through)>20*60*1000) status.push('采集更新延迟');
     if (data.edge_delivery?.last_received && Date.now()-Date.parse(data.edge_delivery.last_received)>20*60*1000) status.push('CDN 访问日志接收延迟，近期访问量暂不完整');
     el('state').textContent=status.join('。');
@@ -133,7 +158,7 @@
       action.addEventListener('click',()=>{cuts.set(group,{value:row.key,label:row.label});group=group==='day'?'source':'day';void refresh();});
       name.append(action);
       if (group==='day') {
-        const h=el('view').value==='actions'?row.telemetry:row.history;
+        const h=el('view').value==='lookup'?row.history:row.telemetry;
         if(h!=='full') name.append(node('small',h==='none'?'未采集':'部分时段'));
       }
       tr.append(name,...columns.map(k=>node('td',fmt(k,row.metrics[k]))));return tr;

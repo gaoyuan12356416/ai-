@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
+import logging
 import sqlite3
 
 from features.social_analytics.report import parameters, selected, ReportError
@@ -27,6 +28,10 @@ METRICS = dict(pv='访问 PV', uv='日访客 UV 合计', page_error='入口错�
                shown='搜索结果展示', continued='点继续观看', opened='推荐跳转', outbound='出站动作',
                click_rate='结果访客点击率', submitted='搜索提交', empty='无匹配结果', details='详情展示',
                previews='试看播放', saved='加入收藏', converted='出站访问数', visit_rate='访问出站率')
+OUTCOMES = dict(tracked='带标识出站访问', eligible='可核对出站访问', activations='归因激活',
+                activated_visits='已激活出站访问', activation_rate='出站激活率', orders='内购笔数',
+                iap='内购收入（USD）', iaa='广告收入（USD）', revenue='归因收入（USD）')
+METRICS.update(OUTCOMES)
 ARMS = {'a':'A · 原版', 'b':'B · 新版'}
 PREVIOUS_ARMS = {'random_' + key: label + '（按次分流）' for key, label in ARMS.items()}
 ABC_ARMS = {'abc_a':'A · 原版', 'abc_b':'B · 详情页 → W2A', 'abc_c':'C · 详情页 → OneLink'}
@@ -36,6 +41,7 @@ DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧�
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
 BROWSER = set('converted visit_rate submitted empty details previews saved ready lists guide invalid attempts ui_errors shown continued opened outbound click_rate'.split())
+BROWSER.update(OUTCOMES)
 SITE = set('converted visit_rate submitted empty details previews saved pv uv page_error ready lists guide invalid attempts'.split())
 BUSINESS = set('channel material publish_template owner language link_type publication'.split())
 UNKNOWN = '未提供 / 不适用'
@@ -51,6 +57,23 @@ SUPPORT = {
     'rank':{'attempts','ui_errors','opened','outbound'}, 'list_kind':{'lists','attempts','ui_errors','opened','outbound'},
     'list_lang':{'lists','attempts','ui_errors','opened','outbound'}, 'lang_fallback':{'lists'}
 }
+for supported in SUPPORT.values():
+    if 'outbound' in supported:
+        supported.update(OUTCOMES)
+
+
+def outcome_snapshot(path):
+    try:
+        data = json.loads(path.with_name('outcomes.json').read_text(encoding='utf8'))
+        if (not isinstance(data.get('totals'), dict) or not isinstance(data.get('covered'), list)
+                or not data.get('through') or not data.get('refreshed')):
+            raise ValueError('invalid outcome snapshot')
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError):
+        logging.warning('TT outcome snapshot unavailable')
+        return {}
 
 
 @lru_cache(maxsize=1)
@@ -146,6 +169,16 @@ class Totals:
                 self.people['visits'].add(e['visit'])
             elif k in ('continue','featured_open'):
                 self.people['exits'].add(e['visit'])
+                if e.get('token') and e['variant'] in ABC_ARMS:
+                    self.people['tracked'].add(e['visit'])
+                if 'outcome' in e:
+                    self.people['eligible'].add(e['visit'])
+                    outcome = e['outcome']
+                    if outcome.get('activations'):
+                        self.people['activated'].add(e['visit'])
+                    for field in ('activations','orders','iap','iaa'):
+                        self.count[field] += outcome.get(field, 0)
+                    self.count['iaa_available'] += int(e['iaa_available'])
         if k == 'page':
             if e['result'] == '成功':
                 self.count['pv'] += 1
@@ -173,6 +206,17 @@ class Totals:
     def finish(self, history, browser, scoped_only, has_page=True, cohort_only=False):
         c = self.count
         result = {k:c[k] for k in METRICS}
+        result.update(dict.fromkeys(OUTCOMES))
+        tracked = len(self.people['tracked'])
+        eligible = len(self.people['eligible'])
+        if tracked:
+            result.update(tracked=tracked, eligible=eligible)
+        if eligible:
+            activated = len(self.people['activated'])
+            result.update(activations=c['activations'], activated_visits=activated,
+                          activation_rate=round(100*activated/eligible, 2), orders=c['orders'],
+                          iap=c['iap']/10000, iaa=c['iaa']/10000 if c['iaa_available'] else None,
+                          revenue=(c['iap'] + c['iaa'])/10000)
         visits = self.people['visits']
         converted = len(visits & self.people['exits'])
         result.update(converted=converted if visits and has_page else None,
@@ -220,6 +264,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
     if cuts.get('day'):
         start = max(start,cuts['day']+'T00:00:00Z')
         end = min(end,cuts['day']+'T23:59:59Z')
+    outcomes = outcome_snapshot(path)
+    covered = set(outcomes.get('covered', ()))
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=6)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
@@ -241,7 +287,10 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_visit'").fetchone():
-            sql = """SELECT e.*, a.visit, CASE WHEN a.arm IS NULL THEN 'ungrouped'
+            tagged = db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_outbound'").fetchone()
+            link = 'LEFT JOIN tt_outbound x ON x.file_key=e.file_key AND x.offset=e.offset' if tagged else ''
+            field = "x.token" if tagged else "NULL"
+            sql = f"""SELECT e.*, a.visit, {field} AS token, CASE WHEN a.arm IS NULL THEN 'ungrouped'
                        WHEN e.traffic='机器人或工具' OR p.traffic='机器人或工具' THEN 'tools'
                        WHEN a.arm IN ('abc_a','abc_b','abc_c') THEN a.arm
                        WHEN p.stamp < :since THEN 'warmup'
@@ -250,6 +299,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                      FROM event e LEFT JOIN tt_visit v ON v.file_key=e.file_key AND v.offset=e.offset
                      LEFT JOIN tt_visit a ON a.visit=v.visit AND a.arm<>''
                      LEFT JOIN event p ON p.file_key=a.file_key AND p.offset=a.offset
+                     {link}
                      WHERE e.stamp>=:start AND e.stamp<=:end ORDER BY e.stamp"""
         else:
             sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=:start AND stamp<=:end ORDER BY stamp"
@@ -264,6 +314,10 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 continue
             if any(e[dim] != value for dim,value in cuts.items()):
                 continue
+            if (e.get('token') and e['variant'] in ABC_ARMS and e['day'] in covered
+                    and e['stamp'] <= outcomes['through']):
+                e['outcome'] = outcomes['totals'].get(e['token'], {})
+                e['iaa_available'] = e['day'] <= (outcomes.get('iaa_day') or '')
             key = e[group] or ''
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
             if group == 'variant':
@@ -324,6 +378,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 experiment_since=abc or sticky or since or None, sticky=bool(sticky or abc),
                 abc_since=abc or None, sticky_since=sticky or None, sticky_experiment=fixed if abc else [],
                 previous_experiment=previous, previous_since=since or None,
+                outcomes={k:outcomes.get(k) for k in ('through','refreshed','iaa_day','since')},
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,
                 tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only,

@@ -1,0 +1,19 @@
+[Unit]
+Description=Reconcile tagged TikTok landing exits with installation and revenue receipts
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk
+ConditionPathIsMountPoint=/mnt/data-disk
+
+[Service]
+Type=oneshot
+Group=nginx
+UMask=0027
+WorkingDirectory=/mnt/data-disk/tt-landing-analytics/current
+EnvironmentFile=/etc/tt-drama-featured.env
+ExecStart=/usr/bin/python3 -B -m features.tt_landing.outcomes
+TimeoutStartSec=8min
+Nice=10
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/tt-landing-analytics

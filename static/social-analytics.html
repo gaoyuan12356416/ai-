@@ -56,7 +56,7 @@
             <div id="tt-kpis"></div>
             <form id="tt-controls">
               <label>细分维度 <select id="tt-group"><option value="day">日期（UTC）</option></select></label>
-              <label>指标 <select id="tt-view"><option value="lookup">访问与查找</option><option value="actions">页面互动与出站</option></select></label>
+              <label>指标 <select id="tt-view"><option value="lookup">访问与查找</option><option value="actions">页面互动与出站</option><option value="outcomes">激活与收入</option></select></label>
               <label>查找 <input id="tt-term" type="search" maxlength="100" placeholder="追剧码、剧名、素材或任务 ID"></label>
               <button class="btn btn-secondary" type="submit">查询</button>
               <button class="btn btn-secondary" id="tt-export" type="button">导出中间页 CSV</button>
@@ -68,7 +68,9 @@
             <div id="tt-pager"><span id="tt-page"></span><button type="button" id="tt-prev">上一页</button><button type="button" id="tt-next">下一页</button></div>
             <details id="tt-notes"><summary>统计口径与覆盖时间</summary><p id="tt-coverage"></p>
               <p>PV 统计两个入口成功返回的 GET 请求。日 UV 按 UTC 当天的 IP 与浏览器标识匿名去重，跨日相加。流量类型可筛出已识别的机器人或工具。</p>
-              <p>手动搜索和推荐查找分别统计解析接口请求。搜索命中率以手动搜索成功数除以手动搜索数。页面互动由浏览器回传。结果访客点击率按日去重，统计看过结果的访客中点击继续观看的比例。出站动作包括搜索结果的继续观看和推荐剧跳转。播放、付费及收入请看本报表的下游指标。</p>
+              <p>手动搜索和推荐查找分别统计解析接口请求。搜索命中率以手动搜索成功数除以手动搜索数。页面互动由浏览器回传。结果访客点击率按日去重，统计看过结果的访客中点击继续观看的比例。出站动作包括搜索结果的继续观看和推荐剧跳转。</p>
+              <p>按 UTC 出站日归因。只计能用出站标识匹配的激活，同一次安装只计一次。出站激活率按已激活的出站访问数除以可核对的出站访问数计算。一次访问多次点击只计一次，分组之间的访问数可能重叠。</p>
+              <p>收入按激活后已回传的内购与广告收入累计，单位为美元。当天内购为暂估值，广告收入结算后补入。跨日收入归回出站日，因此可能与按收入发生日统计的渠道总额不同。回传缺少标识或归属有冲突时不分摊。</p>
               <p>追剧码与已确认发布回执、剧目和归因路由唯一匹配时，才归属到具体帖子。推荐剧和仅带 Content ID 的查找可按剧目查看。破折号表示尚未采集、无适用分母或无法按该维度归属。</p>
               <p>入口账号标记取自主页链接的 af_adset_id，页面互动沿用当次入口标记。TT 账号取自发布回执。历史查找请求没有随请求记录入口标记。</p>
             </details>
@@ -124,6 +126,6 @@
 </div>
 <script src="/quick-nav.js?v=43969bd46e10"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/report-refresh.js?v=20261125-1"></script><script src="/tt-landing-report.js?v=20261215-abc"></script><script src="/social-analytics.js?v=20261203-tt-landing1"></script>
+<script src="/report-refresh.js?v=20261125-1"></script><script src="/tt-landing-report.js?v=20261215-outcomes"></script><script src="/social-analytics.js?v=20261203-tt-landing1"></script>
 </body>
 </html>

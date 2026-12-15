@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh TikTok landing activation and revenue cohorts every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:10,25,40,55:00
+Persistent=true
+AccuracySec=20s
+Unit=tt-landing-outcomes.service
+
+[Install]
+WantedBy=timers.target
