@@ -10,15 +10,40 @@ import threading
 import time
 import uuid
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .snapshot_wire import MAX_RAW, unpack, sha_file
 from .cache import SingleFlightCache, Response, annotated, cache_key
 from .reports import render, validate_actor, validate_target
-from features.social_analytics.warehouse_reader import current
+from features.social_analytics.adapters import PLATFORMS
+from features.social_analytics.warehouse_reader import current, period_index
 from features.social_analytics import publishing_costs
 
 MAX_SNAPSHOT = 512 * 1024 * 1024
+
+
+def warm_snapshot(root, changed):
+    # Build only the same actor-independent indices as the primary reader.
+    # A new upload supersedes an unfinished warmup, never the other way around.
+    snapshot = current(root)
+    today = datetime.now(timezone.utc).date()
+    for end in (today - timedelta(days=1), today):
+        if changed.is_set():
+            return
+        period_index(root, snapshot, list(PLATFORMS), end.isoformat())
+    print(json.dumps(dict(event='snapshot_index_ready', version=snapshot[0]['version'])), flush=True)
+
+
+def warm_on_publish(root, changed):
+    while True:
+        changed.clear()
+        try:
+            warm_snapshot(root, changed)
+        except Exception as exc:
+            # A replica can start before its first complete transfer.
+            print(json.dumps(dict(event='snapshot_index_unavailable', error=type(exc).__name__)), flush=True)
+        changed.wait()
 
 
 def accept_snapshot(root, stream, length, expected_hash, codec='identity'):
@@ -102,6 +127,7 @@ class Server(ThreadingHTTPServer):
         self.root, self.token = Path(root), token
         self.cache, self.compute, self.upload = SingleFlightCache(), threading.BoundedSemaphore(2), threading.Lock()
         self.cost_upload = threading.Lock()
+        self.changed = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -150,6 +176,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = accept_snapshot(self.server.root, self.rfile, length,
                                              self.headers.get('X-Snapshot-SHA256', ''),
                                              self.headers.get('X-Snapshot-Compression', 'identity'))
+                    self.server.changed.set()
                 finally: self.server.upload.release()
                 return self.json(200, result)
             if self.path != '/v1/query': return self.json(404, {'error': 'unsupported_query'})
@@ -174,8 +201,10 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     token = os.environ['OFFLOAD_INTERNAL_TOKEN']
     if len(token) < 32: raise ValueError('internal_token_required')
-    Server(('127.0.0.1', int(os.environ.get('OFFLOAD_READER_PORT', '19960'))),
-           os.environ['OFFLOAD_SNAPSHOT_ROOT'], token).serve_forever()
+    server = Server(('127.0.0.1', int(os.environ.get('OFFLOAD_READER_PORT', '19960'))),
+                    os.environ['OFFLOAD_SNAPSHOT_ROOT'], token)
+    threading.Thread(target=warm_on_publish, args=(server.root, server.changed), daemon=True).start()
+    server.serve_forever()
 
 
 if __name__ == '__main__': main()

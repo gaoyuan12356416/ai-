@@ -6,11 +6,12 @@ from pathlib import Path
 import sqlite3
 import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zlib
 
-from features.gpu_offload.reader import accept_snapshot
+from features.gpu_offload.reader import accept_snapshot, warm_snapshot
 from features.gpu_offload import snapshot_wire as wire
 
 
@@ -87,3 +88,18 @@ class SnapshotTests(unittest.TestCase):
             self.install(gzip.compress(self.source.read_bytes()), digest=wire.sha_file(self.source))
         self.assertEqual(self.pointer.read_bytes(), b'previous')
         self.assertFalse(list((self.root/'snapshots').iterdir()))
+
+    def test_warmup_pins_one_version_and_yields_to_new_upload(self):
+        self.install(gzip.compress(self.source.read_bytes()))
+        changed = threading.Event()
+        with patch('features.gpu_offload.reader.period_index') as index:
+            warm_snapshot(self.root, changed)
+            self.assertEqual(index.call_count, 2)
+            first, second = (call.args for call in index.call_args_list)
+            self.assertIs(first[1], second[1])
+            self.assertEqual(first[1][0]['version'], 'version_1')
+            self.assertLess(first[3], second[3])
+            index.reset_mock()
+            index.side_effect = lambda *_: changed.set()
+            warm_snapshot(self.root, changed)
+            self.assertEqual(index.call_count, 1)
