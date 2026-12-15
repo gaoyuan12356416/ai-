@@ -11,12 +11,12 @@ from features.social_analytics.bill_income import window
 from features.social_analytics.tiktok import campaign_key
 from features.social_analytics.warehouse_refresh import Reader, atomic_json
 from .collect import DB, ROOT, utc_now
+from .experiment import IN_EXPERIMENT, ORIGIN, boundaries
 
 TAGGED_SINCE = '2026-12-15T09:37:40Z'
 FIRST_DAY = date.fromisoformat(TAGGED_SINCE[:10])
 TAG = re.compile(r'-tl1-([0-9a-f]{24})\Z')
 EVENTS = ('install', 'af_purchase', 'ad_revenue')
-SOURCES = ('TT', 'Search', 'Featured')
 SNAPSHOT = 'outcomes.json'
 
 
@@ -49,46 +49,26 @@ def read_day(reader, day):
         if event not in EVENTS or not first <= item['ts'] < stop or item['t0'] not in (0, 1):
             raise ValueError('TT bill date or source mismatch')
         by_event[event, item['t0']].append(item)
-    data = dict(through=0, settled=[], provisional=[], facts=[])
-    channels = defaultdict(Counter)
-    installed = {}
+    data = dict(through=0, settled=[], facts=[])
     for event in EVENTS:
         # Pick one feed per event and UTC day. Never add provisional receipts to
         # their final copy. Each source enforces a unique order_id.
         final = by_event[event, 0]
         if final:
             data['settled'].append(event)
-        elif by_event[event, 1]:
-            data['provisional'].append(event)
         for row in final or by_event[event, 1]:
-            # Event-day receipts remain useful without a visit marker. Never
-            # distribute this aggregate across visits, campaigns or variants.
-            source = row['channel'] if row['channel'] in SOURCES else 'other'
             if event == 'install':
                 data['through'] = max(data['through'], row['ts'])
-                if row['identity'] and row['installed']:
-                    if installed.setdefault(row['identity'], source) != source:
-                        installed[row['identity']] = 'other'
-                else:
-                    channels[source]['activations'] += 1
-            elif row['units'] is None:
-                raise ValueError('Missing TT revenue amount')
-            elif event == 'af_purchase':
-                channels[source]['orders'] += 1
-                channels[source]['iap'] += int(row['units'])
-            else:
-                channels[source]['iaa'] += int(row['units'])
-            if day < TAGGED_SINCE[:10] or not row['identity'] or not row['installed']:
+            if not row['identity'] or not row['installed']:
                 continue
             marker = TAG.fullmatch(row['label'] or '')
             if not marker and event == 'install':
                 continue
+            if event != 'install' and row['units'] is None:
+                raise ValueError('Missing TT revenue amount')
             data['facts'].append([row['identity'], event, marker[1] if marker else '',
                                   campaign_key(row['cid'], row['name']), row['channel'] or '',
                                   int(row['installed']), int(row['ts']), int(row['units'] or 0)])
-    for source in installed.values():
-        channels[source]['activations'] += 1
-    data['channels'] = dict(channels)
     return data
 
 
@@ -97,14 +77,11 @@ def exit_index(path):
         db.row_factory = sqlite3.Row
         # The log's origin assignment owns the arm. Neither URL parameters nor
         # the ad-set label identify an arm, an owner or a tenant.
-        return {r['token']: dict(r) for r in db.execute("""
+        return {r['token']: dict(r) for r in db.execute(f"""
             SELECT x.token,e.stamp,e.mode,e.route_key,e.source FROM tt_outbound x
-            JOIN event e USING(file_key,offset) JOIN tt_visit v USING(file_key,offset)
-            JOIN tt_visit a ON a.visit=v.visit AND a.arm IN ('abc_a','abc_b','abc_c')
-            JOIN event p ON p.file_key=a.file_key AND p.offset=a.offset
-            WHERE p.kind='page' AND p.result='成功' AND p.stamp<=e.stamp
-              AND p.traffic<>'机器人或工具' AND e.traffic<>'机器人或工具'
-              AND e.kind IN ('continue','featured_open')""")}
+            JOIN event e USING(file_key,offset) {ORIGIN}
+            WHERE {IN_EXPERIMENT} AND p.result='成功'
+              AND e.kind IN ('continue','featured_open')""", boundaries(db))}
 
 
 def attribute(days, exits):
@@ -158,13 +135,15 @@ def refresh(reader, root, today):
     days = {}
     installs = set()
     with closing(sqlite3.connect((root / DB.name).resolve().as_uri()+'?mode=ro', uri=True)) as db:
-        first = db.execute('SELECT MIN(start) FROM instrumentation').fetchone()[0]
-    d = min(FIRST_DAY, date.fromisoformat(first[:10])) if first else FIRST_DAY
+        first = boundaries(db)['first']
+    if not first:
+        raise ValueError('TT experiment has no start time')
+    d = date.fromisoformat(first[:10])
     while d <= today:
         day = d.isoformat()
         path = folder / (day + '.json')
         cached = json.loads(path.read_text()) if path.exists() else None
-        if (not cached or 'channels' not in cached or d >= today - timedelta(days=2) or
+        if (not cached or 'channels' in cached or d >= today - timedelta(days=2) or
                 ('ad_revenue' not in cached['settled'] and d >= today - timedelta(days=7))):
             fresh = read_day(reader, day)
             if cached and cached['through'] and not fresh['through']:
@@ -184,15 +163,12 @@ def refresh(reader, root, today):
         raise ValueError('No TT installation coverage')
     exits = exit_index(root / DB.name)
     totals = attribute(days, exits)
-    bills = {day: {k: v[k] for k in ('channels', 'settled', 'provisional')}
-             for day, v in days.items() if v['channels']}
-    payload = dict(since=TAGGED_SINCE, refreshed=utc_now(), through=stamp(through),
+    payload = dict(since=TAGGED_SINCE, experiment_start=first, refreshed=utc_now(), through=stamp(through),
                    iaa_day=max((k for k,v in days.items() if 'ad_revenue' in v['settled']), default=None),
-                   covered=[k for k,v in days.items() if k >= TAGGED_SINCE[:10] and v['through']],
-                   totals=totals, bills=bills)
+                   covered=[k for k,v in days.items() if v['through']], totals=totals)
     atomic_json(root / SNAPSHOT, payload)
     return dict(refreshed=payload['refreshed'], through=payload['through'], iaa_day=payload['iaa_day'],
-                bill_days=len(bills), destinations=len(exits), matched=len(totals),
+                destinations=len(exits), matched=len(totals),
                 activations=sum(v['activations'] for v in totals.values()))
 
 

@@ -49,7 +49,20 @@ class BridgeTest(unittest.TestCase):
         args.update(query)
         return render(actor or self.admin,args,path=self.path,catalog=self.catalog)
 
+    def assign_fixture_visits(self):
+        # Give the legacy event fixture real origin assignments so its metrics
+        # and publication-scope assertions also exercise the experiment join.
+        with closing(database(self.path)) as db, db:
+            db.execute("INSERT INTO tt_experiment VALUES ('tt-detail-v1','2026-12-02T10:00:00Z')")
+            visit=0
+            for file_key,offset,kind in db.execute("SELECT file_key,offset,kind FROM event ORDER BY stamp,offset"):
+                if kind=='page':
+                    visit+=1
+                db.execute('INSERT INTO tt_visit VALUES (?,?,?,?)',
+                           (file_key,offset,str(visit)*32,'a' if kind=='page' else ''))
+
     def test_metrics_and_coverage(self):
+        self.assign_fixture_visits()
         result=self.view()
         m=result['total']['metrics']
         self.assertEqual([m[k] for k in ('pv','uv','search','featured','hit','miss','matched','outbound','click_rate')],
@@ -61,6 +74,7 @@ class BridgeTest(unittest.TestCase):
         self.assertIsNone(self.view()['total']['metrics']['outbound'])
 
     def test_scope_and_query(self):
+        self.assign_fixture_visits()
         author=dict(self.admin,role='user',user_id='author')
         result=self.view(author,by=['channel'])['rows']
         self.assertEqual([r['key'] for r in result],['tiktok:5'])
@@ -94,12 +108,15 @@ class BridgeTest(unittest.TestCase):
             ingest(db,self.log,self.key,self.routes)
             ingest(db,self.log,self.key,self.routes)
             # An edge overwrite of an origin row retains assignment without another PV.
-            with db: db.execute("UPDATE event SET country='US' WHERE file_key='eo:requestA'")
+            with db:
+                db.execute("UPDATE event SET country='US' WHERE file_key='eo:requestA'")
+                db.execute("INSERT INTO tt_experiment VALUES ('tt-detail-v1','2026-12-02T10:00:09Z')")
         result=self.view(by=['variant'])
         ma,mb=[r['metrics'] for r in result['experiment']]
         self.assertEqual((ma['pv'],ma['uv'],ma['search'],ma['outbound'],ma['converted'],ma['visit_rate']),(2,1,1,2,1,50))
         self.assertEqual((mb['pv'],mb['previews'],mb['details'],mb['outbound'],mb['visit_rate']),(1,1,1,0,0))
-        self.assertEqual(len(result['rows']),4)
+        self.assertEqual({r['key'] for r in result['rows']},{'a','b'})
+        self.assertEqual(result['total']['metrics']['pv'],3)
         self.assertEqual(self.view(cut=['variant:b'])['total']['metrics']['pv'],1)
         self.assertIsNone(self.view(cut=['code:AB12'])['experiment'][0]['metrics']['visit_rate'])
         author=dict(self.admin,role='user',user_id='author')
@@ -109,13 +126,18 @@ class BridgeTest(unittest.TestCase):
         self.assertIsNone(private['visit_rate'])
         self.assertEqual(private['continued'],2)
         with closing(database(self.path)) as db:
-            with db: db.execute("INSERT INTO tt_experiment VALUES ('tt-detail-v1','2026-12-02T10:00:10Z')")
+            with db: db.execute("UPDATE tt_experiment SET start='2026-12-02T10:00:10Z'")
         result=self.view(by=['variant'])
         self.assertEqual(result['experiment_since'],'2026-12-02T10:00:10Z')
         self.assertEqual([x['metrics']['pv'] for x in result['experiment']],[1,1])
         self.assertEqual(result['experiment'][0]['metrics']['outbound'],0)
-        self.assertEqual(next(r['metrics']['outbound'] for r in result['rows'] if r['key']=='warmup'),2)
-        self.assertEqual(result['total']['metrics']['pv'],6)
+        self.assertEqual({r['key'] for r in result['rows']},{'a','b'})
+        self.assertEqual(result['total']['metrics']['outbound'],0)
+        self.assertEqual(result['total']['metrics']['pv'],2)
+        self.assertEqual(self.view()['rows'][0]['metrics']['pv'],2)
+        self.assertFalse(self.view(end=['2026-12-01'],start=['2026-12-01'])['in_experiment_range'])
+        self.assertEqual(self.view(end=['2026-12-01'],start=['2026-12-01'])['rows'],[])
+        self.assertEqual([row['key'] for row in self.view(start=['2026-12-01'])['rows']],['2026-12-02'])
 
     def test_outbound_tags_are_bound_to_destination_and_visit(self):
         token='334513db74999bf565311a89'
@@ -141,11 +163,15 @@ class BridgeTest(unittest.TestCase):
             ingest(db,self.log,self.key,self.routes)
             ingest(db,self.log,self.key,self.routes)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM event').fetchone()[0],10)
+        self.assign_fixture_visits()
         self.assertEqual(self.view()['total']['metrics']['pv'],3)
         self.log.write_bytes(line(10,'/tt'))
         with closing(database(self.path)) as db:
             ingest(db,self.log,self.key,self.routes)
-        self.assertEqual(self.view()['total']['metrics']['pv'],4)
+        # A subsequent unassigned opening cannot increase the experiment PV.
+        self.assertEqual(self.view()['total']['metrics']['pv'],3)
+        with closing(database(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM event WHERE kind='page'").fetchone()[0],4)
 
     def test_abc_is_separate_from_both_ab_periods_and_delayed_clicks_follow_visit(self):
         old,a,b,c,tool=[v*32 for v in '12345']
@@ -197,8 +223,8 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual((b['pv'],b['outbound'],b['visit_rate']),(1,0,0))
         old=result['previous_experiment'][1]['metrics']
         self.assertEqual((old['pv'],old['outbound'],old['visit_rate']),(1,1,100))
-        self.assertEqual(result['total']['metrics']['pv'],6)
-        self.assertEqual({r['key'] for r in result['rows']},{'a','b','random_b','ungrouped'})
+        self.assertEqual(result['total']['metrics']['pv'],4)
+        self.assertEqual({r['key'] for r in result['rows']},{'a','b','random_b'})
         history=self.view(cut=['variant:random_b'])
         self.assertEqual(history['experiment'],[])
         self.assertEqual(history['total']['metrics']['visit_rate'],100)
@@ -207,6 +233,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.view(start=['2026-12-03'],end=['2026-12-03'])['previous_experiment'],[])
 
     def test_deferred_routing(self):
+        self.assign_fixture_visits()
         with closing(database(self.path)) as db:
             with db: db.execute("UPDATE event SET route_queue='',route_key=''")
             recover_routes(db,self.routes)

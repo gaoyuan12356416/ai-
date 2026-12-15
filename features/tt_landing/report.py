@@ -12,7 +12,7 @@ from features.social_analytics.tiktok import AUTO_QUEUE_ID_NAMESPACE
 from features.social_analytics.tiktok_scope import site_tenant, unassigned_visible, UNASSIGNED
 from features.social_analytics.warehouse_reader import DEFAULT_ROOT, current, connect
 from .collect import DB, utc_now
-from .outcomes import SOURCES
+from .experiment import IN_EXPERIMENT, ORIGIN, boundaries
 
 DIM = dict(day='日期（UTC）', variant='中间页版本', hour='小时（UTC）', entry='入口路径', entry_account='入口账号标记（af_adset_id）',
            source='查找来源', input_type='输入类型', reason='页面查找错误原因',
@@ -37,7 +37,6 @@ ARMS = {'a':'A · 原版', 'b':'B · 新版'}
 PREVIOUS_ARMS = {'random_' + key: label + '（按次分流）' for key, label in ARMS.items()}
 ABC_ARMS = {'abc_a':'A · 原版', 'abc_b':'B · 详情页 → W2A', 'abc_c':'C · 详情页 → OneLink'}
 VARIANTS = {**ARMS, **PREVIOUS_ARMS, **ABC_ARMS}
-ARM_LABELS = {**VARIANTS, 'ungrouped':'历史或未关联', 'tools':'机器人或工具', 'warmup':'切换验证期'}
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
@@ -75,35 +74,6 @@ def outcome_snapshot(path):
     except (OSError, ValueError, AttributeError):
         logging.warning('TT outcome snapshot unavailable')
         return {}
-
-
-def source_bills(snapshot, start, end):
-    """Sum event-day bills independently of the exit-day experiment cohorts."""
-    days = {k: v for k, v in snapshot.get('bills', {}).items() if start <= k <= end}
-    if not days:
-        return None
-
-    def metrics(records, sources):
-        amounts = Counter()
-        events = set()
-        for record in records:
-            events.update(record['settled'], record['provisional'])
-            for source in sources:
-                amounts.update(record['channels'].get(source, {}))
-        return dict(activations=amounts['activations'] if 'install' in events else None,
-                    orders=amounts['orders'], iap=amounts['iap']/10000,
-                    iaa=amounts['iaa']/10000 if 'ad_revenue' in events else None,
-                    revenue=(amounts['iap']+amounts['iaa'])/10000)
-
-    daily = [dict(day=k, provisional=bool(v['provisional']), **metrics([v], SOURCES))
-             for k, v in sorted(days.items())]
-    count = (datetime.fromisoformat(end)-datetime.fromisoformat(start)).days+1
-    return dict(known=metrics(days.values(), SOURCES),
-                by_source={k: metrics(days.values(), [k]) for k in (*SOURCES, 'other')},
-                site=metrics(days.values(), (*SOURCES, 'other')), daily=daily,
-                missing_days=count-len(days),
-                pending_ads=sum('ad_revenue' not in v['settled'] for v in days.values()),
-                provisional=any(v['provisional'] for v in days.values()))
 
 
 @lru_cache(maxsize=1)
@@ -199,7 +169,7 @@ class Totals:
                 self.people['visits'].add(e['visit'])
             elif k in ('continue','featured_open'):
                 self.people['exits'].add(e['visit'])
-                if e.get('token') and e['variant'] in ABC_ARMS:
+                if e.get('token'):
                     self.people['tracked'].add(e['visit'])
                 if 'outcome' in e:
                     self.people['eligible'].add(e['visit'])
@@ -302,13 +272,6 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         end = min(end,cuts['day']+'T23:59:59Z')
     outcomes = outcome_snapshot(path)
     covered = set(outcomes.get('covered', ()))
-    # Site-wide receipts have no reliable dimensions beyond event date and
-    # billing channel. Never substitute them for someone's filtered results.
-    bills = None
-    if (admin_site and 'tiktok' in params['platforms'] and not (term or params['search'])
-            and not cuts.keys() - {'day'}
-            and not any(v for k, v in params['filters'].items() if k != 'platform')):
-        bills = source_bills(outcomes, start[:10], end[:10])
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=6)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
@@ -321,32 +284,19 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         grouped, names, total = defaultdict(Totals), {}, Totals()
         # Split by the opening's time, including actions arriving after the switch.
         # Never move an existing visit between arms or rewrite the event ledger.
-        starts = {}
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_experiment'").fetchone():
-            starts = dict(db.execute("SELECT name,start FROM tt_experiment"))
-        since = starts.get('tt-detail-v1', '')
-        sticky = starts.get('tt-detail-sticky-v1', '')
-        abc = starts.get('tt-detail-abc-v1', '')
+        periods = boundaries(db)
+        first, since, sticky, abc = (periods[k] for k in ('first','ab','sticky','abc'))
+        start = max(start, first)
+        in_range = bool(first and start<=end)
         arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_visit'").fetchone():
-            tagged = db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_outbound'").fetchone()
-            link = 'LEFT JOIN tt_outbound x ON x.file_key=e.file_key AND x.offset=e.offset' if tagged else ''
-            field = "x.token" if tagged else "NULL"
-            sql = f"""SELECT e.*, a.visit, {field} AS token, CASE WHEN a.arm IS NULL THEN 'ungrouped'
-                       WHEN e.traffic='机器人或工具' OR p.traffic='机器人或工具' THEN 'tools'
-                       WHEN a.arm IN ('abc_a','abc_b','abc_c') THEN a.arm
-                       WHEN p.stamp < :since THEN 'warmup'
-                       WHEN p.stamp < :sticky THEN 'random_' || a.arm
-                       ELSE a.arm END AS variant
-                     FROM event e LEFT JOIN tt_visit v ON v.file_key=e.file_key AND v.offset=e.offset
-                     LEFT JOIN tt_visit a ON a.visit=v.visit AND a.arm<>''
-                     LEFT JOIN event p ON p.file_key=a.file_key AND p.offset=a.offset
-                     {link}
-                     WHERE e.stamp>=:start AND e.stamp<=:end ORDER BY e.stamp"""
-        else:
-            sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=:start AND stamp<=:end ORDER BY stamp"
-        records = db.execute(sql,dict(start=start,end=end,since=since,sticky=sticky))
+        sql = f"""SELECT e.*, a.visit, x.token, CASE
+                   WHEN a.arm IN ('a','b') AND p.stamp<:sticky THEN 'random_' || a.arm
+                   ELSE a.arm END AS variant
+                 FROM event e {ORIGIN}
+                 LEFT JOIN tt_outbound x ON x.file_key=e.file_key AND x.offset=e.offset
+                 WHERE e.stamp>=:start AND e.stamp<=:end AND {IN_EXPERIMENT} ORDER BY e.stamp"""
+        records = db.execute(sql,dict(periods,start=start,end=end)) if in_range else ()
         for raw in records:
             visible = scoped(raw, catalog, actor, params)
             if not visible:
@@ -357,27 +307,29 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 continue
             if any(e[dim] != value for dim,value in cuts.items()):
                 continue
-            if (e.get('token') and e['variant'] in ABC_ARMS and e['day'] in covered
-                    and e['stamp'] <= outcomes['through']):
+            # An install on a later UTC day is proof even when there were
+            # no site installations on the exit day itself.
+            if e.get('token') and (e['token'] in outcomes.get('totals', {}) or
+                    (e['day'] in covered and e['stamp'] <= outcomes['through'])):
                 e['outcome'] = outcomes['totals'].get(e['token'], {})
                 e['iaa_available'] = e['day'] <= (outcomes.get('iaa_day') or '')
             key = e[group] or ''
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
             if group == 'variant':
-                names[key] = ARM_LABELS[key] + ('（历史固定 A/B）' if abc and key in ARMS else '')
+                names[key] = VARIANTS[key] + ('（历史固定 A/B）' if abc and key in ARMS else '')
             if e['variant'] in arms:
                 arms[e['variant']].add(e)
             grouped[key].add(e)
             total.add(e)
     def summary(stat, a, b, extra_scoped=False, page=True, cohort=False, grouped_field=''):
-        h, t = (coverage(a,b,history), coverage(a,b,measured)) if a<=b else ('none','none')
+        h, t = (coverage(a,b,history), coverage(a,b,measured)) if in_range and a<=b else ('none','none')
         values = stat.finish(h,t,scoped_only or extra_scoped,page,cohort)
         fields = {k for k,v in cuts.items() if v} | {grouped_field}
         for field in fields & SUPPORT.keys():
             for metric in values.keys() - SUPPORT[field]:
                 values[metric] = None
         # The denominator must only contain measured experiment page loads.
-        if grouped_field != 'variant' and cuts.get('variant') not in VARIANTS:
+        if grouped_field not in ('','day','variant') and cuts.get('variant') not in VARIANTS:
             values['visit_rate'] = values['converted'] = None
         if fields & {'attribution','hour'}:
             values['visit_rate'] = values['converted'] = None
@@ -387,9 +339,9 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 or (abc and a>=abc and cuts.get('variant') in ARMS and not stat.count)):
             values={k:None for k in values}
         return dict(metrics=values,history=h,telemetry=t)
-    if group == 'day':
-        day = datetime.fromisoformat(params['start'])
-        while day.date().isoformat() <= params['end']:
+    if group == 'day' and in_range:
+        day = datetime.fromisoformat(start[:10])
+        while day.date().isoformat() <= end[:10]:
             key = day.date().isoformat()
             if 'day' not in cuts or cuts['day'] == key:
                 grouped[key]
@@ -401,7 +353,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                     any(k in no_page_fields and v for k,v in cuts.items()))
     cohort = any(k in ('status','result') for k in cuts)
     for key, stat in grouped.items():
-        a = key+'T00:00:00Z' if group == 'day' else start
+        a = max(start,key+'T00:00:00Z') if group == 'day' else start
         b = key+'T23:59:59Z' if group == 'day' else end
         restrict = bool(key and (group in BUSINESS or (group == 'attribution' and key == '已归属发布任务')))
         rows.append(dict(key=key,label=names[key],**summary(stat,a,b,restrict,has_page and not (key and group in no_page_fields),
@@ -413,11 +365,14 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
     def comparison(labels, first):
         return [dict(key=k,label=label,**summary(arms[k],max(start,first),end,page=has_page,
                      cohort=cohort,grouped_field='variant')) for k,label in labels.items() if k in arms]
-    fixed = comparison(ARMS,sticky or since) if end>=sticky and (
-        not abc or start<abc or any(arms[k].count for k in ARMS if k in arms)) else []
-    active = (comparison(ABC_ARMS,abc) if end>=abc else []) if abc else fixed
-    previous = comparison(PREVIOUS_ARMS,since) if start<sticky else []
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active, bills=bills,
+    def present(labels, lower, upper=''):
+        return in_range and lower and end>=lower and (
+            not upper or start<upper or any(arms[k].count for k in labels if k in arms))
+    fixed = comparison(ARMS,sticky or since) if present(ARMS,sticky or since,abc) else []
+    active = (comparison(ABC_ARMS,abc) if present(ABC_ARMS,abc) else []) if abc else fixed
+    previous = comparison(PREVIOUS_ARMS,since) if sticky and present(PREVIOUS_ARMS,since,sticky) else []
+    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active,
+                test_since=first or None, in_experiment_range=in_range,
                 experiment_since=abc or sticky or since or None, sticky=bool(sticky or abc),
                 abc_since=abc or None, sticky_since=sticky or None, sticky_experiment=fixed if abc else [],
                 previous_experiment=previous, previous_since=since or None,
