@@ -12,7 +12,7 @@ test('Public entry has no personal data, no live target and no eager home assets
   const s=render(html,'void 0',key,card,true);
   assert.match(s,/data-lookup="\/dw-00000000\/tt-lookup"/);
   assert.doesNotMatch(s,/data-viewer|<!--#|__TT_| src=| srcset=/);
-  assert.match(s,/href="\/pic.webp"/);
+  assert.match(s,/href="\/pic.avif"/);
   assert.throws(()=>render(html,'void 0',key,{...card,target_url:'bad'},true));
   assert.throws(()=>guardSource('changed'));
 });

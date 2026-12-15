@@ -36,8 +36,14 @@ for(const [i,code] of site.codes.entries()){
     '-quality','68','-compression_level','5','-f','webp','pipe:1'],{input:jpg});
   check(webp.toString('ascii',8,12)==='WEBP' && webp.length<90000,'Check web poster');
   writeFileSync(join(edge,code+'.webp'),webp);
-  covers.push({code,data,digest:hash(webp)});
-  console.log(code,'poster bytes',jpg.length,webp.length);
+  const avifPath=join(edge,code+'.avif');
+  execFileSync('ffmpeg',['-nostdin','-v','error','-threads','1','-f','mjpeg','-i','pipe:0',
+    '-frames:v','1','-vf','scale=400:-2:flags=lanczos,format=yuv420p','-c:v','libaom-av1',
+    '-threads','2','-still-picture','1','-cpu-used','5','-crf','36','-b:v','0','-f','avif','-y',avifPath],{input:jpg});
+  const avif=readFileSync(avifPath);
+  check(avif.toString('ascii',4,12)==='ftypavif' && avif.length<webp.length,'Check mobile AVIF');
+  covers.push({code,data,digest:hash(webp),avif:hash(avif)});
+  console.log(code,'poster bytes',jpg.length,webp.length,avif.length);
 }
 const zh=read(join(snapshot,'b-zh-hans.html'));
 const stamp=hash(revision+hash(js)+hash(zh)+JSON.stringify(covers)).slice(0,16);

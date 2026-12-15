@@ -54,8 +54,11 @@ export function bundle(source,guard){
     '    const local=fast.card;',
     '    if(local && local.content_id===item.content_id && local.cover_url===item.cover_url){',
     '      const oldError=cover.onerror;',
-    '      cover.onerror=()=>{cover.onerror=oldError;cover.src=item.cover_url;};',
-    "      cover.fetchPriority='high';cover.src=local.poster;",
+    '      cover.onerror=()=>{',
+    '        cover.onerror=()=>{cover.onerror=oldError;cover.src=item.cover_url;};',
+    '        cover.src=local.poster;',
+    '      };',
+    "      cover.fetchPriority='high';cover.src=local.poster.slice(0,-4)+'avif';",
     "    } else if(item.cover_url)cover.src=item.cover_url;else cover.removeAttribute('src');"
   ].join('\n'));
   s=once(s,'  function back() {\n    if(!opened)return;',[
@@ -96,9 +99,31 @@ export function bundle(source,guard){
     "  observePosters(document.querySelector('.banner'));",
     "  track('page_ready');"
   ].join('\n'));
+  s=once(s,'    playerScript().then(Hls=>{',[
+    '    const lib=playerScript();',
+    '    // Preload only after the page is interactive. Avoid serial playlist RTTs.',
+    "    for(const file of ['master.m3u8','360/stream.m3u8','360/s0000.ts']){",
+    "      const link=document.createElement('link');",
+    "      link.rel='preload';link.as='fetch';link.crossOrigin='anonymous';",
+    "      link.fetchPriority='low';link.href=s.path+file;",
+    '      document.head.append(link);',
+    "      s.ac.signal.addEventListener('abort',()=>link.remove(),{once:true});",
+    '    }',
+    '    lib.then(Hls=>{'
+  ].join('\n'));
   s=once(s,"    observePosters(others);",[
     "    for(const img of others.querySelectorAll('img'))img.fetchPriority='low';",
-    '    observePosters(others);'
+    '    if(!full)observePosters(others);',
+    '    else {',
+    '      const list=others.firstElementChild;',
+    '      const loadOthers=()=>{',
+    "        window.removeEventListener('scroll',loadOthers);",
+    '        clearTimeout(delay);',
+    '        if(opened && list===others.firstElementChild)observePosters(others);',
+    '      };',
+    '      const delay=setTimeout(loadOthers,1200);',
+    "      window.addEventListener('scroll',loadOthers,{once:true,passive:true});",
+    '    }'
   ].join('\n'));
   check(!/<\/script|<!--|__TT_PREVIEW_IP__|\/tt-landing\/event|\/ads\/lk|sendBeacon|ttq\(|fbq\(/i.test(s),'Unsafe inline bundle');
   new Script(s);
@@ -118,7 +143,7 @@ export function render(html,js,key,card=null,cached=false){
     const {code,poster}=card;
     const hint=s.match(/<link rel="preload" as="image" [^>]+>/)?.[0];
     check(hint && /^[A-Z0-9]{4}$/.test(code),'Unknown preload or code');
-    s=once(s,hint,'<link rel="preload" as="image" href="'+poster+'" fetchpriority="high">');
+    s=once(s,hint,'<link rel="preload" as="image" type="image/avif" href="'+poster.slice(0,-4)+'avif" fetchpriority="high">');
     s=once(s,'<section id="home">','<section id="home" hidden>');
     // Avoid downloading the banner and two sets of home posters on a direct visit.
     s=s.replace(/<(source|img) [^>]+>/g,tag=>tag.replace(/ (srcset|src)="(?!data:)/g,' data-$1="'));

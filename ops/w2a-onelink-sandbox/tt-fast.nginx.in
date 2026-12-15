@@ -3,6 +3,11 @@
 location ^~ @PREFIX@ {
     if ($host != ai.yingliangads.com) { return 404; }
     alias @PUBLIC@/edge/;
+    types {
+        text/html html;
+        image/webp webp;
+        image/avif avif;
+    }
     autoindex off;
     access_log off;
     gzip on;
