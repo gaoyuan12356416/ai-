@@ -1,0 +1,13 @@
+[Unit]
+Description=MoboReels approved daily edits to %i material pool
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mobo-ai-cut/publisher
+ExecStart=/usr/bin/python3 -B -u publish.py run %i
+Environment=PYTHONUTF8=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+UMask=0077
+Nice=10
+TimeoutStartSec=6min

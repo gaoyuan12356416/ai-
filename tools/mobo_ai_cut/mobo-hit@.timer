@@ -1,0 +1,11 @@
+[Unit]
+Description=Check verified MoboReels batch for %i
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 Asia/Shanghai
+Persistent=true
+AccuracySec=20s
+Unit=mobo-hit@%i.service
+
+[Install]
+WantedBy=timers.target
