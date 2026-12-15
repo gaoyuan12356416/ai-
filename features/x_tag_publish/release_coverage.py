@@ -2,11 +2,13 @@
 from datetime import datetime, timedelta, timezone
 
 from features.x_auto_posts.repositories import canonical_language
-from features.x_auto_posts.selector import SelectionError
+from features.x_auto_posts.selector import NoEligibleMaterial, SelectionError
 
 POLICY = 'dw_prelaunch_v1'
 DAY = 86400
 RECHECK = 900
+# 画像模板测试-新号专铺新剧. Its identity survives edits, unlike the display name.
+NEW_ACCOUNT_TEMPLATE_ID = 9_000_000_000_003
 
 
 def applies(request, run, reserve):
@@ -72,16 +74,17 @@ def launch_anchor(run):
 
 
 class WaitForRelease(SelectionError):
-    def __init__(self, deadline, now, content_ids):
+    def __init__(self, deadline, now, content_ids, *, all_slots=False):
         self.retry_at = min(datetime.fromtimestamp(deadline, timezone.utc),
                             now + timedelta(seconds=RECHECK))
+        message = ('暂无可用素材，保留本频道原名额，上线前复查同语种素材 ' if all_slots else
+                   '原预发窗口内仍有未覆盖剧目，保留此名额复查同语种素材 ')
         super().__init__('x_dw_prelaunch_wait',
-                         '原预发窗口内仍有未覆盖剧目，保留此名额复查同语种素材 ' +
-                         '、'.join(sorted(content_ids)[:10]), 503)
+                         message + '、'.join(sorted(content_ids)[:10]), 503)
 
 
 def ordered(store, request, ranked, rows, blocked, context):
-    """One persistent slot per uncovered ID, not every account looping overnight.
+    """Prioritize uncovered titles independently from which empty slots wait.
 
     A successful reservation is the only coverage signal. Never change a bound
     task. Rediscover the original interval on retries, keeping the live gates.
@@ -97,6 +100,14 @@ def ordered(store, request, ranked, rows, blocked, context):
               and lower <= d.deploy_time <= anchor + DAY
               and (not request.rules.drama.resource_types or
                    d.resource_type_v2 in request.rules.drama.resource_types)}
+    all_slots = request.template_id == NEW_ACCOUNT_TEMPLATE_ID
+    if all_slots:
+        # A language may be absent from the catalog at midnight. Keep looking
+        # inside the original window only. Each known title expires separately.
+        deadline = max(wanted.values(), default=anchor + DAY)
+        if now >= deadline:
+            raise NoEligibleMaterial({'x_dw_prelaunch_closed': 1})
+        wanted = {cid: at for cid, at in wanted.items() if at > now}
     with store._reader() as conn:
         peers = conn.execute("""
             SELECT id,language,status,content_id FROM x_auto_task WHERE run_id=?
@@ -122,6 +133,8 @@ def ordered(store, request, ranked, rows, blocked, context):
     context['coverage'] = dict(policy=POLICY, anchor=anchor, language=language,
                                catalog_ids=sorted(wanted), missing=sorted(missing),
                                new_today=sorted(new_today), slots_left=len(free))
+    if all_slots:
+        context['coverage']['before_release'] = True
     # Preserve portrait order within a priority, including deterministic ties.
     choices = [row for row in ranked if row.content_id in wanted and
                now <= wanted[row.content_id]+DAY]
@@ -132,6 +145,10 @@ def ordered(store, request, ranked, rows, blocked, context):
         if protect_new and row.content_id in prior:
             continue
         yield row
+    if all_slots:
+        # Reached only when NO candidate could be reserved, even if every
+        # title already has a different account. Never create a second task.
+        raise WaitForRelease(deadline, request.now, wanted, all_slots=True)
     if reserved:
         pending = new_today if protect_new else active
         raise WaitForRelease(max(wanted[cid]+DAY for cid in pending), request.now, pending)

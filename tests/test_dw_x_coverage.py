@@ -115,6 +115,103 @@ class Prelaunch(unittest.TestCase):
         self.assertEqual(launch_anchor(fixed), int(datetime.fromisoformat('2026-12-14T00:00:00+08:00').timestamp()))
 
 
+class AllPrelaunchSlots(unittest.TestCase):
+    selector, run_slot, task, req = Prelaunch.selector, Prelaunch.run_slot, Prelaunch.task, Prelaunch.req
+
+    def setUp(self):
+        Prelaunch.setUp(self)
+        target = patch('features.x_tag_publish.release_coverage.NEW_ACCOUNT_TEMPLATE_ID', self.template.id)
+        target.start()
+        self.addCleanup(target.stop)
+        self.run = self.run_slot('new-accounts', 'auto')
+        self.tasks = [self.task(self.run, str(i)) for i in (100, 101, 102)]
+        self.source.dramas = self.source.dramas[:1]
+        self.source.materials = {}
+
+    def wait(self, task):
+        claim = self.store.claim_next_executable_task(worker_id='fixture', lease_seconds=180, now=self.now,
+                                                     candidate_guard=lambda tid: tid == task.id)
+        self.assertIsNotNone(claim)
+        token = claim.reveal_claim_token()
+        with self.assertRaises(WaitForRelease) as caught:
+            self.selector(_ClaimedSelectionStore(self.store, token)).select_and_reserve(self.req(self.run, task))
+        AutoPostExecutor._retry_or_fail(SimpleNamespace(store=self.store, _now=lambda: self.now),
+                                        claim.task, 'selection', caught.exception, token)
+        after = self.store.get_task(task.id)
+        self.assertEqual((after.status, after.account_id, after.scheduled_at_utc),
+                         ('retry_wait', task.account_id, task.scheduled_at_utc))
+        self.assertIsNone(self.store.get_task_reservation(task.id))
+        return caught.exception.retry_at
+
+    def test_every_empty_slot_waits_and_resumes_even_after_another_channel_covered_the_title(self):
+        self.source.materials['C1'] = [material('101', 'C1')]
+        first, second, third = self.tasks
+        self.selector(self.store).select_and_reserve(self.req(self.run, first))
+        for task in (second, third):
+            self.assertEqual(self.wait(task), self.now+timedelta(minutes=15))
+        self.assertIsNone(self.store.claim_next_executable_task(worker_id='fixture', now=self.now,
+                            lease_seconds=180, candidate_guard=lambda tid: tid == second.id))
+        self.now += timedelta(minutes=15)
+        self.source.materials['C1'].extend([material('102', 'C1', language='ja'), material('103', 'C1')])
+        claim = self.store.claim_next_executable_task(worker_id='fixture', now=self.now,
+                            lease_seconds=180, candidate_guard=lambda tid: tid == second.id)
+        current = self.selector(_ClaimedSelectionStore(self.store, claim.reveal_claim_token()))
+        current.select_and_reserve(self.req(self.run, second))
+        self.assertEqual(self.store.get_task(second.id).material_id, '103')
+        self.assertEqual(self.store.get_task(first.id).material_id, '101')
+        self.assertTrue(current.select_and_reserve(self.req(self.run, second)).idempotent)
+        self.assertEqual(self.wait(third), self.now+timedelta(minutes=15))
+
+    def test_empty_catalog_is_rediscovered_and_expired_drama_is_never_filled(self):
+        self.source.dramas = []
+        self.wait(self.tasks[0])
+        self.now += timedelta(hours=1)
+        self.source.dramas = [drama('C1', deploy_time=self.anchor+3600), drama('C2', deploy_time=self.anchor+7200)]
+        self.source.materials = {'C1': [material('101','C1')], 'C2': [material('201','C2')]}
+        result = self.selector(self.store).select_and_reserve(self.req(self.run, self.tasks[1]))
+        self.assertEqual(result.drama.content_id, 'C2')
+        self.assertNotIn('C1', self.source.material_calls)
+        self.now += timedelta(minutes=54)
+        self.assertEqual(self.wait(self.tasks[0]), self.now+timedelta(minutes=6))
+        self.now += timedelta(minutes=6)
+        with self.assertRaises(NoEligibleMaterial) as closed:
+            self.selector(self.store).select_and_reserve(self.req(self.run, self.tasks[2]))
+        self.assertIn('x_dw_prelaunch_closed', closed.exception.rejection_counts)
+
+    def test_day_boundary_expires_before_discovery_and_bound_task_is_unchanged(self):
+        self.source.materials = {'C1': [material('101', 'C1')]}
+        self.selector(self.store).select_and_reserve(self.req(self.run, self.tasks[0]))
+        self.now += timedelta(days=1)
+        self.source.drama_call = None
+        for task in self.tasks[1:]:
+            with self.assertRaises(NoEligibleMaterial):
+                self.selector(self.store).select_and_reserve(self.req(self.run, task))
+        self.assertIsNone(self.source.drama_call)
+        result = self.selector(self.store).select_and_reserve(self.req(self.run, self.tasks[0]))
+        self.assertTrue(result.idempotent)
+
+    def test_release_during_validation_cannot_create_a_late_reservation(self):
+        self.source.materials = {'C1': [material('101', 'C1')]}
+        request_before_release = self.req(self.run, self.tasks[0])
+        self.now += timedelta(hours=1)
+        with self.assertRaises(fixture.XAutoPostStoreError) as crossed:
+            self.selector(self.store).select_and_reserve(request_before_release)
+        self.assertEqual(crossed.exception.code, 'x_dw_coverage_changed')
+        self.assertIsNone(self.store.get_task_reservation(self.tasks[0].id))
+
+    def test_pause_manual_and_other_templates_keep_original_outcomes(self):
+        manual = self.run_slot('manual', 'manual')
+        with self.assertRaises(NoEligibleMaterial):
+            self.selector(self.store).select_and_reserve(self.req(manual, self.task(manual)))
+        with patch('features.x_tag_publish.release_coverage.NEW_ACCOUNT_TEMPLATE_ID', self.template.id+1):
+            with self.assertRaises(NoEligibleMaterial):
+                self.selector(self.store).select_and_reserve(self.req(self.run, self.tasks[0]))
+        self.store.set_template_enabled(self.template.id, False, expected_version=1)
+        with self.assertRaises(NoEligibleMaterial) as paused:
+            self.selector(self.store).select_and_reserve(self.req(self.run, self.tasks[0]))
+        self.assertIn('x_dw_prelaunch_paused', paused.exception.rejection_counts)
+
+
 class MidnightIncome(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')

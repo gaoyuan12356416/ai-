@@ -2868,6 +2868,11 @@ class XAutoPostStore:
             coverage = (selection_snapshot or {}).get('release_coverage')
             if coverage and task['trigger_priority'] == 1:
                 timing = selection_snapshot.get('hit_publish_timing') or {}
+                # Catalog I/O and media checks can straddle a release. Recheck
+                # inside the reservation transaction, before the broker grant.
+                if coverage.get('before_release') and (
+                        not timing.get('release_at_utc') or self._now() >= _utc_datetime(timing['release_at_utc'])):
+                    raise XAutoPostStoreError('x_dw_coverage_changed', '该剧已上线，重新检查其他待上线剧目', 503)
                 effective_at = max(now, str(task['scheduled_at_utc']), timing.get('publish_at_utc') or now)
                 try:
                     self._check_mobo_daily_limit(conn, task, effective_at)

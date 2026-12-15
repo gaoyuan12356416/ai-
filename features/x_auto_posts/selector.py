@@ -123,6 +123,7 @@ class NoEligibleMaterial(SelectionError):
             "dw_release_unassigned": "原预发窗口内尚未分配的剧目",
             "x_dw_daily_full": "对应发布日的账号额度已满",
             "x_dw_prelaunch_paused": "模板已停用，结束此自动时隙",
+            "x_dw_prelaunch_closed": "同语种新剧已到上线时间，结束补选",
             "x_mobo_upcoming_daily_full": "该账号今日模板次数已用完",
             "x_mobo_upcoming_paused": "模板已停用，结束此自动时隙",
         }
@@ -1049,6 +1050,11 @@ class TwoStageSelector:
         window = request.rules.drama.launch_window_days
         earliest, latest = launch_bounds(window, request.release_anchor or now_epoch)
         deploy_since = earliest if window else None
+        if request.release_anchor:
+            from features.x_tag_publish.release_coverage import NEW_ACCOUNT_TEMPLATE_ID
+            if request.template_id == NEW_ACCOUNT_TEMPLATE_ID and now_epoch >= latest:
+                # Expire unbound slots before doing any catalog/metric I/O.
+                raise NoEligibleMaterial({'x_dw_prelaunch_closed': 1})
         initial_blacklist = self.source.blacklist_snapshot()
         drama_rows = self.source.list_drama_rows(
             language=language,
