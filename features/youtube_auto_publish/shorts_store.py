@@ -1,0 +1,241 @@
+"""Durable Shorts plans. The normal YouTube ledger owns all platform writes."""
+from datetime import timedelta
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+
+from .channel_pool import iso, utc, HHMM, MID
+from .templates import WorkflowError
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS youtube_shorts_prior(
+ material_id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,content_id TEXT NOT NULL,published_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS youtube_shorts_template(
+ id INTEGER PRIMARY KEY,tenant TEXT NOT NULL,owner TEXT NOT NULL,name TEXT NOT NULL,
+ version INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,config TEXT NOT NULL,
+ updated_at TEXT NOT NULL,notice TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS youtube_shorts_run(
+ id INTEGER PRIMARY KEY,tenant TEXT NOT NULL,owner TEXT NOT NULL,template_id INTEGER NOT NULL,
+ template_name TEXT NOT NULL,version INTEGER NOT NULL,config TEXT NOT NULL,mode TEXT NOT NULL,
+ created_at TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,skipped TEXT NOT NULL,
+ UNIQUE(tenant,owner,operation_id));
+CREATE TABLE IF NOT EXISTS youtube_shorts_inventory(
+ template_id INTEGER NOT NULL,material_id TEXT NOT NULL,PRIMARY KEY(template_id,material_id));
+CREATE TABLE IF NOT EXISTS youtube_shorts_job(
+ task_id TEXT PRIMARY KEY,material_id TEXT NOT NULL UNIQUE,content_id TEXT NOT NULL,channel_id TEXT NOT NULL,
+ channel_name TEXT NOT NULL,local_id TEXT NOT NULL,language TEXT NOT NULL,run_id INTEGER NOT NULL,
+ candidate TEXT NOT NULL,scheduled_at TEXT NOT NULL,created_at TEXT NOT NULL,
+ state TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',lease_until REAL DEFAULT 0,
+ copy TEXT NOT NULL DEFAULT '',series INTEGER,episode INTEGER);
+CREATE INDEX IF NOT EXISTS yt_shorts_batch ON youtube_shorts_job(run_id);
+CREATE INDEX IF NOT EXISTS yt_shorts_state ON youtube_shorts_job(state,lease_until);
+CREATE INDEX IF NOT EXISTS yt_shorts_cooldown ON youtube_shorts_job(channel_id,content_id);
+CREATE UNIQUE INDEX IF NOT EXISTS yt_shorts_time ON youtube_shorts_job(channel_id,scheduled_at)
+ WHERE scheduled_at<>'';
+CREATE TABLE IF NOT EXISTS youtube_shorts_code(
+ code TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE,channel_id TEXT NOT NULL,content_id TEXT NOT NULL,
+ material_id TEXT NOT NULL,created_at TEXT NOT NULL,long_url TEXT NOT NULL DEFAULT '',
+ ledger_id INTEGER UNIQUE,template_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS youtube_shorts_slot(
+ template_id INTEGER NOT NULL,local_id TEXT NOT NULL,at_utc TEXT NOT NULL,run_id INTEGER,
+ PRIMARY KEY(template_id,local_id,at_utc));
+CREATE TABLE IF NOT EXISTS youtube_shorts_series(
+ id INTEGER PRIMARY KEY,tenant TEXT NOT NULL,template_id INTEGER NOT NULL,channel_id TEXT NOT NULL,
+ content_id TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1);
+CREATE UNIQUE INDEX IF NOT EXISTS yt_series_active ON youtube_shorts_series(tenant,content_id) WHERE active=1;
+"""
+
+
+def dump(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def sha(data):
+    return hashlib.sha256(dump(data).encode()).hexdigest()
+
+
+def check(ok, message, code='invalid_request', status=400):
+    if not ok:
+        raise WorkflowError(code, message, status)
+
+
+def ids(values, limit=1000, pattern=MID):
+    check(isinstance(values, list) and 0 < len(values) <= limit, '请核对编号数量')
+    result = [str(v).strip() for v in values]
+    check(len(set(result)) == len(result) and all(pattern.fullmatch(v) for v in result), '编号格式错误或存在重复')
+    return result
+
+
+def config_for(data):
+    from .shorts_source import validate_config
+    check(isinstance(data, dict), '模板设置不完整')
+    cfg = validate_config(dict(data))
+    cfg['channel_ids'] = ids(cfg.get('channel_ids'))
+    s = cfg.get('schedule')
+    check(isinstance(s, dict) and s.get('mode') in ('fixed','random'), '请选择排期方式')
+    if s['mode'] == 'fixed':
+        s['times'] = sorted(ids(s.get('times'), 24, HHMM))
+    else:
+        count = s.get('daily_count')
+        check(type(count) is int and 1 <= count <= 24, '每天发布 1 至 24 条')
+    days = cfg.setdefault('cooldown_days', 7)
+    check(type(days) is int and 0 <= days <= 3650, '同剧冷却天数无效')
+    check(cfg.setdefault('cover_mode', 'auto') in ('auto','review'), '封面模式无效')
+    check(cfg.setdefault('ai_copy', 'no') in ('no','general'), '文案来源无效')
+    for key, default in [('title_template','{name}'), ('caption_template','{desc} #Shorts')]:
+        value = cfg.setdefault(key,default)
+        check(isinstance(value,str) and value.strip() and len(value.encode()) <= 5000, '请填写有效的标题和说明')
+        check(not re.search(r'[{}<>]',re.sub(r'\{(?:code|name|desc|url)\}','',value)), '仅支持 {code}、{name}、{desc} 和 {url}')
+    return cfg
+
+
+def reserve_time(c,tenant,channel,slot):
+    c.execute("INSERT INTO youtube_channel_pool_slot(tenant,channel_id,at_utc,reason) VALUES(?,?,?,'YouTube Shorts')",
+              (tenant,channel,slot))
+
+
+def allocate(c, job, template):
+    for _ in range(100):
+        code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(4))
+        if c.execute("""INSERT INTO youtube_shorts_code(code,task_id,channel_id,content_id,material_id,created_at,template_id)
+                         VALUES(?,?,?,?,?,?,?) ON CONFLICT(code) DO NOTHING""",
+                     (code,job['task_id'],job['channel_id'],job['content_id'],job['material_id'],job['created_at'],template)).rowcount:
+            return code
+    raise WorkflowError('no_code','暂时无法分配剧码',503)
+
+
+def bind(c, body, ledger, target):
+    code = body['shorts']['code']
+    check(target and ledger['title'].startswith('【'+code+'】') and
+          ledger['description_rendered'].splitlines()[0] == '🔍 【'+code+'】', '发布文案与追剧码不一致','code_conflict',409)
+    ok = c.execute("""UPDATE youtube_shorts_code SET long_url=?,ledger_id=?
+         WHERE task_id=? AND code=? AND channel_id=? AND material_id=? AND content_id=?
+         AND (ledger_id IS NULL OR (ledger_id=? AND long_url=?))""",
+         (target,ledger['id'],body['id'],code,ledger['channel_id'],ledger['source_material_id'],
+          ledger['content_id'],ledger['id'],target)).rowcount
+    check(ok == 1,'剧码归因与发布记录不一致','code_conflict',409)
+
+
+def present(row):
+    result = dict(row)
+    result['config'] = json.loads(result['config'])
+    result['enabled'] = bool(result['enabled'])
+    return result
+
+
+def template(w, c, actor, tid, version=None):
+    row = c.execute('SELECT * FROM youtube_shorts_template WHERE id=?',(tid,)).fetchone()
+    w._allowed(actor,row)
+    if version is not None:
+        check(version == row['version'], '模板已变更，请刷新后重试','version_changed',409)
+    return present(row)
+
+
+def scope(w,actor):
+    tenant,owner = w._actor(actor)
+    return (tenant,'' if actor.get('role') == 'admin' else owner)
+
+
+def listing(w,actor):
+    tenant,owner = scope(w,actor)
+    with w.db() as c:
+        return {'items':[present(r) for r in c.execute("""SELECT * FROM youtube_shorts_template
+            WHERE tenant=? AND (?='' OR owner=?) ORDER BY id DESC""",(tenant,owner,owner))]}
+
+
+def save(w,actor,tid,action,data):
+    tenant,owner = w._actor(actor)
+    if not action:
+        name = data.get('name')
+        check(isinstance(name,str) and 0 < len(name.strip()) <= 120, '请填写模板名称')
+        cfg = config_for(data.get('config'))
+        if w.channel_directory:
+            actual = w.channel_directory.identities(set(cfg['channel_ids']))
+            check(all(k in actual for k in cfg['channel_ids']), '所选频道不存在，请刷新列表')
+            cfg['channel_map'] = {k:actual[k] for k in cfg['channel_ids']}
+        else:
+            cfg['channel_map'] = {str(v['id']):v['channel_id'] for v in w.channels(actor)}
+    with w.db(True) as c:
+        if tid:
+            template(w,c,actor,tid,data.get('version',-1))
+            if not action:
+                active = {ch for ch, in c.execute('SELECT channel_id FROM youtube_shorts_series WHERE template_id=? AND active=1',(tid,))}
+                check(active <= set(cfg['channel_map'].values()),'连载尚未结束，请保留原发布频道')
+            if action:
+                c.execute("""UPDATE youtube_shorts_template SET enabled=?,version=version+1,updated_at=?,notice=''
+                    WHERE id=?""",(int(action=='enable'),iso(utc()),tid))
+            else:
+                c.execute("""UPDATE youtube_shorts_template SET name=?,config=?,version=version+1,updated_at=?,notice=''
+                    WHERE id=?""",(name.strip(),dump(cfg),iso(utc()),tid))
+        else:
+            tid = c.execute("""INSERT INTO youtube_shorts_template(tenant,owner,name,config,version,updated_at)
+                               VALUES(?,?,?,?,1,?)""",(tenant,owner,name.strip(),dump(cfg),iso(utc()))).lastrowid
+        return {'template':template(w,c,actor,tid)}
+
+
+JOIN = """ FROM youtube_shorts_job j
+ LEFT JOIN youtube_auto_preparation p ON p.id=j.task_id
+ LEFT JOIN drama_youtube_publish l ON l.preparation_id=j.task_id AND l.workflow='reviewed_thumbnail'
+ LEFT JOIN youtube_shorts_code k ON k.task_id=j.task_id """
+STATUS = """CASE WHEN l.video_state='published' AND l.public_status='succeeded' THEN 'published'
+ WHEN l.unknown_outcome OR l.status='unknown' THEN 'unknown'
+ WHEN l.status IN ('failed','cancelled','schedule_missed') OR p.state IN ('generation_failed','enqueue_failed','cancelled','schedule_missed') THEN 'failed'
+ WHEN l.status IN ('scheduled','schedule_pending') THEN 'scheduled'
+ WHEN l.id IS NOT NULL THEN 'queued' WHEN p.state='review' THEN 'review'
+ WHEN p.id IS NOT NULL THEN 'preparing' WHEN j.state='waiting' THEN 'reserved' ELSE j.state END"""
+
+
+def inventory(w,actor,tid,data=None):
+    with w.db(data is not None) as c:
+        template(w,c,actor,tid)
+        if data is not None:
+            c.executemany('INSERT OR IGNORE INTO youtube_shorts_inventory VALUES(?,?)',
+                          [(tid,mid) for mid in ids(data.get('material_ids'))])
+        rows = c.execute("""SELECT i.material_id,CASE WHEN i.material_id IN (SELECT material_id FROM youtube_shorts_prior) THEN 'published'
+            WHEN j.task_id IS NULL THEN 'available'
+            ELSE """+STATUS+""" END status,COALESCE(j.channel_name,'') channel_name
+            FROM youtube_shorts_inventory i LEFT JOIN youtube_shorts_job j ON i.material_id=j.material_id
+            LEFT JOIN youtube_auto_preparation p ON p.id=j.task_id
+            LEFT JOIN drama_youtube_publish l ON l.preparation_id=j.task_id AND l.workflow='reviewed_thumbnail'
+            WHERE i.template_id=? ORDER BY i.rowid""",(tid,))
+        return {'items':[dict(r) for r in rows]}
+
+
+def runs(w,actor,rid=None):
+    tenant,owner = scope(w,actor)
+    with w.db() as c:
+        rows = c.execute("""SELECT id,template_id,template_name,version,mode,created_at,skipped FROM youtube_shorts_run
+            WHERE tenant=? AND (?='' OR owner=?) AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 100""",
+            (tenant,owner,owner,rid,rid)).fetchall()
+        items = []
+        for row in rows:
+            v = dict(row)
+            skipped = json.loads(v.pop('skipped'))
+            fields = """j.channel_id,j.channel_name,j.content_id,j.material_id,j.language,j.scheduled_at,
+                j.task_id,j.candidate,j.reason,j.copy,k.code,l.video_id,l.error_code,j.episode,
+                p.id IS NOT NULL AS has_task, (j.state='failed' AND p.id IS NULL AND l.id IS NULL) AS can_retry,
+                json_extract(p.body,'$.error.message') AS message,
+                json_extract(p.body,'$.title') AS title,json_extract(p.body,'$.description') AS description,""" if rid else ''
+            jobs = [dict(j) for j in c.execute("SELECT "+fields+STATUS+" AS status "+JOIN+" WHERE j.run_id=? ORDER BY j.rowid",(v['id'],))]
+            if rid:
+                for job in jobs:
+                    meta = json.loads(job.pop('candidate'))
+                    copy = json.loads(job.pop('copy') or '{}')
+                    job.update({k:meta.get(k,'') for k in ('material_name','drama_name','profile_score','material_metrics','drama_metrics','source_duration_seconds')})
+                    job['reason'] = job.pop('message') or job.pop('error_code') or job['reason'] or copy.get('reason','')
+                    for k in ('title','description'):
+                        job[k] = job.get(k) or copy.get(k,'')
+                v['rows'] = jobs+skipped
+            states = [j['status'] for j in jobs]
+            v.update(total=len(states)+len(skipped),skipped=len(skipped),published=states.count('published'),
+                     failed=states.count('failed'),status=('skipped' if not states else
+                     'unknown' if 'unknown' in states else 'failed' if 'failed' in states else
+                     'published' if all(s=='published' for s in states) else
+                     'review' if 'review' in states else 'scheduled' if 'scheduled' in states else 'pending'))
+            items.append(v)
+        if rid:
+            check(items,'执行记录不存在','not_found',404)
+            return items[0]
+        return {'items':items}

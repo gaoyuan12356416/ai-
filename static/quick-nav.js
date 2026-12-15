@@ -1007,6 +1007,11 @@
       if (!visibleFor(options.auth || {}, group)) return "";
       const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredTtShortcut(item));
       if (!items.length) return "";
+      const publisher = items.findIndex(item => item.key === 'youtubeAutoPublish');
+      if (publisher >= 0 && !items.some(item => item.key === 'youtubeShorts')) {
+        items.splice(publisher+1,0,{key:'youtubeShorts',kind:'page',label:'Shorts 自动发布',
+          description:'按频道选材、生成追剧码并定时发布短视频',href:'/youtube-shorts.html'});
+      }
       // The global pool inherits the channel list's existing module and visibility.
       const source = items.findIndex(item => item.key === "youtubeChannelList");
       if (source >= 0 && !items.some(item => item.key === "youtubeGlobalPool")) {

@@ -58,6 +58,9 @@ def main():
     preparation.start(workflow,worker_id)
     pools=PoolPlanner(workflow,lambda item: current_operator(app,workflow,item),enabled=enabled)
     pools.thread.start()
+    from features.youtube_auto_publish.shorts_worker import Planner
+    shorts=Planner(workflow,lambda item: current_operator(app,workflow,item),
+                   lambda: enabled() and dispatch_enabled)
     logging.info("YouTube channel pool planner started; interval=60s, horizon=24h")
     logging.info('YouTube %s slots=%s started','enqueue planner' if dispatch_enabled else 'preparation',preparation.workers)
     try:
@@ -77,6 +80,7 @@ def main():
                 time.sleep(1)
     finally:
         # Stop new claims, then drain already claimed generation/enqueue work.
+        shorts.close()
         pools.close()
         preparation.close()
     return 0

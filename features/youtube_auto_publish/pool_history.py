@@ -35,6 +35,8 @@ def reservations(c, tenant, channel=None, *, exclude_item=0, exclude_task=''):
                  l.public_status,l.unknown_outcome,l.video_id,l.resumable_session_uri,l.schedule_status
                  FROM drama_youtube_publish l LEFT JOIN youtube_auto_preparation p ON p.id=l.preparation_id
                  WHERE (p.tenant=? OR p.id IS NULL) AND (?='' OR coalesce(l.preparation_id,'')<>?)"""
+        if any(r[1]=='production_template' for r in c.execute('PRAGMA table_info(drama_youtube_publish)')):
+            sql += " AND l.production_template<>'shorts_180_v1'"
         if channel:
             sql += ' AND l.channel_id=?'
         for ch,cid,mid,status,video,public,unknown,video_id,session,schedule in c.execute(
@@ -50,7 +52,7 @@ def reservations(c, tenant, channel=None, *, exclude_item=0, exclude_task=''):
                         WHERE l.workflow='reviewed_thumbnail' AND l.preparation_id=p.id)"""
     sql = """SELECT json_extract(body,'$.channel.channel_id'),json_extract(body,'$.material.content_id'),
                     json_extract(body,'$.material.id') FROM youtube_auto_preparation p
-             WHERE tenant=? AND id<>? AND state NOT IN ('cancelled','generation_failed','enqueue_failed')"""
+             WHERE tenant=? AND id<>? AND json_extract(body,'$.shorts') IS NULL AND state NOT IN ('cancelled','generation_failed','enqueue_failed')"""
     sql += linked
     if channel:
         sql += " AND json_extract(body,'$.channel.channel_id')=?"

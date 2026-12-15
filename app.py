@@ -93591,6 +93591,9 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         if actor is None:
             self.close_connection = True
             return
+        if path.startswith("/shorts/"):
+            from features.youtube_auto_publish.shorts_routes import dispatch
+            return dispatch(self, actor, path[len("/shorts"):], globals())
         if channel_pool or global_pool or profile:
             route = channel_pool or global_pool or profile
             if self.command == "POST" and (route.group(2) in ("items/preview", "items", "enable")

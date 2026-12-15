@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
  PRIMARY KEY(task_id,version));
 ''')
             c.executescript(channel_removal.SCHEMA)
+            from . import shorts_store
+            c.executescript(shorts_store.SCHEMA)
         self.channel_templates = ChannelTemplateStore(self.db)
         self.pools = ChannelPool(self)
         from .global_pool import GlobalPool
@@ -421,7 +423,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             result['revision']=revision
         return result
 
-    def create_task(self,actor,payload,*,regular_media=None,pool_claim=None):
+    def create_task(self,actor,payload,*,regular_media=None,pool_claim=None,shorts=None):
         tenant,owner=self._actor(actor)
         if not self.enabled:raise WorkflowError('feature_disabled','YouTube 自动发布暂未启用',503)
         if not isinstance(payload,dict):raise WorkflowError('invalid_request','请求格式无效')
@@ -430,6 +432,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         allowed=('material_id','channel_id','title_template','description_template','comment_template','cover_source','requirements','cover_asset_id')
         request={key:payload.get(key,'') for key in allowed}
         template = production.selection(payload.get('production_template', ''))
+        if shorts:
+            template = 'shorts_180_v1'
+            request['shorts'] = {'code':shorts['code'],'task_id':shorts['task_id']}
         if template:
             request['production_template'] = template
         if regular_media is not None:
@@ -468,21 +473,29 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         else:
             with self.db() as c:
                 channel_removal.require_listed(c, tenant, channel['channel_id'])
+        if shorts:
+            if (channel['channel_id']!=shorts['channel_id'] or str(material['id'])!=shorts['material_id']
+                or str(material['content_id'])!=shorts['content_id'] or str(material.get('app_id'))!='1479'
+                or material['url']!=json.loads(shorts['candidate'])['source_url'] or needs_mobo):
+                raise WorkflowError('shorts_mismatch','频道或素材信息变化，请重新核对',409)
         if request['comment_template'] and not channel.get('comment_eligible'):raise WorkflowError('comment_scope_required','该频道尚未获得首评权限',409)
         # Validate all syntax/required fields before allocating a short link.
         for field in ('title','description','comment'):render(request[field+'_template'],material,field,allow_unresolved=True)
         cover_source=request['cover_source']; requirements=str(request['requirements'] or '').strip()
-        if cover_source not in ('local','ai'):raise WorkflowError('cover_source_required','请选择封面来源')
+        automatic=bool(shorts and cover_source=='auto')
+        if not automatic and cover_source not in ('local','ai'):raise WorkflowError('cover_source_required','请选择封面来源')
         if cover_source=='ai' and (not requirements or len(requirements)>2000):raise WorkflowError('cover_requirements_required','请填写 1–2000 字封面要求')
         if cover_source=='local':
             with self.db() as c:asset=self._asset(c,request['cover_asset_id'],actor)
         # Resolve required drama metadata before a short-link side effect.
-        needs_url=any('{url}' in str(request[field+'_template']) for field in ('title','description','comment'))
+        needs_url=bool(shorts) or any('{url}' in str(request[field+'_template']) for field in ('title','description','comment'))
         if needs_url and not has_link_source(material):raise WorkflowError('source_association_missing',material.get('drama_message') or '使用 {url} 需要有效的剧集关联',409)
         if cover_source=='ai':self._check_reference(material)
         # Stable per owner/operation, including retries before the preparation is saved.
         # This is the new publishing identity, never a fabricated synthesis job ID.
         task_id=hashlib.sha256(encode(['youtube-auto-preparation-v1',tenant,owner,op]).encode()).hexdigest()[:32]
+        if shorts and (task_id!=shorts['task_id'] or self.attribution_links is None):
+            raise WorkflowError('shorts_identity','追剧码任务身份无效',409)
         if needs_url:
             material['link_job_id']=material.get('source_job_id') or task_id
             material['long_url']=long_url(material)
@@ -506,12 +519,14 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                   title_template=request['title_template'],description_template=request['description_template'],comment_template=request['comment_template'],
                   cover_source=cover_source,requirements=requirements,reference_cover=None,created_at=created,updated_at=created,current_version=1,versions=[],publish_id=None,error={},phase='cover',notification={},
                   publish_at=publish_at,schedule_version=0,schedule_state='pending' if publish_at else 'none',schedule_control=None)
+        if shorts:
+            body['shorts']=request['shorts']
         if template:
             body['production_template'] = template
             fallback = self.channel_templates.get(tenant, channel['channel_id']).get('language')
             body['production_language'] = production.language(material.get('language'), fallback)
         state='queued_generation' if cover_source=='ai' else 'enqueue_pending'
-        body['versions']=[{'number':1,'asset_id':asset['id'] if cover_source=='local' else '', 'feedback':'','created_at':created,'source':cover_source,'approved':cover_source=='local'}]
+        body['versions']=[{'number':1,'asset_id':asset['id'] if cover_source=='local' else '', 'feedback':'','created_at':created,'source':cover_source,'approved':cover_source=='local' or automatic}]
         if regular_media is not None:
             body['regular_media'] = regular_media
             body['versions'][0]['approved'] = False
@@ -565,6 +580,8 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             if action == 'edit_title':
                 title = payload.get('title')
                 value = render(title, body['material'], 'title')
+                if body.get('shorts') and not value.startswith('【'+body['shorts']['code']+'】'):
+                    raise WorkflowError('shorts_title_code','请保留标题开头的追剧码')
                 if value != body['title']:
                     body.update(title=value, title_template=title.strip(), title_revision=revision + 1)
                     self._save(c, body)
@@ -735,7 +752,10 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                             raise WorkflowError('regular_confirmation_required','请先确认最终成片和发布安排',409)
                     from .eligibility import assert_body_publishable
                     assert_body_publishable(body)
-                    with self.db() as c:asset=self._asset(c,approved['asset_id'],body['creator'])
+                    if body.get('shorts') and body['cover_source']=='auto':
+                        asset={'path':'','sha256':''}
+                    else:
+                        with self.db() as c:asset=self._asset(c,approved['asset_id'],body['creator'])
                     m=body['material'];ch=body['channel']
                     if self.channel_directory is not None:
                         ch=self.channel_directory.validate(body['creator'],str(ch['id']),comment=bool(body['comment']),expected=ch)
@@ -765,6 +785,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                         if row['lease_token']!=token:return {'claimed':True,'stale':True}
                         if m.get('attribution'):
                             current['material']=m
+                            if current.get('shorts'):
+                                from .shorts_store import bind
+                                bind(c,current,ledger,m['long_url'])
                             changed=c.execute("UPDATE drama_youtube_publish SET reviewed_phase='upload' WHERE id=? AND preparation_id=? AND reviewed_phase='attribution_pending' AND status='queued' AND video_attempt_count=0 AND unknown_outcome=0 AND video_id='' AND resumable_session_uri='' AND lease_owner=''",(ledger['id'],task_id)).rowcount
                             if not changed and ledger.get('reviewed_phase')=='attribution_pending':raise WorkflowError('attribution_conflict','发布记录状态已变化',409)
                         current['publish_id']=ledger['id'];current['phase']='upload';current['error']={};self._save(c,current,'uploading')

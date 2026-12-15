@@ -806,10 +806,12 @@ class DramaSynthesisStore:
                     or type(expected_source_size) is not int or not 0 < expected_source_size <= 2**63 - 1):
                 raise DramaSynthesisError("youtube_reviewed_source_invalid", "所选成片缺少可核对的视频指纹或文件大小", 400)
             fingerprint = (expected_source_sha256, expected_source_size)
+        automatic = (request.get('production_template')=='shorts_180_v1' and attribution_pending
+                     and approved_cover_path=='' and approved_cover_sha256=='')
         if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(preparation_id or ""))
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(source_material_id or ""))
-                or not Path(approved_cover_path).is_absolute()
-                or not re.fullmatch(r"[0-9a-f]{64}", str(approved_cover_sha256 or ""))):
+                or (not automatic and (not Path(approved_cover_path).is_absolute()
+                or not re.fullmatch(r"[0-9a-f]{64}", str(approved_cover_sha256 or ""))))):
             raise DramaSynthesisError("youtube_reviewed_approval_invalid", "已审核封面或素材身份无效", 400)
         scopes = tuple(request.get("scopes") or ())
         if not REVIEWED_SCOPES.intersection(scopes):
@@ -876,7 +878,8 @@ class DramaSynthesisStore:
             raise DramaSynthesisError("youtube_operator_invalid", "发布操作者标识无效", 400)
         if production_template or production_language:
             from features.youtube_auto_publish.production import COMMENT, LANGUAGES
-            if production_template != COMMENT or production_language not in LANGUAGES:
+            shorts = production_template=='shorts_180_v1' and _workflow==REVIEWED_WORKFLOW and _attribution_pending
+            if (production_template != COMMENT and not shorts) or production_language not in LANGUAGES:
                 raise DramaSynthesisError("invalid_production_template", "视频制作模板或语种无效", 400)
         identity = dict(operation_id=operation_id, app_id=app_id, channel_local_id=channel_local_id,
                         channel_id=channel_id, youtube_account_id=youtube_account_id, privacy_status=_privacy_status)
@@ -965,6 +968,8 @@ class DramaSynthesisStore:
                     ),
                 )
                 task_id = int(cursor.lastrowid)
+                if production_template=='shorts_180_v1' and not _reviewed[2]:
+                    conn.execute("UPDATE drama_youtube_publish SET thumbnail_status='skipped' WHERE id=?",(task_id,))
                 if production_template:
                     # The approved input and the exact bytes sent to YouTube have distinct identities.
                     conn.execute("""UPDATE drama_youtube_publish SET production_template=?,production_language=?,
@@ -1496,7 +1501,9 @@ class DramaSynthesisStore:
                     raise self._stale_youtube_claim()
                 if row["video_id"] and row["video_id"] != video_id:
                     raise DramaSynthesisError("youtube_video_identity_conflict", "YouTube视频身份冲突", 409)
-                if row["workflow"] == REVIEWED_WORKFLOW and (row["thumbnail_status"] != "succeeded"
+                auto_short = (row["production_template"]=="shorts_180_v1" and row["thumbnail_status"]=="skipped"
+                              and not row["approved_cover_path"] and not row["approved_cover_sha256"])
+                if row["workflow"] == REVIEWED_WORKFLOW and ((row["thumbnail_status"] != "succeeded" and not auto_short)
                         or row["processing_status"] != "succeeded" or row["public_status"] != "succeeded"):
                     raise DramaSynthesisError("youtube_reviewed_publish_gate", "封面、处理或公开状态尚未确认", 409)
                 terminal = row["comment_status"] in {"skipped", "published"}

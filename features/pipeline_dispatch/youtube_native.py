@@ -211,7 +211,11 @@ class YouTubeNativeBridge:
                         if task["reviewed_phase"] == "attribution_pending" or (task["publish_at"] and is_due(task["publish_at"])):
                             raise AdapterError("youtube_publish_preflight_pending")
                         if task["workflow"] == "reviewed_thumbnail":
-                            content, mime = approved_cover_bytes(task, self.workflow.root)
+                            automatic = self._automatic_short(task)
+                            if task["production_template"] == "shorts_180_v1":
+                                code = self._short_code(conn,task)
+                            if not automatic:
+                                content, mime = approved_cover_bytes(task, self.workflow.root)
                     owner = "pipeline:" + str(job["id"]) + ":" + str(job["generation"])
                     task.update(lease_owner=owner, lease_generation=int(task["lease_generation"]) + 1)
                     conn.execute("UPDATE drama_youtube_publish SET status=?,lease_owner=?,lease_generation=?,lease_expires_at_utc=?,pipeline_dispatch_key=? WHERE id=?", (task["status"] if continuation else "validating", owner, task["lease_generation"], expiry(), job["source_key"], task["id"]))
@@ -232,7 +236,10 @@ class YouTubeNativeBridge:
                         descriptor["request"]["production"] = {
                             "template": task["production_template"], "language": task["production_language"],
                             "sha256": task["production_input_sha256"], "size": int(task["production_input_size"])}
-                    if task["workflow"] == "reviewed_thumbnail": descriptor["request"]["approved_cover"] = inline_image(content, mime)
+                        if task["production_template"] == "shorts_180_v1":
+                            descriptor["request"]["production"].update(code=code,automatic=automatic)
+                    if task["workflow"] == "reviewed_thumbnail" and not automatic:
+                        descriptor["request"]["approved_cover"] = inline_image(content, mime)
             with self.workflow.db(True) as conn:
                 conn.execute("INSERT INTO pipeline_youtube_claim(source_key,stage,generation,claim_hash,task_json,descriptor_json) VALUES(?,?,?,?,?,?)", (*key, claim_hash(claim), encode(saved), encode(descriptor)))
             return descriptor
@@ -294,7 +301,7 @@ class YouTubeNativeBridge:
                     approved_cover_bytes(task, self.workflow.root)
                     self.store.advance_reviewed_youtube(task["id"], "thumbnail", thumbnail_status="running", **native)
                 elif name == "youtube_visibility":
-                    if task["thumbnail_status"] != "succeeded" or task["processing_status"] != "succeeded" or details.get("publish_at") != task["publish_at"]:
+                    if (task["thumbnail_status"] != "succeeded" and not self._automatic_short(task)) or task["processing_status"] != "succeeded" or details.get("publish_at") != task["publish_at"]:
                         raise AdapterError("youtube_publish_gate")
                     if task["publish_at"]:
                         from features.youtube_auto_publish.engine import ReviewedYouTubePublishEngine
@@ -326,6 +333,21 @@ class YouTubeNativeBridge:
                 conn.execute("INSERT INTO pipeline_youtube_operation VALUES(?,?,?,?,?,?)", (operation["operation_id"], job["source_key"], job["generation"], name, operation["request_sha256"], now()))
             return {"credentials": {"access_token": token}}
 
+    @staticmethod
+    def _automatic_short(task):
+        return (task.get("production_template")=="shorts_180_v1" and task["thumbnail_status"]=="skipped"
+                and not task["approved_cover_path"] and not task["approved_cover_sha256"])
+
+    @staticmethod
+    def _short_code(conn, task):
+        row = conn.execute("""SELECT code FROM youtube_shorts_code WHERE ledger_id=? AND task_id=?
+            AND channel_id=? AND content_id=? AND material_id=? AND long_url<>''""",
+            (task["id"],task["preparation_id"],task["channel_id"],task["content_id"],task["source_material_id"])).fetchone()
+        if (not row or not re.fullmatch("[A-Z0-9]{4}",row[0]) or not task["title"].startswith("【"+row[0]+"】")
+                or not task["description_rendered"].startswith("🔍 【"+row[0]+"】")):
+            raise AdapterError("youtube_shorts_code_mismatch")
+        return row[0]
+
     def _record_production(self, task, native, receipt):
         # The source is the approved original. The upload session must instead
         # bind to the exact encoded bytes. An old node cannot confirm a raw file.
@@ -336,6 +358,12 @@ class YouTubeNativeBridge:
                 or sha == receipt["sha256"]):
             raise AdapterError("youtube_production_receipt_invalid")
         with self.workflow.db(True) as conn:
+            if task["production_template"]=="shorts_180_v1":
+                if (original.get("code")!=self._short_code(conn,task)
+                        or original.get("automatic") is not self._automatic_short(task)
+                        or not 0 < int(receipt["duration_ms"]) <= 180000
+                        or not 0 < int(receipt.get("width",0)) <= int(receipt.get("height",0))):
+                    raise AdapterError("youtube_shorts_render_invalid")
             changed = conn.execute("""UPDATE drama_youtube_publish
                 SET production_input_sha256=?,production_input_size=?,source_sha256=?,source_size=?,source_duration_ms=?,
                     status='uploading',video_state='uploading',updated_at_utc=?

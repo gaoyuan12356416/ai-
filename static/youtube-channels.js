@@ -93,7 +93,7 @@
       const actions=showingDeleted ? `<button type="button" class="btn btn-secondary btn-sm" data-restore-channel="${esc(r.id)}">恢复</button>`
         : `<button class="btn btn-secondary btn-sm" data-edit="${esc(r.id)}">编辑模板</button><button class="btn btn-secondary btn-sm yp-open" data-pool="${esc(r.id)}">素材池</button>${deleteButton(r)}`;
       return `<tr>
-        <td><div class="yg-channel-name">${showingDeleted?'':checkbox(r)}<div>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${title} ↗</a>` : `<strong>${title}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span></div></div></td>
+        <td><div class="yg-channel-name">${showingDeleted?'':checkbox(r)}<div>${url ? `<a class="channel-name" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${title} ↗</a>` : `<strong>${title}</strong>`}<span class="channel-meta">${esc(r.channel_id)}</span>${url&&!showingDeleted?'<button type="button" class="yg-link" data-yt-profile="'+esc(r.channel_id)+'">复制主页链接</button>':""}</div></div></td>
         <td>${esc(r.language_label || '未设置语种')}</td>
         <td><span class="badge badge-${r.eligible?'green':r.auth_status==='blocked'?'red':'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td>
         <td>${r.comment_eligible?'已授权':r.auth_status==='verified'?'未授权':'待核实'}</td>
@@ -103,6 +103,16 @@
         <td>${pool.summary(r.pool)}</td><td><div class="yp-actions">${actions}</div></td></tr>`;
     }).join('') || '<tr><td colspan="10" class="channel-empty">暂无匹配的频道</td></tr>';
   }
+  document.addEventListener('click',async event=>{
+    const target=event.target.closest('[data-yt-profile]');
+    if(!target) return;
+    const href='https://ai.yingliangads.com/yt?af_adset_id='+encodeURIComponent(target.dataset.ytProfile);
+    try {
+      await navigator.clipboard.writeText(href);
+      target.textContent='已复制';
+      setTimeout(()=>{target.textContent='复制主页链接';},2000);
+    } catch (_) {window.prompt('请复制以下链接到频道主页',href);}
+  });
   async function loadChannels(force = false, polling = false) {
     clearTimeout(timer); const current = ++serial;
     if (!polling) { polls = 0; message('正在读取频道状态…'); }
