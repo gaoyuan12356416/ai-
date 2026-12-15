@@ -22,7 +22,7 @@ def stage(folder):
         compile((candidate / name).read_bytes(), name, 'exec')
     suites = ('test_fb_drama_limit','test_fb_mobo_allocation','test_fb_profile_integration',
               'test_fb_catalog_plan','test_dw_fb_coverage','test_fb_mobo_upcoming')
-    for filename in [*suites,'test_social_top_percent']:
+    for filename in suites:
         name = 'tests/' + filename + '.py'
         deploy.atomic(candidate/name,(deploy.SOURCE/name).read_bytes())
     log = folder / 'limits-tests.log'

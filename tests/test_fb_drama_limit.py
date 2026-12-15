@@ -8,7 +8,29 @@ from features.fb_auto_posts.metrics import MetricWindow
 from features.social_material_effects import selection as social
 from tests import test_fb_profile_integration as profile
 from tests import test_fb_mobo_allocation as mobo
-from tests import test_social_top_percent as percent
+from features.fb_auto_posts.validation import normalize_template_payload
+from scripts.test_fb_auto_validation import payload
+
+
+def fb_config(**updates):
+    cfg = normalize_template_payload(payload())
+    cfg.update(metric_window_days=1, language='en', message_template='', drama_launch_window_days=0,
+               metric_product='Dramawave', metric_platform=0)
+    for level in ('drama_rule', 'material_rule'):
+        cfg[level]['social_top_percent'] = dict(metric='views', percent=50)
+    cfg.update(updates)
+    return cfg
+
+
+def fake_load(level, source, *args, **kwargs):
+    def record(views):
+        return (1, views, 1, None, 0, None, 0, None, 0, 0, 1)
+    if level == 'drama':
+        index = {('dramawave',cid): record(value) for cid,value in [('C1',100),('C2',90),('C3',1)]}
+    else:
+        index = {('dramawave',cid,'ads_custom_source',str(mid)): record(value)
+                 for cid,mid,value in [('C1',101,10),('C1',102,20),('C2',201,100),('C2',202,90),('C3',301,999)]}
+    return index, {source:'fixture'}, '2026-11-12T00:00:00Z'
 
 
 def history(store, pid, title, statuses, *, mobo=False):
@@ -73,14 +95,14 @@ class PageLimit(unittest.TestCase):
         self.assertIn('2', self.store.get_run(result['run_id'],self.actor)['run']['skipped_pages'][0]['message'])
 
     def test_profile_bucket_shared_read_extra_depth(self):
-        cfg = percent.fb_config(_candidate_limit=1, _drama_depths={'en':1})
+        cfg = fb_config(_candidate_limit=1, _drama_depths={'en':1})
         cfg['drama_rule']['social_top_percent'] = cfg['material_rule']['social_top_percent'] = None
         snap = catalog(cfg)
         self.assertEqual([m.content_id for m in snap.candidates], ['C1','C2','C3'])
         self.assertEqual(drama_limit.page_candidates(snap,{'C1'})[0].content_id,'C2')
 
     def test_page_specific_drama_then_material_percent_before_cutoff(self):
-        cfg=percent.fb_config(_candidate_limit=1, _drama_depths={'en':1})
+        cfg=fb_config(_candidate_limit=1, _drama_depths={'en':1})
         cfg['drama_rule']['social_top_percent']['percent'] = 10
         snap = catalog(cfg)
         for blocked, expected, size in [(set(),'102',3), ({'C1'},'201',2), (set(),'102',3)]:
@@ -91,15 +113,15 @@ class PageLimit(unittest.TestCase):
 
     def test_percent_audit_matches_native_filter_after_removing_capped_titles(self):
         for levels in [('drama',),('material',),('drama','material')]:
-            cfg = percent.fb_config()
+            cfg = fb_config()
             for name in {'drama','material'} - set(levels):
                 cfg[name+'_rule']['social_top_percent'] = None
-            with patch.object(social,'load',side_effect=percent.fake_load):
-                rules = social.facebook_rules(cfg,'en',now=percent.NOW)
+            with patch.object(social,'load',side_effect=fake_load):
+                rules = social.facebook_rules(cfg,'en',now=profile.NOW)
             ids = {'C1','C2','C3'}
             pairs = [('C1','101'),('C1','102'),('C2','201'),('C2','202'),('C3','301')]
             from dataclasses import replace
-            items = [replace(percent.candidate(mid,cid),social_effect=rules.audit(cid,mid)) for cid,mid in pairs]
+            items = [replace(profile.material(mid,cid),social_effect=rules.audit(cid,mid)) for cid,mid in pairs]
             ranks = drama_limit.PagePercentiles(rules, ids, pairs)
             for full in [set(),{'C1'},{'C1','C3'},ids]:
                 expected = rules.filter_candidates([m for m in items if m.content_id not in full], ids-full)
@@ -110,14 +132,14 @@ class PageLimit(unittest.TestCase):
 
 def catalog(config):
     win = MetricWindow((1,),('2026-11-30',),{}, {})
-    repo = SimpleNamespace(now_fn=lambda:percent.NOW,candidate_limit=1,
+    repo = SimpleNamespace(now_fn=lambda:profile.NOW,candidate_limit=1,
                            metric_store=SimpleNamespace(load_metric_window=lambda **kw:win))
     facts = {cid:dict(name=cid,resource_type_v2='1',deploy_time=1,language='en') for cid in ('C1','C2','C3')}
     index = {('C1','en'):[101,102],('C2','en'):[201,202],('C3','en'):[301]}
     def hydrate(_, ids):
         return {mid:(dict(cid='C'+str(mid//100),lang='en',product='Dramawave',name='',tag_name='',
                           video_duration=30),'https://example.test/video') for mid in ids}
-    with patch.object(social,'load',side_effect=percent.fake_load), \
+    with patch.object(social,'load',side_effect=fake_load), \
          patch.object(catalog_plan,'BrokerReadOnlyMySQL',return_value=SimpleNamespace(schema='s',blacklist_schema='b')), \
          patch('features.fb_auto_posts.social_population.drama_populations',return_value={'en':set(facts)}), \
          patch.object(catalog_plan.Catalog,'index',return_value=index), \
