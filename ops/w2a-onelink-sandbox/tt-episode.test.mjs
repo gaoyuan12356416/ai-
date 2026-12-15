@@ -22,6 +22,8 @@ test('Attach only to the expected, validated B interface',()=>{
   assert.ok(output.includes('episode.open(item.content_id)'));
   assert.ok(output.includes('detail.warm(q)'));
   assert.ok(warmHeaders(site).includes('/samplecid1/360/s0000.ts'));
+  assert.match(warmHeaders(site),/^map \$arg_code \$tt_episode_pilot_link \{/);
+  assert.doesNotMatch(warmHeaders(site),/if \(/);
   assert.throws(()=>attachEpisodes(original,{...site,codes:['SMP1','SMP1']}));
   assert.ok(output.includes('video.src=config.clips[item.content_id]'));
   assert.throws(()=>attachEpisodes(original,{...site,base:'https://example.com/'}));

@@ -47,16 +47,18 @@ export function attachEpisodes(source,site){
 }
 
 export function warmHeaders({ids,codes,base}){
-  const lines=['    set $tt_pilot_hint "";'];
+  // A location-level "if" can prevent try_files from selecting a localized page.
+  // Evaluate this map only when the isolated preview emits its Link header.
+  const lines=['map $arg_code $tt_episode_pilot_link {','    default "";'];
   for(const [i,code] of codes.entries()){
     const path=base+ids[i]+'/';
     const hints=['<'+base+'hls.light.min.js>; rel=preload; as=script'];
     for(const f of ['master.m3u8','360/stream.m3u8','360/s0000.ts']){
       hints.push('<'+path+f+'>; rel=preload; as=fetch; crossorigin=anonymous');
     }
-    lines.push('    if ($arg_code = '+code+') { set $tt_pilot_hint "'+hints.join(', ')+'"; }');
+    lines.push('    '+code+' "'+hints.join(', ')+'";');
   }
-  lines.push('    add_header Link $tt_pilot_hint;');
+  lines.push('}');
   return lines.join('\n')+'\n';
 }
 
