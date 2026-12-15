@@ -71,13 +71,17 @@ class Coverage:
         self.free = Counter(contexts[p.page_id][0] for p in pages if
                             p.eligible_token_count > 0 and not contexts[p.page_id][3])
 
-    def choose(self, pid, lang, due, pool, excluded):
+    def choose(self, pid, lang, due, pool, excluded, full_titles=()):
         # A release may move a post into another day. Test limits and drama
         # cooldown at the actual dispatch time, not yesterday's original slot.
         remaining = self.free[lang]
         self.free[lang] -= 1
         wanted = {cid: row['at'] for cid, row in self.plan['stories'].items()
-                  if row['language'] == lang and self.epoch <= row['at'] + DAY}
+                  if row['language'] == lang and self.epoch <= row['at'] + DAY and cid not in full_titles}
+        if not wanted and any(cid in full_titles and row['language'] == lang
+                              and self.epoch <= row['at'] + DAY for cid, row in self.plan['stories'].items()):
+            from .drama_limit import EXHAUSTED
+            return [], None, EXHAUSTED
         checks, allowed = {}, set()
         for cid, at in wanted.items():
             publish = (datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds')

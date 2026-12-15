@@ -41,7 +41,9 @@ def prepare(folder):
     backups.mkdir(mode=0o700)
     files, assets = {}, {}
     for name in FILES:
-        assert sha(previous/name) == digest(BASE,name), name
+        tracked = run('git','-C',SOURCE,'ls-tree','--name-only',BASE,'--',name)
+        assert not (previous/name).is_symlink()
+        assert sha(previous/name) == (digest(BASE,name) if tracked else ''), name
         files[name] = [sha(previous/name),digest(commit,name)]
     for root in ROOTS:
         for name in ASSETS:

@@ -3,6 +3,7 @@ import hashlib
 import json
 from datetime import datetime,timedelta,timezone
 from .core import StoreError,utc_iso
+from . import drama_limit
 from .material_quota import EXHAUSTED, MaterialQuota, candidate_headroom
 from .video_template import ready_original
 from .languages import candidate_snapshots_for_pages,page_language
@@ -38,8 +39,9 @@ def extend_future_runs(store,run_ids,pages,materials,*,operation_id,expected_sco
         raise StoreError('fb_auto_extension_page_invalid','扩容Page缺少语言或授权',409)
     with store.connect() as conn:
         max_reserved=max((len(store._cooldown_material_ids(conn,p.page_id,int(config['cooldown_days']))) for p in page_rows),default=0)
+        depths = drama_limit.depths(conn, page_rows, config)
     candidate_limit=min(5000,max(500,max_reserved+len(run_ids)+100+candidate_headroom(config,len(page_rows))))
-    snapshots=candidate_snapshots_for_pages({**config,'_candidate_limit':candidate_limit},page_rows,materials)
+    snapshots=candidate_snapshots_for_pages({**config,'_candidate_limit':candidate_limit,'_drama_depths':depths},page_rows,materials)
     if any(not snapshots[page_language(p.language)].candidates for p in page_rows):
         raise StoreError('fb_auto_extension_material_shortage','扩容Page语言缺少可用素材',409)
     now=utc_iso(store.now_fn())
@@ -77,7 +79,11 @@ def extend_future_runs(store,run_ids,pages,materials,*,operation_id,expected_sco
                 excluded=store._cooldown_material_ids(conn,page.page_id,int(config['cooldown_days']))
                 if candidate_limit<5000 and len(excluded)>candidate_limit-50:
                     raise StoreError('fb_auto_candidate_reservations_changed','Page素材占用在计划期间变化',409)
-                candidates = snapshots[language].candidates
+                full = drama_limit.full(conn, page.page_id, config)
+                candidates = drama_limit.page_candidates(snapshots[language], full)
+                if not candidates and full:
+                    cap_skips.append({'page_id':page.page_id, 'reason':drama_limit.EXHAUSTED})
+                    continue
                 material=materials.choose_from(candidates, excluded | quota.full)
                 if material is None and quota.full and any(m.material_id not in excluded for m in candidates):
                     cap_skips.append({'page_id':page.page_id, 'reason':EXHAUSTED})

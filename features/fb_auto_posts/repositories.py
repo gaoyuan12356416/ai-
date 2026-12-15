@@ -89,6 +89,7 @@ class CandidateSnapshot:
     metric_dates: tuple[str, ...]
     profile_classifications: Mapping = field(default_factory=dict)
     profile_error: str = ""
+    page_percentiles: Any = field(default=None, compare=False, repr=False)
 
 
 def _decimal(value: Any) -> Decimal:
@@ -591,6 +592,10 @@ class MaterialRepository:
         from .strategy import diverse_candidates
         per_drama_limit = (config.get('_candidate_per_drama', 20)
                            if config.get('_dw_plan') or int(config.get("drama_cooldown_hours", 0)) else 0)
+        from .drama_limit import shared_limit, PagePercentiles
+        if not per_drama_limit and language in config.get('_drama_depths', {}):
+            per_drama_limit = candidate_limit
+        candidate_limit = shared_limit(config, language, candidate_limit, per_drama_limit)
         candidates: List[MaterialCandidate] = []
         seen_material_ids: set[str] = set()
         drama_population = set()
@@ -749,7 +754,12 @@ class MaterialRepository:
                                                deploy_after, selection_end_epoch)[language]
                 if target:
                     population.intersection_update(scan_content_ids)
-            selected = social.filter_candidates(candidates, population)
+            ranks = None
+            if social.percent_active and config.get('_drama_depths'):
+                ranks = PagePercentiles(social, population, ((m.content_id, m.material_id) for m in candidates))
+                selected = candidates
+            else:
+                selected = social.filter_candidates(candidates, population)
             if social.percent_active:
                 selected = [m for m in selected if m.media_url]
                 selected.sort(key=cmp_to_key(compare))
@@ -759,6 +769,10 @@ class MaterialRepository:
                         classifications.update(load_classifications(self.mysql, sorted({m.content_id for m in selected})))
                     except Exception:
                         profile_error = 'candidate_metadata_unavailable'
+                if ranks is not None:
+                    # Percentile winners are Page-specific, including within a portrait bucket.
+                    return CandidateSnapshot(tuple(selected), tuple(metric_window.generation_ids),
+                                             tuple(metric_window.dates), classifications, profile_error, ranks)
                 if profile_mode and not profile_error:
                     from .profile_material import retain_profile_candidates
                     selected = retain_profile_candidates(selected, classifications, candidate_limit, per_drama_limit)
@@ -838,8 +852,8 @@ class MaterialRepository:
                 params: tuple[Any, ...] = (int(config["material_data_source"]), *batch, *products, language, app_id, deploy_after, end_epoch, *allowed_types, app_id, material_rule["duration_min_seconds"], material_rule["duration_max_seconds"])
                 add_rows(self.mysql.select(priority_sql, params), expected_content_ids=set(batch))
             # A capped batch may need lower-ranked originals after other Pages fill these.
-            enough_diverse = (per_drama_limit and not config.get('max_pages_per_material')
-                              and len({m.content_id for m in candidates}) >= 20)
+            enough_diverse = (config.get('drama_cooldown_hours') and not config.get('max_pages_per_material')
+                              and len({m.content_id for m in candidates}) >= 20 + config.get('_drama_depths', {}).get(language, 0))
             if complete_content_scan or len(candidates) >= candidate_limit or enough_diverse:
                 return snapshot()
             candidates.clear()

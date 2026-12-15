@@ -19,6 +19,7 @@ from features.fb_video_publish.runtime_source import BrokerReadOnlyMySQL
 from features.fb_video_publish.templates import TemplateError
 from features.x_tag_revenue.core import language as profile_language
 from .languages import page_language
+from .drama_limit import PagePercentiles, shared_limit
 from .metrics import MetricTotals
 from .repositories import CandidateSnapshot, MaterialCandidate, MaterialRepository, RepositoryError
 from .repositories import _decimal, _description, _https
@@ -336,10 +337,13 @@ def snapshots(repo, config, scopes):
             from .social_population import drama_populations
             drama_population = drama_populations(cat.mysql, config, metrics, social_by_lang, 0,
                                                  cat.end_epoch, select=cat.select)
-        allowed_dramas = {lang: social.retain('drama',
-            drama_population[lang] if drama_population is not None else
-            (cid for item_lang,cid in by_group if item_lang == lang and social.matches('drama',cid)))
-            for lang,social in social_by_lang.items()}
+        deferred = bool(config.get('_drama_depths')) and any(s.percent_active for s in social_by_lang.values())
+        allowed_dramas = {}
+        for lang, social in social_by_lang.items():
+            population = drama_population[lang] if drama_population is not None else None
+            # The full known-metric population is shared. Apply the percentage
+            # only after removing titles that have filled this Page's two slots.
+            allowed_dramas[lang] = population if deferred else social.retain('drama', population or ())
         social_material_sort = rule['sort_by'].startswith('x_')
         scores = {None:(True,0) if social_material_sort else rank(zero,rule)}
         eligible_zero = matches(zero, rule)
@@ -356,6 +360,9 @@ def snapshots(repo, config, scopes):
             eligible = []
             for mid in mids:
                 if social.rules and not social.matches('material',cid,mid):
+                    continue
+                if deferred and social.percent_rules['material'] is not None and social.percentile_value(
+                        'material', (cid, str(mid)), social.percent_rules['material']['metric']) is None:
                     continue
                 totals = history.get((cid, str(mid)))
                 if totals is None:
@@ -378,9 +385,16 @@ def snapshots(repo, config, scopes):
                 scope_groups[lang, False].append(group)
             if (lang, True) in scopes and descriptions.get((cid, lang)):
                 scope_groups[lang, True].append(group)
-        allowed_materials = {lang: social.retain('material',
-            ((cid,str(mid)) for (scope_lang,_),groups in scope_groups.items() if scope_lang == lang
-             for cid,_,_,mids in groups for mid in mids)) for lang,social in social_by_lang.items()}
+        page_ranks, allowed_materials = {}, {}
+        for lang, social in social_by_lang.items():
+            keys = ((cid,str(mid)) for (scope_lang,_),groups in scope_groups.items() if scope_lang == lang
+                    for cid,_,_,mids in groups for mid in mids)
+            if deferred:
+                ranks = PagePercentiles(social, allowed_dramas[lang] or (), keys)
+                page_ranks[lang] = ranks
+                allowed_materials[lang] = ranks.ordered.get('material')
+            else:
+                allowed_materials[lang] = social.retain('material', keys)
         for scope, groups in scope_groups.items():
             keep = allowed_materials[scope[0]]
             if keep is not None:
@@ -390,7 +404,18 @@ def snapshots(repo, config, scopes):
         print(f'fb_catalog_ranked scopes={len(scopes)} classes={len(classes)}', flush=True)
         blocked, loaded = set(), {}
         while True:
-            selected_rows = {scope: choices(scope_groups[scope], scores, blocked, limit, per_drama) for scope in scopes}
+            selected_rows = {}
+            for scope in scopes:
+                lang = scope[0]
+                depth = shared_limit(config, lang, limit, per_drama)
+                copies = per_drama
+                if deferred:
+                    # Do not truncate the material ranking before the Page-specific
+                    # percentiles. Only rows with observed metrics need hydration.
+                    depth = sum(len(ids) for _, _, _, ids in scope_groups[scope])
+                    if allowed_materials[lang] is not None:
+                        copies = depth
+                selected_rows[scope] = choices(scope_groups[scope], scores, blocked, depth, copies)
             needed = {mid: (scope[0], cid) for scope, rows in selected_rows.items() for _, _, mid, cid in rows
                       if mid not in loaded}
             if not needed:
@@ -414,4 +439,5 @@ def snapshots(repo, config, scopes):
             if all(mid in loaded for mid in needed):
                 break
         return {scope: CandidateSnapshot(tuple(loaded[mid] for _, _, mid, _ in rows), tuple(metrics.generation_ids),
-                                         dates, classes, profile_error) for scope, rows in selected_rows.items()}
+                                         dates, classes, profile_error, page_ranks.get(scope[0]))
+                for scope, rows in selected_rows.items()}

@@ -3,7 +3,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 from features.moboreels_upcoming import language_key
-from . import page_caption
+from . import page_caption, drama_limit
 from .hit_profile import match_reason
 from .material_quota import EXHAUSTED, EXHAUSTED_TEXT, MaterialQuota
 from .mobo_paid_metrics import POLICY
@@ -72,12 +72,20 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
     quota = quota or MaterialQuota(config)
     used = quota.counts.copy()
     page_limit = len(publish_times)
+    constrained = set()
     for pid, publish_at in publish_times.items():
         snap = snapshots[pid]
         pick = picks[pid] = PagePick()
         excluded = store._cooldown_material_ids(conn, pid, int(config['cooldown_days']))
         blocked = cooldown_content_ids(conn, pid, publish_at, int(config.get('drama_cooldown_hours', 0)), now)
-        scoped = [m for m in snap.candidates if page_caption.material_eligible(config, pid, m, captions)]
+        full_titles = set() if config.get('hit_drama_publish') else drama_limit.full(conn, pid, config)
+        pool = drama_limit.page_candidates(snap, full_titles)
+        if full_titles and any(m.content_id in full_titles for m in snap.candidates):
+            constrained.add(pid)
+        if not pool and snap.candidates and all(m.content_id in full_titles for m in snap.candidates):
+            pick.reason = drama_limit.EXHAUSTED
+            continue
+        scoped = [m for m in pool if page_caption.material_eligible(config, pid, m, captions)]
         released = [m for m in scoped if m.content_id not in blocked]
         allowed = [m for m in released if m.material_id not in excluded]
         pick.counts = dict(catalog=len(snap.candidates), before_drama_cooldown=len(scoped),
@@ -104,7 +112,7 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
         available.sort(key=lambda m: ranks[m.content_id])
         # Other Pages in this run can consume at most page_limit - 1 IDs.
         available = available[:page_limit]
-        options[pid] = [m.material_id for m in available]
+        options[pid] = {m.material_id: m for m in available}
         positive[pid] = [m.material_id for m in available if ranks[m.content_id][0] == 0]
         sort_keys[pid] = ranks[available[0].content_id]
 
@@ -121,13 +129,19 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
                      for p in pages}
         order = sorted(pages, key=lambda p: (sort_keys[p], len(remaining[p]), p))
         _extend_matching(remaining, order, owners, capacity)
+        # A full title can leave a Page with just one edge. Only move a
+        # preferred assignment if an allowed fallback fills an extra Page.
+        unassigned = constrained.intersection(pages) - {p for group in owners.values() for p in group}
+        if unassigned:
+            _extend_matching({p: options[p] for p in pages},
+                             (p for p in order if p in unassigned), owners, capacity)
         for pid in pages:
             picks[pid].reason = EXHAUSTED
         assignments = {pid: mid for mid, assigned in owners.items() for pid in assigned}
         used.update(assignments.values())
         for pid, mid in assignments.items():
             decision, snap = decisions[pid], snapshots[pid]
-            item = next(m for m in snap.candidates if m.material_id == mid)
+            item = options[pid][mid]
             meta = snap.profile_classifications.get((item.content_id, lang), {})
             reason = match_reason(decision, meta)
             portrait = decision.audit(meta, fallback=reason)

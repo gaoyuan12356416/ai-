@@ -18,7 +18,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 from .links import FBPostLinkError, build_short_url, build_w2a_url
 from .strategy import daily_capacity, in_slot, planned_time, cooldown_content_ids, diverse_candidates
 from features import social_random_schedule as target_daily
-from . import target_schedule, upcoming, release_coverage
+from . import target_schedule, upcoming, release_coverage, drama_limit
 from . import page_caption
 from . import mobo_allocation
 from .mobo_paid_metrics import priority as mobo_paid_priority
@@ -691,6 +691,8 @@ class FBAutoPostStore:
                 (len(self._cooldown_material_ids(conn, p.page_id, int(config['cooldown_days']))) for p in source_pages),
                 default=0)
             caption_snapshot=page_caption.load(conn,template['created_by'],[p.page_id for p in source_pages])
+            # Explicit operator requests retain their targeted catalog contract.
+            depths = {} if hit_drama else drama_limit.depths(conn, source_pages, config)
         candidate_limit, per_drama = candidate_depth(config, len(page_rows), max_reserved)
         profile_supported = paid_priority or ((not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479')
         profile_snapshot = load_profiles([p.page_id for p in page_rows]) if profile_supported else ({'pages': {}}, {})
@@ -721,7 +723,7 @@ class FBAutoPostStore:
             # Leave the Page refresh and atomic queue insert inside the same lease.
             catalog_seconds = max(1, min(6900, int(remaining) - 300))
         candidate_snapshots = page_caption.candidate_snapshots({**source_config,'_candidate_limit':candidate_limit,
-            '_candidate_per_drama':per_drama,
+            '_candidate_per_drama':per_drama, '_drama_depths':depths,
             '_catalog_seconds':catalog_seconds, '_catalog_trigger':catalog_trigger,
             '_catalog_manual':trigger_type == 'manual',
             '_profile_selection':paid_priority or profile_enabled,
@@ -859,7 +861,11 @@ class FBAutoPostStore:
                     allowed = set(hit_drama['page_content_ids'].get(page.page_id, [])) if hit_drama and hit_drama.get('match_policy') else (set(target_content_ids(hit_drama, language)) if hit_drama else None)
                     page_snapshot = candidate_snapshots[page.page_id]
                     decision = Decision(page.page_id, profile_identity, profile_snapshot)
-                    candidate_pool = page_snapshot.candidates
+                    full = set() if hit_drama else drama_limit.full(conn, page.page_id, config)
+                    candidate_pool = drama_limit.page_candidates(page_snapshot, full)
+                    if not candidate_pool and page_snapshot.candidates and all(
+                            m.content_id in full for m in page_snapshot.candidates):
+                        pre_reason = drama_limit.EXHAUSTED
                     if (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
                         candidate_pool = diverse_candidates(candidate_pool, candidate_limit, per_drama)
                     scoped_candidates = [item for item in candidate_pool if (allowed is None or item.content_id in allowed)
@@ -871,7 +877,7 @@ class FBAutoPostStore:
                     available = [item for item in candidates if item.material_id not in quota.full] if quota.full else candidates
                     if coverage:
                         available, dw_wait, pre_reason = coverage.choose(
-                            page.page_id, language, task_publish_at, available, excluded)
+                            page.page_id, language, task_publish_at, available, excluded, full)
                     if hit_drama and not submitted_pool:
                         material, selection = choose_material(available, excluded, materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
                     else:
@@ -908,7 +914,7 @@ class FBAutoPostStore:
                 review = page_reviews.get(language)
                 future_alternatives = (review is not None and review.pending and reason in
                                        {'fb_auto_no_video_after_drama_cooldown','fb_auto_no_video_after_material_cooldown',
-                                        mobo_allocation.EXHAUSTED})
+                                        mobo_allocation.EXHAUSTED, drama_limit.EXHAUSTED})
                 if (material is None and review is not None and review.retry_at is not None and
                         (not reason or reason == 'fb_auto_no_eligible_video' or future_alternatives)):
                     upcoming.wait(conn,run_id,page.page_id,original_due,review)
@@ -1423,6 +1429,8 @@ class FBAutoPostStore:
         for skipped in result["skipped_pages"]:
             if skipped["reason"] == mobo_allocation.EXHAUSTED:
                 skipped["message"] = mobo_allocation.EXHAUSTED_TEXT
+            elif skipped["reason"] == drama_limit.EXHAUSTED:
+                skipped["message"] = "该 Page 的候选剧目均已达到同剧 2 次上限"
         return {"ok": True, "run": result}
 
     @staticmethod

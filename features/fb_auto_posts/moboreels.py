@@ -202,12 +202,20 @@ def candidate_snapshot(repo, config):
         for level in ('material','drama'):
             if social.sorts(level):
                 candidates.sort(key=lambda item:social.rank(level,item.content_id,item.material_id))
-    candidates = social.filter_candidates(candidates, drama_population)
+    from .drama_limit import PagePercentiles, shared_limit
+    ranks = None
+    if social.percent_active and config.get('_drama_depths'):
+        ranks = PagePercentiles(social, drama_population, ((m.content_id, m.material_id) for m in candidates))
+    else:
+        candidates = social.filter_candidates(candidates, drama_population)
     if paid_batch:
         # All of these rows have already been fetched and ranked. A global
         # top-N here can hide the only eligible drama for a Page portrait.
         lang = language_key(language)
         labels = {(cid, lang): classify_story(provider_labels[cid], lang)
                   for cid in {item.content_id for item in candidates} if cid in provider_labels}
-        return CandidateSnapshot(tuple(candidates), (), dates, labels)
-    return CandidateSnapshot(tuple(candidates[:limit]),(),dates)
+        return CandidateSnapshot(tuple(candidates), (), dates, labels, page_percentiles=ranks)
+    if ranks is None:
+        from .strategy import diverse_candidates
+        candidates = diverse_candidates(candidates, shared_limit(config, language, limit, 0), limit)
+    return CandidateSnapshot(tuple(candidates), (), dates, page_percentiles=ranks)

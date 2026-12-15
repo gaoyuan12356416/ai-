@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta
 
 from .core import BEIJING, StoreError, utc_iso
+from . import drama_limit
 from .effects import choose_material, load_scores
 from .languages import page_language
 from .material_quota import EXHAUSTED, MaterialQuota
@@ -129,7 +130,9 @@ def recover_skipped(store, run_ids, pages, materials, snapshots, *, operation_id
                         excluded |= published_materials(conn, page.page_id)
                         contents = cooldown_content_ids(conn, page.page_id, publish_at,
                                                         int(config.get("drama_cooldown_hours", 0)), now)
-                        candidates = [m for m in snapshot.candidates if m.content_id not in contents] if snapshot else []
+                        full = drama_limit.full(conn, page.page_id, config)
+                        pool = drama_limit.page_candidates(snapshot, full) if snapshot else ()
+                        candidates = [m for m in pool if m.content_id not in contents]
                         material, chosen = choose_material(candidates, excluded | quota.full, materials=materials,
                             config=config, page_id=page.page_id, slot_key=run["slot_key"], scores=scores)
                         if material is None:
