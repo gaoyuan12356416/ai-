@@ -141,6 +141,67 @@ class StateTests(unittest.TestCase):
     def proof(self):
         return Reader([{'data': [post()]}, video()]).inspect(self.frozen, '')
 
+
+    def mobo(self):
+        link = 'https://ai.yingliangads.com/m/a_b-c-0123456789'
+        target = 'https://eng.moboreels.com/detail/abc123'
+        snapshot = dict(message_template='{{m_url}}', material=dict(material_id='55', content_id='88',
+                        moboreels_story_id='88'), link=dict(short_url=link, target_url=target, story_id='88',
+                        status='succeeded', short_link_id='a'*64, promotion_key='b'*64, promotion_request_id='r'))
+        self.conn.executescript("""
+            ALTER TABLE fb_auto_task ADD COLUMN moboreels_json TEXT;
+            ALTER TABLE fb_auto_task ADD COLUMN long_url TEXT;
+            ALTER TABLE fb_auto_task ADD COLUMN content_id TEXT;
+            ALTER TABLE fb_auto_run ADD COLUMN config_json TEXT;
+        """)
+        self.conn.execute("UPDATE fb_auto_task SET moboreels_json=?,short_url=?,long_url=?,content_id='88',message_text=?",
+                          (json.dumps(snapshot), link, target, link+'\nWatch'))
+        self.conn.execute("UPDATE fb_auto_run SET config_json=?", (json.dumps(dict(material_products=['社媒moboreel'])),))
+        self.conn.commit()
+        return link, w.candidates(self.path,[7],10,CHECKED)[0]
+
+    def test_frozen_mobo_requires_both_page_post_and_video(self):
+        link, t = self.mobo()
+        p, v = post(), video()
+        p['message'] = v['description'] = t['message_text']
+        result = Reader([{'data':[p]},v]).inspect(t,'')
+        self.assertEqual(result['outcome'],'published')
+        self.assertEqual(Reader([{'data':[p]},video()]).inspect(t,'')['outcome'],'evidence_mismatch')
+        second = dict(p, id='123456789_999')
+        self.assertEqual(Reader([{'data':[p,second]}]).inspect(t,'')['outcome'],'ambiguous')
+        self.assertEqual(w.record(self.path,t,result,CHECKED),'published')
+
+    def test_mobo_reject_wrong_binding_or_product(self):
+        link, t = self.mobo()
+        for sql in ("UPDATE fb_auto_task SET material_id='42'", "UPDATE fb_auto_task SET content_id='87'",
+                    "UPDATE fb_auto_task SET long_url='https://example.com'",
+                    "UPDATE fb_auto_task SET moboreels_json='{}'", "UPDATE fb_auto_task SET moboreels_json='xx'",
+                    "UPDATE fb_auto_run SET config_json='{}'"):
+            with self.subTest(sql=sql):
+                self.conn.execute(sql)
+                self.conn.row_factory=sqlite3.Row
+                obj=w.snapshot(self.conn, self.conn.execute("select * from fb_auto_task").fetchone())
+                self.assertEqual(Reader([]).inspect(obj,'')['outcome'],'identity_missing')
+                self.conn.rollback()
+        self.assertEqual(Reader([]).inspect(dict(t,message_text=link+'other'),'')['outcome'],'identity_missing')
+
+    def test_mobo_link_collision_during_readback(self):
+        link,t=self.mobo()
+        self.conn.execute("CREATE TABLE fb_video_task(page_id TEXT, short_url TEXT)")
+        self.conn.execute("INSERT INTO fb_video_task VALUES(?,?)",(t['page_id'],link))
+        self.conn.commit()
+        self.assertEqual(w.record(self.path,t,self.proof(),CHECKED),'state_changed')
+        self.assertEqual(Reader([]).inspect(w.candidates(self.path,[7],10,CHECKED)[0],'')['outcome'],'identity_missing')
+
+    def test_duplicate_mobo_auto_link(self):
+        link,t=self.mobo()
+        values = list(self.conn.execute("SELECT * FROM fb_auto_task").fetchone())
+        values[0] = 43
+        self.conn.execute('INSERT INTO fb_auto_task VALUES(' + ','.join('?' for _ in values) + ')',values)
+        self.conn.commit()
+        for row in w.candidates(self.path,[7],10,CHECKED):
+            self.assertEqual(Reader([]).inspect(row,'')['outcome'],'identity_missing')
+
     def test_positive_receipt_atomically_updates_task_ledger_and_run(self):
         before = self.conn.execute('SELECT * FROM fb_auto_publish_attempt').fetchall()
         self.assertEqual(w.record(self.path, self.frozen, self.proof(), CHECKED), 'published')

@@ -18,7 +18,7 @@ import requests
 
 UTC = timezone.utc
 DB = '/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3'
-FIELDS = ('id', 'run_id', 'page_id', 'material_id', 'status', 'unknown_outcome',
+FIELDS = ('_social_mobo', 'content_id', 'long_url', 'moboreels_json', 'id', 'run_id', 'page_id', 'material_id', 'status', 'unknown_outcome',
           'short_url', 'message_text', 'graph_post_id', 'started_at_utc',
           'completed_at_utc', 'lease_owner', 'lease_expires_at_utc', 'attempt_count')
 SCHEMA = '''
@@ -87,8 +87,45 @@ def available(task, checked):
     return not lease or parsed(lease) <= checked
 
 
+
+def social_mobo_identity(conn, task):
+    """A Mobo /m/ URL is opaque. Confirm its original binding before looking up a Page post."""
+    short = task.get("short_url") or ""
+    if not re.fullmatch(r"https://ai\.yingliangads\.com/m/[A-Za-z0-9_-]{8,128}", short):
+        return False
+    try:
+        frozen = json.loads(task.get("moboreels_json") or "{}")
+        link, material = frozen["link"], frozen["material"]
+        story = str(task["content_id"])
+        if not (story.isdigit() and str(task["material_id"]).isdigit()
+                and "{{m_url}}" in frozen["message_template"]
+                and str(material["material_id"]) == str(task["material_id"])
+                and str(material["content_id"]) == story == str(material["moboreels_story_id"])
+                and str(link["story_id"]) == story and link["status"] == "succeeded"
+                and link["short_url"] == short and link["target_url"] == task["long_url"]
+                and re.fullmatch(r"https://(?:[A-Za-z0-9-]+\.)*moboreels\.com/[^ \r\n]+", link["target_url"])
+                and re.fullmatch(r"[0-9a-f]{64}", link["short_link_id"])
+                and link["promotion_request_id"] and link["promotion_key"]):
+            return False
+        run = conn.execute("SELECT config_json FROM fb_auto_run WHERE id=?", (task["run_id"],)).fetchone()
+        if not run or "社媒moboreel" not in json.loads(run[0]).get("material_products", []):
+            return False
+    except (AttributeError, ValueError, TypeError, KeyError):
+        return False
+    # The Page and exact public URL must belong to a single task across both posting paths.
+    if conn.execute("SELECT 1 FROM fb_auto_task WHERE page_id=? AND short_url=? AND id<>? LIMIT 1",
+                    (task["page_id"], short, task["id"])).fetchone():
+        return False
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fb_video_task'").fetchone():
+        if conn.execute("SELECT 1 FROM fb_video_task WHERE page_id=? AND short_url=? LIMIT 1",
+                        (task["page_id"], short)).fetchone():
+            return False
+    return True
+
+
 def snapshot(conn, task):
     result = dict(task)
+    result['_social_mobo'] = social_mobo_identity(conn, result)
     result['_attempts'] = [dict(r) for r in conn.execute(
         'SELECT id,sequence,result_kind,error_code,credential_id,created_at_utc '
         'FROM fb_auto_publish_attempt WHERE task_id=? ORDER BY id', (task['id'],))]
@@ -192,7 +229,7 @@ class GraphReader:
 
     def inspect(self, task, token):
         link = task.get('short_url') or ''
-        if (link != 'https://gy.g2flow.com/s2l/fb/' + str(task['id']) + '.html'
+        if ((link != 'https://gy.g2flow.com/s2l/fb/' + str(task['id']) + '.html' and not task.get('_social_mobo'))
                 or not self.exact_link(task.get('message_text'), link)
                 or not re.fullmatch(r'[1-9][0-9]{3,40}', str(task['page_id']))):
             return {'outcome': 'identity_missing'}
