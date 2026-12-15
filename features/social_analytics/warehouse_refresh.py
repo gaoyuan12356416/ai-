@@ -96,34 +96,77 @@ def periods(start, end, days=4):
         first = stop + timedelta(days=1)
 
 
-def statements(catalog, platform, site, start, end):
+FB_PAGE_BATCH = 1024
+
+
+def facebook_page_dates(catalog, site):
+    # For Facebook, eligibility starts on the first confirmed publication,
+    # not the link creation date. Keep the legacy 2049 -> 2310 rule.
+    dates = {}
+    for row in catalog:
+        if (row['platform'] != 'facebook' or row.get('excluded') or not row.get('effect_source')
+                or site not in effect_sites(row)):
+            continue
+        page = row['effect_source']['adset_id']
+        for fact in row.get('publications', ()):
+            if page not in dates or fact['date'] < dates[page]:
+                dates[page] = fact['date']
+    return dates
+
+
+def statements(catalog, platform, site, start, end, *, page_dates=None, page_batch=FB_PAGE_BATCH):
     sql = metric_sql(start, end, platform, site).replace("'date',CAST(dt AS CHAR)",
                 "'kind','metric','date',CAST(dt AS CHAR)")
+    coverage = ("SELECT HEX(JSON_OBJECT('kind','coverage','date',CAST(dt AS CHAR),'site_id','%s')) "
+                "FROM kunlunads_dev.ads_facebook_page_insight FORCE INDEX(sd) "
+                "WHERE site_id='%s' AND dt BETWEEN '%s' AND '%s' GROUP BY dt" % (site, site, start, end))
     if platform == 'facebook':
+        sql = sql.replace('FORCE INDEX(sd)', 'FORCE INDEX(adset_dt)')
         sql = sql.replace("'campaign_id',MIN(campaign_id)",
                           "'adset_id',MIN(adset_id),'ad_id',MIN(ad_id),'campaign_id',MIN(campaign_id)")
         sql = sql.replace('GROUP BY dt,BINARY campaign_id',
                           'GROUP BY dt,BINARY campaign_id,BINARY adset_id,BINARY ad_id')
-        pages = sorted({row['effect_source']['adset_id'] for row in catalog
-                        if row['platform'] == platform and site in effect_sites(row)
-                        and row.get('effect_source') and eligible(row, end) and not row.get('excluded')})
-        predicate = ('BINARY adset_id IN (' + ','.join('0x' + value.encode().hex() for value in pages) + ')'
-                     if pages else '1=0')
-        sql = sql.replace('GROUP BY dt,BINARY campaign_id', 'AND ' + predicate + ' GROUP BY dt,BINARY campaign_id')
-    coverage = ("SELECT HEX(JSON_OBJECT('kind','coverage','date',CAST(dt AS CHAR),'site_id','%s')) "
-                "FROM kunlunads_dev.ads_facebook_page_insight FORCE INDEX(sd) "
-                "WHERE site_id='%s' AND dt BETWEEN '%s' AND '%s' GROUP BY dt" % (site, site, start, end))
+        if page_dates is None:
+            page_dates = facebook_page_dates(catalog, site)
+        pages = sorted(page for page, first in page_dates.items() if first <= end)
+        queries = []
+        for offset in range(0, len(pages), page_batch):
+            # The plain predicate allows indexed ranges. The binary predicate
+            # keeps groups disjoint even with case-insensitive MySQL collations.
+            values = ['0x' + page.encode().hex() for page in pages[offset:offset + page_batch]]
+            predicate = ('adset_id IN (' + ','.join('CONVERT(%s USING utf8mb4)' % v for v in values)
+                         + ') AND BINARY adset_id IN (' + ','.join(values) + ')')
+            queries.append(sql.replace('GROUP BY dt,BINARY campaign_id',
+                                       'AND ' + predicate + ' GROUP BY dt,BINARY campaign_id'))
+        # Site-day existence must be checked even when there are no eligible Pages.
+        return queries + [coverage]
     return [sql, coverage]
 
 
 def query_batches(reader, catalog, platform, site, windows, first):
     batches = [windows[offset:offset + 7] for offset in range(0, len(windows), 7)]
-    def read_batch(batch):
+    page_dates = facebook_page_dates(catalog, site) if platform == 'facebook' else None
+
+    def plan(batch, page_batch):
         sql = []
         for begin, stop in batch:
-            queries = statements(catalog, platform, site, begin, stop)
-            sql.extend(queries if stop >= first else queries[1:])
-        return batch, reader.query(sql)
+            queries = statements(catalog, platform, site, begin, stop,
+                                 page_dates=page_dates, page_batch=page_batch)
+            sql.extend(queries if stop >= first else queries[-1:])
+        return sql
+
+    def read_batch(batch):
+        try:
+            return batch, reader.query(plan(batch, FB_PAGE_BATCH))
+        except RuntimeError as exc:
+            if platform != 'facebook' or str(exc) != 'source_query_failed_3024':
+                raise
+            # Discard the failed transaction. Retry the complete date batch
+            # once with smaller ranges, still on one gated read-only connection.
+            print(encoded(dict(event='source_batch_retry', source=source_key(platform, site),
+                               start=batch[0][0], end=batch[-1][1], mysql_code=3024)), flush=True)
+            return batch, reader.query(plan(batch, FB_PAGE_BATCH // 4))
+
     workers = 2 if platform == 'facebook' else 1
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for offset in range(0, len(batches), workers):
