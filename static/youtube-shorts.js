@@ -8,7 +8,7 @@
   const split = s => s.trim().split(/[\s,，;；]+/).filter(Boolean);
   const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
   const modes = {template:'按模板选材',drama:'指定爆款剧',material:'指定素材',pool:'素材池分配',serial:'短剧连载'};
-  const states = {on:'已启用',off:'已停用',pending:'待执行',skipped:'已跳过',preparing:'准备中',review:'待审封面',queued:'排队中',published:'已发布',unknown:'待核对',failed:'失败',scheduled:'已预约',available:'可用',reserved:'已预留',waiting:'待续发',processing:'处理中'};
+  const states = {on:'已启用',off:'已停用',pending:'待执行',skipped:'已跳过',preparing:'准备中',review:'待审封面',queued:'排队中',published:'已发布',unknown:'待核对',failed:'失败',cancelled:'已取消',scheduled:'已预约',available:'可用',reserved:'已预留',waiting:'待续发',processing:'处理中'};
   const labels = {roas:'D0 ROAS',spend:'消耗',x_views:'播放',x_likes:'点赞',x_comments:'评论',x_shares:'分享',x_revenue:'归属收入',x_visits:'落地页访问'};
   const sources = {x:'X',facebook:'Facebook',all:'X + Facebook 合计',youtube:'YouTube'};
   const models = {income:'频道收入画像',rules:'模板规则'};
@@ -57,14 +57,32 @@
       throw new Error(data?'请求结果待核对，请先刷新记录，避免重复提交。':'读取失败，请稍后再试。');
     } finally { clearTimeout(timer); }
   }
-  function ask(title,text,label) {
+  function publishTime(value) {
+    const d=new Date(value+(value.length===16?':00':'')+'+08:00');
+    if(!(d.getTime()>Date.now()))throw new Error('请指定未来的公开时间。');
+    return d.toISOString().replace('.000Z','Z');
+  }
+  function ask(title,text,label,reschedule=false) {
     const node=id('confirm');
     id('confirm-title').textContent=title;id('confirm-text').textContent=text;id('proceed').textContent=label;
+    let input,answer=true;
+    if(reschedule){
+      id('confirm-text').insertAdjacentHTML('beforeend','<label style="margin-top:14px">新的公开时间（北京时间）<input type="datetime-local" id="retry-at" required></label>');
+      input=id('retry-at');
+      input.oninput=()=>input.setCustomValidity('');
+    }
     node.returnValue=''; node.showModal();
     return new Promise(resolve=>{
-      id('proceed').onclick=()=>node.close('yes');
+      id('proceed').onclick=()=>{
+        if(input){
+          if(!input.reportValidity())return;
+          try{answer=publishTime(input.value);}
+          catch(err){input.setCustomValidity(err.message);input.reportValidity();return;}
+        }
+        node.close('yes');
+      };
       id('cancel').onclick=()=>node.close('no');
-      node.onclose=()=>resolve(node.returnValue==='yes');
+      node.onclose=()=>resolve(node.returnValue==='yes'&&answer);
     });
   }
   function modal(title,html) {
@@ -337,13 +355,15 @@
       const actions=[];
       if(r.video_id)actions.push(`<a target="_blank" rel="noopener" href="https://www.youtube.com/shorts/${encodeURIComponent(r.video_id)}">查看视频 ↗</a>`);
       if(r.task_id&&(r.has_task??!['pending','reserved'].includes(r.status)))actions.push(`<a target="_blank" rel="noopener" href="/youtube-publish.html?task_id=${encodeURIComponent(r.task_id)}">${r.status==='review'?'审核封面':'查看任务'} ↗</a>`);
-      if(r.task_id&&(r.can_retry??(r.status==='failed')))actions.push(button('retry','重试准备',r.task_id));
+      if(r.task_id&&r.can_retry)actions.push(button('retry','重试准备',r.task_id));
+      if(r.task_id&&r.can_release)actions.push(button('release','结束本次预留',r.task_id));
+      const reason=r.reason||r.error_message||r.error_code||(r.status==='failed'?(r.has_task?'请打开原任务核对失败原因。':'准备失败，请核对素材和频道。'):'');
       return [`<b>${escape(r.channel_name||r.channel_id)}</b><small>${escape(r.language)}</small>`,
         title?`<b>${escape(title)}</b><small>${escape(r.content_id)}</small><small>${escape(episode)}素材 ${escape(r.material_id)} ${escape(r.material_name)}${r.source_duration_seconds?' · '+escape(r.source_duration_seconds)+'s':''}</small>${metricsHtml(r)}`:'—',
-        r.scheduled_at?stamp(r.scheduled_at):r.status==='reserved'?'待排期':r.status==='skipped'?'—':'尽快公开',
+        r.scheduled_at?stamp(r.scheduled_at):r.status==='reserved'?'待排期':['skipped','cancelled','failed'].includes(r.status)?'—':'尽快公开',
         `<span class="code">${escape(r.code||'—')}</span>`,
         copy?`<strong>${escape(r.title)}</strong><pre>${escape(r.description)}</pre>`:'—',
-        `${tag(r.status)}<small>${escape(r.reason||'')}</small><div class="row">${actions.join('')}</div>`];
+        `${tag(r.status)}<small>${escape(reason)}</small><div class="row">${actions.join('')}</div>`];
     }),'无匹配素材');
   }
   function displayRun(batch) {
@@ -352,6 +372,7 @@
       ${button('detail','刷新批次',batch.id,'')}</div>
       <section class="results" data-run="${escape(batch.id)}"><h3>共 ${batch.total} 条 · 已发布 ${batch.published} · 跳过 ${batch.skipped} · 失败 ${batch.failed}</h3>${rowsHtml(batch)}</section>
       <p class="hint">「待核对」需先通过任务核实 YouTube 回执。仅未进入发布流程的失败项可以在这里重试。</p>`);
+    body.querySelector('[data-run]').rows=batch.rows;
   }
   async function runDetail(key) {
     const n=seq;
@@ -414,11 +435,7 @@
       const b={version:t.version,mode:e.mode.value,channel_ids:picked(),publish_at:''};
       try {
         if(!b.channel_ids.length)throw new Error('请选择参与频道。');
-        if(e.when.value==='at'){
-          const d=new Date(e.publish_at.value+(e.publish_at.value.length===16?':00':'')+'+08:00');
-          if(!(d.getTime()>Date.now()))throw new Error('请指定未来的公开时间。');
-          b.publish_at=d.toISOString().replace('.000Z','Z');
-        }
+        if(e.when.value==='at')b.publish_at=publishTime(e.publish_at.value);
         if(b.mode==='drama'){
           b.content_ids=split(e.content_ids.value);b.resource_ids=split(e.resource_ids.value);
           if(!(b.content_ids.length+b.resource_ids.length))throw new Error('请填写剧目或资源 ID。');
@@ -507,11 +524,21 @@
       case 'records':await showTab('runs',k);break;
       case 'refresh-runs':await showTab('runs');break;
       case 'detail':await runDetail(k);break;
+      case 'release':
       case 'retry':{
-        const run=body.querySelector('[data-run]').dataset.run;
-        if(!await ask('重试任务准备？','将保留原素材和追剧码，已进入发布流程的任务不会重复提交。','确认重试'))return;
+        const panel=body.querySelector('[data-run]'),run=panel.dataset.run;
+        const row=panel.rows.find(r=>r.task_id===k),data={task_id:k};
+        if(a==='release'){
+          if(!row?.can_release||!await ask('结束本次预留？','只会取消尚未准备的预留。连载后续待发的集也会释放，不影响已创建的发布任务。','确认结束'))return;
+        }else{
+          if(!row?.can_retry)return;
+          const expired=!!row.scheduled_at&&Date.parse(row.scheduled_at)<=Date.now();
+          const answer=await ask('重试任务准备？',(expired?'原预约时间已过，请重新安排公开时间。':'')+'将保留原素材和追剧码，已进入发布流程的任务不会重复提交。','确认重试',expired);
+          if(!answer)return;
+          if(expired)data.publish_at=answer;
+        }
         locked=true;
-        try{displayRun(await api(`/runs/${run}/retry`,{task_id:k}));}finally{locked=false;}
+        try{displayRun(await api(`/runs/${run}/${a}`,data));}finally{locked=false;}
         break;
       }
       case 'stock':await inventory(t);break;
@@ -537,7 +564,7 @@
     });
     id('search').oninput=id('enabled').onchange=renderList;
     id('run-mode').innerHTML=opts({'':'全部方式',...modes});
-    id('run-status').innerHTML=opts({'':'全部状态',...Object.fromEntries(['pending','review','scheduled','published','skipped','unknown','failed'].map(k=>[k,states[k]]))});
+    id('run-status').innerHTML=opts({'':'全部状态',...Object.fromEntries(['pending','review','scheduled','published','skipped','unknown','failed','cancelled'].map(k=>[k,states[k]]))});
     for(const element of [runFilter,id('run-mode'),id('run-status')])element.onchange=renderRuns;
     auth=await api('/api/ui/topbar');
     UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton',refreshButton:'#refreshPage'});

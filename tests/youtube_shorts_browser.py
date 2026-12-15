@@ -95,6 +95,14 @@ class Fixture:
             return dict(pending=True, request_id=token)
         if path=='/runs':
             return dict(items=self.runs)
+        if path in ('/runs/10/retry','/runs/10/release'):
+            batch=self.runs[-1]
+            row=batch['rows'][0]
+            status='pending' if path.endswith('/retry') else 'cancelled'
+            row.update(status=status,reason='',can_retry=False,can_release=False,
+                       scheduled_at=data.get('publish_at',row['scheduled_at']))
+            batch.update(status=status,failed=0)
+            return batch
         if path=='/runs/10':
             return self.runs[-1]
         raise AssertionError(path)
@@ -173,6 +181,44 @@ def check(page, fixture, out):
     click('detail')
     expect(at('dialog-body')).to_contain_text('W9F3')
     expect(at('dialog-body').locator('a')).to_have_attribute('href','/youtube-publish.html?task_id=test-task')
+    expect(at('dialog-body').locator('[data-action=release]')).to_have_count(0)
+    batch=fixture.runs[-1]
+    batch.update(status='failed', failed=1)
+    row=batch['rows'][0]
+    row.update(has_task=False,status='failed',scheduled_at='2001-04-03T08:00:00Z',
+               can_retry=True, can_release=True, reason='已错过预约时间')
+    at('dialog-body').locator('[data-action=detail]').click()
+    expect(at('dialog-body')).to_contain_text('已错过预约时间')
+    click('retry')
+    at('proceed').click()
+    expect(at('confirm')).to_be_visible()
+    at('retry-at').fill('2020-01-01T08:00')
+    at('proceed').click()
+    expect(at('confirm')).to_be_visible()
+    assert not any(k.endswith('/retry') for k,v in fixture.log)
+    at('retry-at').fill('2039-01-01T08:05')
+    at('proceed').click()
+    expect(at('dialog-body').locator('[data-action=retry]')).to_have_count(0)
+    expect(at('dialog-body')).to_contain_text('待执行')
+    assert fixture.log[-1]==('/runs/10/retry',dict(task_id='test-task',publish_at='2039-01-01T00:05:00Z'))
+    row.update(status='failed',can_retry=True)
+    at('dialog-body').locator('[data-action=detail]').click()
+    click('retry')
+    expect(at('retry-at')).to_have_count(0)
+    at('proceed').click()
+    expect(at('dialog-body').locator('[data-action=retry]')).to_have_count(0)
+    expect(at('dialog-body')).to_contain_text('待执行')
+    assert fixture.log[-1]==('/runs/10/retry',dict(task_id='test-task'))
+    row.update(status='reserved',can_release=True)
+    at('dialog-body').locator('[data-action=detail]').click()
+    click('release')
+    expect(at('confirm')).to_contain_text('不影响已创建的发布任务')
+    at('cancel').click()
+    assert not any(k.endswith('/release') for k,v in fixture.log)
+    click('release')
+    at('proceed').click()
+    expect(at('dialog-body')).to_contain_text('已取消')
+    assert fixture.log[-1]==('/runs/10/release',dict(task_id='test-task'))
     click('close')
     page.locator('[data-view=templates]').click()
     click('new')
