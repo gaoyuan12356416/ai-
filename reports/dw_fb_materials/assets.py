@@ -51,9 +51,9 @@ def config():
     cfg = {}
     for line in (APP/'.env').read_text().splitlines():
         k, _, v = line.partition('=')
-        if k.startswith(('AD_CONTROL_ACTION_LOG_MYSQL_', 'COS_')):
+        if k.startswith(('AD_CONTROL_ACTION_LOG_MYSQL_', 'COS_')) or k=='AD_CONTROL_ACTION_LOG_DB_NAME':
             cfg[k] = v.strip().strip('"').strip("'")
-    if (cfg.get('AD_CONTROL_ACTION_LOG_MYSQL_DB_NAME')!='ads_ai'
+    if (cfg.get('AD_CONTROL_ACTION_LOG_DB_NAME')!='ads_ai'
             or cfg.get('AD_CONTROL_ACTION_LOG_MYSQL_PORT')!='63353'
             or cfg.get('COS_BUCKET')!='ads-ai-1306474899' or cfg.get('COS_REGION')!='ap-hongkong'):
         raise RuntimeError('Unexpected asset destination')
