@@ -52,7 +52,7 @@ def _language(row):
     return language_key('pl' if row.get('lang_id') == 23 else LANGUAGES.get(row.get('lang_id')))
 
 
-def _note_materials(select, schema, stories, config):
+def _note_materials(select, schema, stories, config, now):
     # These are early availability hints, never material reservations. Read
     # current media, duration, eligibility and history again at final selection.
     from features.material_products import selected
@@ -63,13 +63,18 @@ def _note_materials(select, schema, stories, config):
         story['source_material_count'] = 0
     rule = config.get('material_rule', {})
     predicates = []
-    durations = []
+    filter_params = []
     for key, op in [('duration_min_seconds', '>='), ('duration_max_seconds', '<=')]:
         if rule.get(key) is not None:
             predicates.append('s.video_duration' + op + '%s')
-            durations.append(rule[key])
+            filter_params.append(rule[key])
     table = _table(schema, 'ads_custom_source')
     filters = ''.join(' AND ' + field for field in predicates)
+    if rule.get('upload_time'):
+        from features import material_upload_time
+        sql, params = material_upload_time.predicate(material_upload_time.bounds(rule['upload_time'], now))
+        filters += sql
+        filter_params.extend(params)
     product_slots = ','.join(['%s'] * len(products))
     for ids in _chunks(list(stories)):
         marks = ','.join(['%s'] * len(ids))
@@ -80,7 +85,7 @@ def _note_materials(select, schema, stories, config):
                      AND s.product IN ({product_slots}) AND s.type=2 AND s.is_delete=0
                      AND s.url<>'' {filters}
                    GROUP BY s.data_source_id,LOWER(TRIM(s.language))"""
-        params = (int(config.get('material_data_source', 6)), *ids, *products, *durations)
+        params = (int(config.get('material_data_source', 6)), *ids, *products, *filter_params)
         for row in select(sql, params):
             story = stories.get(str(row['content_id']))
             if story and language_key(row['lang']) == story['language']:
@@ -108,7 +113,7 @@ def discover(select, schema, window, now_epoch, *, material_config=None):
             'time_source': launch.TIME_SOURCE, 'time_zone': 'Asia/Shanghai'}
     if material_config is not None and stories:
         try:
-            _note_materials(select, schema, stories, material_config)
+            _note_materials(select, schema, stories, material_config, now)
         except Exception as exc:
             # A material hint is advisory. A failed hint must not discard the
             # schedule snapshot or prevent independent profiles from proceeding.

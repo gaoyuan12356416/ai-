@@ -299,7 +299,8 @@ class ReadOnlyRepositoryTests(unittest.TestCase):
         self.assertIn("i.release_status=%s", drama_sql)
         self.assertIn("i.deploy_time<=%s", drama_sql)
         self.assertIn("resource_type_v2 AS CHAR) IN (%s)", drama_sql)
-        self.assertEqual(drama_params, (1479, 1, "en", 0, 200, 50, "2"))
+        self.assertIn("i.drama_status IN (%s,%s)", drama_sql)
+        self.assertEqual(drama_params, (1479, 1, 2, 3, "en", 0, 200, 50, "2"))
 
         material_repository, material_connection = mysql_repo(
             [
@@ -325,6 +326,8 @@ class ReadOnlyRepositoryTests(unittest.TestCase):
         self.assertEqual(materials[0].material_id, "101")
         material_sql, material_params = material_connection.cursor_value.executions[0]
         self.assertIn("FORCE INDEX (idx_source_type_source_id)", material_sql)
+        self.assertIn("UNIX_TIMESTAMP(s.created_at) AS uploaded_at", material_sql)
+        self.assertNotIn("UNIX_TIMESTAMP(s.created_at) >=", material_sql)
         self.assertEqual(
             material_params,
             (6, "C1", "Dramawave", 2, 0, "en", 0, 14400),

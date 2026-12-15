@@ -70,6 +70,7 @@ def record(db, post, cutoff):
 
 def totals(db, source, level, language, products, start, end):
     """Return the same counted-evidence tuples as the cumulative selector."""
+    from features.material_products import effect_catalog_sql
     aliases = {'ja':('ja','jp'),'tl':('tl','fil')}.get(language,(language,))
     where = 'lower(p.language) IN ('+','.join('?' for _ in aliases)+')'
     args = list(aliases)
@@ -80,7 +81,7 @@ def totals(db, source, level, language, products, start, end):
     start_at = datetime.combine(date.fromisoformat(start),datetime.min.time(),BJ).timestamp()
     where += " AND strftime('%s',p.published_at)+0<?"
     args.append(end_at)
-    fields = 'p.catalog,p.content_id'+(',p.namespace,p.material_id' if level=='material' else '')
+    fields = effect_catalog_sql(products)+',p.content_id'+(',p.namespace,p.material_id' if level=='material' else '')
     rows = db.execute(f'SELECT p.post_id,{fields},p.published_at FROM {source}.posts p WHERE {where}',args).fetchall()
     count = len(fields.split(','))
     if not db.execute(f"SELECT 1 FROM {source}.sqlite_master WHERE name='counter_day'").fetchone():

@@ -8,7 +8,8 @@
   <title>X 标签画像自动发布模板 - AI自动后台</title>
   <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8" />
   <link rel="stylesheet" href="/x-tag-auto-publish.css?v=20261105membership1" />
-<link rel="stylesheet" href="/x-tag-publish-ui.css?v=1" />  <link rel="stylesheet" href="/x-tag-template-layout.css?v=20261119-2" />
+  <link rel="stylesheet" href="/x-tag-publish-ui.css?v=1" />
+  <link rel="stylesheet" href="/x-tag-template-layout.css?v=20261215-upload" />
 </head>
 <body>
   <div class="app">
@@ -64,8 +65,36 @@
                   </div>
                   <div class="field span-2">
                     <label id="materialProductsLabel">素材产品（可多选）</label>
-                    <div id="materialProducts" role="group" aria-labelledby="materialProductsLabel"></div>
+                    <div id="materialProducts" data-social-mobo="true" role="group" aria-labelledby="materialProductsLabel"></div>
                     <span class="helper">默认 DramaWave，按所选产品范围筛选素材。</span>
+                  </div>
+                  <div class="field span-2">
+                    <label for="uploadMode">素材上传时间（北京时间）</label>
+                    <div class="upload-controls">
+                      <select id="uploadMode" aria-controls="uploadRecent uploadRange">
+                        <option value="all">不限</option>
+                        <option value="recent">最近 N 天</option>
+                        <option value="range">自定义时间段</option>
+                      </select>
+                      <div class="upload-point hidden" id="uploadRecent">
+                        <label for="uploadDays">最近</label>
+                        <input id="uploadDays" type="number" min="1" max="3650" step="1" value="7" aria-label="最近上传天数" />
+                        <span>天</span>
+                      </div>
+                      <div class="upload-controls hidden" id="uploadRange">
+                        <div class="upload-point">
+                          <label for="uploadStartDate">从</label>
+                          <input type="date" id="uploadStartDate" aria-label="上传开始日期" />
+                          <input type="time" id="uploadStartTime" value="00:00" aria-label="上传开始时间" />
+                        </div>
+                        <div class="upload-point">
+                          <label for="uploadEndDate">至</label>
+                          <input type="date" id="uploadEndDate" aria-label="上传结束日期" />
+                          <input type="time" id="uploadEndTime" value="23:59" aria-label="上传结束时间" />
+                        </div>
+                      </div>
+                    </div>
+                    <span class="helper" id="uploadHint">按素材首次上传到素材库的时间筛选，适用于所有已选产品。</span>
                   </div>
                   <div class="field">
                     <label>剧语言</label>
@@ -297,6 +326,7 @@
                   <div class="summary-item"><span>剧语言</span><strong id="summaryLanguage">读取 X 账户设置</strong></div>
                   <div class="summary-item"><span>已选账号</span><strong id="summaryAccounts">0 个</strong></div>
                   <div class="summary-item"><span>指标口径</span><strong id="summaryMetric">platform=0 / 7 天</strong></div>
+                  <div class="summary-item"><span>素材上传时间（北京时间）</span><strong id="summaryUpload">不限</strong></div>
                   <div class="summary-item"><span>剧排序</span><strong id="summaryDramaSort">D0 ROAS / 倒序</strong></div>
                   <div class="summary-item"><span>素材排序</span><strong id="summaryMaterialSort">D0 ROAS / 倒序</strong></div>
                   <div class="summary-item"><span>发布时间</span><strong id="summarySchedule">每天 11:00</strong></div>
@@ -330,8 +360,8 @@
   <script src="/quick-nav.js?v=3e6e44f6a699"></script>
   <script src="/x-tag-auto-publish-common.js?v=20261119-fast1"></script>
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
-  <script src="/material-product-picker.js?v=20261118products1"></script>
+  <script src="/material-product-picker.js?v=20261215-mobo"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/x-tag-auto-publish-template.js?v=20261211-account-save"></script>
+  <script src="/x-tag-auto-publish-template.js?v=20261215-upload"></script>
 </body>
 </html>

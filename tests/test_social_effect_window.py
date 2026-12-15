@@ -39,6 +39,13 @@ class WindowTest(unittest.TestCase):
         values,_,_=selection.load('material',source,'en',['Dramawave'],dates=window.bounds(days,NOW))
         return {k[-1]:selection.evidence(v) for k,v in values.items()}
 
+    def test_social_mobo_legacy_catalog_and_dramawave_stay_separate(self):
+        self.publish('2026-11-26', [post('1',product='社媒moboreel',views=10),
+                                    post('2',product='Dramawave',views=100)], 'x')
+        for dates in (None, window.bounds(1, NOW)):
+            values, _, _ = selection.load('drama', 'x', 'en', ['社媒moboreel', 'Dramawave'], dates=dates)
+            self.assertEqual(set(values), {('moboreels','old'), ('dramawave','old')})
+
     def test_old_post_increments_and_income_are_windowed(self):
         self.publish('2026-11-19',[post(views=100,likes=20,comments=3,shares=1)])
         self.publish('2026-11-25',[post(views=160,likes=27,comments=5,shares=4)])

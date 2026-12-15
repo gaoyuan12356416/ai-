@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
+from features.material_products import MOBO_PRODUCTS
 from . import store
 from .model import FILTERS,aggregate
 from features.social_material_effects.percentile import rules_enabled as percent_enabled, select as select_percent
@@ -22,7 +23,9 @@ def config_enabled(config):
 def x_snapshot(request, inputs):
     meta,path = store.current()
     products = {p.casefold() for p in getattr(request.rules,'material_products',())}
-    rows = [p for p in store.rows(path,'posts') if p['language']==request.language
+    # Older effect snapshots label social Mobo uploads as DramaWave.
+    rows = [dict(p, catalog='moboreels') if p['product'].casefold() in MOBO_PRODUCTS else p
+            for p in store.rows(path,'posts') if p['language']==request.language
             and (not products or p['product'].casefold() in products)]
     return dict(meta=dict(meta,versions={'x':meta['version']}),channels=inputs,legacy=True,
                 material={(r['namespace'],r['material_id']):r for r in aggregate(rows)},
@@ -89,7 +92,7 @@ def facts(candidate,level):
     if level=='drama':
         key=(candidate.catalog,candidate.content_id)
     else:
-        catalog = 'moboreels' if candidate.source.product.casefold() in ('moboreels','moboshort') else 'dramawave'
+        catalog = 'moboreels' if candidate.source.product.casefold() in MOBO_PRODUCTS else 'dramawave'
         key=(catalog,candidate.source.content_id,'ads_custom_source',str(candidate.source.material_id))
     return evidence(snapshot[level].get(key))
 

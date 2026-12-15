@@ -185,6 +185,7 @@ def selector_rules(
                 "cooldown_days": config.get("cooldown_days", 0),
             },
             "material": {
+                "upload_time": material.get("upload_time"),
                 "effect_channel": material.get("effect_channel", "x"),
                 "social_top_percent": material.get("social_top_percent"),
                 "x_effect": {m: {"min": material.get("x_"+m+"_min"), "max": material.get("x_"+m+"_max")} for m in ("views","likes","comments","shares","revenue")},

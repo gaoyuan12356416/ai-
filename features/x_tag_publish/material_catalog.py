@@ -9,9 +9,9 @@ import logging
 import os
 from datetime import datetime, timezone
 
+from features import material_upload_time
+from features.material_products import MOBO_PRODUCTS, material_language_sql
 from features.x_auto_posts.repositories import BlacklistSnapshot, DramaSourceRow, MetricWindowSnapshot
-
-MOBO_PRODUCTS = frozenset({'moboreels', 'moboshort'})
 
 
 def upcoming_plan(source, config, now):
@@ -34,7 +34,7 @@ def upcoming_plan(source, config, now):
 
 
 class CatalogSource:
-    def __init__(self, original, products, *, window=0, now_epoch=None):
+    def __init__(self, original, products, *, window=0, now_epoch=None, upload_bounds=None):
         self.original = original
         self.products = tuple(products)
         self.mobo_products = tuple(p for p in products if p.casefold() in MOBO_PRODUCTS)
@@ -48,6 +48,7 @@ class CatalogSource:
         self.mobo_ready_times = {}
         self.window = window
         self.now_epoch = now_epoch
+        self.upload_bounds = upload_bounds
 
     def assess_upcoming(self, plan, request):
         from features import moboreels_upcoming
@@ -107,16 +108,17 @@ class CatalogSource:
         # Explicit hit requests clear the window after adapting this source.
         window = self.window if kwargs.get('deploy_since_epoch') is not None else 0
         time_sql, time_params = launch.window_sql(window, self.now_epoch) if window else ('', ())
+        upload_sql, upload_params = material_upload_time.predicate(self.upload_bounds)
         sql = f'''SELECT d.story_id,d.story_name,d.source_publish_time FROM ads_ai.cdreader_koc_drama d
           WHERE d.institution_user_id=%s AND d.project_type=2 AND d.is_show=1 AND d.lang_id=%s
             {time_sql}
             AND EXISTS (SELECT 1 FROM `{self.schema}`.ads_custom_source s
               WHERE s.data_source_id=d.story_id AND s.data_source=%s
                 AND s.product IN ({placeholders}) AND s.type=2 AND s.is_delete=0
-                AND LOWER(TRIM(s.language))=LOWER(%s))
+                AND {material_language_sql(self.mobo_products)}=LOWER(%s) {upload_sql})
           ORDER BY d.story_id LIMIT 10001'''
         candidates = list(self.original._stream_select(sql,
-            (institution, lang_ids[0], *time_params, self.material_data_source, *self.mobo_products, language)))
+            (institution, lang_ids[0], *time_params, self.material_data_source, *self.mobo_products, language, *upload_params)))
         if len(candidates) > 10000:
             raise MoboreelsLinkError('Moboreels 候选范围过大，请缩小素材池')
         for row in candidates:
@@ -163,6 +165,7 @@ def for_request(selector, request):
     # context, without mutating a selector shared by concurrent requests.
     result = copy.copy(selector)
     result.source = CatalogSource(selector.source, products, window=request.rules.drama.launch_window_days,
+                                  upload_bounds=request.upload_bounds,
                                   now_epoch=int((request.now or datetime.now(timezone.utc)).timestamp()))
     result.metrics = CatalogMetrics(selector.metrics, result.source)
     return result

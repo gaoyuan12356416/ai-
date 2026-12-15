@@ -1,4 +1,13 @@
 /* Scoped to the template list/editor; shared publishing pages keep their layout. */
+.upload-controls, .upload-point { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.upload-controls > select { width: 182px; max-width: 100%; }
+.upload-point { gap: 7px; flex-wrap: nowrap; min-width: 0; color: #34465f; font-size: 13px; }
+.upload-point input { width: auto; min-width: 0; }
+#uploadDays { width: 94px; }
+@media (max-width: 620px) {
+  .upload-controls, .upload-controls > select, .upload-point { width: 100%; }
+  .upload-point input[type="date"] { flex: 1; }
+}
 .template-list-page .title p { max-width: 680px; }
 .template-list-page .topbar { flex-wrap: wrap; }
 .template-list-page #story-copy-option { gap: 8px 14px !important; font-size: 13px !important; }

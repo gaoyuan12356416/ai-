@@ -1,7 +1,24 @@
 """Material product filters shared by automatic publishing templates."""
 
 DEFAULT = "Dramawave"
-KNOWN = {p.casefold(): p for p in (DEFAULT, "Moboreels", "Moboshort", "DramawaveSource")}
+SOCIAL_MOBO = "社媒moboreel"
+MOBO_PRODUCTS = frozenset({"moboreels", "moboshort", SOCIAL_MOBO})
+KNOWN = {p.casefold(): p for p in (DEFAULT, "Moboreels", "Moboshort", "DramawaveSource", SOCIAL_MOBO)}
+
+
+def material_language_sql(products):
+    """Legacy social Mobo videos use jp for Japanese. The story catalog uses ja."""
+    language = "LOWER(TRIM(s.language))"
+    if SOCIAL_MOBO not in products:
+        return language
+    return f"CASE WHEN s.product='{SOCIAL_MOBO}' AND {language}='jp' THEN 'ja' ELSE {language} END"
+
+
+def effect_catalog_sql(products):
+    """Resolve social Mobo records even in historical snapshots labeled Dramawave."""
+    if SOCIAL_MOBO not in products:
+        return "catalog"
+    return f"CASE WHEN product COLLATE NOCASE='{SOCIAL_MOBO}' THEN 'moboreels' ELSE catalog END"
 
 
 def normalize(values):

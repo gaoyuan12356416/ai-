@@ -113,9 +113,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(fast._select_with_effects(request(), reserve=True), ['b'])
 
     def test_mobo_keeps_its_existing_separate_path(self):
-        fast = self.make_selector(snapshot({'a': Totals(500)}))
-        self.assertEqual(fast._select_with_effects(request(products=('Moboreels',)), reserve=False), ['a'])
-        self.assertEqual(len(fast.source.calls), 3)
+        for products in [('Moboreels',), ('社媒moboreel',), ('Dramawave', '社媒moboreel')]:
+            fast = self.make_selector(snapshot({'a': Totals(500)}))
+            self.assertEqual(fast._select_with_effects(request(products=products), reserve=False), ['a'])
+            self.assertEqual(len(fast.source.calls), 3)
 
     def test_snapshot_and_selector_not_mutated_across_concurrent_accounts(self):
         data = snapshot({'a': Totals(500), 'b': Totals(100)})

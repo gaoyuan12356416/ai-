@@ -243,12 +243,21 @@ def _drama_rule(raw: Any) -> Dict[str, Any]:
 
 
 def _material_rule(raw: Any) -> Dict[str, Any]:
+    from features.material_upload_time import normalize
     value = _mapping(raw, "素材筛选")
     result = _range_rule(
         value,
         label="素材筛选",
         extra_required={"duration_min_seconds", "duration_max_seconds"},
+        extra_optional={"upload_time"},
     )
+    try:
+        upload_time = normalize(value.get("upload_time"))
+    except ValueError as exc:
+        raise ValidationError("invalid_request", str(exc)) from None
+    if upload_time:
+        result["upload_time"] = upload_time
+
     def duration_bound(key: str, label: str, floor: int) -> Optional[int]:
         raw = value.get(key)
         if raw is None or raw == "":

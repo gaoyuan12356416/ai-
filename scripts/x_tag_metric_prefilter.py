@@ -49,6 +49,7 @@ class MetricReader:
 
 
 def install(service):
+    from features.material_products import MOBO_PRODUCTS
     from features.x_auto_posts.repositories import MetricTotals
     from features.x_auto_posts.selector import NoEligibleMaterial
     original_selector = service.TwoStageSelector
@@ -76,7 +77,7 @@ def install(service):
             # Without a positive paid-metric requirement, a material absent
             # from the snapshot can still pass. Keep the complete source scan.
             # Mobo uses a distinct metric/catalog adapter and stays unchanged.
-            if (any(p.casefold() in {'moboreels', 'moboshort'}
+            if (any(p.casefold() in MOBO_PRODUCTS
                     for p in request.rules.material_products)
                     or (rule.spend.contains(empty.spend)
                         and rule.d0_roas.contains(empty.d0_roas))):

@@ -23,6 +23,7 @@ def load(level, source, language, products, root=None, *, dates=None):
 
 @lru_cache(maxsize=12)
 def _load(root, files, level, sources, language, products, dates=None):
+    from features.material_products import effect_catalog_sql
     with data.reading(sources,root) as (db,meta):
         if dates is not None:
             facts = {}
@@ -42,7 +43,7 @@ def _load(root, files, level, sources, language, products, dates=None):
         if products:
             where += ' AND product COLLATE NOCASE IN ('+ ','.join('?' for _ in products) + ')'
             args.extend(products)
-        fields = 'catalog,content_id' + (',namespace,material_id' if level=='material' else '')
+        fields = effect_catalog_sql(products) + ',content_id' + (',namespace,material_id' if level=='material' else '')
         q = ' UNION ALL '.join(f'SELECT * FROM {s}.rollup WHERE {where}' for s in sources)
         totals = ','.join(f'SUM({k}),SUM(n_{k})' for k in METRICS)
         count = len(fields.split(','))

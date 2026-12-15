@@ -8,6 +8,7 @@
       ? config.material_products : [config.material_product || config.product || "Dramawave"];
     const selected = new Set(values.map(value => String(value).trim().toLowerCase()));
     const options = root.dataset.sourceOption === "true" ? [...known, "DramawaveSource"] : [...known];
+    if (root.dataset.socialMobo === "true") options.push("社媒moboreel");
     values.forEach(value => {
       if (!options.some(option => option.toLowerCase() === String(value).toLowerCase())) options.push(String(value));
     });

@@ -9,6 +9,7 @@ constraint are all evaluated before the selected identity leaves this layer.
 from __future__ import annotations
 
 from features.social_material_effects.percentile import normalize as normalize_top_percent, rules_enabled as top_percent_enabled
+from features import material_upload_time
 
 from features.hit_publish import future_allowed, future_scope, FUTURE_TIMES, target_language
 from features.drama_launch_window import normalize as launch_window, bounds as launch_bounds, is_range, release_timing
@@ -330,17 +331,19 @@ class MaterialFilterRule:
     x_effect: Mapping[str, DecimalRange] = field(default_factory=dict)
     effect_channel: str = "x"
     social_top_percent: Optional[Mapping[str, Any]] = None
+    upload_time: Optional[Mapping[str, Any]] = None
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "MaterialFilterRule":
         raw = {} if raw in (None, "") else raw
         if not isinstance(raw, Mapping):
             raise ValueError("material rule must be an object")
-        allowed = {"spend", "d0_roas", "duration_seconds", "sort", "x_effect", "effect_channel", "social_top_percent"}
+        allowed = {"spend", "d0_roas", "duration_seconds", "sort", "x_effect", "effect_channel", "social_top_percent", "upload_time"}
         if set(raw).difference(allowed):
             raise ValueError("material rule has unknown fields")
         return cls(
             spend=DecimalRange.from_mapping(raw.get("spend"), "material spend"),
+            upload_time=material_upload_time.normalize(raw.get("upload_time")),
             d0_roas=DecimalRange.from_mapping(raw.get("d0_roas"), "material D0 ROAS"),
             duration_seconds=DecimalRange.from_mapping(
                 raw.get("duration_seconds"),
@@ -426,6 +429,7 @@ class SelectionRules:
                 "cooldown_days": int(self.drama.cooldown_days),
             },
             "material": {
+                **({"upload_time": dict(self.material.upload_time)} if self.material.upload_time else {}),
                 "effect_channel": self.material.effect_channel,
                 "social_top_percent": self.material.social_top_percent,
                 "x_effect": {k: v.as_dict() for k, v in self.material.x_effect.items()},
@@ -456,6 +460,7 @@ class SelectionRequest:
     wait_for_availability: bool = False
     batch_full_material_ids: frozenset[str] = frozenset()
     release_anchor: Optional[int] = None
+    upload_bounds: Optional[Tuple[Optional[int], Optional[int]]] = field(init=False)
 
     def __post_init__(self) -> None:
         for value, label in (
@@ -468,7 +473,9 @@ class SelectionRequest:
         if not _ACCOUNT_ID.fullmatch(str(self.account_id or "").strip()):
             raise ValueError("account_id is invalid")
         canonical_language(self.language)
-        _current_utc(self.now)
+        now = _current_utc(self.now)
+        object.__setattr__(self, "upload_bounds",
+                           material_upload_time.bounds(self.rules.material.upload_time, int(now.timestamp())))
         if (
             not isinstance(self.claim_token, str)
             or len(self.claim_token) > 512
@@ -540,6 +547,8 @@ class CandidateSource(Protocol):
         *,
         content_id: str,
         language: str,
+        products: Sequence[str] = (DEFAULT_PRODUCT,),
+        upload_bounds=None,
     ) -> List[MaterialSourceRow]:
         ...
 
@@ -734,6 +743,7 @@ def _drama_snapshot(item: DramaCandidate) -> Dict[str, Any]:
 def _material_snapshot(item: MaterialCandidate) -> Dict[str, Any]:
     result = {
         "material_id": item.source.material_id,
+        **({"uploaded_at": item.source.uploaded_at} if item.source.uploaded_at is not None else {}),
         "product": item.source.product,
         "content_id": item.source.content_id,
         "language": item.source.language,
@@ -914,6 +924,9 @@ class TwoStageSelector:
             normalized_rows.append((material_id, row))
             identity_counts[material_id] = identity_counts.get(material_id, 0) + 1
         for material_id, row in normalized_rows:
+            if not material_upload_time.matches(request.upload_bounds, row.uploaded_at):
+                self._reject(rejection_counts, "material_upload_time")
+                continue
             if identity_counts[material_id] != 1:
                 self._reject(rejection_counts, "material_identity_ambiguous")
                 continue
@@ -1085,8 +1098,10 @@ class TwoStageSelector:
             else None
         )
 
-        product_filter = ({} if request.rules.material_products == (DEFAULT_PRODUCT,)
+        source_filters = ({} if request.rules.material_products == (DEFAULT_PRODUCT,)
                           else {"products": request.rules.material_products})
+        if request.upload_bounds:
+            source_filters["upload_bounds"] = request.upload_bounds
         percentile_materials = None
         if top_percent_enabled(request.rules):
             from features.x_material_effects.selection import retain_percent
@@ -1099,7 +1114,7 @@ class TwoStageSelector:
             all_materials = {}
             for drama in dramas:
                 source_rows = self.source.list_material_rows(content_id=drama.content_id,
-                                                            language=language, **product_filter)
+                                                            language=language, **source_filters)
                 all_materials[drama.catalog, drama.content_id] = self._eligible_materials(
                     request, drama, source_rows, initial_blacklist, metric_snapshot, rejection_counts)
             kept = retain_percent([m for rows in all_materials.values() for m in rows],
@@ -1126,7 +1141,7 @@ class TwoStageSelector:
                 materials = percentile_materials[drama.catalog, drama.content_id]
             else:
                 material_rows = self.source.list_material_rows(content_id=drama.content_id,
-                                                                language=language, **product_filter)
+                                                                language=language, **source_filters)
                 materials = self._eligible_materials(request, drama, material_rows, initial_blacklist,
                                                      metric_snapshot, rejection_counts)
             for material in materials:
@@ -1195,7 +1210,8 @@ class TwoStageSelector:
                     snapshot["hit_publish_timing"] = release_timing(drama.deploy_time, now_utc)
                 if not reserve:
                     return ReservedSelection(
-                        reservation={"selection_snapshot": snapshot} if snapshot["x_effect"] or snapshot.get('material_window') else {},
+                        reservation={"selection_snapshot": snapshot} if (
+                            snapshot["x_effect"] or snapshot.get('material_window') or request.upload_bounds) else {},
                         drama=drama,
                         material=validated,
                         metric_dates=metric_dates,

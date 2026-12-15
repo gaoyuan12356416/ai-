@@ -232,6 +232,7 @@ class MaterialSourceRow:
     video_duration: Decimal
     data_source: int
     tag_name: str = ""
+    uploaded_at: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -580,8 +581,11 @@ class ReadOnlyMySQLRepository:
         content_id: str,
         language: str,
         products: Sequence[str] = (DEFAULT_PRODUCT,),
+        upload_bounds=None,
     ) -> List[MaterialSourceRow]:
-        from features.material_products import normalize
+        from features.material_products import material_language_sql, normalize
+        from features.material_upload_time import predicate
+        upload_sql, upload_params = predicate(upload_bounds)
         products = normalize(products)
         normalized_content_id = _text(content_id, "content_id", limit=128)
         normalized_language = canonical_language(language)
@@ -589,8 +593,9 @@ class ReadOnlyMySQLRepository:
         sql = """
             SELECT CAST(s.id AS CHAR) AS material_id,
                    s.data_source_id AS content_id,
-                   s.language,s.product,s.type AS material_type,
+                   {material_language} AS language,s.product,s.type AS material_type,
                    s.is_delete,s.url AS media_url,
+                   UNIX_TIMESTAMP(s.created_at) AS uploaded_at,
                    COALESCE(s.name,'') AS material_name,
                    s.video_duration,s.data_source,
                    COALESCE(s.tag_name,'') AS tag_name
@@ -601,11 +606,13 @@ class ReadOnlyMySQLRepository:
                AND s.product IN ({product_params})
                AND s.type=%s
                AND s.is_delete=%s
-               AND LOWER(TRIM(s.language)) IN ({language_params})
+               AND {material_language} IN ({language_params})
                AND s.video_duration>%s
                AND s.video_duration<=%s
+               {upload_sql}
              ORDER BY s.id
-        """.format(schema=self.schema, language_params=",".join("%s" for _ in languages),
+        """.format(schema=self.schema, upload_sql=upload_sql, language_params=",".join("%s" for _ in languages),
+                   material_language=material_language_sql(products),
                    product_params=",".join("%s" for _ in products))
         params = (
             self.material_data_source,
@@ -616,6 +623,7 @@ class ReadOnlyMySQLRepository:
             *languages,
             0,
             MAX_X_AUTO_DURATION_SECONDS,
+            *upload_params,
         )
         rows: List[MaterialSourceRow] = []
         for row in self._stream_select(sql, params):
@@ -644,6 +652,7 @@ class ReadOnlyMySQLRepository:
                     ),
                     data_source=data_source,
                     tag_name=str(row.get("tag_name") or "").strip()[:255],
+                    uploaded_at=int(row["uploaded_at"]) if row.get("uploaded_at") else None,
                 )
             )
         return rows

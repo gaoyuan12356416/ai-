@@ -369,6 +369,13 @@
 
     const drama = ui.objectValue(configValue("drama_rule", {}));
     const material = ui.objectValue(configValue("material_rule", {}));
+    const upload = material.upload_time;
+    setValue("uploadMode", upload?.recent_days ? "recent" : upload?.start || upload?.end ? "range" : "all");
+    setValue("uploadDays", upload?.recent_days, "7");
+    setValue("uploadStartDate", upload?.start?.slice(0, 10));
+    setValue("uploadStartTime", upload?.start?.slice(11), "00:00");
+    setValue("uploadEndDate", upload?.end?.slice(0, 10));
+    setValue("uploadEndTime", upload?.end?.slice(11), "23:59");
     window.XEffectFields.fill("drama", drama);
     window.XEffectFields.fill("material", material);
     const resourceTypes = Array.isArray(drama.resource_type_v2) ? drama.resource_type_v2 : [];
@@ -423,7 +430,52 @@
     return `${metric} / ${direction}`;
   }
 
+  function readUploadTime() {
+    const mode = ui.byId("uploadMode").value;
+    if (mode === "all") return null;
+    if (mode === "recent") {
+      const days = integerValue("uploadDays");
+      if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("最近上传天数须为 1 至 3650 的整数。");
+      return { recent_days: days };
+    }
+    const range = {};
+    for (const key of ["Start", "End"]) {
+      const date = ui.byId("upload" + key + "Date");
+      const time = ui.byId("upload" + key + "Time");
+      if (date.validity.badInput || time.validity.badInput) throw new Error("请填写完整的素材上传日期和时间。");
+      if (date.value) range[key.toLowerCase()] = date.value + "T" + (time.value || (key === "Start" ? "00:00" : "23:59"));
+    }
+    if (!range.start && !range.end) throw new Error("请选择上传开始或结束日期。");
+    if (range.start && range.end && range.start > range.end) throw new Error("素材上传开始时间不能晚于结束时间。");
+    return range;
+  }
+
+  function updateUploadSummary() {
+    const mode = ui.byId("uploadMode").value;
+    ui.byId("uploadRecent").classList.toggle("hidden", mode !== "recent");
+    ui.byId("uploadRange").classList.toggle("hidden", mode !== "range");
+    ui.setText(ui.byId("uploadHint"), {
+      all: "按素材首次上传到素材库的时间筛选，适用于所有已选产品。",
+      recent: "每次选材时向前计算，每天按 24 小时计。",
+      range: "可只选开始或结束日期。默认包含所选日期全天，结束时间包含该分钟。",
+    }[mode]);
+    let summary = "不限";
+    try {
+      const upload = readUploadTime();
+      if (upload?.recent_days) summary = `最近 ${upload.recent_days} 天`;
+      else if (upload) {
+        const from = upload.start?.replace("T", " ");
+        const to = upload.end?.replace("T", " ");
+        summary = from && to ? `${from} 至 ${to}` : from ? `从 ${from} 起` : `截至 ${to}`;
+      }
+    } catch (error) {
+      summary = error.message;
+    }
+    ui.setText(ui.byId("summaryUpload"), summary);
+  }
+
   function updateSummary() {
+    updateUploadSummary();
     ui.setText(ui.byId("summaryProfileModel"), ui.byId("profileModel").selectedOptions[0]?.textContent || "收入画像");
     const count = selectedListedIds().length;
     const removed = state.selectedAccountIds.size - count;
@@ -556,6 +608,7 @@
         sort_direction: ui.byId("dramaSortDirection").value,
       },
       material_rule: {
+        upload_time: readUploadTime(),
         duration_min_seconds: durationMin,
         duration_max_seconds: durationMax,
         spend_min: decimalOrNull("materialSpendMin"),
