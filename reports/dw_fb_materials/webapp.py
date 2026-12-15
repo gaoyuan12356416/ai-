@@ -4,9 +4,10 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 from access import authorize
+import assets
 from catalog import compact
 from live import LiveGroup
 from query import report
@@ -14,6 +15,7 @@ from query import report
 BASE = '/reports/dw-fb-materials/'
 GROUP = LiveGroup()
 LIMIT = threading.BoundedSemaphore(6)
+STREAMS = threading.BoundedSemaphore(8)
 LOG = logging.getLogger('dw-fb')
 
 
@@ -46,9 +48,10 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         path = urlsplit(self.path).path
         ispage = path in (BASE[:-1],BASE,BASE+'index.html','/legacy/','/legacy/index.html')
-        if not ispage and path!=BASE+'data':
+        if not ispage and path not in (BASE+'data',BASE+'prepare',BASE+'asset-status',BASE+'download'):
             return self.reply(404)
-        code = authorize(self.headers.get('Cookie',''),membership=GROUP)
+        actor = {}
+        code = authorize(self.headers.get('Cookie',''),membership=GROUP,actor=actor)
         if code==401 and ispage:
             return self.reply(302,redirect='/api/auth/feishu/login?next='+BASE+'#_')
         if code!=200:
@@ -59,7 +62,18 @@ class Handler(BaseHTTPRequestHandler):
             html = Path(__file__).with_name('index.html').read_bytes()
             script = Path(__file__).with_name('board.js').read_bytes()
             return self.reply(200,html.replace(b'/*__SCRIPT__*/',script),'text/html; charset=utf-8')
-        if self.command!='POST' or ispage:
+        if path==BASE+'download' and self.command in ('GET','HEAD'):
+            if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):
+                return self.reply(403)
+            if not STREAMS.acquire(timeout=2):
+                return self.reply(429,'下载繁忙，请稍后重试')
+            try:
+                from transfer import download
+                aid = parse_qs(urlsplit(self.path).query).get('id',[''])[0]
+                return download(self,assets.ready(aid,actor))
+            finally:
+                STREAMS.release()
+        if self.command!='POST' or ispage or path==BASE+'download':
             return self.reply(405)
         if (self.headers.get_content_type()!='application/json' or
                 self.headers.get('Sec-Fetch-Site','same-origin') not in ('none','same-origin')):
@@ -73,7 +87,12 @@ class Handler(BaseHTTPRequestHandler):
             values=json.loads(self.rfile.read(n))
             if not isinstance(values,dict):
                 return self.reply(400)
-            data=report(values)
+            if path==BASE+'prepare':
+                data=assets.prepare(values,actor)
+            elif path==BASE+'asset-status':
+                data=assets.status(str(values.get('id','')),actor)
+            else:
+                data=report(values)
             return self.reply(200,compact(data),'application/json; charset=utf-8')
         except (ValueError,TypeError,OverflowError):
             return self.reply(400,'请检查日期和编号格式')
@@ -85,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             self.dispatch()
         except (ConnectionResetError, BrokenPipeError):
             pass
+        except assets.AssetError as exc:
+            self.reply(exc.status,str(exc))
         except Exception as exc:
             LOG.error("report unavailable %s",type(exc).__name__)
             self.reply(503,'报表准备中，请稍后刷新')
@@ -94,4 +115,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.INFO)
-    ThreadingHTTPServer(('127.0.0.1',19372), Handler).serve_forever()
+    import publisher
+    http = ThreadingHTTPServer(('127.0.0.1',19372), Handler)
+    publisher.start(GROUP)
+    http.serve_forever()
