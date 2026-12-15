@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS tt_experiment(name TEXT PRIMARY KEY, start TEXT NOT N
 CREATE TABLE IF NOT EXISTS tt_visit(
   file_key TEXT, offset INTEGER, visit TEXT NOT NULL, arm TEXT NOT NULL, PRIMARY KEY(file_key,offset)) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS tt_assigned ON tt_visit(visit) WHERE arm<>'';
+-- One destination can be opened repeatedly. Credit a receipt to one event only.
+CREATE TABLE IF NOT EXISTS tt_outbound(
+  token TEXT PRIMARY KEY, file_key TEXT NOT NULL, offset INTEGER NOT NULL,
+  UNIQUE(file_key,offset)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cursor(file_key TEXT PRIMARY KEY, offset INTEGER NOT NULL,
   first TEXT NOT NULL, last TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS archive(name TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, file_key TEXT);
@@ -214,6 +218,12 @@ def project(line, key, routes):
             row['content'] = raw
     elif row['kind'] in ('resolve','invalid','attempt'):
         row['input_type'] = 'invalid'
+    if (row['kind'] in ('continue','featured_open') and row.get('visit') and row['mode']
+            and row['content'] and row['source'] and param('tl')):
+        raw_key = '|'.join(row[k] for k in ('visit','source','mode','code','content'))
+        token = hashlib.sha256(raw_key.encode('ascii')).hexdigest()[:24]
+        if param('tl') == token:
+            row['outbound_token'] = token
     if row['kind'] in ('page','resolve'):
         row['status'] = status
         row['result'] = ('成功' if status in ('200','304') else '未找到' if status == '404' else
@@ -271,7 +281,7 @@ def ingest(db, path, key, routes):
             pending = not lines[-1].endswith(b'\n')
             if pending:
                 lines.pop()
-            batch, visits, abc = [], [], []
+            batch, visits, abc, exits = [], [], [], []
             for line in lines:
                 if any(token in line for token in TARGETS):
                     try:
@@ -284,6 +294,8 @@ def ingest(db, path, key, routes):
                         batch.append((event_key,event_offset,*(event[k] for k in FIELDS)))
                         if event.get('visit'):
                             visits.append((event_key,event_offset,event['visit'],event.get('arm','')))
+                            if event.get('outbound_token'):
+                                exits.append((event['outbound_token'], event_key, event_offset))
                             if event.get('arm','').startswith('abc_'):
                                 abc.append(event['stamp'])
                 offset += len(line)
@@ -292,6 +304,7 @@ def ingest(db, path, key, routes):
                 with db:
                     db.executemany('INSERT OR IGNORE INTO event VALUES (' + ','.join('?' for _ in range(len(FIELDS)+2))+')', batch)
                     db.executemany('INSERT OR IGNORE INTO tt_visit VALUES (?,?,?,?)', visits)
+                    db.executemany('INSERT OR IGNORE INTO tt_outbound VALUES (?,?,?)', exits)
                     if abc:
                         db.execute("""INSERT INTO tt_experiment VALUES ('tt-detail-abc-v1',?)
                                       ON CONFLICT(name) DO UPDATE SET start=excluded.start

@@ -15,6 +15,31 @@ const render=(current,query='',src='Search',ua=userAgent)=>
   new URL(directTTLink(current,src,config,new URLSearchParams(query),ua,'192.0.2.9',1234567890123).target_url);
 const detail=url=>new URL(new URL(url.searchParams.get('af_dp')).searchParams.get('redirect'),'https://dramawave.app').searchParams;
 
+const client=readFileSync(new URL('../features/tt_discovery/client.js',import.meta.url),'utf8');
+const tag=(arm,query='',visit='1'.repeat(32))=>runInNewContext(
+  client.slice(client.indexOf('async function tagExit('),client.indexOf('async function resolve('))+'\ntagExit',
+  {crypto,TextEncoder,URL,entry:'/tt',page:{arm},params:new URLSearchParams(query),visit,isCode:q=>q.length===4});
+test('W2A and direct links carry only an opaque destination tag in the ad-set label',async()=>{
+  for(const arm of ['a','b','c']){
+    const original=arm==='c'?render(item('TT')):new URL(item('TT').target_url);
+    const current={target_url:original.href,query_type:'code',route_mode:'code_exact',content_id:'StoryABCDE'};
+    const result=await tag(arm)(current,'Search','ab12');
+    const target=new URL(result.target_url);
+    assert.equal(result.tl,'334513db74999bf565311a89');
+    assert.equal(target.searchParams.get('af_adset'),'Test Group-tl1-'+result.tl);
+    assert.equal(target.origin+target.pathname,original.origin+original.pathname);
+    for(const [k,v] of original.searchParams) if(k!=='af_adset') assert.equal(target.searchParams.get(k),v);
+    assert.equal(target.href.includes('1'.repeat(32)),false);
+    assert.notEqual((await tag(arm,'','2'.repeat(32))(current,'Search','ab12')).tl,result.tl);
+    assert.equal(await tag(arm,'','')(current,'Search','ab12'),current);
+  }
+  const generic={target_url:source+'?c=TTpost&af_c_id=0001&af_channel=Featured',query_type:'content_id',
+                 route_mode:'generic_fallback',content_id:id};
+  const exit=await tag('b')(generic,'Featured',id);
+  assert.equal(new URL(exit.target_url).searchParams.get('af_adset'),'-tl1-'+exit.tl);
+  assert.equal(await tag('c','af_dp='+id+'&af_adset=manual')(generic,'Search',id),generic);
+});
+
 for (const channel of ['TT','Search','Featured']) {
   test('Preserves '+channel+' and encodes the same drama inside both deep links',()=>{
     const src=channel==='TT'?'Search':channel;

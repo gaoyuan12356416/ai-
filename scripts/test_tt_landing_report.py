@@ -117,6 +117,19 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(next(r['metrics']['outbound'] for r in result['rows'] if r['key']=='warmup'),2)
         self.assertEqual(result['total']['metrics']['pv'],6)
 
+    def test_outbound_tags_are_bound_to_destination_and_visit(self):
+        token='334513db74999bf565311a89'
+        with self.log.open('ab') as log:
+            for visit,kind in [('2','continue'),('1','detail'),('1','continue'),('1','continue')]:
+                log.write(line(15,'/api/public/tt-landing/event?event='+kind+'&visit='+visit*32+
+                               '&source=Search&mode=code_exact&q=ab12&cid=StoryABCDE&tl='+token,204,'POST'))
+        with closing(database(self.path)) as db:
+            ingest(db,self.log,self.key,self.routes)
+            ingest(db,self.log,self.key,self.routes)
+            self.assertEqual(db.execute("""SELECT token,kind,visit FROM tt_outbound
+                JOIN event USING(file_key,offset) JOIN tt_visit USING(file_key,offset)""").fetchall(),
+                             [(token,'continue','1'*32)])
+
     def test_rotation_and_resume(self):
         compressed=self.root/'access.log-20261203.gz'
         with self.log.open('rb') as src,gzip.open(compressed,'wb') as dst:

@@ -19,6 +19,7 @@
   function track(event, fields = {}) {
     if (entry !== '/tt' && entry !== '/tt-code') return;
     const p = new URLSearchParams({event, entry, ui: page.initialLocale, ...fields});
+    if (event!=='continue' && event!=='featured_open') p.delete('tl');
     if (visit) p.set('visit',visit);
     const account = new URLSearchParams(location.search).get('af_adset_id') || '';
     if (/^@?[A-Za-z0-9_.-]{1,48}$/.test(account)) p.set('account', account);
@@ -125,6 +126,25 @@
       .catch(error => {bridgePromise=null;throw error;});
     return bridgePromise;
   }
+  // Both the W2A renderer and OneLink forward the ad-set label to the bill.
+  // Keep the visit ID local and leave campaign, channel, IDs and deep links intact.
+  async function tagExit(item, source, q) {
+    if (!visit || !['/tt','/tt-code'].includes(entry)) return item;
+    try {
+      const url=new URL(item.target_url), fields=url.searchParams;
+      const label=fields.get('af_adset') || '';
+      if (page.arm==='c' && item.query_type==='content_id' && source==='Search' &&
+          params.get('af_dp')===item.content_id && ['c','af_c_id','af_adset','af_channel'].some(k=>params.has(k))) return item;
+      const key=[visit,source,item.route_mode,isCode(q)?q.toUpperCase():'',item.content_id].join('|');
+      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+      const tl=Array.from(new Uint8Array(hash,0,12),x=>x.toString(16).padStart(2,'0')).join('');
+      fields.set('af_adset',label+'-tl1-'+tl);
+      url.search=fields.toString().replace(/\+/g,'%20');
+      return {...item,target_url:url.href,tl};
+    } catch (_) {
+      return item; // Analytics must never block navigation on older browsers.
+    }
+  }
   async function resolve(q, source, signal, expected, initial) {
     const url='/api/public/tt-code/resolve?'+new URLSearchParams({query:q,source});
     const headers=visit?{'X-TT-Visit':visit}:{};
@@ -140,8 +160,8 @@
       item=rules.normalizeCodeResolvePayload(payload,q,source);
     }
     if (expected && item.content_id!==expected) throw new Error('The selected short code changed');
-    if (page.arm==='c') return directTTLink(item,source,config.settings,params,navigator.userAgent,page.viewer,Date.now());
-    return item;
+    if (page.arm==='c') item=directTTLink(item,source,config.settings,params,navigator.userAgent,page.viewer,Date.now());
+    return tagExit(item,source,q);
   }
   function closeSuggest() {suggest.hidden=true;suggest.replaceChildren();}
   function cancel() {
@@ -180,6 +200,7 @@
       const item=await resolve(q,source,task.controller.signal,expected,initial);
       if (token!==serial || task.controller!==pickRequest) return false;
       const event={...fields,cid:item.content_id,mode:item.route_mode};
+      if (item.tl) event.tl=item.tl;
       if (modern) {
         selection=event;
         status('');
