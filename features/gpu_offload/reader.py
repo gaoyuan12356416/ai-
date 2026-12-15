@@ -1,5 +1,4 @@
 """Loopback-only report worker and atomic immutable snapshot receiver."""
-import hashlib
 import hmac
 import json
 import os
@@ -13,7 +12,7 @@ import uuid
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .snapshot_wire import unpack, sha_file
+from .snapshot_wire import MAX_RAW, unpack, sha_file
 from .cache import SingleFlightCache, Response, annotated, cache_key
 from .reports import render, validate_actor, validate_target
 from features.social_analytics.warehouse_reader import current
@@ -41,21 +40,31 @@ def accept_snapshot(root, stream, length, expected_hash, codec='identity'):
     snapshots.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = snapshots / ('.incoming-' + uuid.uuid4().hex)
     remaining = length - 4 - manifest_size
-    digest = hashlib.sha256()
+    stage = 'receive'
+    started = time.monotonic()
     try:
         with temporary.open('xb') as output:
             for data in unpack(stream, remaining, codec):
                 output.write(data)
-                digest.update(data)
             output.flush(); os.fsync(output.fileno())
-        if digest.hexdigest() != expected_hash: raise ValueError('snapshot_checksum_mismatch')
+        # Hash the actual, fsynced file sequentially. During a long transfer its
+        # early pages can be evicted before SQLite visits them in B-tree order.
+        stage = 'checksum'
+        received = time.monotonic()
+        if sha_file(temporary) != expected_hash:
+            raise ValueError('snapshot_checksum_mismatch')
+        stage = 'quick_check'
+        checked = time.monotonic()
         deadline = time.monotonic() + 30
         with closing(sqlite3.connect(temporary.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
             db.execute('PRAGMA query_only=ON')
+            db.execute('PRAGMA mmap_size=%d' % MAX_RAW)
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
             if db.execute('PRAGMA quick_check').fetchone() != ('ok',): raise ValueError('snapshot_invalid')
             for table in ('catalog', 'effects', 'titles'):
                 db.execute('SELECT 1 FROM ' + table + ' LIMIT 1').fetchone()
+        stage = 'publish'
+        verified = time.monotonic()
         target = Path(root) / expected_path
         if target.exists():
             if sha_file(target) != expected_hash:
@@ -73,7 +82,14 @@ def accept_snapshot(root, stream, length, expected_hash, codec='identity'):
         keep = set(versions[:3]) | {target}
         for previous in versions:
             if previous not in keep: previous.unlink()
+        print(json.dumps(dict(event='snapshot_verified', version=version,
+                              receive_s=round(received-started, 2), checksum_s=round(checked-received, 2),
+                              check_s=round(verified-checked, 2))), flush=True)
         return {'ok': True, 'version': version, 'bytes': target.stat().st_size}
+    except Exception as exc:
+        print(json.dumps(dict(event='snapshot_failed', version=version, stage=stage,
+                              error=type(exc).__name__, seconds=round(time.monotonic()-started, 2))), flush=True)
+        raise
     finally:
         if temporary.exists(): temporary.unlink()
 

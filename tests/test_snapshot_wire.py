@@ -65,3 +65,25 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(sqlite3.Error):
             self.install(gzip.compress(b'bad sqlite'), digest=hashlib.sha256(b'bad sqlite').hexdigest())
         self.assertEqual(self.pointer.read_bytes(),b'previous')
+
+    def test_corruption_after_transfer_is_detected_before_publication(self):
+        def corrupt(path):
+            self.assertTrue(path.name.startswith('.incoming-'))
+            with path.open('ab') as output:
+                output.write(b'unexpected')
+            return wire.sha_file(path)
+
+        with patch('features.gpu_offload.reader.sha_file', side_effect=corrupt):
+            with self.assertRaisesRegex(ValueError, 'snapshot_checksum_mismatch'):
+                self.install(gzip.compress(self.source.read_bytes()))
+        self.assertEqual(self.pointer.read_bytes(), b'previous')
+        self.assertFalse(list((self.root/'snapshots').iterdir()))
+
+    def test_incomplete_database_keeps_last_verified_copy(self):
+        with sqlite3.connect(self.source) as db:
+            db.execute('DROP TABLE titles')
+        db.close()
+        with self.assertRaises(sqlite3.Error):
+            self.install(gzip.compress(self.source.read_bytes()), digest=wire.sha_file(self.source))
+        self.assertEqual(self.pointer.read_bytes(), b'previous')
+        self.assertFalse(list((self.root/'snapshots').iterdir()))
