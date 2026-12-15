@@ -223,6 +223,9 @@ class _ClaimedSelectionStore:
     def reserved_material_ids(self, material_ids):
         return self.store.reserved_material_ids(material_ids)
 
+    def full_dramas(self, account_id, run_id):
+        return self.store.full_dramas(account_id, run_id)
+
     def cooldown_content_ids(self, *args, **kwargs):
         return self.store.cooldown_content_ids(*args, **kwargs)
 

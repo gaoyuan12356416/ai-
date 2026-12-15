@@ -178,6 +178,10 @@ class _PreviewStore:
     def reserved_material_ids(self, material_ids):
         return self.store.reserved_material_ids(material_ids)
 
+    def full_dramas(self, account_id, run_id):
+        # The preview run ID is synthetic.
+        return self.store.full_dramas(account_id)
+
     def cooldown_content_ids(self, *args, **kwargs):
         return self.store.cooldown_content_ids(*args, **kwargs)
 

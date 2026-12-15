@@ -2865,6 +2865,14 @@ class XAutoPostStore:
                 return _reservation_from_row(ledger)
             if str(task["status"]) not in {"pending", "selecting"}:
                 raise XAutoPostStoreError("x_auto_task_not_selectable", "task cannot reserve a material in its current status", 409)
+            from . import drama_limit
+            # BEGIN IMMEDIATE serializes competing slots. Replays above already
+            # own their capacity. Never request a broker grant for a full title.
+            if drama_limit.automatic_selection(_json_object(task["run_snapshot"])):
+                catalog = (_json_object(selection_json).get("drama") or {}).get("catalog", "dramawave")
+                if (catalog, clean_content_id) in drama_limit.full(
+                        conn, self.db_path, task["account_id"], clean_content_id):
+                    raise XAutoPostStoreError("x_auto_drama_limit", "该频道同一部剧已达 2 次上限", 409)
             coverage = (selection_snapshot or {}).get('release_coverage')
             if coverage and task['trigger_priority'] == 1:
                 timing = selection_snapshot.get('hit_publish_timing') or {}
@@ -3347,6 +3355,15 @@ class XAutoPostStore:
             return False
         current = self._now() if now is None else _utc_datetime(now)
         return _utc_datetime(last) > current - timedelta(days=days)
+
+    def full_dramas(self, account_id, run_id=None):
+        from . import drama_limit
+        with self._reader() as conn:
+            if run_id is not None:
+                run = conn.execute("SELECT blacklist_snapshot_json FROM x_auto_run WHERE id=?", (run_id,)).fetchone()
+                if run and not drama_limit.automatic_selection(_json_object(run[0])):
+                    return set()
+            return drama_limit.full(conn, self.db_path, account_id)
 
     def cooldown_content_ids(
         self,

@@ -105,6 +105,7 @@ class NoEligibleMaterial(SelectionError):
     def __init__(self, rejection_counts: Mapping[str, int]):
         self.rejection_counts = dict(rejection_counts)
         labels = {
+            "drama_limit": "该频道同一部剧已达 2 次上限",
             "drama_cooldown": "目标频道的剧目冷却中",
             "drama_cooldown_race": "目标频道的剧目已被其他任务预占",
             "drama_hard_gate": "剧上线时间或基础条件不符",
@@ -563,6 +564,9 @@ class SelectionStore(Protocol):
         ...
 
     def reserved_material_ids(self, material_ids: Sequence[str]) -> Iterable[str]:
+        ...
+
+    def full_dramas(self, account_id: str, run_id: int) -> set[Tuple[str, str]]:
         ...
 
     def cooldown_content_ids(
@@ -1075,6 +1079,15 @@ class TwoStageSelector:
             deploy_since_epoch=deploy_since,
             resource_types=request.rules.drama.resource_types,
         )
+        # Filter the account's full titles before metrics, percentiles, portrait
+        # ranking and release-slot holds. Never shrink another account's pool.
+        full = self.store.full_dramas(request.account_id, request.run_id)
+        rejection_counts: Dict[str, int] = {}
+        if full:
+            hits = {(row.catalog, row.content_id) for row in drama_rows} & full
+            if hits:
+                rejection_counts["drama_limit"] = len(hits)
+                drama_rows = [row for row in drama_rows if (row.catalog, row.content_id) not in hits]
         content_ids = tuple(dict.fromkeys(row.content_id for row in drama_rows))
         # Readiness is checked even when the hard-gate source currently has no
         # candidates.  A missing metric day must never be misrepresented as an
@@ -1084,7 +1097,6 @@ class TwoStageSelector:
             metric_dates=metric_dates,
             content_ids=content_ids,
         )
-        rejection_counts: Dict[str, int] = {}
         dramas = self._eligible_dramas(
             request,
             drama_rows,
@@ -1241,6 +1253,9 @@ class TwoStageSelector:
                     if conflict_code == "x_auto_batch_material_limit":
                         self._reject(rejection_counts, "material_batch_limit")
                         continue
+                    if conflict_code == "x_auto_drama_limit":
+                        self._reject(rejection_counts, "drama_limit")
+                        break
                     if conflict_code == "x_auto_drama_in_cooldown":
                         self._reject(rejection_counts, "drama_cooldown_race")
                         break
