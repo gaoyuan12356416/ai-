@@ -184,7 +184,7 @@ class ShortSource:
                 raise WorkflowError('shorts_catalog_unavailable','选材数据读取失败，请稍后重试',503) from None
         return self.cache[sql]
 
-    def _describe(self, candidate):
+    def _describe(self, candidate, review=False):
         # Use the same localized metadata and ambiguity check as the publishing worker.
         key = ('story',candidate['content_id'],candidate['language'])
         if key not in self.cache:
@@ -192,7 +192,7 @@ class ShortSource:
             self.metadata([data])
             self.cache[key] = data
         row = self.cache[key]
-        if row['drama_status'] != 'matched':
+        if row['drama_status'] != 'matched' or (review and row.get('drama_cover_status')!='available'):
             return False
         candidate.update(drama_name=row['macro_name'], description=row['macro_desc'])
         return True
@@ -354,7 +354,7 @@ class ShortSource:
             grade = _grade(drule,ad_d.get(cid,DEFAULT_AD),soc_d.get(cid,{}))
             if grade is not None:
                 grades[cid] = (*grade,-int(row['deploy_time']),cid)
-        score = self._score_profile(lang,grades,profile) if cfg['model']=='income' and not ids else {}
+        score = self._score_profile(lang,grades,profile) if cfg['model']=='income' and mode!='pool' else {}
         ranked = sorted(grades,key=lambda cid:(-score.get(cid,0),*grades[cid]))
         order = {cid:i for i,cid in enumerate(ranked)}
         specified = {mid:i for i,mid in enumerate(ids)}
@@ -379,6 +379,6 @@ class ShortSource:
                     deploy_time=int(catalog[cid]['deploy_time']),profile_score=score.get(cid,0),
                     drama_metrics={**ad_d.get(cid,DEFAULT_AD),**soc_d.get(cid,{})},material_metrics={**ad,**social})))
             for _,candidate in sorted(found,key=lambda pair:pair[0]):
-                if self._describe(candidate):
+                if self._describe(candidate,cfg.get('cover_mode')=='review'):
                     candidate['language'] = lang
                     yield candidate

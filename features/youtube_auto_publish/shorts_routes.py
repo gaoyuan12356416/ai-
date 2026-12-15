@@ -59,10 +59,10 @@ def route(w,actor,method,path,body,refresh=False):
             if m[2] in ('preview','run'):
                 return submit(w,actor,m[1],body,commit=m[2]=='run')
             return db.save(w,actor,m[1],m[2],body)
-        m = re.fullmatch(r'/runs/(\d+)/retry',path)
+        m = re.fullmatch(r'/runs/(\d+)/(retry|release)',path)
         if m:
             from .shorts_worker import retry
-            return retry(w,actor,m[1],body.get('task_id'))
+            return retry(w,actor,m[1],body.get('task_id'),body.get('publish_at'),m[2]=='release')
     raise WorkflowError('not_found','操作不存在',404)
 
 

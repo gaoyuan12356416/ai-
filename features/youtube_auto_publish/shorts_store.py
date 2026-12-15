@@ -24,11 +24,12 @@ CREATE TABLE IF NOT EXISTS youtube_shorts_run(
 CREATE TABLE IF NOT EXISTS youtube_shorts_inventory(
  template_id INTEGER NOT NULL,material_id TEXT NOT NULL,PRIMARY KEY(template_id,material_id));
 CREATE TABLE IF NOT EXISTS youtube_shorts_job(
- task_id TEXT PRIMARY KEY,material_id TEXT NOT NULL UNIQUE,content_id TEXT NOT NULL,channel_id TEXT NOT NULL,
+ task_id TEXT PRIMARY KEY,material_id TEXT NOT NULL,content_id TEXT NOT NULL,channel_id TEXT NOT NULL,
  channel_name TEXT NOT NULL,local_id TEXT NOT NULL,language TEXT NOT NULL,run_id INTEGER NOT NULL,
  candidate TEXT NOT NULL,scheduled_at TEXT NOT NULL,created_at TEXT NOT NULL,
  state TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',lease_until REAL DEFAULT 0,
  copy TEXT NOT NULL DEFAULT '',series INTEGER,episode INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS yt_shorts_mid ON youtube_shorts_job(material_id) WHERE state<>'cancelled';
 CREATE INDEX IF NOT EXISTS yt_shorts_batch ON youtube_shorts_job(run_id);
 CREATE INDEX IF NOT EXISTS yt_shorts_state ON youtube_shorts_job(state,lease_until);
 CREATE INDEX IF NOT EXISTS yt_shorts_cooldown ON youtube_shorts_job(channel_id,content_id);
@@ -94,6 +95,37 @@ def config_for(data):
 def reserve_time(c,tenant,channel,slot):
     c.execute("INSERT INTO youtube_channel_pool_slot(tenant,channel_id,at_utc,reason) VALUES(?,?,?,'YouTube Shorts')",
               (tenant,channel,slot))
+
+
+def end_series(c,series):
+    if series:
+        c.execute("UPDATE youtube_shorts_series SET active=0 WHERE id=?",(series,))
+        c.execute("""UPDATE youtube_shorts_job SET state='cancelled',reason='连载已结束，后续素材已释放'
+                    WHERE series=? AND state='waiting'""",(series,))
+
+
+def move_slot(c,task,at,*,cancel=False,hold=False,confirmed=''):
+    """Inside the same writer transaction as a schedule change. Keep both slots until readback."""
+    job = c.execute("""SELECT j.*,r.tenant FROM youtube_shorts_job j JOIN youtube_shorts_run r ON r.id=j.run_id
+                    WHERE j.task_id=?""",(task,)).fetchone()
+    check(job,'未找到对应的 Shorts 排期','not_found',404)
+    channel,tenant,old = job['channel_id'],job['tenant'],job['scheduled_at']
+    start = json.loads(job['candidate']).get('not_before') or ''
+    if not cancel:
+        check(not start or (at or iso(utc()))>=start,'不能早于该剧上线时间公开','too_early',409)
+    if at and at!=old and at!=confirmed:
+        try:
+            reserve_time(c,tenant,channel,at)
+        except sqlite3.IntegrityError:
+            raise WorkflowError('slot_busy','频道此时段已有任务',409) from None
+    if not hold:
+        for prev in {old,confirmed}-{at,''}:
+            c.execute("""DELETE FROM youtube_channel_pool_slot
+                    WHERE tenant=? AND channel_id=? AND at_utc=? AND reason='YouTube Shorts' AND item_id IS NULL""",
+                      (tenant,channel,prev))
+        if cancel:
+            end_series(c,job['series'])
+    c.execute('UPDATE youtube_shorts_job SET scheduled_at=? WHERE task_id=?',(at,task))
 
 
 def allocate(c, job, template):
@@ -181,7 +213,8 @@ JOIN = """ FROM youtube_shorts_job j
  LEFT JOIN youtube_shorts_code k ON k.task_id=j.task_id """
 STATUS = """CASE WHEN l.video_state='published' AND l.public_status='succeeded' THEN 'published'
  WHEN l.unknown_outcome OR l.status='unknown' THEN 'unknown'
- WHEN l.status IN ('failed','cancelled','schedule_missed') OR p.state IN ('generation_failed','enqueue_failed','cancelled','schedule_missed') THEN 'failed'
+ WHEN l.status='cancelled' OR p.state='cancelled' THEN 'cancelled'
+ WHEN l.status IN ('failed','schedule_missed') OR p.state IN ('generation_failed','enqueue_failed','schedule_missed') THEN 'failed'
  WHEN l.status IN ('scheduled','schedule_pending') THEN 'scheduled'
  WHEN l.id IS NOT NULL THEN 'queued' WHEN p.state='review' THEN 'review'
  WHEN p.id IS NOT NULL THEN 'preparing' WHEN j.state='waiting' THEN 'reserved' ELSE j.state END"""
@@ -196,7 +229,7 @@ def inventory(w,actor,tid,data=None):
         rows = c.execute("""SELECT i.material_id,CASE WHEN i.material_id IN (SELECT material_id FROM youtube_shorts_prior) THEN 'published'
             WHEN j.task_id IS NULL THEN 'available'
             ELSE """+STATUS+""" END status,COALESCE(j.channel_name,'') channel_name
-            FROM youtube_shorts_inventory i LEFT JOIN youtube_shorts_job j ON i.material_id=j.material_id
+            FROM youtube_shorts_inventory i LEFT JOIN youtube_shorts_job j ON i.material_id=j.material_id AND j.state<>'cancelled'
             LEFT JOIN youtube_auto_preparation p ON p.id=j.task_id
             LEFT JOIN drama_youtube_publish l ON l.preparation_id=j.task_id AND l.workflow='reviewed_thumbnail'
             WHERE i.template_id=? ORDER BY i.rowid""",(tid,))
@@ -216,7 +249,8 @@ def runs(w,actor,rid=None):
             fields = """j.channel_id,j.channel_name,j.content_id,j.material_id,j.language,j.scheduled_at,
                 j.task_id,j.candidate,j.reason,j.copy,k.code,l.video_id,l.error_code,j.episode,
                 p.id IS NOT NULL AS has_task, (j.state='failed' AND p.id IS NULL AND l.id IS NULL) AS can_retry,
-                json_extract(p.body,'$.error.message') AS message,
+                (j.state IN ('failed','waiting') AND p.id IS NULL AND l.id IS NULL) AS can_release,
+                COALESCE(NULLIF(l.error_message,''),json_extract(p.body,'$.error.message')) AS message,
                 json_extract(p.body,'$.title') AS title,json_extract(p.body,'$.description') AS description,""" if rid else ''
             jobs = [dict(j) for j in c.execute("SELECT "+fields+STATUS+" AS status "+JOIN+" WHERE j.run_id=? ORDER BY j.rowid",(v['id'],))]
             if rid:
@@ -233,6 +267,7 @@ def runs(w,actor,rid=None):
                      failed=states.count('failed'),status=('skipped' if not states else
                      'unknown' if 'unknown' in states else 'failed' if 'failed' in states else
                      'published' if all(s=='published' for s in states) else
+                     'cancelled' if all(s in ('published','cancelled') for s in states) else
                      'review' if 'review' in states else 'scheduled' if 'scheduled' in states else 'pending'))
             items.append(v)
         if rid:

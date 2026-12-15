@@ -77,7 +77,7 @@ class Shorts(unittest.TestCase):
     def one(self):
         self.assertTrue(prepare(self.w,lambda item:self.actor))
         with self.w.db() as c:
-            job=c.execute('SELECT * FROM youtube_shorts_job ORDER BY rowid DESC LIMIT 1').fetchone()
+            job=c.execute('SELECT * FROM youtube_shorts_job ORDER BY rowid LIMIT 1').fetchone()
             self.assertEqual(job['state'],'queued',job['reason'])
         result=self.w.run_once()
         self.assertTrue(result['claimed'])
@@ -214,6 +214,33 @@ class Shorts(unittest.TestCase):
         self.assertEqual(self.count('youtube_shorts_job'),1)
         self.one()
         self.assertEqual(self.count('drama_youtube_publish'),1)
+
+    def test_schedule_and_cancel(self):
+        later=iso(utc()+timedelta(hours=8))
+        rows=self.run_batch(mode='serial',material_ids=['110','111','112'],content_id='abc1234567',publish_at=later)['rows']
+        self.one()
+        newer=iso(utc()+timedelta(hours=9))
+        self.w.schedule(self.actor,rows[0]['task_id'],dict(action='reschedule',operation_id='newer_aaaaaaaaaa',schedule_version=0,publish_at=newer))
+        with self.w.db() as c:
+            self.assertEqual(c.execute('SELECT at_utc FROM youtube_channel_pool_slot').fetchone()[0],newer)
+        self.w.schedule(self.actor,rows[0]['task_id'],dict(action='cancel',operation_id='cancel_aaaaaaaaaa',schedule_version=1))
+        self.assertEqual(self.count('youtube_channel_pool_slot'),0)
+        self.assertEqual([r['status'] for r in db.runs(self.w,self.actor,1)['rows']],['cancelled']*3)
+        self.assertEqual(self.go(mode='material',material_id='111',channel_ids=['2'])['skipped'],0)
+
+    def test_expired_retry_and_release(self):
+        slot=iso(utc()+timedelta(minutes=2))
+        rows=self.run_batch(mode='serial',material_ids=['101','102','103'],content_id='abc1234567',publish_at=slot)['rows']
+        task=rows[0]['task_id']
+        with self.w.db(True) as c:
+            c.execute("UPDATE youtube_shorts_job SET scheduled_at='2001-01-01T00:00:00Z',state='failed' WHERE task_id=?",(task,))
+            c.execute("UPDATE youtube_channel_pool_slot SET at_utc='2001-01-01T00:00:00Z'")
+        with self.assertRaises(WorkflowError):
+            route(self.w,self.actor,'POST','/runs/1/retry',dict(task_id=task))
+        route(self.w,self.actor,'POST','/runs/1/retry',dict(task_id=task,publish_at=slot))
+        self.one()
+        route(self.w,self.actor,'POST','/runs/1/release',dict(task_id=rows[1]['task_id']))
+        self.assertEqual([r['status'] for r in db.runs(self.w,self.actor,1)['rows']],['queued','cancelled','cancelled'])
 
     def test_review(self):
         self.cfg['cover_mode']='review'

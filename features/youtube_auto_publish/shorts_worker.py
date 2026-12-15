@@ -135,15 +135,24 @@ def prepare(w,resolve):
     return True
 
 
-def retry(w,actor,rid,task):
+def retry(w,actor,rid,task,at=None,release=False):
     with w.db(True) as c:
         run = c.execute('SELECT tenant,owner FROM youtube_shorts_run WHERE id=?',(rid,)).fetchone()
         w._allowed(actor,run)
-        ready = c.execute("""UPDATE youtube_shorts_job SET state='pending',reason='',lease_until=0
-                WHERE task_id=? AND run_id=? AND state='failed'
-                AND NOT EXISTS(SELECT 1 FROM youtube_auto_preparation WHERE id=?)
-                AND NOT EXISTS(SELECT 1 FROM drama_youtube_publish WHERE preparation_id=?)""",(task,rid,task,task)).rowcount
-        db.check(ready,'任务已进入发布流程，请通过原任务核对或重试','already_prepared',409)
+        job = c.execute("""SELECT * FROM youtube_shorts_job WHERE task_id=? AND run_id=?
+             AND NOT EXISTS(SELECT 1 FROM youtube_auto_preparation WHERE id=?)
+             AND NOT EXISTS(SELECT 1 FROM drama_youtube_publish WHERE preparation_id=?)""",(task,rid,task,task)).fetchone()
+        db.check(job and (job['state']=='failed' or (release and job['state']=='waiting')),
+                 '任务已进入发布流程，请通过原任务核对或重试','already_prepared',409)
+        if release:
+            db.move_slot(c,task,'',cancel=True)
+            c.execute("UPDATE youtube_shorts_job SET state='cancelled',reason='已释放预留' WHERE task_id=?",(task,))
+        else:
+            from .scheduling import normalize_publish_at
+            if job['scheduled_at']:
+                slot = normalize_publish_at(at or job['scheduled_at'],future=True)
+                db.move_slot(c,task,slot)
+            c.execute("UPDATE youtube_shorts_job SET state='pending',reason='',lease_until=0 WHERE task_id=?",(task,))
     return db.runs(w,actor,rid)
 
 

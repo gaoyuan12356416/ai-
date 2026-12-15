@@ -32,7 +32,7 @@ def options(data, cfg):
 
 def history(c):
     used, cool, busy = set(), {}, set()
-    for r in c.execute("""SELECT material_id,content_id,channel_id,scheduled_at,created_at FROM youtube_shorts_job"""):
+    for r in c.execute("""SELECT material_id,content_id,channel_id,scheduled_at,created_at FROM youtube_shorts_job WHERE state<>'cancelled'"""):
         used.add(r['material_id'])
         key = (r['channel_id'],r['content_id'])
         cool[key] = max(cool.get(key,''), r['scheduled_at'] or r['created_at'])
@@ -139,6 +139,7 @@ def select(w, actor, t, opt, src, now):
                     continue
                 safe = {k:str(candidate.get(k,'') or '') for k in ('material_name','drama_name','source_duration_seconds','source_url','description')}
                 safe.update({key:candidate.get(key) for key in ('drama_metrics','material_metrics','profile_score')})
+                safe['not_before'] = schedule(candidate,'',now)
                 found.append(dict(row,candidate=safe,content_id=cid,material_id=mid,
                                   scheduled_at=slot,status='pending',reason=''))
                 if not serial:
@@ -203,6 +204,8 @@ def execute(w,actor,tid,data,*,commit=False,automatic=False,source=None,now=None
     db.check(automatic or data.get('preview_hash') == proof,'预演后候选、排期或规则已变化，请重新预演','preview_changed',409)
     db.check(automatic or picks, '没有可执行的素材')
     stamp = iso(now)
+    for pick in picks:
+        normalize_publish_at(pick['scheduled_at'],future=True)
     try:
         with w.db(True) as c:
             current = db.template(w,c,actor,tid,version)

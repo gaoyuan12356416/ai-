@@ -649,6 +649,9 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
                     if row['state']=='cancelled':raise WorkflowError('schedule_unavailable','任务已取消',409)
                     if row['state']=='enqueue_pending' and row['lease_until']>time.time():raise WorkflowError('schedule_busy','正在提交视频，请稍后修改发布安排',409)
                     if action=='reschedule':normalize_publish_at(at,future=True)
+                    if body.get('shorts'):
+                        from .shorts_store import move_slot
+                        move_slot(c,task_id,at,cancel=action=='cancel')
                     body['publish_at']=at;body['schedule_version']=expected+1
                     body['schedule_state']='cancelled' if action=='cancel' else 'pending' if at else 'none'
                     body['schedule_control']={'action':action,'state':'confirmed','publish_at':at,'operation_id':op,'request_sha':digest,'message':'发布安排已保存'}

@@ -1052,6 +1052,9 @@ class DramaSynthesisStore:
                 platform = bool(row["video_id"])
                 schedule_state = "control_pending" if platform else ("cancelled" if action == "cancel" else ("pending" if target else "none"))
                 status = "schedule_pending" if platform else ("cancelled" if action == "cancel" else "queued")
+                if row['production_template']=='shorts_180_v1':
+                    from features.youtube_auto_publish.shorts_store import move_slot
+                    move_slot(conn,row['preparation_id'],target,cancel=action=='cancel',hold=platform)
                 # Keep the existing resumable session and frozen video facts.
                 conn.execute("""UPDATE drama_youtube_publish SET publish_at=?,schedule_version=schedule_version+1,
                     schedule_command=?,schedule_command_status=?,schedule_operation_id=?,schedule_requested_publish_at=?,schedule_status=?,schedule_event_at=?,schedule_next_check_at='',
@@ -1111,6 +1114,11 @@ class DramaSynthesisStore:
                 else:
                     values["schedule_next_check_at"] = ""
                 conn.execute("UPDATE drama_youtube_publish SET " + ",".join(key + "=?" for key in values) + " WHERE id=?", (*values.values(), int(task_id)))
+                if (row['production_template']=='shorts_180_v1' and state in ('armed','cancelled','published')
+                        and row['schedule_status']!=state):
+                    from features.youtube_auto_publish.shorts_store import move_slot
+                    move_slot(conn,row['preparation_id'],values.get('publish_at',row['publish_at']),
+                              cancel=state=='cancelled',confirmed=row['schedule_confirmed_publish_at'])
                 # Polling leaves one stable intent/confirmation event per state.
                 if row["schedule_status"] != state or (command_status is not None and row["schedule_command_status"] != command_status):
                     conn.execute("INSERT INTO drama_youtube_publish_event(task_id,phase,outcome,safe_detail,created_at_utc) VALUES(?,?,?,?,?)",
