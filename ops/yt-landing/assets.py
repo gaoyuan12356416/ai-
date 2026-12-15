@@ -35,6 +35,9 @@ def assets(html,js):
         if ext=='js':
             content=(content.replace("platforms.includes('tiktok')","platforms.includes('youtube')")
                      .replace('TTLandingReport','YTLandingReport').replace('TT中间页','YouTube中间页')
+                     .replace("group='day', term=''","group='variant', term=''")
+                     .replace("  const cuts = new Map();","  el('view').value='outcomes';\n  const cuts = new Map();")
+                     .replace('仅比较可关联到版本的访问与操作','总览和分版都仅统计可关联到版本的访问与操作')
                      .replace('归属到帖','归属到视频').replace('panel.hidden=true;',"""el('jump').hidden=panel.hidden=true;""")
                      .replace('panel.hidden=false;',"""el('jump').hidden=panel.hidden=false;"""))
         output['yt-landing-report.'+ext]=content.replace('tt-','yt-')

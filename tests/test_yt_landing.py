@@ -123,4 +123,25 @@ class Isolation(unittest.TestCase):
             server.process(server.REPORT,{})
 
 
+    def test_report_skips_tools_and_orphans(self):
+        for key in ('tools','ungrouped','warmup'):
+            self.assertIsNone(a.scoped({'variant':key},None,None,None))
+
+    def test_rollback_preserves_only_known_tt_asset_versions(self):
+        import sys
+        ops=Path(__file__).resolve().parents[1]/'ops'/'yt-landing'
+        with patch.object(sys,'path',[str(ops)]+sys.path):
+            from deploy import revert_bytes
+        old=b'<script src="/tt-landing-report.js?v=old"></script>'
+        new=old+b'<section id="yt-landing"></section>'
+        row=dict(file='social-analytics.html',before=hashlib.sha256(old).hexdigest(),
+                 after=hashlib.sha256(new).hexdigest())
+        expected=old.replace(b'old',b'new-1')
+        self.assertEqual(revert_bytes(row,old,new.replace(b'old',b'new-1')),expected)
+        self.assertEqual(revert_bytes(row,old,expected),expected)
+        for original,current in [(old,new+b'unrelated'),(old+b'unverified',new)]:
+            with self.assertRaises(RuntimeError):
+                revert_bytes(row,original,current)
+
+
 if __name__=='__main__': unittest.main()

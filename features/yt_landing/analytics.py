@@ -56,6 +56,9 @@ def refresh():
 
 
 def scoped(e,catalog,actor,params):
+    # Align the top totals and breakdown with the three verified arms.
+    if e['variant'] not in report.ABC_ARMS:
+        return None
     index,_,tenant=catalog
     record=index.get(e['code'])
     cid=e['content']

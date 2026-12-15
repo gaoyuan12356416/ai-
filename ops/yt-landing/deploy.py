@@ -99,21 +99,59 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
-def rollback(backup):
+# Other owners bump TikTok's script and stylesheet versions in the same HTML.
+# Carry only those URL revisions across a verified reverse patch. Any other
+# unexpected bytes still stop the rollback before a service or file is touched.
+TT_ASSET = re.compile(rb'(/tt-landing-report\.(?:js|css)\?v=)([A-Za-z0-9._-]+)"')
+
+
+def revert_bytes(row,prior,current):
+    def sha(b):
+        return None if b is None else hashlib.sha256(b).hexdigest()
+    if sha(prior)!=row['before']:
+        raise RuntimeError('Invalid backup: '+row['file'])
+    if sha(current) in (row['before'],row['after']):
+        return prior
+    if Path(row['file']).name=='social-analytics.html' and prior and current:
+        def copy_refs(target,source):
+            refs=dict(TT_ASSET.findall(source))
+            return TT_ASSET.sub(lambda m:m[1]+refs.get(m[1],m[2])+b'"',target)
+        normalized=copy_refs(current,prior)
+        if sha(normalized) in (row['before'],row['after']):
+            return copy_refs(prior,current)
+    raise RuntimeError('Preserve newer change: '+row['file'])
+
+
+def reverse_plan(backup,state,active):
     info=json.loads((backup/'manifest.json').read_text())
-    for row in info['files']:
-        dst=Path(row['file'])
-        if digest(dst) not in (row['before'],row['after']):
-            raise RuntimeError('Preserve newer change: '+str(dst))
-    if LIVE.is_symlink() and str(LIVE.resolve()) not in {info['before'],info['release']}:
+    if active not in {info['before'],info['release']}:
         raise RuntimeError('Newer deployment already active')
+    for n,row in enumerate(info['files']):
+        dst=Path(row['file'])
+        if dst not in state:
+            state[dst]=dst.read_bytes() if dst.is_file() else None
+        prior=(backup/str(n)).read_bytes() if row['before'] else None
+        state[dst]=revert_bytes(row,prior,state[dst])
+    return info
+
+
+def check_rollback(backups):
+    state={}
+    active=str(LIVE.resolve()) if LIVE.is_symlink() else ''
+    for backup in backups:
+        active=reverse_plan(backup,state,active)['before']
+        print('Verified rollback',backup.name,'remaining release',active or 'none')
+
+
+def rollback(backup):
+    state={}
+    info=reverse_plan(backup,state,str(LIVE.resolve()) if LIVE.is_symlink() else '')
     if not info['before']:
         subprocess.run(['systemctl','disable','--now',*SYSTEM],check=False)
         subprocess.run(['systemctl','stop',*JOBS],check=False)
-    for n,row in enumerate(info['files']):
-        dst=Path(row['file'])
-        if row['before']:put(dst,(backup/str(n)).read_bytes())
-        else:dst.unlink(missing_ok=True)
+    for dst,body in state.items():
+        if body is None:dst.unlink(missing_ok=True)
+        elif digest(dst)!=hashlib.sha256(body).hexdigest():put(dst,body)
     if info['before']:link(Path(info['before']))
     else:LIVE.unlink(missing_ok=True)
     if (backup/'settings.json').exists():shutil.copy2(backup/'settings.json',ROOT/'settings.json')
@@ -153,7 +191,7 @@ def deploy():
         link(REL)
         for dst,body in targets.items():
             if dst in prior and digest(dst)!=prior[dst]:raise RuntimeError('Concurrent report change')
-            put(dst,body)
+            if digest(dst)!=hashlib.sha256(body).hexdigest():put(dst,body)
         run('nginx','-t')
         run('systemctl','daemon-reload')
         run('systemctl','start',JOBS[0],JOBS[1])
@@ -174,4 +212,5 @@ if __name__=='__main__':
     assert subprocess.check_output(['findmnt','-n','-o','UUID','--target','/mnt/data-disk']).decode().strip()=='3e8ac4e8-7770-456d-9e89-2ec5dd405fa8'
     if sys.argv[1:] == ['apply']:deploy()
     elif len(sys.argv)==3 and sys.argv[1]=='rollback':rollback(Path(sys.argv[2]))
-    else:raise SystemExit('apply or rollback BACKUP_DIR')
+    elif len(sys.argv)>=3 and sys.argv[1]=='check-rollback':check_rollback(map(Path,sys.argv[2:]))
+    else:raise SystemExit('apply, rollback BACKUP_DIR or check-rollback BACKUP_DIR ...')
