@@ -28,3 +28,10 @@
 #tt-experiment td:first-child{white-space:nowrap;min-width:86px}
 #tt-experiment td button{font-weight:650}
 #tt-experiment td:nth-child(5),#tt-experiment th:nth-child(5){color:#1d5191;background:#edf5ff;font-weight:700}
+
+#tt-bills{margin:12px 0;color:#475569;font-size:13px;line-height:1.6}
+#tt-bills summary{cursor:pointer}
+#tt-bills summary strong{color:#235e9e;margin-right:14px}
+#tt-bills .tt-scroll{margin:10px 0;max-height:430px}
+#tt-bills .tt-known td{color:#1d5191;background:#edf5ff;font-weight:700}
+#tt-bills p{margin:6px 0}

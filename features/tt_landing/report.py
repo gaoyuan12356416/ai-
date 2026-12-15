@@ -12,6 +12,7 @@ from features.social_analytics.tiktok import AUTO_QUEUE_ID_NAMESPACE
 from features.social_analytics.tiktok_scope import site_tenant, unassigned_visible, UNASSIGNED
 from features.social_analytics.warehouse_reader import DEFAULT_ROOT, current, connect
 from .collect import DB, utc_now
+from .outcomes import SOURCES
 
 DIM = dict(day='日期（UTC）', variant='中间页版本', hour='小时（UTC）', entry='入口路径', entry_account='入口账号标记（af_adset_id）',
            source='查找来源', input_type='输入类型', reason='页面查找错误原因',
@@ -74,6 +75,35 @@ def outcome_snapshot(path):
     except (OSError, ValueError, AttributeError):
         logging.warning('TT outcome snapshot unavailable')
         return {}
+
+
+def source_bills(snapshot, start, end):
+    """Sum event-day bills independently of the exit-day experiment cohorts."""
+    days = {k: v for k, v in snapshot.get('bills', {}).items() if start <= k <= end}
+    if not days:
+        return None
+
+    def metrics(records, sources):
+        amounts = Counter()
+        events = set()
+        for record in records:
+            events.update(record['settled'], record['provisional'])
+            for source in sources:
+                amounts.update(record['channels'].get(source, {}))
+        return dict(activations=amounts['activations'] if 'install' in events else None,
+                    orders=amounts['orders'], iap=amounts['iap']/10000,
+                    iaa=amounts['iaa']/10000 if 'ad_revenue' in events else None,
+                    revenue=(amounts['iap']+amounts['iaa'])/10000)
+
+    daily = [dict(day=k, provisional=bool(v['provisional']), **metrics([v], SOURCES))
+             for k, v in sorted(days.items())]
+    count = (datetime.fromisoformat(end)-datetime.fromisoformat(start)).days+1
+    return dict(known=metrics(days.values(), SOURCES),
+                by_source={k: metrics(days.values(), [k]) for k in (*SOURCES, 'other')},
+                site=metrics(days.values(), (*SOURCES, 'other')), daily=daily,
+                missing_days=count-len(days),
+                pending_ads=sum('ad_revenue' not in v['settled'] for v in days.values()),
+                provisional=any(v['provisional'] for v in days.values()))
 
 
 @lru_cache(maxsize=1)
@@ -244,6 +274,12 @@ def options(query):
         key,sep,value = cut.partition(':')
         if not sep or key not in DIM or key in cuts or len(value)>220:
             raise ReportError('无效的中间页筛选')
+        if key == 'day':
+            try:
+                if datetime.fromisoformat(value).date().isoformat() != value:
+                    raise ValueError
+            except ValueError:
+                raise ReportError('无效的中间页日期') from None
         cuts[key] = value
     term = q.pop('term',[''])
     if len(term) != 1 or len(term[0])>100:
@@ -266,6 +302,13 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         end = min(end,cuts['day']+'T23:59:59Z')
     outcomes = outcome_snapshot(path)
     covered = set(outcomes.get('covered', ()))
+    # Site-wide receipts have no reliable dimensions beyond event date and
+    # billing channel. Never substitute them for someone's filtered results.
+    bills = None
+    if (admin_site and 'tiktok' in params['platforms'] and not (term or params['search'])
+            and not cuts.keys() - {'day'}
+            and not any(v for k, v in params['filters'].items() if k != 'platform')):
+        bills = source_bills(outcomes, start[:10], end[:10])
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=6)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
@@ -374,7 +417,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         not abc or start<abc or any(arms[k].count for k in ARMS if k in arms)) else []
     active = (comparison(ABC_ARMS,abc) if end>=abc else []) if abc else fixed
     previous = comparison(PREVIOUS_ARMS,since) if start<sticky else []
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active,
+    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active, bills=bills,
                 experiment_since=abc or sticky or since or None, sticky=bool(sticky or abc),
                 abc_since=abc or None, sticky_since=sticky or None, sticky_experiment=fixed if abc else [],
                 previous_experiment=previous, previous_since=since or None,

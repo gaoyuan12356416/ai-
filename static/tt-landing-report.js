@@ -12,7 +12,7 @@
   const allowed = new Set(['start','end','owner','platform','drama','channel','link_type','language','publish_template','search']);
   const fmt = (k,v) => {
     if (v == null) return '—';
-    if (['iap','iaa','revenue'].includes(k)) return '$'+Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
+    if (['iap','iaa','revenue','source_revenue'].includes(k)) return '$'+Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
     return Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate','activation_rate'].includes(k) ? '%' : '');
   };
   const date = s => s ? s.replace('T',' ').replace('Z',' UTC') : '尚无数据';
@@ -21,9 +21,18 @@
   const cuts = new Map();
   const pageSize=25;
 
+  function outcomeText(key, values) {
+    if (['activations','revenue'].includes(key) && values[key]==null) {
+      if (values.tracked && !values.eligible) return '待回传';
+      if (values.converted && !values.tracked) return '无标识';
+    }
+    return fmt(key,values[key]);
+  }
+
   function clear() {
     ctrl?.abort(); ctrl=null; base=null; data=null; page=0; term=''; cuts.clear();
     el('experiment')?.remove();
+    el('bills')?.remove();
     panel.hidden=true; el('result').hidden=true; el('term').value='';
     for (const key of ['state','body','head','kpis','period','coverage','cuts','page']) el(key).replaceChildren();
   }
@@ -76,7 +85,7 @@
       for (const key of columns) {
         const v=['a','random_a','abc_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
         const cell=node('td','');
-        const value=fmt(key,v);
+        const value=['activations','revenue'].includes(key)?outcomeText(key,row.metrics):fmt(key,v);
         cell.append(['activations','revenue'].includes(key)?node('strong',value):value);
         line.append(cell);
       }
@@ -109,19 +118,61 @@
       const latest=info.through ? '站点最新激活时间为 '+date(info.through)+'。' : '激活回传暂不可用。';
       const ads=info.iaa_day ? '最近广告账单为 '+info.iaa_day+' UTC。' : '广告收入待结算。';
       box.append(node('p',started+latest+ads+'归因收入为这些激活后续产生的内购和广告收入（USD）。'),
-        node('p','出站激活率 = 有激活的出站访问 ÷ 可核对出站访问。仅纳入带标识且已进入回传时段的访问。旧访问和待回传数据以「—」显示。'));
+        node('p','出站激活率 = 有激活的出站访问 ÷ 可核对出站访问。仅统计带标识且已进入回传时段的访问。待回传和无标识均不计为零。'));
     } else box.append(node('p','历史 A/B 分流期间未记录出站归因标识，无法按版本核对激活与收入。'));
     box.append(
       node('p','出站率按有出站点击的访问数 ÷ 访问 PV 计算。同一次打开多次点击只算一次，详情和试看不算出站。'),
       node('p',fixed?'分组由浏览器 Cookie 保存。更换浏览器或清除 Cookie 后可能重新分组。日访客 UV 为估算值。':'按次分流期间，同一访客可能进入两组。'),
       node('p','仅比较可关联到版本的访问与操作，剔除已识别的机器人和工具。搜索提交含剧名和题材，命中率按搜索查找接口统计。点击版本看每日明细，选择“中间页版本”分组可导出对比。'));
+    (el('bills')||el('kpis')).after(box);
+  }
+  function sourceBills() {
+    const wasOpen=el('bills')?.open;
+    el('bills')?.remove();
+    const bills=data.bills;
+    if (!bills) return;
+    const box=node('details',''), title=node('summary',''), other=bills.by_source.other;
+    box.id='tt-bills';
+    box.open=!!wasOpen;
+    const info=['按 UTC 发生日统计追剧码、搜索和推荐'];
+    if (bills.provisional) info.push('含实时账单，尚未结算');
+    if (bills.pending_ads) info.push(bills.pending_ads+' 天广告收入待结算');
+    if (bills.missing_days) info.push(bills.missing_days+' 天暂无账单');
+    if (other.activations || other.revenue) info.push('其他或未标明来源的 '+fmt('activations',other.activations)+' 次激活、'+fmt('revenue',other.revenue)+' 未计入');
+    title.append(node('strong','来源账单明细'),node('span',info.join(' · ')));
+    const keys=['activations','orders','iap','iaa','revenue'];
+    const headers=['来源 / 日期（UTC）','激活','内购笔数','内购收入（USD）','广告收入（USD）','收入合计（USD）'];
+    const rows=[['追剧码（TT）',bills.by_source.TT],['搜索（Search）',bills.by_source.Search],
+      ['推荐（Featured）',bills.by_source.Featured],['三种来源合计',bills.known],
+      ['其他或未标明来源（未计入）',other],['TikTok 全站',bills.site]];
+    if (bills.daily.length>1) for (const day of bills.daily) {
+      rows.push([day.day+' · 三种来源'+(day.provisional?'（实时）':''),day]);
+    }
+    const grid=node('table',''),scroll=node('div',''),head=grid.createTHead().insertRow(),body=grid.createTBody();
+    for(const label of headers) head.append(node('th',label));
+    for(const [label,values] of rows) {
+      const tr=body.insertRow();
+      if (values===bills.known) tr.className='tt-known';
+      tr.append(node('td',label),...keys.map(k=>node('td',fmt(k,values[k]))));
+    }
+    scroll.className='tt-scroll';
+    scroll.append(grid);
+    const save=node('button','导出来源账单 CSV');
+    save.type='button';save.className='btn btn-secondary';
+    save.addEventListener('click',()=>download([headers,...rows.map(([label,v])=>[label,...keys.map(k=>v[k])])],'来源账单'));
+    box.append(title,scroll,node('p','来源收入含当日发生的内购和广告收入，可能来自往日激活。版本归因按出站日累计，两处金额不能相加。'),save);
     el('kpis').after(box);
   }
   function summary() {
+    sourceBills();
     comparison();
     const t=data.total.metrics;
     el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound','activations','revenue'].map(k => {
-      const card=node('div',''); card.append(node('span',data.columns[k]),node('strong',fmt(k,t[k]))); return card;
+      const card=node('div','');
+      const source=data.bills && ['activations','revenue'].includes(k);
+      const label=source?(k==='activations'?'来源激活':'来源收入（USD）'):data.columns[k];
+      card.append(node('span',label),node('strong',source?fmt(k,data.bills.known[k]):outcomeText(k,t)));
+      return card;
     }));
     const select=el('group');
     select.replaceChildren(...Object.entries(data.dimensions).map(([value,name]) => new Option(name,value)));
@@ -149,7 +200,8 @@
   }
   function table() {
     if (!data) return;
-    const columns=metrics[el('view').value], header=node('tr','');
+    const view=el('view').value, columns=[...metrics[view]], header=node('tr','');
+    if (view==='outcomes' && data.columns.source_activations) columns.unshift('source_activations','source_revenue');
     for (const label of [data.dimensions[group],...columns.map(k=>data.columns[k])]) header.append(node('th',label));
     el('head').replaceChildren(header);
     const rows=data.rows.slice(page*pageSize,(page+1)*pageSize).map(row=>{
@@ -161,7 +213,7 @@
         const h=el('view').value==='lookup'?row.history:row.telemetry;
         if(h!=='full') name.append(node('small',h==='none'?'未采集':'部分时段'));
       }
-      tr.append(name,...columns.map(k=>node('td',fmt(k,row.metrics[k]))));return tr;
+      tr.append(name,...columns.map(k=>node('td',outcomeText(k,row.metrics))));return tr;
     });
     el('body').replaceChildren(...rows);
     if (!rows.length) {const tr=node('tr',''),td=node('td','当前筛选没有已观测记录');td.colSpan=columns.length+1;tr.append(td);el('body').append(tr);}
@@ -181,6 +233,16 @@
       if(res.status===401 || res.status===403) {const err=new Error(res.status===401?'登录已失效，请重新登录。':'当前账号暂无报表权限。');err.status=res.status;authFailure(err);return;}
       if(!res.ok) throw new Error('中间页数据读取失败');
       const payload=await res.json(); if(ctrl!==current)return;
+      if (payload.by==='day' && payload.bills) {
+        const daily=new Map(payload.bills.daily.map(d=>[d.day,d]));
+        payload.columns.source_activations='来源激活（发生日）';
+        payload.columns.source_revenue='来源收入（发生日，USD）';
+        for (const row of payload.rows) {
+          const bill=daily.get(row.key);
+          row.metrics.source_activations=bill?.activations;
+          row.metrics.source_revenue=bill?.revenue;
+        }
+      }
       data=payload;page=0;summary();table();el('result').hidden=false;
     } catch (err) {
       if(ctrl!==current || err.name==='AbortError') return;
@@ -193,15 +255,18 @@
   el('controls').addEventListener('submit',e=>{e.preventDefault();term=el('term').value.trim();void refresh();});
   el('prev').addEventListener('click',()=>{if(page){--page;table();}});
   el('next').addEventListener('click',()=>{if(data && (page+1)*pageSize<data.rows.length){++page;table();}});
+  function download(lines,suffix) {
+    const quote=value=>{let s=String(value??'');if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+    const blob=new Blob(['\uFEFF',lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TT中间页_'+base.get('start')+'_'+base.get('end')+'_'+suffix+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
+  }
   el('export').addEventListener('click',()=>{
     if(!data) return;
     const keys=Object.keys(data.columns);
-    const quote=value=>{let s=String(value??'');if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
     const coverage={full:'完整',partial:'部分时段',none:'未采集'};
     const lines=[[data.dimensions[group],'分组值','日志覆盖','互动覆盖',...keys.map(k=>data.columns[k])],
       ...data.rows.map(row=>[row.label,row.key,coverage[row.history],coverage[row.telemetry],...keys.map(k=>row.metrics[k])])];
-    const blob=new Blob(['\uFEFF',lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
-    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TT中间页_'+base.get('start')+'_'+base.get('end')+'_'+group+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
+    download(lines,group);
   });
   window.TTLandingReport={clear,load};
 })();
