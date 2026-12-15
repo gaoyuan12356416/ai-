@@ -15,9 +15,7 @@ FROM admin_role_user_groups x
 JOIN admin_user_group g ON g.user_id=x.user_group_id AND g.status=0
 JOIN admin_role_users u ON u.role_app_id=x.role_id AND u.user_id=g.sub_user_id
 JOIN admin_role_apps a ON a.id=u.role_app_id AND a.role_id=u.role_id
-WHERE x.role_id=114 AND TRIM(g.email)<>''
-AND NOT EXISTS (SELECT 1 FROM admin_user_group alt
- WHERE alt.status=0 AND alt.user_id<>g.user_id AND LOWER(TRIM(alt.email))=LOWER(TRIM(g.email)))"""
+WHERE x.role_id=114 AND TRIM(g.email)<>''"""
 
 
 def group_members():

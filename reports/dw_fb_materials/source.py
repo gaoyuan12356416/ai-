@@ -25,9 +25,9 @@ def env_values():
     return result
 
 
-def mysql(sql, *, auth=False, ms=23000):
+def cli(auth=False):
     conf = env_values()
-    cfg = {k[20:]: v for k, v in conf.items() if k.startswith('ADMIN_MAPPING_MYSQL_')}
+    cfg = {k.removeprefix('ADMIN_MAPPING_MYSQL_'): v for k, v in conf.items() if k.startswith('ADMIN_MAPPING_MYSQL_')}
     if (cfg['HOST'], cfg['PORT'], cfg['DATABASE']) != ('101.32.56.53', '63350', 'kunlunads_dev'):
         raise RuntimeError('invalid read endpoint')
     env = os.environ.copy()
@@ -39,6 +39,11 @@ def mysql(sql, *, auth=False, ms=23000):
     if not auth:
         args.append('--compress')
     args.append(cfg['DATABASE'])
+    return args, env
+
+
+def mysql(sql, *, auth=False, ms=23000):
+    args, env = cli(auth)
     req = ("SELECT @@read_only; SET SESSION max_execution_time=%d; "
            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ; "
            "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;\n%s;\n"
