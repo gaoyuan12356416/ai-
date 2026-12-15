@@ -161,6 +161,8 @@ class FakeRunner:
                 stderr="",
             )
         if "ffmpeg" in executable:
+            if command[-1] == "-":
+                return SimpleNamespace(returncode=0, stdout="lavfi.scd.time=1.2", stderr="")
             Path(command[-1]).write_bytes(b"prepared-video")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError("unexpected command: %r" % command)
@@ -2926,6 +2928,66 @@ class TTGPUWorkerTests(unittest.TestCase):
         with self.assertRaises(worker.TTGPUError) as caught:
             processor._publish_locked({"job_id": JOB_ID, "title": "🔍 【W9Q1】"})
         self.assertEqual(caught.exception.code, "guide_caption_mismatch")
+
+    def test_direct_outro_cinema_identity_and_frozen_style(self):
+        config = make_direct_outro_config(self.root)
+        identity = {"code": "W09M", "handle": "poster.10"}
+        guide = dict(identity, style="cinema-v1")
+        req = make_prepare(expected_profile=config.profile, source_trim_tail_seconds=0,
+                           source_max_seconds=580, output_max_seconds=600, code_guide=guide)
+        for style in ["", None, "other", {}, "../cinema-v1"]:
+            with self.assertRaises(worker.TTGPUError):
+                worker.validate_prepare_request(dict(req, code_guide=dict(identity, style=style)), config)
+        runner = FakeRunner([input_probe(595), prepared_probe(597.5)])
+        processor = self.processor(config=config, runner=runner, downloader=make_downloader([]))
+        out = processor.prepare(req)
+        self.assertEqual(out["transition"], "code-guide-cinema-v1")
+        self.assertEqual(out["code_guide"], guide)
+        self.assertTrue(processor.prepare(req)["reused"])
+        command, = [cmd for cmd in runner.commands if "-filter_complex" in cmd]
+        self.assertIn(str(worker.GUIDE_DIR / "cinema.mp4"), command)
+        self.assertIn(str(worker.GUIDE_DIR / "score.flac"), command)
+        graph = command[command.index("-filter_complex")+1]
+        self.assertIn("W09M", graph)
+        self.assertIn("@poster.10", graph)
+        self.assertNotIn("TMP1", graph)
+        self.assertIn("adelay=27360000S", graph)
+        self.assertNotIn("fontsize='round", graph)
+        for bad in (dict(req, code_guide=identity), dict(req, code_guide=dict(guide, handle="other")),
+                    dict(req, source_max_seconds=180, output_max_seconds=198)):
+            with self.assertRaises(worker.TTGPUError) as err:
+                processor.prepare(bad)
+            self.assertEqual(err.exception.code, "prepare_idempotency_conflict")
+        with self.assertRaises(worker.TTGPUError) as err:
+            processor._publish_locked({"job_id": JOB_ID, "title": "🔍 【B927】"})
+        self.assertEqual(err.exception.code, "guide_caption_mismatch")
+
+    def test_direct_outro_cinema_short_and_silent(self):
+        config = make_direct_outro_config(self.root)
+        req = make_prepare(expected_profile=config.profile, source_trim_tail_seconds=0,
+                           source_max_seconds=180, output_max_seconds=198,
+                           code_guide={"code": "9D70", "handle": "", "style": "cinema-v1"})
+        runner = FakeRunner([input_probe(9, audio=False), prepared_probe(26.5)])
+        processor = self.processor(config=config, runner=runner, downloader=make_downloader([]))
+        self.assertEqual(processor.prepare(req)["transition"], worker.CINEMA_TRANSITION)
+        cmd, = [cmd for cmd in runner.commands if "-filter_complex" in cmd]
+        graph = cmd[cmd.index("-filter_complex")+1]
+        self.assertIn("anullsrc=", graph)
+        self.assertIn("DramaWave", graph)
+        self.assertIn("[1:v]trim=start_frame=30", graph)
+        self.assertIn("[2:a]atrim=start_sample=48000", graph)
+        self.assertNotIn("[head]", graph)
+        self.assertEqual(worker._cinema_stop("lavfi.scd.time=0.64"), 27)
+        self.assertEqual(worker._cinema_stop("lavfi.scd.time=0.2"), 15)
+        self.assertEqual(worker._cinema_stop(""), 15)
+        self.assertNotIn("[head]", ";".join(worker._cinema_background(1, 15)))
+
+    def test_direct_outro_cinema_assets_do_not_replace_generic(self):
+        with mock.patch.object(worker, "CINEMA_FILES", {"cinema.mp4": "a"*64}):
+            self.assertEqual(worker._guide_assets(), worker.GUIDE_FILES)
+            with self.assertRaises(worker.TTGPUError) as caught:
+                worker._guide_assets({"style": "cinema-v1"})
+            self.assertEqual(caught.exception.code, "guide_asset_invalid")
 
     def test_direct_outro_guide_short_cut_and_reuse(self):
         config = make_direct_outro_config(self.root)

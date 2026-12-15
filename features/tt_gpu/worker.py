@@ -2437,9 +2437,22 @@ GUIDE_FILES = {
 }
 
 
+CINEMA_STYLE = "cinema-v1"
+CINEMA_TRANSITION = "code-guide-cinema-v1"
+CINEMA_FILES = {
+    "cinema.mp4": "9f76e54a40ef87e3121771e8fc392e5c1fce6cdcd94780d2e02da13e4a8090f7",
+    "score.flac": "64acb14fde17b3a236e917ca6443258f57c80b61c9b9601f1ec6906689021275",
+}
+
+
+def _guide_transition(guide):
+    return CINEMA_TRANSITION if guide.get("style") == CINEMA_STYLE else GUIDE_TRANSITION
+
+
 def _checked_guide(request):
     guide = request.get("code_guide")
-    if (not isinstance(guide, dict) or set(guide) != {"code", "handle"}
+    if (not isinstance(guide, dict) or set(guide) not in ({"code", "handle"}, {"code", "handle", "style"})
+            or ("style" in guide and guide["style"] != CINEMA_STYLE)
             or not isinstance(guide["code"], str) or not re.fullmatch(r"[A-Z0-9]{4}", guide["code"])
             or not isinstance(guide["handle"], str) or not re.fullmatch(r"[A-Za-z0-9._]{0,50}", guide["handle"])
             or (request.get("source_max_seconds"), request.get("output_max_seconds")) not in GUIDE_LIMITS
@@ -2448,18 +2461,229 @@ def _checked_guide(request):
     return dict(guide)
 
 
-def _guide_assets():
-    for name, expected in GUIDE_FILES.items():
+def _guide_assets(guide=None):
+    files = CINEMA_FILES if guide and _guide_transition(guide) == CINEMA_TRANSITION else GUIDE_FILES
+    for name, expected in files.items():
         path = GUIDE_DIR / name
         try:
             if path.is_symlink() or _file_sha256(path)[0] != expected:
                 raise TTGPUError("guide_asset_invalid", "code guide asset mismatch", 500)
         except OSError:
             raise TTGPUError("guide_asset_invalid", "code guide asset unavailable", 500) from None
-    return dict(GUIDE_FILES)
+    return dict(files)
 
 
-def build_code_guide_command(config, source, output, seconds, has_audio, guide):
+def _cinema_stop(metadata):
+    """Back up to the previous shot for a flash cut at the very end.
+
+    Times come from a 1.5 s low-resolution probe of the selected cut.
+    Ease the last half second even if there is no detectable edit.
+    """
+    edits = [round((1.5 - float(x)) * 30) for x in
+             re.findall(r"lavfi\.scd\.time=(\d+(?:\.\d+)?)", metadata)]
+    return max((n + 1 for n in edits if 3 <= n <= 27), default=15)
+
+
+def _cinema_tail(config, source, seconds, runner, deadline):
+    if seconds < 2.0:
+        return 15
+    command = [
+        config.ffmpeg_bin, "-nostdin", "-v", "error", "-ss", "%.6f" % (seconds - 1.5),
+        "-t", "1.5", "-i", str(source), "-map", "0:v:0", "-vf",
+        "setpts=PTS-STARTPTS,fps=30,scale=160:284,scdet=t=9,metadata=print:key=lavfi.scd.time:file=-",
+        "-f", "null", "-",
+    ]
+    try:
+        info = _run_command(runner, command, deadline.stage_timeout(config.probe_timeout),
+                            "guide_tail_unavailable", timeout_error_code="prepare_timeout")
+        return _cinema_stop(info.stdout or "")
+    except TTGPUError as exc:
+        # A source without random access still supports the ordinary deceleration.
+        if exc.code != "guide_tail_unavailable":
+            raise
+        return 15
+
+
+def _cinema_labels(config, guide, skip):
+    """Match tools/tt_cinema/art.js in time and coordinates, using only validated fields."""
+    root = Path("/usr/share/fonts/dejavu")
+    bold = root / "DejaVuSans-Bold.ttf"
+    mono = root / "DejaVuSansMono-Bold.ttf"
+    face = _ffmpeg_filter_path(bold if bold.is_file() else config.font_file)
+    digits = _ffmpeg_filter_path(mono) if mono.is_file() else face
+    code = guide["code"]
+    account = "@" + guide["handle"] if guide["handle"] else "DramaWave"
+    # Keep unusually long TikTok usernames within the same caption crop.
+    units = sum(.345 if c in "iljI." else 1.05 if c in "WwMm@%" else
+                .78 if c.isupper() else .71 for c in account)
+    name_size = min(29, max(5, int(274 / units)))
+    t = f"(t-{(300-skip)/30:.8f})"
+
+    def ramp(a, b):
+        u = f"clip(({t}-({a}))/({b-a:.8f}),0,1)"
+        return f"(0.5-0.5*cos(PI*{u}))"
+
+    def window(a, b, c, d):
+        return f"{ramp(a,b)}*(1-{ramp(c,d)})"
+
+    def label(text, font, size, x, y, color, alpha, lo, hi):
+        return (f"drawtext=fontfile='{font}':text='{text}':expansion=none:fontcolor={color}:"
+                f"fontsize='{size}':x='round({x}-text_w/2)':y='round({y}-text_h/2)':"
+                f"alpha='{alpha}':enable='gte({t},{lo})*lt({t},{hi})'")
+
+    # Changing drawtext fontsize on a live filter can crash older FFmpeg builds.
+    # Compute the short motion at 30 fps, grouping every identical pose. No
+    # external text file is necessary and no two glyph runs share a frame.
+    def ease(x, a, b):
+        u = min(1, max(0, (x-a)/(b-a)))
+        return u**3 * (10 + u*(6*u-15))
+
+    runs = []
+    for i in range(skip, 375):
+        second = (i-300)/30
+        rise, land = ease(second, -1.15, .4), ease(second, 1.25, 2.47)
+        pose = (round(167+164*rise-79*land), round(729+61*rise-69*land),
+                round(46+76*rise-69*land))
+        if runs and runs[-1][0] == pose:
+            runs[-1][2] = i-skip
+        else:
+            runs.append([pose, i-skip, i-skip])
+
+    labels = []
+    for (x, y, size), start, end in runs:
+        alpha = f":alpha='{ramp(-10,-9.5)}'" if start+skip < 15 else ""
+        enable = f"eq(n,{start})" if start == end else f"between(n,{start},{end})"
+        labels.append(f"drawtext=fontfile='{digits}':text='{code}':expansion=none:fontcolor=0xffe4ad:"
+                      f"fontsize={size}:x={x}-text_w/2:y={y}-text_h/2{alpha}:enable='{enable}'")
+
+    account_alpha = (window(1.76, 2.42, 11.60, 11.97)
+                     + f"*(1-{window(6.36,6.77,8.61,8.99)})*(1-0.63*{window(5.2,5.76,8.53,9.13)})")
+    move, apart = ramp(9.71, 10.54), ramp(9.62, 10.12)
+    labels.extend([
+        label(code, digits, 53, "252", "721", "white", f"1-{ramp(9.42,10.11)}", 2.49, 10.11),
+        label(account, face, name_size, f"291+40*{move}",
+              f"638+21*(1-{ramp(1.43,2.43)})+46*{apart}", "white", account_alpha, 1.76, 11.97),
+        label(code, digits, 49, "170", "735", "white", window(12.93, 13.22, 14.85, 15.17), 12.93, 15.17),
+    ])
+    return ",".join(labels)
+
+
+def _cinema_background(frames, stop):
+    # Never queue the whole source behind a trim. Only the last ten seconds
+    # feed the three shots. All clocks are in frames until the final concat.
+    reminder = min(300, frames)
+    prefix = frames - reminder
+    stop = min(max(1, stop), (reminder - 1) // 2)
+    slow = stop * 2
+    lead = min(reminder, 62)
+    clock = "settb=1/30,setpts=N"
+    parts = []
+    if prefix:
+        parts += [
+            "[body]split[all][rest]",
+            f"[all]trim=end_frame={prefix},{clock}[head]",
+            f"[rest]trim=start_frame={prefix},{clock}[last]",
+        ]
+    else:
+        parts.append("[body]null[last]")
+    parts.append("[last]split=4[normal][slow][middle][final]")
+    if slow:
+        # Invert the eased source-time curve. Duplicate the last selected frame
+        # while the original image goes out of focus, without a cut to black.
+        parts += [
+            f"[normal]trim=end_frame={reminder-slow},{clock}[normal1]",
+            f"[slow]trim=start_frame={reminder-slow}:end_frame={reminder-stop+1},"
+            f"settb=1/30,setpts='round({slow}*(1-sqrt(max(0,1-N/{stop}))))',"
+            f"tpad=stop_mode=clone:stop=8,fps=30,trim=end_frame={slow},{clock}[slow1]",
+            "[normal1][slow1]concat=n=2:v=1:a=0," + clock + "[live]",
+        ]
+    else:
+        parts += ["[normal]null[live]", "[slow]nullsink"]
+    if reminder > lead:
+        parts += [
+            "[live]split[early][late]",
+            f"[early]trim=end_frame={reminder-lead},{clock}[plain]",
+            f"[late]trim=start_frame={reminder-lead},{clock}[focus]",
+        ]
+    else:
+        parts.append("[live]null[focus]")
+
+    def push(amount, length, count=1):
+        return (f"scale=1440:2560:flags=bilinear,zoompan=z='1+{amount}*(0.5-0.5*cos(PI*on/{length}))':"
+                f"x='iw*0.5*(1-1/zoom)':y='ih*0.28*(1-1/zoom)':d={count}:s=720x1280:fps=30,"
+                f"format=yuv444p,{clock}")
+
+    mid = max(0, reminder - 217)
+    last = max(0, reminder - 98)
+    if last == mid:
+        last = reminder // 2
+    parts += [
+        f"[focus]tpad=stop_mode=clone:stop=102,{push(.059,lead+105)},split[sharp][soft]",
+        f"[soft]trim=start_frame={lead+16},{clock},gblur=sigma=10:steps=2[blurred]",
+        f"[sharp][blurred]xfade=transition=fade:duration=1.76:offset={(lead+16)/30:.6f},{clock}[hero]",
+        # Use only frames from the actual cut, never the demonstration drama.
+        f"[middle]trim=start_frame={mid}:end_frame={mid+1},{clock},gblur=sigma=7:steps=2,"
+        f"eq=brightness=-0.08:saturation=0.77,{push(.075,470,455)}[winter]",
+        f"[final]trim=start_frame={last}:end_frame={last+1},{clock},"
+        f"{push(.065,140,135)},split[portrait][bokeh]",
+        "[bokeh]gblur=sigma=10:steps=2[defocused]",
+        f"[portrait]trim=start_frame=30,{clock}[clear]",
+        f"[defocused][clear]xfade=transition=fade:duration=1.64:offset=1,{clock}[return]",
+        f"[hero][winter]xfade=transition=fade:duration=2.2:offset={(lead+33)/30:.6f},{clock}[scene]",
+        f"[scene][return]xfade=transition=fade:duration=2.8:offset={(lead+393)/30:.6f},"
+        f"tpad=stop_mode=clone:stop=5,trim=end_frame={lead+525},format=yuv420p,{clock}[motion]",
+    ]
+    if reminder > lead:
+        parts.append(f"[plain][motion]concat=n=2:v=1:a=0,{clock}[bg]")
+    else:
+        parts.append("[motion]null[bg]")
+    return parts
+
+
+def _build_cinema_command(config, source, output, seconds, has_audio, guide, stop):
+    frames = max(1, round(seconds * 30))
+    end = "%.6f" % (frames / 30)
+    skip, prefix = max(0, 300 - frames), max(0, frames - 300)
+    source_audio = "[0:a]aresample=48000:async=1:first_pts=0,apad" if has_audio else "anullsrc=r=48000:cl=stereo"
+    # Packed colour and matte share one H.264 timestamp to prevent alpha drift.
+    parts = [
+        f"[0:v]setpts=PTS-STARTPTS,{_base_video_filter()},trim=end_frame={frames},"
+        f"tpad=stop_mode=clone:stop=30,trim=end_frame={frames},settb=1/30,setpts=N[body]",
+        *_cinema_background(frames, stop),
+        f"[1:v]trim=start_frame={skip},settb=1/30,setpts=N,split[color][mask]",
+        "[color]crop=720:1280:0:0[rgb]",
+        "[mask]crop=720:1280:0:1280,scale=in_range=tv:out_range=full,format=gray[alpha]",
+        "[rgb][alpha]alphamerge[art]",
+        "[bg][art]overlay=shortest=1:format=yuv420," + _cinema_labels(config, guide, skip) + "[taught]",
+        ("[head][taught]concat=n=2:v=1:a=0" if prefix else "[taught]null") + ",settb=1/30,setpts=N[outv]",
+    ]
+    start = max(0, frames-66)
+    length = max(1, frames-start-min(5, frames//5))
+    samples = (frames+525)*1600
+    parts += [
+        f"{source_audio},atrim=end_sample={frames*1600},asetpts=PTS-STARTPTS,"
+        f"afade=t=out:ss={start*1600}:ns={length*1600}:curve=hsin,"
+        "aformat=sample_fmts=fltp:channel_layouts=stereo[program]",
+        f"[2:a]atrim=start_sample={skip*1600},asetpts=PTS-STARTPTS,adelay={prefix*1600}S:all=1[score]",
+        "[program][score]amix=inputs=2:duration=longest:normalize=0,"
+        "alimiter=limit=0.805:attack=5:release=62:level=0:latency=1,"
+        f"apad,atrim=end_sample={samples},asetpts=PTS-STARTPTS[outa]",
+    ]
+    return [
+        config.ffmpeg_bin, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-t", end, "-i", str(source), "-i", str(GUIDE_DIR / "cinema.mp4"),
+        "-i", str(GUIDE_DIR / "score.flac"), "-filter_complex_threads", "3",
+        "-filter_complex", ";".join(parts), "-map", "[outv]", "-map", "[outa]",
+        *_encoder_arguments(config), "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
+        "-g", "60", "-keyint_min", "60", "-flags", "+cgop", "-c:a", "aac",
+        "-profile:a", "aac_low", "-ar", "48000", "-ac", "2", "-b:a", AUDIO_BITRATE,
+        "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(output),
+    ]
+
+
+def build_code_guide_command(config, source, output, seconds, has_audio, guide, stop=15):
+    if _guide_transition(guide) == CINEMA_TRANSITION:
+        return _build_cinema_command(config, source, output, seconds, has_audio, guide, stop)
     # Match the 30 fps tutorial plate, and pad missing audio or a silent source.
     duration = round(seconds * 30) / 30
     end = "%.6f" % duration
@@ -3955,7 +4179,7 @@ def _prepare_response(manifest, reused, config, expected_job_id):
         guide = stored_request.get("code_guide") if isinstance(stored_request, dict) else None
         if guide is not None:
             _checked_guide(stored_request)
-            expected_assets["guide_assets"] = _guide_assets()
+            expected_assets["guide_assets"] = _guide_assets(guide)
         request_source_sha = str(
             stored_request.get("source_sha256") or ""
         ) if isinstance(stored_request, dict) else ""
@@ -3971,7 +4195,7 @@ def _prepare_response(manifest, reused, config, expected_job_id):
                 config.fixed_outro_sha256,
             )
             and stored_request.get("transition")
-            == (GUIDE_TRANSITION if guide else config.preparation_transition())
+            == (_guide_transition(guide) if guide else config.preparation_transition())
             and stored_request.get("profile") == config.profile
             and HEX_64_RE.fullmatch(request_source_url_sha)
             and HEX_64_RE.fullmatch(request_source_sha)
@@ -4169,7 +4393,7 @@ def _prepare_response(manifest, reused, config, expected_job_id):
         response["source_max_seconds"] = stored_request["source_max_seconds"]
         if stored_request.get("code_guide"):
             response["code_guide"] = dict(stored_request["code_guide"])
-            response["transition"] = GUIDE_TRANSITION
+            response["transition"] = _guide_transition(stored_request["code_guide"])
     raw_timings = result.get("stage_timings_ms")
     if isinstance(raw_timings, dict):
         allowed_timing_keys = {
@@ -4516,7 +4740,7 @@ class TTPostGPUProcessor:
             reuse_contract["output_max_seconds"] = request.get("output_max_seconds")
             reuse_contract["code_guide"] = request.get("code_guide")
             if request.get("code_guide"):
-                reuse_contract["guide_assets"] = _guide_assets()
+                reuse_contract["guide_assets"] = _guide_assets(request["code_guide"])
         if self.config.media_mode != BRANDED_PREVIEW_MEDIA_MODE:
             reuse_contract["media_mode"] = self.config.media_mode
         if self.config.media_mode == RANDOM_OVERLAY_MEDIA_MODE:
@@ -4547,7 +4771,7 @@ class TTPostGPUProcessor:
             )
         if self.config.media_mode == DIRECT_OUTRO_MEDIA_MODE:
             reuse_contract["transition"] = (
-                GUIDE_TRANSITION if request.get("code_guide") else self.config.preparation_transition()
+                _guide_transition(request["code_guide"]) if request.get("code_guide") else self.config.preparation_transition()
             )
             for key in ("source_sha256", "source_size"):
                 if key in request:
@@ -4782,7 +5006,7 @@ class TTPostGPUProcessor:
                 **reuse_contract,
                 "source_sha256": source_sha,
                 "source_size": source_size,
-                "transition": GUIDE_TRANSITION if request.get("code_guide") else self.config.preparation_transition(),
+                "transition": _guide_transition(request["code_guide"]) if request.get("code_guide") else self.config.preparation_transition(),
             }
             source_probe_started = self._monotonic_fn()
             source_probe = probe_media(
@@ -4880,11 +5104,15 @@ class TTPostGPUProcessor:
                             timeout_error_code="prepare_timeout",
                         )
                     elif request.get("code_guide"):
+                        stop = 15
+                        if _guide_transition(request["code_guide"]) == CINEMA_TRANSITION:
+                            stop = _cinema_tail(self.config, source_path, effective_source_duration,
+                                                self.runner, deadline)
                         _run_command(
                             self.runner,
                             build_code_guide_command(
                                 self.config, source_path, output_path, effective_source_duration,
-                                source_info["has_audio"], request["code_guide"],
+                                source_info["has_audio"], request["code_guide"], stop,
                             ),
                             deadline.stage_timeout(self.config.transcode_timeout),
                             "code_guide_transcode_failed",
