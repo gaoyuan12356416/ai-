@@ -163,7 +163,8 @@ def route_index(path):
     return index
 
 
-def project(line, key, routes):
+def project(line, key, routes, *, prefix='tt', arm_pattern=ARM):
+    entries=('/'+prefix, '/'+prefix+'-code')
     match = RECORD.match(line)
     if not match:
         return None
@@ -176,17 +177,17 @@ def project(line, key, routes):
         return values[0] if len(values) == 1 else ''
     row = dict.fromkeys(FIELDS, '')
     status = status.decode()
-    if url.path in ('/tt', '/tt-code') and method == b'GET':
+    if url.path in entries and method == b'GET':
         row.update(kind='page', entry=url.path, referrer=referral(ref.decode('ascii', 'replace')))
         tag = param('af_adset_id')
         row['entry_account'] = tag if re.fullmatch(r'@?[A-Za-z0-9_.-]{1,48}', tag) else ''
-    elif url.path == '/api/public/tt-code/resolve' and method == b'GET':
+    elif url.path == '/api/public/'+prefix+'-code/resolve' and method == b'GET':
         row.update(kind='resolve', source=param('source'), raw=param('query'))
-    elif url.path == '/api/public/tt-landing/event' and method == b'POST' and status == '204' and param('event') in EVENTS:
+    elif url.path == '/api/public/'+prefix+'-landing/event' and method == b'POST' and status == '204' and param('event') in EVENTS:
         row.update(kind=param('event'), source=param('source'), raw=param('q'),
                    entry_account=param('account') if re.fullmatch(r'@?[A-Za-z0-9_.-]{1,48}',param('account')) else '',
                    reason=param('reason') if re.fullmatch(r'timeout|network|[45]\d{2}',param('reason')) else '',
-                   entry=param('entry') if param('entry') in ('/tt','/tt-code') else '',
+                   entry=param('entry') if param('entry') in entries else '',
                    ui=param('ui') if param('ui') in LOCALES else '',
                    content=param('cid') if CONTENT.fullmatch(param('cid')) else '',
                    mode=param('mode') if param('mode') in ('code_exact','published_clone','generic_fallback') else '',
@@ -198,7 +199,7 @@ def project(line, key, routes):
         return None
     # Assignment is only accepted from the origin's log suffix, never a URL override.
     if row['kind'] == 'page':
-        marker = ARM.search(line)
+        marker = arm_pattern.search(line)
         if marker:
             row.update(arm=marker[1].decode(), visit=marker[2].decode())
     elif row['kind'] == 'resolve':
@@ -259,7 +260,7 @@ def recover_routes(db, routes):
         db.executemany("UPDATE event SET route_queue=?,route_key=?,content=? WHERE file_key=? AND offset=? AND route_key=''",updates)
 
 
-def ingest(db, path, key, routes):
+def ingest(db, path, key, routes, *, targets=TARGETS, projector=project):
     stat = path.stat()
     compressed = path.suffix == '.gz'
     if compressed and db.execute('SELECT 1 FROM archive WHERE name=? AND size=? AND mtime=?',
@@ -283,9 +284,9 @@ def ingest(db, path, key, routes):
                 lines.pop()
             batch, visits, abc, exits = [], [], [], []
             for line in lines:
-                if any(token in line for token in TARGETS):
+                if any(token in line for token in targets):
                     try:
-                        event = project(line, key, routes)
+                        event = projector(line, key, routes)
                     except (UnicodeError, ValueError):
                         event = None
                     if event:

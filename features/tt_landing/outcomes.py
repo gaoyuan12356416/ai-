@@ -23,7 +23,9 @@ def stamp(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def statement(day, provisional):
+def statement(day, provisional, site='2250'):
+    if site not in ('2250','2284'):
+        raise ValueError('Invalid site')
     start, stop = window(day)
     table = 'ads_drama_bills_t0' if provisional else 'ads_drama_bills'
     # The application identifier and the exact install second disambiguate repeat
@@ -35,12 +37,12 @@ def statement(day, provisional):
         'channel',af_channel,'cid',campaign_id,'name',campaign,
         'units',CAST(ROUND(event_revenue_usd*10000) AS SIGNED)))
         FROM kunlunads_dev.{table} FORCE INDEX(idx_site_event_time)
-        WHERE site_id='2250' AND event_time>={start} AND event_time<{stop}
+        WHERE site_id='{site}' AND event_time>={start} AND event_time<{stop}
         AND event_name IN ('install','af_purchase','ad_revenue')"""
 
 
-def read_day(reader, day):
-    rows = reader.query([statement(day, False), statement(day, True)], timeout=65)
+def read_day(reader, day, *, site='2250', tag=TAG, identity_key=campaign_key):
+    rows = reader.query([statement(day, False, site), statement(day, True, site)], timeout=65)
     by_event = defaultdict(list)
     first, stop = window(day)
     for item in rows:
@@ -60,13 +62,13 @@ def read_day(reader, day):
                 data['through'] = max(data['through'], row['ts'])
             if not row['identity'] or not row['installed']:
                 continue
-            marker = TAG.fullmatch(row['label'] or '')
+            marker = tag.fullmatch(row['label'] or '')
             if not marker and event == 'install':
                 continue
             if event != 'install' and row['units'] is None:
                 raise ValueError('Missing TT revenue amount')
             data['facts'].append([row['identity'], event, marker[1] if marker else '',
-                                  campaign_key(row['cid'], row['name']), row['channel'] or '',
+                                  identity_key(row['cid'], row['name']), row['channel'] or '',
                                   int(row['installed']), int(row['ts']), int(row['units'] or 0)])
     return data
 
@@ -77,7 +79,7 @@ def exit_index(path):
         # The log's origin assignment owns the arm. Neither URL parameters nor
         # the ad-set label identify an arm, an owner or a tenant.
         return {r['token']: dict(r) for r in db.execute("""
-            SELECT x.token,e.stamp,e.mode,e.route_key,e.source FROM tt_outbound x
+            SELECT x.token,e.stamp,e.mode,e.route_key,e.source,e.code FROM tt_outbound x
             JOIN event e USING(file_key,offset) JOIN tt_visit v USING(file_key,offset)
             JOIN tt_visit a ON a.visit=v.visit AND a.arm IN ('abc_a','abc_b','abc_c')
             JOIN event p ON p.file_key=a.file_key AND p.offset=a.offset
@@ -86,7 +88,7 @@ def exit_index(path):
               AND e.kind IN ('continue','featured_open')""")}
 
 
-def attribute(days, exits):
+def attribute(days, exits, *, match=None):
     identities = defaultdict(set)
     money = []
     for day in days.values():
@@ -105,11 +107,14 @@ def attribute(days, exits):
         if not event or event['stamp'] > stamp(installed):
             continue
         mode = event['mode']
-        if channel != ('TT' if mode == 'code_exact' else event['source']):
+        if match is not None:
+            if not match(event,route,channel):
+                continue
+        elif channel != ('TT' if mode == 'code_exact' else event['source']):
             continue
         if mode == 'code_exact' and route != event['route_key']:
             continue
-        if mode == 'generic_fallback' and route != campaign_key('0001', 'TTpost'):
+        if match is None and mode == 'generic_fallback' and route != campaign_key('0001', 'TTpost'):
             continue
         verified[user] = token, route
         totals[token]['activations'] += 1
@@ -129,21 +134,21 @@ def attribute(days, exits):
     return dict(totals)
 
 
-def refresh(reader, root, today):
+def refresh(reader, root, today, *, since=TAGGED_SINCE, day_reader=read_day, match=None):
     # Re-read the open days for late arrivals. Cold days are stored only on the
     # data disk, private to the job. Missing settlements remain eligible for retry.
     folder = root / 'outcome-days'
     folder.mkdir(mode=0o700, exist_ok=True)
     days = {}
     installs = set()
-    d = FIRST_DAY
+    d = date.fromisoformat(since[:10])
     while d <= today:
         day = d.isoformat()
         path = folder / (day + '.json')
         cached = json.loads(path.read_text()) if path.exists() else None
         if (not cached or d >= today - timedelta(days=2) or
                 ('ad_revenue' not in cached['settled'] and d >= today - timedelta(days=7))):
-            fresh = read_day(reader, day)
+            fresh = day_reader(reader, day)
             if cached and cached['through'] and not fresh['through']:
                 raise ValueError('TT install data temporarily unavailable')
             # Keep no revenue ledger for other site traffic. Receipts that
@@ -160,8 +165,8 @@ def refresh(reader, root, today):
     if not through:
         raise ValueError('No TT installation coverage')
     exits = exit_index(root / DB.name)
-    totals = attribute(days, exits)
-    payload = dict(since=TAGGED_SINCE, refreshed=utc_now(), through=stamp(through),
+    totals = attribute(days, exits, match=match)
+    payload = dict(since=since, refreshed=utc_now(), through=stamp(through),
                    iaa_day=max((k for k,v in days.items() if 'ad_revenue' in v['settled']), default=None),
                    covered=[k for k,v in days.items() if v['through']], totals=totals)
     atomic_json(root / SNAPSHOT, payload)

@@ -251,7 +251,7 @@ def options(query):
     return parameters(q), group[0], cuts, term[0].strip().casefold()
 
 
-def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
+def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope=scoped):
     params, group, cuts, term = options(query)
     if catalog is None:
         _, snapshot = current(warehouse)
@@ -305,7 +305,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
             sql = "SELECT *, '' AS visit, 'ungrouped' AS variant FROM event WHERE stamp>=:start AND stamp<=:end ORDER BY stamp"
         records = db.execute(sql,dict(start=start,end=end,since=since,sticky=sticky))
         for raw in records:
-            visible = scoped(raw, catalog, actor, params)
+            visible = scope(raw, catalog, actor, params)
             if not visible:
                 continue
             e, labels = visible

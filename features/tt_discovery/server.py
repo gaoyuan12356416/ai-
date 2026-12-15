@@ -39,7 +39,7 @@ def compact(value):
     return json.dumps(value,ensure_ascii=False,separators=(',',':'))
 
 
-def search(path, q, lang, mode, only_tag, page):
+def search(path, q, lang, mode, only_tag, page, *, include_codes=True):
     term = folded(q)
     if not term:
         return {'items':[], 'more':False}
@@ -50,6 +50,8 @@ def search(path, q, lang, mode, only_tag, page):
             lang = 'other'
         # A searchable tag can be outside the three tags printed on the card.
         where = "t.kind='tag' AND t.norm=?" if only_tag else "instr(t.norm,?)>0"
+        if not include_codes:
+            where += " AND t.kind<>'code'"
         sql = f"""SELECT t.kind,t.value,t.norm,t.cid,t.series,d.item
             FROM terms t JOIN display d ON d.lang=? AND d.series=t.series
             WHERE {where}
