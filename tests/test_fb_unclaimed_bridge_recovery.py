@@ -115,5 +115,46 @@ class RecoveryTests(unittest.TestCase):
             self.assertNotEqual(original['plan_sha256'],recovery.plan(conn,native,[11])['plan_sha256'])
 
 
+class OriginalTests(unittest.TestCase):
+    def setUp(self):
+        self.handoff=dict(key='mobo-cut-20261215-A-fb-9-v1',native=dict(state='prepared',run=580),ids=['1'],version=5)
+        name='CODEX_MOBO_20261215_A_01_123_en.mp4'
+        url='https://ads-ai-1306474899.cos.ap-hongkong.myqcloud.com/mobo/'+name
+        data=dict(message_template='{{m_url}}',material=dict(material_id='1',content_id='123',moboreels_story_id='123',
+                         media_url=url,duration_seconds=610,material_name=name))
+        self.task=dict(id=2,material_id='1',content_id='123',template_id=9,template_version=5,run_id=580,video_template='original',
+                       media_selection_kind='template_original',prepared_profile='source',prepared_at_utc='time',media_url=url,source_media_url=url,
+                       prepared_media_url=url,attempt_count=0,started_at_utc='',completed_at_utc='',short_url='',long_url='',
+                       error_code='',skip_reason='',next_reconcile_at_utc='',moboreels_json=json.dumps(data))
+        payload=dict(source_key='fb:auto:2',native_id='2',native_family='auto',source_attempt_count=0,reconcile_only=False)
+        self.job=dict(source_key='fb:auto:2',owner_user_id='248',batch_key='fb:auto:580',source_status='ready',
+                      artifact_json=json.dumps(dict(profile='source',url=url)),payload_json=json.dumps(payload),
+                      source_meta_json=json.dumps(dict(payload,execution_available=True,legacy_inflight=False)))
+
+    def test_original_needs_exact_handoff_and_frozen_media(self):
+        job=dict(self.job)
+        task=dict(self.task)
+        recovery.original_mobo(job,task,self.handoff)
+        for key,wrong in [('material_id','19'),('template_id',10),('run_id',20),('media_selection_kind','deadline_original'),
+                          ('prepared_profile','processed'),('source_media_url','https://wrong'),('attempt_count',1),
+                          ('short_url','prior'),('started_at_utc','2026-01-01'),('long_url','prior')]:
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    recovery.original_mobo(job,dict(task,**{key:wrong}),self.handoff)
+
+    def test_mobo_dispatch_source_must_match(self):
+        for key,wrong in [('batch_key','fb:auto:15'),('owner_user_id','200'),('source_status','failed'),
+                          ('artifact_json',json.dumps(dict(url='other',profile='source')))]:
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    recovery.original_mobo(dict(self.job,**{key:wrong}),self.task,self.handoff)
+
+    def test_mobo_reject_resolved_promotion(self):
+        data=json.loads(self.task['moboreels_json'])
+        data['link']={'status':'succeeded'}
+        with self.assertRaises(ValueError):
+            recovery.original_mobo(self.job,dict(self.task,moboreels_json=json.dumps(data)),self.handoff)
+
+
 if __name__ == '__main__':
     unittest.main()
