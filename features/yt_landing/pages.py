@@ -62,7 +62,7 @@ def bundle():
 
 
 SCRIPT=bundle()
-SCRIPT_URL='/yt-bridge.'+hashlib.sha256(SCRIPT).hexdigest()[:16]+'.js'
+SCRIPT_URL='/yt-assets/yt-bridge.'+hashlib.sha256(SCRIPT).hexdigest()[:16]+'.js'
 
 
 def localize(text, example=''):
