@@ -127,12 +127,12 @@ class Handler(BaseHTTPRequestHandler):
             local = self.server.local_reports
             percentage = min(100, max(0, int(config.get('report_percentage', 0))))
             choose_origin = random.randrange(100) >= percentage if path in PATHS else False
-            # The verified local snapshot has prepared filters for each scope.
-            # Keep other reads on their configured split, except template history.
+            # Prefer a confirmed local snapshot for the report, filters and CSV.
+            # Leave the configured split as fallback and for the shared gateway.
             if (local and path == '/api/social-analytics/options') or needs_template_history(self.path):
                 choose_origin = True
             snapshot = None
-            if choose_origin and local and local.compatible():
+            if local and local.compatible():
                 # This existing cookie/permission-checked GET reads the published version;
                 # it never starts a collection. Resolve the current actor after this check.
                 try:
@@ -142,6 +142,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(checked)
                     if checked.status == 200:
                         snapshot = local.confirmed_snapshot(json.loads(checked.body))
+                        if snapshot is not None:
+                            choose_origin = True
                 except (OSError, ValueError, http.client.HTTPException, RuntimeError):
                     pass  # The unmodified origin performs its own authorization on fallback.
             # No caller Authorization, actor, tenant or role headers are forwarded.

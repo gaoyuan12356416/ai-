@@ -8,17 +8,19 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .adapters import CatalogErrors
-from .backend_scope import restrict, SCOPE
-from .report import ReportError, campaign_ownership, parameters, summarize
+from .adapters import CatalogErrors, PLATFORMS
+from .backend_scope import SCOPE
+from .read_index import DailyEffects, PeriodIndex, read_catalog
+from .report import ReportError, parameters, summarize
 
 DEFAULT_ROOT = '/mnt/data-disk/social-analytics-warehouse'
 _lock = threading.Lock()
 _catalog_cache = {}
 _ownership_lock = threading.Lock()
-_ownership_cache = {}
+_ownership_cache = OrderedDict()
 _recent_lock = threading.Lock()
 _recent = OrderedDict()
+_effects = DailyEffects()
 
 
 def configured_root(app):
@@ -44,20 +46,26 @@ def connect(path):
 
 def catalogs(root, platforms, snapshot=None):
     manifest, path = snapshot or current(root)
-    key = str(path)
+    key = (path, manifest['version'])
     with _lock:
         cached = _catalog_cache.get(key)
         if cached is None:
-            with closing(connect(path)) as db:
-                cached = [json.loads(row[0]) for row in db.execute('SELECT payload FROM catalog ORDER BY row_key')]
             _catalog_cache.clear()
+            _effects.clear()
+            with closing(connect(path)) as db:
+                cached = read_catalog(db)
             _catalog_cache[key] = cached
+    rows = cached if tuple(platforms) == tuple(PLATFORMS) else [r for r in cached if r['platform'] in platforms]
+    return rows, catalog_errors(manifest, platforms), manifest, path
+
+
+def catalog_errors(manifest, platforms):
     errors = CatalogErrors()
     errors.update(manifest.get('catalog_errors', {}))
     errors.source_metadata = manifest.get('source_metadata', {})
     if 'tiktok' in platforms and 'tiktok:2250' not in manifest.get('coverage', {}):
         errors['tiktok:2250'] = 'TikTok 历史数据尚未完成首次同步'
-    return [row for row in cached if row['platform'] in platforms], errors, manifest, path
+    return errors
 
 
 def read_catalogs(app, platforms):
@@ -65,17 +73,25 @@ def read_catalogs(app, platforms):
     return catalog, errors
 
 
-def scoped_ownership(path, version, platforms, catalog, end):
-    # Only immutable, actor-independent catalog information may be shared.
-    # Tenant, owner, visibility and report filters are still evaluated per request.
-    key = (path, version, tuple(platforms), end)
+def period_index(root, snapshot, platforms, end):
+    # Campaign keys include platform. A complete index can answer a subset
+    # query, but a subset can never establish ownership for a broader query.
+    version = (snapshot[1], snapshot[0]['version'])
+    key = (version, end, tuple(platforms))
     with _ownership_lock:
-        if key not in _ownership_cache:
-            scoped, _, _, _ = restrict(catalog, [], end)
-            entry = scoped, campaign_ownership(scoped)
-            _ownership_cache.clear()
-            _ownership_cache[key] = entry
-        return _ownership_cache[key]
+        for candidate in ((version, end, tuple(PLATFORMS)), key):
+            if candidate in _ownership_cache:
+                _ownership_cache.move_to_end(candidate)
+                return _ownership_cache[candidate]
+        for old in list(_ownership_cache):
+            if old[0] != version:
+                del _ownership_cache[old]
+        while len(_ownership_cache) >= 2:
+            _ownership_cache.popitem(last=False)
+        catalog, _, _, _ = catalogs(root, platforms, snapshot)
+        index = PeriodIndex(catalog, end)
+        _ownership_cache[key] = index
+        return index
 
 
 def build_report(app, actor, query, *, include_titles=False, export=False):
@@ -100,22 +116,21 @@ def build_report(app, actor, query, *, include_titles=False, export=False):
             cached = present(json.loads(payload), snapshot[0], params, include_titles, now)
             if cached is not None:
                 return cached
-    catalog, errors, manifest, path = catalogs(root, params['platforms'], snapshot)
-    # Retain global collision resolution before applying the actor's scope.
-    catalog, ownership = scoped_ownership(path, manifest['version'], params['platforms'], catalog, params['end'])
-    placeholders = ','.join('?' for _ in params['platforms'])
+    manifest, path = snapshot
+    errors = catalog_errors(manifest, params['platforms'])
+    index = period_index(root, snapshot, params['platforms'], params['end'])
+    catalog = index.events(params)
+    coverage = {key: [day for day in values if params['start'] <= day <= params['end']]
+                for key, values in manifest['coverage'].items()}
     with closing(connect(path)) as db:
-        metrics = [json.loads(row[0]) for row in db.execute(
-            'SELECT payload FROM effects WHERE dt BETWEEN ? AND ? AND platform IN (' + placeholders + ')',
-            [params['start'], params['end']] + params['platforms'])]
+        metrics = _effects.read(db, snapshot, params)
+        report = summarize(catalog, metrics, actor, params, manifest['generated_at'],
+                           catalog_errors=errors, source_metadata=errors.source_metadata,
+                           metric_coverage=coverage, iaa_coverage=manifest.get('iaa_coverage', {}),
+                           ownership=index.ownership, indexed=True)
         attach_titles = include_titles and 'drama' in params['groups']
         if attach_titles:
             title_values = {row[0]: json.loads(row[1]) for row in db.execute('SELECT content_id,payload FROM titles')}
-    coverage = {key: [day for day in values if params['start'] <= day <= params['end']]
-                for key, values in manifest['coverage'].items()}
-    report = summarize(catalog, metrics, actor, params, manifest['generated_at'],
-                       catalog_errors=errors, source_metadata=errors.source_metadata,
-                       metric_coverage=coverage, iaa_coverage=manifest.get('iaa_coverage', {}), ownership=ownership)
     age = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(manifest['generated_at'])).total_seconds())
     report['meta'].update(content_scope=SCOPE, data_source='ads_ai_hourly_warehouse',
                           warehouse_version=manifest['version'], refresh_interval_seconds=3600,

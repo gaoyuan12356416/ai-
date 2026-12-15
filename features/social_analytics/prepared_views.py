@@ -17,14 +17,22 @@ from . import publishing_costs
 
 def ranges(today):
     yesterday = today - timedelta(days=1)
-    return [(end - timedelta(days=days - 1), end)
-            for days, end in ((7, yesterday), (1, today), (1, yesterday), (30, yesterday))]
+    summary = ['date', 'platform']
+    detail = summary + ['drama']
+    # Publish both common entry tables before preparing finer breakdowns.
+    return [(yesterday, yesterday, summary),
+            (yesterday - timedelta(days=6), yesterday, summary),
+            (today, today, summary),
+            (yesterday, yesterday, detail),
+            (today, today, detail),
+            (yesterday - timedelta(days=29), yesterday, summary)]
 
 
 @lru_cache(maxsize=1)
 def engine_id():
     directory = Path(__file__).parent
-    files = ['prepared_views', 'report', 'warehouse_reader', 'routes', 'backend_scope', 'tiktok_scope', 'adapters', 'bill_income', 'publishing_costs']
+    files = ['prepared_views', 'report', 'warehouse_reader', 'read_index', 'routes', 'backend_scope',
+             'tiktok_scope', 'adapters', 'bill_income', 'publishing_costs', 'publish_templates']
     digest = hashlib.sha256()
     for path in [directory / (name + '.py') for name in files] + [directory.parent / 'youtube_analytics/report.py']:
         digest.update(path.read_bytes())
@@ -154,21 +162,20 @@ def prepare(root, *, options_only=False):
         print('prepared %d filter scopes for %s' % (len(actors), manifest['version']), flush=True)
         return
     count = 0
-    for start, end in ranges(today):
-        groups_list = [['date', 'platform']]
-        if start == end:
-            groups_list.append(['date', 'platform', 'drama'])
-        for groups in groups_list:
-            query = {'start': [start.isoformat()], 'end': [end.isoformat()], 'group_by': [','.join(groups)]}
-            for actor in actors:
-                if current(root)[0]['version'] != manifest['version']:
-                    return
-                path = view_path(directory, actor, start.isoformat(), end.isoformat(), groups)
-                if path.is_file():
-                    continue
-                result = build_report(settings, actor, query, include_titles=True)
-                atomic_write(path, pack_report(result))
-                count += 1
+    for start, end, groups in ranges(today):
+        query = {'start': [start.isoformat()], 'end': [end.isoformat()], 'group_by': [','.join(groups)]}
+        for actor in actors:
+            if (current(root)[0]['version'] != manifest['version']
+                    or directory_for(root, manifest['version'], today) != directory):
+                return
+            path = view_path(directory, actor, start.isoformat(), end.isoformat(), groups)
+            if path.is_file():
+                continue
+            result = build_report(settings, actor, query, include_titles=True)
+            if directory_for(root, manifest['version'], today) != directory:
+                return
+            atomic_write(path, pack_report(result))
+            count += 1
     finish(directory, r'\d{4}-\d{2}-\d{2}-[0-9a-f]{24}-[0-9a-f]{16}')
     print('prepared %d views for %s' % (count, manifest['version']), flush=True)
 

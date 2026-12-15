@@ -239,6 +239,14 @@ def campaign_ownership(catalog):
     return by_id, {key: resolve(candidates) for key, candidates in by_id.items()}
 
 
+def effect_values(metric):
+    """Validate raw fields once before sharing immutable increments across views."""
+    normalized = empty()
+    add(normalized, metric)
+    return (str(metric.get('campaign_id') or ''), str(metric.get('updated_at') or ''),
+            {field: value for field, value in normalized.items() if value})
+
+
 def table_view(output_rows, params):
     def sort_key(row, field):
         value = row.get(field + "_label", row.get(field))
@@ -259,7 +267,8 @@ def table_view(output_rows, params):
 
 
 def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_errors=None,
-              source_metadata=None, metric_coverage=None, iaa_coverage=None, *, ownership=None, cost_data=None):
+              source_metadata=None, metric_coverage=None, iaa_coverage=None, *, ownership=None, cost_data=None,
+              indexed=False):
     """Resolve globally before filtering; never join names or af_channel.
 
     _system_report is an internal collector capability. HTTP handlers must
@@ -335,22 +344,22 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             accumulate(target, increments)
 
     for metric in metrics:
-        platform, day = metric["platform"], metric["date"]
-        if platform not in platforms:
-            continue
-        site = source_site(platform, metric.get("site_id"))
-        source_id = source_key(platform, site)
-        if failure(errors, source_id):
-            continue
-        # Validate once before using the same increments in every report dimension.
-        normalized = empty()
-        add(normalized, metric)
-        increments = {field: amount for field, amount in normalized.items() if amount}
+        if indexed:
+            platform, day, site, source_id, campaign, updated, increments, metric = metric
+        else:
+            platform, day = metric["platform"], metric["date"]
+            if platform not in platforms:
+                continue
+            site = source_site(platform, metric.get("site_id"))
+            source_id = source_key(platform, site)
+            if failure(errors, source_id):
+                continue
+            campaign, updated, increments = effect_values(metric)
         if day not in trend:
             raise ReportError("源数据日期超出统计范围，待核实", 503)
         populated[source_id].add(day)
-        source_updated = max(source_updated, str(metric.get("updated_at") or ""))
-        key = (platform, site, str(metric.get("campaign_id") or ""))
+        source_updated = max(source_updated, updated)
+        key = (platform, site, campaign)
         candidates, row = by_id.get(key, []), resolved.get(key)
         if failure(catalog_errors, source_id):
             row = None

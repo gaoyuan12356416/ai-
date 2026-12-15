@@ -1,9 +1,10 @@
 """96-only social reporting. The source of facts is one published immutable file."""
 import json
+import logging
 import os
 import signal
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .cache import Response
@@ -37,6 +38,26 @@ class LocalReports:
             return None
         snapshot = warehouse_reader.current(self.root)
         return snapshot if snapshot[0]['version'] == state['version'] else None
+
+    def warm_indexes(self, stopped):
+        # Build actor-independent lookups once per hourly publication, not on
+        # the first user's request. Prepared reports remain readable throughout.
+        previous = None
+        while not stopped.is_set():
+            try:
+                snapshot = warehouse_reader.current(self.root)
+                today = datetime.now(timezone.utc).date()
+                key = snapshot[0]['version'], today
+                if key != previous and self.compatible():
+                    for end in (today - timedelta(days=1), today):
+                        if stopped.is_set():
+                            return
+                        warehouse_reader.period_index(self.root, snapshot, list(routes.PLATFORMS), end.isoformat())
+                    previous = key
+                    print(json.dumps({'kind': 'social-index-ready', 'version': key[0]}), flush=True)
+            except Exception:
+                logging.getLogger(__name__).exception('Social report index warmup failed')
+            stopped.wait(30)
 
     def render(self, actor, target, snapshot, *, option_fields=''):
         parsed = validate_target(target)
@@ -76,7 +97,10 @@ def main():
     server = Gateway(('127.0.0.1', int(os.environ['SOCIAL_ORIGIN_PORT'])),
                      os.environ['OFFLOAD_GATEWAY_CONFIG'], os.environ['OFFLOAD_INTERNAL_TOKEN'], local)
     print(json.dumps({'kind': 'cpu-origin-start', 'revision': local.revision, 'compatible': local.compatible()}), flush=True)
+    stopped = threading.Event()
+    threading.Thread(target=local.warm_indexes, args=(stopped,), daemon=True).start()
     def stop(*_):
+        stopped.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, stop)
