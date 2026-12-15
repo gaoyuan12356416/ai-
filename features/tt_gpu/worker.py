@@ -2608,6 +2608,8 @@ def _cinema_background(frames, stop):
     else:
         parts.append("[live]null[focus]")
 
+    # The deployed FFmpeg 7.1 may drop the declared frame rate after setpts.
+    # Supply an explicit CFR link to each side of every xfade, including cascades.
     def push(amount, length, count=1):
         return (f"scale=1440:2560:flags=bilinear,zoompan=z='1+{amount}*(0.5-0.5*cos(PI*on/{length}))':"
                 f"x='iw*0.5*(1-1/zoom)':y='ih*0.28*(1-1/zoom)':d={count}:s=720x1280:fps=30,"
@@ -2618,18 +2620,18 @@ def _cinema_background(frames, stop):
     if last == mid:
         last = reminder // 2
     parts += [
-        f"[focus]tpad=stop_mode=clone:stop=102,{push(.059,lead+105)},split[sharp][soft]",
-        f"[soft]trim=start_frame={lead+16},{clock},gblur=sigma=10:steps=2[blurred]",
-        f"[sharp][blurred]xfade=transition=fade:duration=1.76:offset={(lead+16)/30:.6f},{clock}[hero]",
+        f"[focus]tpad=stop_mode=clone:stop=102,{push(.059,lead+105)},fps=30,split[sharp][soft]",
+        f"[soft]trim=start_frame={lead+16},{clock},gblur=sigma=10:steps=2,fps=30[blurred]",
+        f"[sharp][blurred]xfade=transition=fade:duration=1.76:offset={(lead+16)/30:.6f},{clock},fps=30[hero]",
         # Use only frames from the actual cut, never the demonstration drama.
         f"[middle]trim=start_frame={mid}:end_frame={mid+1},{clock},gblur=sigma=7:steps=2,"
-        f"eq=brightness=-0.08:saturation=0.77,{push(.075,470,455)}[winter]",
+        f"eq=brightness=-0.08:saturation=0.77,{push(.075,470,455)},fps=30[winter]",
         f"[final]trim=start_frame={last}:end_frame={last+1},{clock},"
         f"{push(.065,140,135)},split[portrait][bokeh]",
-        "[bokeh]gblur=sigma=10:steps=2[defocused]",
-        f"[portrait]trim=start_frame=30,{clock}[clear]",
-        f"[defocused][clear]xfade=transition=fade:duration=1.64:offset=1,{clock}[return]",
-        f"[hero][winter]xfade=transition=fade:duration=2.2:offset={(lead+33)/30:.6f},{clock}[scene]",
+        "[bokeh]gblur=sigma=10:steps=2,fps=30[defocused]",
+        f"[portrait]trim=start_frame=30,{clock},fps=30[clear]",
+        f"[defocused][clear]xfade=transition=fade:duration=1.64:offset=1,{clock},fps=30[return]",
+        f"[hero][winter]xfade=transition=fade:duration=2.2:offset={(lead+33)/30:.6f},{clock},fps=30[scene]",
         f"[scene][return]xfade=transition=fade:duration=2.8:offset={(lead+393)/30:.6f},"
         f"tpad=stop_mode=clone:stop=5,trim=end_frame={lead+525},format=yuv420p,{clock}[motion]",
     ]

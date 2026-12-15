@@ -2953,6 +2953,9 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertNotIn("TMP1", graph)
         self.assertIn("adelay=27360000S", graph)
         self.assertNotIn("fontsize='round", graph)
+        self.assertIn("fps=30,split[sharp]", graph)
+        for label in ("blurred", "hero", "winter", "clear", "defocused", "return", "scene"):
+            self.assertIn("fps=30[" + label + "]", graph)
         for bad in (dict(req, code_guide=identity), dict(req, code_guide=dict(guide, handle="other")),
                     dict(req, source_max_seconds=180, output_max_seconds=198)):
             with self.assertRaises(worker.TTGPUError) as err:
