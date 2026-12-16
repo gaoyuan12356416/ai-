@@ -6,10 +6,10 @@
   <title>Shorts 自动发布 · YouTube</title>
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
   <link rel="stylesheet" href="/ui-topbar.css">
-  <link rel="stylesheet" href="/youtube-shorts.css?v=20261215-1">
+  <link rel="stylesheet" href="/youtube-shorts.css?v=20261216-2">
   <script defer src="/quick-nav.js"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/youtube-shorts.js?v=20261215-1"></script>
+  <script defer src="/youtube-shorts.js?v=20261216-2"></script>
 </head>
 <body class="shorts">
 <div class="app">
@@ -21,43 +21,69 @@
   </aside>
   <main class="main">
     <header class="topbar">
-      <div><h1>Shorts 自动发布</h1><p>YouTube · DramaWave</p></div>
+      <div class="page-brand">
+        <svg class="brand-short" viewBox="0 0 40 48" aria-hidden="true"><path d="M16 2Q25-3 31 5Q37 15 27 20Q38 24 35 34Q34 38 29 40L15 47Q4 51 1 40Q-1 32 8 28Q-1 25 1 16Q2 11 7 8Z"/><path fill="#fff" d="M14 17L27 24L14 31Z"/></svg>
+        <div><h1>Shorts 自动发布</h1><p>YouTube <span>/</span> DramaWave</p></div>
+      </div>
       <div class="toolbar"><div class="user-card" id="userCard"></div>
         <button class="btn btn-secondary" id="authButton">登录</button><button class="btn btn-secondary" id="refreshPage">刷新</button></div>
     </header>
     <div id="notice" class="note-box note-blue" role="status">正在加载发布模板…</div>
     <div id="home" hidden>
-      <div class="row apart">
+      <div class="workspace-nav">
         <nav id="tabs" aria-label="Shorts 工作区">
-          <button data-view="templates" aria-current="page">发布模板</button>
-          <button data-view="runs">运行记录</button>
-          <button data-view="links">频道主页链接</button>
+          <button data-view="templates" aria-current="page"><span data-icon="layers"></span>发布模板</button>
+          <button data-view="runs"><span data-icon="history"></span>运行记录</button>
+          <button data-view="links"><span data-icon="link"></span>频道主页链接</button>
         </nav>
-        <a href="/youtube-channels.html">管理频道 ↗</a>
+        <div class="row tools"><a href="/social-analytics.html?platform=youtube#yt-landing" target="_blank" rel="noopener"><span data-icon="chart"></span>中间页报表</a>
+          <a href="/youtube-channels.html"><span data-icon="screen"></span>管理频道<span data-icon="external"></span></a></div>
       </div>
       <section id="templates">
-        <div id="totals"></div>
-        <section class="box">
-          <div class="row apart"><h2>模板列表</h2><div class="row"><button data-action="refresh">刷新列表</button><button data-action="new" class="primary">＋ 创建模板</button></div></div>
-          <div class="row filters"><input type="search" id="search" aria-label="搜索模板" placeholder="模板名称或 ID">
-            <select id="enabled" aria-label="模板状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
-            <button data-action="reset">重置</button><small id="count"></small></div>
-          <div id="list"></div>
-        </section>
+        <div class="workspace-left">
+          <div id="totals"></div>
+          <div class="library">
+            <div class="shelf">
+              <div class="row"><h2>模板列表 <span id="count"></span></h2>
+                <button id="density" type="button" data-action="density" aria-pressed="false" hidden><span data-icon="rows"></span>紧凑</button>
+              </div>
+              <div class="find">
+                <label class="search"><span data-icon="search"></span><input type="search" id="search" aria-label="搜索模板" placeholder="模板、频道或 ID"></label>
+                <select id="enabled" aria-label="模板状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
+                <button data-action="refresh" title="刷新列表" aria-label="刷新列表"><span data-icon="refresh"></span></button>
+                <button data-action="new" class="primary"><span data-icon="plus"></span>创建模板</button>
+              </div>
+            </div>
+            <div id="list"></div>
+          </div>
+          <section class="box recent">
+            <div class="row apart"><h2><span data-icon="history"></span>最近运行</h2><button data-action="all-runs" class="text">全部记录<span data-icon="right"></span></button></div>
+            <div id="recent-runs" aria-live="polite">正在读取批次…</div>
+          </section>
+        </div>
+        <aside class="insights" aria-label="频道与制作">
+          <section class="box health">
+            <div class="row apart"><h2>频道状态</h2><button data-action="refresh-channels" class="text" title="重新核验频道"><span data-icon="refresh"></span>核验</button></div>
+            <div id="channel-stats"></div>
+            <button class="manage-links" data-action="open-links"><span data-icon="link"></span>查看频道主页链接<span data-icon="right"></span></button>
+          </section>
+          <section id="treatment" class="box"></section>
+        </aside>
       </section>
       <section id="runs" class="box" hidden>
-        <div class="row apart"><h2>运行记录</h2><button data-action="refresh-runs">刷新记录</button></div>
+        <div class="row apart"><h2><span data-icon="history"></span>运行记录</h2><button data-action="refresh-runs"><span data-icon="refresh"></span>刷新记录</button></div>
         <div class="row filters">
           <select id="run-filter" aria-label="筛选发布模板"></select>
           <select id="run-mode" aria-label="筛选选材方式"></select>
           <select id="run-status" aria-label="筛选运行状态"></select>
+          <button data-action="reset-runs" class="text">重置筛选</button>
           <small>最近 100 个批次 · 北京时间</small>
         </div>
         <div id="history"></div>
       </section>
       <section id="links" class="box" hidden>
-        <div class="row apart"><h2>频道主页链接</h2><button data-action="refresh-channels">核验频道</button></div>
-        <p class="hint">请将每个频道对应的链接放在 <a href="https://studio.youtube.com/" target="_blank" rel="noopener">YouTube 工作室 ↗</a> 的「自定义 → 个人资料 → 链接」首位。观众点开主页后输入视频中的四位追剧码。Shorts 说明和评论中的网址无法点击。</p>
+        <div class="row apart"><h2><span data-icon="link"></span>频道主页链接</h2><button data-action="refresh-channels"><span data-icon="refresh"></span>核验频道</button></div>
+        <div class="link-help"><span data-icon="info"></span><div>将专属链接放到 <a href="https://studio.youtube.com/" target="_blank" rel="noopener">YouTube 工作室 ↗</a> 的「自定义 → 个人资料 → 链接」首位。<small>观众从频道主页进入中间页，输入四位追剧码。Shorts 说明和评论中的网址无法点击。</small></div></div>
         <div id="directory"></div>
       </section>
     </div>
@@ -66,7 +92,7 @@
   </main>
 </div>
 <dialog id="dialog" aria-labelledby="dialog-title">
-  <header class="row apart"><h2 id="dialog-title"></h2><button data-action="close">关闭</button></header>
+  <header class="row apart"><h2 id="dialog-title"></h2><button data-action="close" aria-label="关闭"><span data-icon="close"></span></button></header>
   <div id="dialog-body"></div>
   <p id="dialog-status" role="status" hidden></p>
 </dialog>
