@@ -31,7 +31,18 @@ def upcoming(t, local, now):
                 yield iso(slot)
 
 
-def continuation(c,t,local,slot):
+def pool_due(t,local,now):
+    """Allow a few scans for an authorization refresh or a busy scheduler.
+    Never backfill times before the template was enabled or last edited.
+    """
+    for slot in upcoming(t,local,now-timedelta(minutes=5)):
+        if slot > iso(now):
+            break
+        if slot >= t['updated_at']:
+            yield slot
+
+
+def continuation(c,t,local,slot,*,immediate=False):
     channel = t['config']['channel_map'][local]
     series = c.execute("""SELECT id FROM youtube_shorts_series WHERE active=1 AND template_id=? AND channel_id=?
                         ORDER BY id LIMIT 1""",(t['id'],channel)).fetchone()
@@ -47,7 +58,9 @@ def continuation(c,t,local,slot):
             if c.execute("SELECT 1 FROM youtube_channel_pool_slot WHERE channel_id=? AND at_utc=?",(channel,slot)).fetchone():
                 return True
             db.reserve_time(c,t['tenant'],channel,slot)
-            c.execute("UPDATE youtube_shorts_job SET scheduled_at=?,state='pending' WHERE task_id=?",(slot,job['task_id']))
+            c.execute("""UPDATE youtube_shorts_job SET scheduled_at=?,state='pending',
+                      candidate=CASE WHEN ? THEN json_set(candidate,'$.pool_trigger_at',?) ELSE candidate END
+                      WHERE task_id=?""",('' if immediate else slot,immediate,slot,job['task_id']))
             c.execute("INSERT INTO youtube_shorts_slot VALUES(?,?,?,?)",(t['id'],local,slot,job['run_id']))
             return True
         if job['video_state']!='published' or job['public_status']!='succeeded' or not job['video_id']:
@@ -63,26 +76,35 @@ def plan(w,resolve,now):
         try:
             actor = resolve(t)
             groups = {}
+            pool = t['config']['model']=='pool'
             for local in t['config']['channel_ids']:
+                due = list(pool_due(t,local,now)) if pool else None
+                if pool and not due:
+                    continue
+                boundary = iso(now-timedelta(minutes=5)) if pool else iso(now)
                 with w.db() as c:
                     used = set(r[0] for r in c.execute("""SELECT at_utc FROM youtube_shorts_slot
-                        WHERE template_id=? AND local_id=? AND at_utc>?""",(t['id'],local,iso(now))))
+                        WHERE template_id=? AND local_id=? AND at_utc>?""",(t['id'],local,boundary)))
                     channel = t['config']['channel_map'][local]
                     used.update(r[0] for r in c.execute("""SELECT at_utc FROM youtube_channel_pool_slot
-                        WHERE tenant=? AND channel_id=? AND at_utc>?""",(t['tenant'],channel,iso(now))))
-                    slot = next((v for v in upcoming(t,local,now) if v not in used),None)
-                if not slot:
-                    continue
-                with w.db(True) as c:
-                    current = db.template(w,c,actor,t['id'],t['version'])
-                    if not current['enabled'] or continuation(c,t,local,slot):
+                        WHERE tenant=? AND channel_id=? AND at_utc>?""",(t['tenant'],channel,boundary)))
+                slots = due if pool else upcoming(t,local,now)
+                for slot in slots:
+                    if slot in used:
                         continue
-                groups.setdefault(slot,[]).append(local)
+                    with w.db(True) as c:
+                        current = db.template(w,c,actor,t['id'],t['version'])
+                        if not current['enabled'] or continuation(c,t,local,slot,immediate=pool):
+                            break
+                    groups.setdefault(slot,[]).append(local)
+                    if not pool:
+                        break
             source = source_for(w,actor) if groups else None
             for slot,locals_ in sorted(groups.items()):
                 op = 'schedule-'+db.sha([t['id'],t['version'],slot,locals_])
                 execute(w,actor,t['id'],dict(version=t['version'],operation_id=op,
-                        mode='template',channel_ids=locals_,publish_at=slot),commit=True,automatic=True,source=source,now=now)
+                        mode='template',channel_ids=locals_,publish_at='' if pool else slot),
+                        commit=True,automatic=True,source=source,now=now,trigger_at=slot if pool else '')
         except Exception as exc:
             LOG.warning('Shorts schedule %s %s',t['id'],type(exc).__name__)
             with w.db(True) as c:

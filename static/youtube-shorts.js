@@ -13,7 +13,7 @@
   const sources = {x:'X',facebook:'Facebook',all:'X + Facebook 合计',youtube:'YouTube'};
   const models = {income:'频道收入画像',pool:'素材池 · 频道画像',rules:'模板规则'};
   const runModes = {...modes,profile_pool:models.pool};
-  const poolHint='只从本模板素材池按频道画像选材。画像数据不足时按模板排序，没有符合条件的素材时跳过该频道。';
+  const poolHint='只从本模板素材池按频道画像选材。画像数据不足时按模板排序，没有符合条件的素材时跳过该频道。已预约的连载优先续发。';
   const poolTiming='每天到排期时间再选材，制作和上传需要时间，实际公开可能稍晚。';
   const covers = {auto:'YouTube 自动选帧',review:'AI 封面 · 人工审核'};
   const writers = {general:'通用 AI 文案',no:'模板文案'};
@@ -710,7 +710,7 @@
       drama:'输入剧目 ID 或资源 ID。按所选剧目匹配素材，每个频道至多分配 1 条。',
       material:'单条素材只分配给一个语种匹配的频道。若需指定频道，请仅勾选该频道。',
       pool:'按素材入库顺序分配，每个频道至多 1 条。',
-      serial:'请按集序输入同一部剧的素材 ID，最多 500 集。整部剧绑定一个频道，首集公开后才按模板排期续发。请保持模板启用。'
+      serial:(profilePool?'所有分集都需要在该模板的素材池中。':'')+'请按集序输入同一部剧的素材 ID，最多 500 集。整部剧绑定一个频道，首集公开后才按模板排期续发。请保持模板启用。'
     };
     const symbols={template:'layers',drama:'drama',material:'material',pool:'stock',serial:'serial'};
     modal(`预演与执行 · ${t.name}`,`<form id="execute-form"><fieldset>

@@ -170,11 +170,40 @@ def scope(w,actor):
     return (tenant,'' if actor.get('role') == 'admin' else owner)
 
 
+WITH_INVENTORY = """SELECT t.*,
+            count(i.material_id) inventory_total,
+            count(CASE WHEN p.material_id IS NULL AND j.task_id IS NULL THEN i.material_id END) inventory_available
+            FROM youtube_shorts_template t
+            LEFT JOIN youtube_shorts_inventory i ON i.template_id=t.id
+            LEFT JOIN youtube_shorts_prior p ON p.material_id=i.material_id
+            LEFT JOIN youtube_shorts_job j ON j.material_id=i.material_id AND j.state<>'cancelled'
+            """
+
+
 def listing(w,actor):
     tenant,owner = scope(w,actor)
     with w.db() as c:
-        return {'items':[present(r) for r in c.execute("""SELECT * FROM youtube_shorts_template
-            WHERE tenant=? AND (?='' OR owner=?) ORDER BY id DESC""",(tenant,owner,owner))]}
+        return {'items':[present(r) for r in c.execute(WITH_INVENTORY+"""
+            WHERE t.tenant=? AND (?='' OR t.owner=?) GROUP BY t.id ORDER BY t.id DESC""",(tenant,owner,owner))]}
+
+
+def _change_inventory(c, tid, data):
+    action = data.get('action','add')
+    check(action in ('add','remove'),'素材池操作无效')
+    values = data.get('material_ids')
+    check(isinstance(values,list) and 0 < len(values) <= 1000,'每次可添加或移除 1 至 1000 个素材 ID')
+    mids = ids(list(dict.fromkeys(str(v).strip() for v in values)))
+    if action == 'add':
+        result = c.executemany('INSERT OR IGNORE INTO youtube_shorts_inventory VALUES(?,?)',
+                               [(tid,mid) for mid in mids])
+    else:
+        # Removing a pool membership never cancels a task or releases a reservation.
+        result = c.executemany("""DELETE FROM youtube_shorts_inventory WHERE template_id=? AND material_id=?
+            AND NOT EXISTS(SELECT 1 FROM youtube_shorts_prior WHERE material_id=?)
+            AND NOT EXISTS(SELECT 1 FROM youtube_shorts_job WHERE material_id=? AND state<>'cancelled')""",
+            [(tid,mid,mid,mid) for mid in mids])
+    return dict(added=result.rowcount if action=='add' else 0,
+                removed=result.rowcount if action=='remove' else 0)
 
 
 def save(w,actor,tid,action,data):
@@ -204,7 +233,18 @@ def save(w,actor,tid,action,data):
         else:
             tid = c.execute("""INSERT INTO youtube_shorts_template(tenant,owner,name,config,version,updated_at)
                                VALUES(?,?,?,?,1,?)""",(tenant,owner,name.strip(),dump(cfg),iso(utc()))).lastrowid
-        return {'template':template(w,c,actor,tid)}
+        changes = {}
+        if not action and 'material_ids' in data and data['material_ids'] != []:
+            changes = _change_inventory(c,tid,dict(material_ids=data['material_ids']))
+        if not action and cfg['model']=='pool':
+            outside = c.execute("""SELECT 1 FROM youtube_shorts_series s
+                JOIN youtube_shorts_job j ON j.series=s.id
+                LEFT JOIN youtube_shorts_inventory i ON i.template_id=s.template_id AND i.material_id=j.material_id
+                WHERE s.template_id=? AND s.active=1 AND j.state='waiting' AND i.material_id IS NULL LIMIT 1""",
+                (tid,)).fetchone()
+            check(not outside,'请先将待续发的连载素材加入本模板素材池，再切换选材方式')
+        saved = c.execute(WITH_INVENTORY+' WHERE t.id=? AND t.tenant=? GROUP BY t.id',(tid,tenant)).fetchone()
+        return {'template':present(saved), **changes}
 
 
 JOIN = """ FROM youtube_shorts_job j
@@ -223,9 +263,7 @@ STATUS = """CASE WHEN l.video_state='published' AND l.public_status='succeeded' 
 def inventory(w,actor,tid,data=None):
     with w.db(data is not None) as c:
         template(w,c,actor,tid)
-        if data is not None:
-            c.executemany('INSERT OR IGNORE INTO youtube_shorts_inventory VALUES(?,?)',
-                          [(tid,mid) for mid in ids(data.get('material_ids'))])
+        changes = _change_inventory(c,tid,data) if data is not None else dict(added=0,removed=0)
         rows = c.execute("""SELECT i.material_id,CASE WHEN i.material_id IN (SELECT material_id FROM youtube_shorts_prior) THEN 'published'
             WHEN j.task_id IS NULL THEN 'available'
             ELSE """+STATUS+""" END status,COALESCE(j.channel_name,'') channel_name
@@ -233,7 +271,7 @@ def inventory(w,actor,tid,data=None):
             LEFT JOIN youtube_auto_preparation p ON p.id=j.task_id
             LEFT JOIN drama_youtube_publish l ON l.preparation_id=j.task_id AND l.workflow='reviewed_thumbnail'
             WHERE i.template_id=? ORDER BY i.rowid""",(tid,))
-        return {'items':[dict(r) for r in rows]}
+        return {'items':[dict(r) for r in rows], **changes}
 
 
 def runs(w,actor,rid=None):
@@ -257,7 +295,7 @@ def runs(w,actor,rid=None):
                 for job in jobs:
                     meta = json.loads(job.pop('candidate'))
                     copy = json.loads(job.pop('copy') or '{}')
-                    job.update({k:meta.get(k,'') for k in ('material_name','drama_name','profile_score','material_metrics','drama_metrics','source_duration_seconds')})
+                    job.update({k:meta.get(k,'') for k in ('material_name','drama_name','profile_score','material_metrics','drama_metrics','source_duration_seconds','pool_trigger_at')})
                     job['reason'] = job.pop('message') or job.pop('error_code') or job['reason'] or copy.get('reason','')
                     for k in ('title','description'):
                         job[k] = job.get(k) or copy.get(k,'')

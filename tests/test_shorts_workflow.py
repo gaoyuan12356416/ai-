@@ -17,9 +17,9 @@ from features.youtube_auto_publish.service import YouTubeWorkflow
 from features.youtube_auto_publish.templates import WorkflowError
 from features.youtube_auto_publish import shorts_store as db
 from features.youtube_auto_publish.shorts_plan import execute
-from features.youtube_auto_publish.shorts_worker import prepare, plan, upcoming, continuation
+from features.youtube_auto_publish.shorts_worker import prepare, plan, upcoming, continuation, pool_due
 from features.youtube_auto_publish.shorts_routes import route
-from features.youtube_auto_publish.channel_pool import utc, iso
+from features.youtube_auto_publish.channel_pool import utc, iso, BJ
 from features.youtube_auto_publish.pool_history import reservations
 
 class Catalog:
@@ -243,6 +243,157 @@ class Shorts(unittest.TestCase):
         begin('youtube_visibility',**info,publish_at='')
         b.checkpoint(job,claim,'youtube_visibility',dict(info,confirmed=dict(state='succeeded',visibility='public'),publish_at=''))
         self.assertEqual(db.runs(self.w,self.actor,batch['id'])['published'],1)
+
+    def enable_pool(self,ids,channels=None):
+        self.due = utc().replace(second=0,microsecond=0)+timedelta(minutes=2)
+        schedule=dict(mode='fixed',times=[self.due.astimezone(BJ).strftime('%H:%M')])
+        cfg=dict(self.cfg,model='pool',schedule=schedule,cooldown_days=0,channel_ids=channels or ['1','2'])
+        data=dict(version=1,name='My pool',config=cfg,material_ids=ids)
+        changed=db.save(self.w,self.actor,1,None,data)
+        self.assertEqual(changed.get('added',0),len(set(ids)))
+        self.t=db.save(self.w,self.actor,1,'enable',dict(version=2))['template']
+        self.assertEqual(self.t['inventory_available'],len(set(ids)))
+        self.args['version']=3
+
+    def tick(self,when):
+        with patch('features.youtube_auto_publish.shorts_worker.source_for',return_value=self.src):
+            plan(self.w,lambda _:self.actor,when)
+
+    def test_pool_takes_current_inventory_only_when_due_once_each_day(self):
+        self.enable_pool([],['1'])
+        self.tick(self.due-timedelta(seconds=1))
+        self.assertEqual(self.count('youtube_shorts_run'),0)
+        db.inventory(self.w,self.actor,1,dict(material_ids=['190','191']))
+        self.tick(self.due)
+        self.tick(self.due+timedelta(minutes=1))
+        self.assertEqual(self.count('youtube_shorts_run'),1)
+        self.assertEqual(self.count('youtube_shorts_job'),1)
+        row=db.runs(self.w,self.actor,1)['rows'][0]
+        self.assertEqual((row['material_id'],row['pool_trigger_at'],row['scheduled_at']),('190',iso(self.due),''))
+        self.assertEqual(len(row['code']),4)
+        self.assertEqual(db.listing(self.w,self.actor)['items'][0]['inventory_available'],1)
+        self.one()
+        self.assertEqual(self.count('drama_youtube_publish'),1)
+        self.tick(self.due+timedelta(days=1,seconds=30))
+        self.tick(self.due+timedelta(days=1,minutes=2))
+        self.assertEqual(self.count('youtube_shorts_run'),2)
+        self.assertEqual(self.count('youtube_channel_pool_slot'),2)
+        self.assertEqual(db.runs(self.w,self.actor,2)['rows'][0]['material_id'],'191')
+        self.assertEqual(self.count('youtube_shorts_code'),2)
+        with self.w.db() as c:
+            stamps=[r[0] for r in c.execute('SELECT at_utc FROM youtube_shorts_slot ORDER BY at_utc')]
+        self.assertEqual(stamps,[iso(self.due),iso(self.due+timedelta(days=1))])
+
+    def test_pool_no_catchup_before_enable_or_after_grace_even_at_midnight(self):
+        self.enable_pool(['101'])
+        midnight=self.due.astimezone(BJ).replace(hour=0,minute=0)+timedelta(days=2)
+        t=self.t
+        t['config']['schedule']['times']=['23:59','00:00']
+        t['updated_at']=iso(midnight-timedelta(seconds=10))
+        self.assertEqual(list(pool_due(t,'1',midnight+timedelta(seconds=100))),[iso(midnight)])
+        self.assertEqual(list(pool_due(t,'1',midnight+timedelta(minutes=5))),[])
+        t['config']['schedule']=dict(mode='random',daily_count=24)
+        first=next(upcoming(t,'1',midnight))
+        from datetime import datetime
+        now=datetime.fromisoformat(first.replace('Z','+00:00'))
+        self.assertIn(first,list(pool_due(t,'1',now)))
+
+    def test_pool_empty_skips_and_wrong_channel_or_future_never_falls_back(self):
+        self.enable_pool([])
+        with patch.object(self.src,'candidates',side_effect=AssertionError('global fallback')):
+            self.assertEqual(self.go()['skipped'],2)
+            self.tick(self.due)
+        self.assertEqual(db.runs(self.w,self.actor,1)['skipped'],2)
+        self.assertEqual(self.count('youtube_shorts_job'),0)
+        db.inventory(self.w,self.actor,1,dict(material_ids=['152']))
+        self.tick(self.due+timedelta(seconds=90))
+        self.assertEqual(self.count('youtube_shorts_run'),1)
+        self.channels[1]['channel_id']=self.channels[0]['channel_id']
+        both=list(self.src.candidates({},'en',dict(material_ids=['995','152'])))
+        both[1]['deploy_time']=self.due+timedelta(days=4)
+        with patch.object(self.src,'candidates',return_value=both):
+            self.tick(self.due+timedelta(days=1))
+        skipped=db.runs(self.w,self.actor,2)['rows']
+        self.assertTrue(any('身份' in r['reason'] for r in skipped))
+        self.assertEqual(self.count('youtube_shorts_code'),0)
+        self.assertEqual(self.count('youtube_channel_pool_slot'),0)
+
+    def test_pool_profile_breaks_conflicts_and_preserves_spares(self):
+        self.enable_pool(['115','116','115','117'])
+        with self.w.db(True) as c:
+            for i,ch in enumerate(self.channels):
+                c.execute('INSERT INTO youtube_pool_profile VALUES(?,?,?)',('test',ch['channel_id'],db.dump(dict(score=i+1))))
+        original=self.src.candidates
+        def rank(cfg,lang,opt,profile,now):
+            for candidate in original(cfg,lang,opt):
+                yield dict(candidate,profile_score=profile['score'])
+        with patch.object(self.src,'candidates',side_effect=rank):
+            p=self.go()
+            self.assertEqual(p['mode'],'profile_pool')
+            self.assertEqual([r['material_id'] for r in p['rows']],['116','115'])
+            self.assertEqual(self.go(mode='pool')['rows'],p['rows'])
+            self.assertEqual(self.count('youtube_shorts_code'),0)
+            self.tick(self.due)
+        rows=db.runs(self.w,self.actor,1)['rows']
+        self.assertEqual([r['material_id'] for r in rows],['116','115'])
+        self.assertEqual(len(set(r['code'] for r in rows)),2)
+        result=db.inventory(self.w,self.actor,1,dict(action='remove',material_ids=['115','116','117']))
+        self.assertEqual(result['removed'],1)
+        self.assertEqual(len(result['items']),2)
+        result=db.inventory(self.w,self.actor,1,dict(material_ids=['115','118','118']))
+        self.assertEqual(result['added'],1)
+        self.assertEqual(db.listing(self.w,self.actor)['items'][0]['inventory_total'],3)
+        with self.assertRaises(WorkflowError):
+            db.inventory(self.w,dict(self.actor,user_id='outsider'),1,dict(action='remove',material_ids=['118']))
+
+    def test_pool_removal_during_selection_and_disable_are_respected(self):
+        self.enable_pool(['191'],['1'])
+        def remove(_):
+            db.inventory(self.w,self.actor,1,dict(action='remove',material_ids=['191']))
+            return True
+        with patch.object(self.src,'portrait',side_effect=remove):
+            self.tick(self.due)
+        self.assertEqual(self.count('youtube_shorts_run'),0)
+        self.assertEqual(self.count('youtube_shorts_slot'),0)
+        db.inventory(self.w,self.actor,1,dict(material_ids=['192']))
+        db.save(self.w,self.actor,1,'disable',dict(version=3))
+        self.tick(self.due+timedelta(seconds=60))
+        self.assertEqual(self.count('youtube_shorts_job'),0)
+
+    def test_pool_per_channel_validation_and_shared_slot(self):
+        self.enable_pool(['161','162','163'])
+        original=self.src.candidates
+        checks=iter([False,True])
+        def some(*a,**kw):
+            if not next(checks):
+                raise WorkflowError('invalid_request','语种不支持',400)
+            yield from original(*a,**kw)
+        with patch.object(self.src,'candidates',side_effect=some):
+            self.tick(self.due)
+        self.assertEqual(db.runs(self.w,self.actor,1)['skipped'],1)
+        tomorrow=self.due+timedelta(days=1)
+        with self.w.db(True) as c:
+            db.reserve_time(c,'test',self.channels[1]['channel_id'],iso(tomorrow))
+        self.tick(tomorrow)
+        rows=db.runs(self.w,self.actor,2)['rows']
+        self.assertEqual([r['channel_id'] for r in rows],[self.channels[0]['channel_id']])
+
+    def test_pool_series_must_be_in_the_template_inventory(self):
+        self.enable_pool(['101'])
+        with self.assertRaisesRegex(WorkflowError,'素材池'):
+            self.go(mode='serial',material_ids=['101','102'],content_id='abc1234567')
+        db.inventory(self.w,self.actor,1,dict(material_ids=['102']))
+        self.run_batch(mode='serial',material_ids=['101','102'],content_id='abc1234567')
+        self.assertEqual(db.inventory(self.w,self.actor,1)['items'][1]['status'],'reserved')
+
+    def test_switch_to_pool_checks_unfinished_serial_before_saving(self):
+        self.run_batch(mode='serial',material_ids=['101','102'],content_id='abc1234567')
+        data=dict(version=1,name='pool',config=dict(self.cfg,model='pool'))
+        with self.assertRaisesRegex(WorkflowError,'连载'):
+            db.save(self.w,self.actor,1,None,data)
+        self.assertEqual(db.listing(self.w,self.actor)['items'][0]['version'],1)
+        saved=db.save(self.w,self.actor,1,None,dict(data,material_ids=['102']))
+        self.assertEqual(saved['template']['inventory_available'],0)
 
     def test_inventory_serial(self):
         db.inventory(self.w,self.actor,1,dict(material_ids=['101','102']))

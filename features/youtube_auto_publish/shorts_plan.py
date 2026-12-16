@@ -1,5 +1,6 @@
 """Select once per slot. Recheck under the write lock before reserving any code."""
 import re
+import heapq
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +13,10 @@ from .templates import WorkflowError
 
 def options(data, cfg):
     mode = data.get('mode','template')
-    db.check(mode in ('template','material','drama','pool','serial'), '发布模式无效')
+    if cfg['model']=='pool' and mode in ('template','pool'):
+        mode = 'profile_pool'
+    db.check(mode in ('template','material','drama','pool','serial') or
+             (mode=='profile_pool' and cfg['model']=='pool'), '发布模式无效')
     subset = db.ids(data.get('channel_ids') or cfg['channel_ids'])
     db.check(set(subset) <= set(cfg['channel_ids']), '所选频道不属于这个模板')
     opt = dict(mode=mode, channel_ids=subset, publish_at=normalize_publish_at(data.get('publish_at')))
@@ -80,6 +84,36 @@ def public(row,cfg):
     return out
 
 
+def _pool_assignment(queues, skipped):
+    """Give a contested clip to the strongest match. Other channels advance
+    lazily to the next eligible clip without changing the pool or the ledger.
+    """
+    heap, taken, assigned = [], set(), {}
+    def advance(index):
+        row, stream = queues[index]
+        reason = '素材池没有符合语种、筛选、冷却、排重和画幅要求的可用素材'
+        try:
+            for pick in stream:
+                if pick['material_id'] not in taken:
+                    heapq.heappush(heap, (-(pick['candidate'].get('profile_score') or 0), index, pick))
+                    return
+        except WorkflowError as exc:
+            if exc.status >= 500:
+                raise
+            reason = str(exc)
+        skipped.append(dict(row,status='skipped',reason=reason))
+    for index in range(len(queues)):
+        advance(index)
+    while heap:
+        _,index,pick = heapq.heappop(heap)
+        if pick['material_id'] in taken:
+            advance(index)
+        else:
+            taken.add(pick['material_id'])
+            assigned[index] = pick
+    return [assigned[i] for i in sorted(assigned)]
+
+
 def select(w, actor, t, opt, src, now):
     cfg = t['config']
     listing = w.channel_list(actor)
@@ -88,16 +122,50 @@ def select(w, actor, t, opt, src, now):
     with w.db() as c:
         used,cool,busy = history(c)
         profiles = read_profiles(c, t['tenant'])
-        if opt['mode']=='pool':
+        if opt['mode'] in ('pool','profile_pool'):
             mids = [mid for mid, in c.execute('SELECT material_id FROM youtube_shorts_inventory WHERE template_id=? ORDER BY rowid',(t['id'],)) if mid not in used]
-            db.check(mids,'模板库存中没有可分配的素材')
+            db.check(mids or opt['mode']=='profile_pool','模板库存中没有可分配的素材')
             opt = dict(opt,material_ids=mids)
         active = {r[0] for r in c.execute('SELECT content_id FROM youtube_shorts_series WHERE tenant=? AND active=1',(t['tenant'],))}
         if opt['mode']=='serial':
             db.check(opt['content_id'] not in active,'本剧已有连载，请等待后续排期')
+            if cfg['model']=='pool':
+                inventory = {mid for mid, in c.execute('SELECT material_id FROM youtube_shorts_inventory WHERE template_id=?',(t['id'],))}
+                db.check(set(opt['material_ids']) <= inventory,'请先将连载素材全部加入本模板素材池')
     wanted = opt['channel_ids']
     serial = opt['mode']=='serial'
     rows,skipped,choices = [],[],[]
+    profile_pool = opt['mode']=='profile_pool'
+    restricted = set(opt['material_ids']) if opt['mode'] in ('pool','serial','profile_pool') else None
+    queues = []
+
+    def matches(row):
+        real, lang, at = row['channel_id'],row['language'],row['scheduled_at']
+        for candidate in src.candidates(cfg,lang,opt,profile=profiles.get(real) or {},now=now):
+            mid,cid = str(candidate['material_id']),str(candidate['content_id'])
+            if cid in active or mid in used or not MID.fullmatch(mid) or not re.fullmatch('[a-zA-Z0-9_-]{10,32}',cid):
+                continue
+            if opt['mode']=='material' and mid != opt['material_id']:
+                continue
+            if restricted is not None and mid not in restricted:
+                continue
+            if serial and opt['content_id']!=cid:
+                continue
+            slot = schedule(candidate,at,now)
+            if profile_pool and slot != at:
+                continue  # A later release date cannot move a pool slot.
+            if slot and (real,slot) in busy:
+                continue
+            if not serial and cooling(cool,real,cid,slot or iso(now),cfg['cooldown_days']):
+                continue
+            if not src.portrait(candidate):
+                continue
+            safe = {k:str(candidate.get(k,'') or '') for k in ('material_name','drama_name','source_duration_seconds','source_url','description')}
+            safe.update({key:candidate.get(key) for key in ('drama_metrics','material_metrics','profile_score')})
+            safe['not_before'] = schedule(candidate,'',now)
+            yield dict(row,candidate=safe,content_id=cid,material_id=mid,
+                              scheduled_at=slot,status='pending',reason='')
+
     for local in wanted:
         ch = channels.get(local) or {}
         real = cfg['channel_map'].get(local)
@@ -115,35 +183,23 @@ def select(w, actor, t, opt, src, now):
             reason = '频道此时段已有任务'
         elif cfg['cover_mode']=='review' and not w.channel_templates.get(t['tenant'],real).get('cover_requirements_template'):
             reason = 'AI 审核模式需要先在频道模板填写封面要求'
+        elif profile_pool and not restricted:
+            reason = '素材池为空或素材均已使用，请补充素材'
         if reason:
             skipped.append(dict(row,status='skipped',reason=reason))
             continue
+        if profile_pool:
+            queues.append((row,matches(row)))
+            continue
         found = []
         try:
-            for candidate in src.candidates(cfg,lang,opt,profile=profiles.get(real) or {},now=now):
-                mid,cid = str(candidate['material_id']),str(candidate['content_id'])
-                if cid in active or mid in used or not MID.fullmatch(mid) or not re.fullmatch('[a-zA-Z0-9_-]{10,32}',cid):
-                    continue
-                if opt['mode']=='material' and mid != opt['material_id']:
-                    continue
-                if opt['mode'] in ('pool','serial') and mid not in opt['material_ids']:
-                    continue
-                if serial and opt['content_id']!=cid:
-                    continue
-                slot = schedule(candidate,at,now)
-                if slot and (real,slot) in busy:
-                    continue
-                if not serial and cooling(cool,real,cid,slot or iso(now),cfg['cooldown_days']):
-                    continue
-                if not src.portrait(candidate):
-                    continue
-                safe = {k:str(candidate.get(k,'') or '') for k in ('material_name','drama_name','source_duration_seconds','source_url','description')}
-                safe.update({key:candidate.get(key) for key in ('drama_metrics','material_metrics','profile_score')})
-                safe['not_before'] = schedule(candidate,'',now)
-                found.append(dict(row,candidate=safe,content_id=cid,material_id=mid,
-                                  scheduled_at=slot,status='pending',reason=''))
-                if not serial:
-                    break
+            stream = matches(row)
+            if serial:
+                found = list(stream)
+            else:
+                first = next(stream,None)
+                if first:
+                    found.append(first)
         except WorkflowError as ex:
             if ex.status >= 500:
                 raise
@@ -164,18 +220,20 @@ def select(w, actor, t, opt, src, now):
             continue
         if serial or opt['mode']=='material':
             choices.append(found)
-            if cfg['model']!='income':
+            if cfg['model'] not in ('income','pool'):
                 break
         else:
             for pick in found:
                 used.add(pick['material_id'])
             rows.extend(found)
+    if profile_pool:
+        rows = _pool_assignment(queues, skipped)
     if choices:
         rows = max(choices,key=lambda batch:batch[0]['candidate'].get('profile_score') or 0)
     return rows,skipped
 
 
-def execute(w,actor,tid,data,*,commit=False,automatic=False,source=None,now=None):
+def execute(w,actor,tid,data,*,commit=False,automatic=False,source=None,now=None,trigger_at=''):
     now = now or utc()
     tenant,owner = w._actor(actor)
     op = data.get('operation_id','')
@@ -193,6 +251,14 @@ def execute(w,actor,tid,data,*,commit=False,automatic=False,source=None,now=None
         t = db.template(w,c,actor,tid,version)
     cfg = t['config']
     opt = options(data,cfg)
+    # A due pool slot owns the clock, but the uploader must receive an immediate
+    # request, never a YouTube schedule whose release time has already passed.
+    if automatic and cfg['model']=='pool':
+        db.check(opt['mode']=='profile_pool' and not opt['publish_at'] and trigger_at
+                 and normalize_publish_at(trigger_at)==trigger_at and trigger_at<=iso(now),
+                 '素材池定时任务需要有效的触发时间')
+    else:
+        db.check(not trigger_at,'此模式不支持定时触发')
     normalize_publish_at(opt['publish_at'],future=True)
     picks,skip = select(w,actor,t,opt,source or source_for(w,actor),now)
     # Metrics may refresh between clicks. Verify selected identities/order, source URLs and slots.
@@ -223,6 +289,11 @@ def execute(w,actor,tid,data,*,commit=False,automatic=False,source=None,now=None
                 mid,ch,at = r['material_id'],r['channel_id'],r['scheduled_at']
                 from .channel_removal import require_listed
                 require_listed(c,tenant,ch)
+                if opt['mode'] in ('profile_pool','pool') or (cfg['model']=='pool' and opt['mode']=='serial'):
+                    db.check(c.execute('SELECT 1 FROM youtube_shorts_inventory WHERE template_id=? AND material_id=?',
+                                       (tid,mid)).fetchone(),'素材已移出本模板的素材池','preview_changed',409)
+                if trigger_at:
+                    r['candidate']['pool_trigger_at'] = trigger_at
                 db.check(mid not in used and (ch,at) not in busy and (series or r['content_id'] not in blocked) and
                          (series or not cooling(cool,ch,r['content_id'],at or stamp,cfg['cooldown_days'])),
                          '素材或时段已被占用，请重新预演','preview_changed',409)
@@ -234,13 +305,18 @@ def execute(w,actor,tid,data,*,commit=False,automatic=False,source=None,now=None
                           (task_id,mid,r['content_id'],ch,r['channel_name'],r['local_id'],r['language'],run,
                            db.dump(r['candidate']),at,stamp,'waiting' if r['status']=='reserved' else 'pending',series,r.get('episode')))
                 db.allocate(c,job,tid)
-                if at:
-                    db.reserve_time(c,tenant,ch,at)
+                if trigger_at or at:
+                    db.reserve_time(c,tenant,ch,trigger_at or at)
             if automatic:
                 c.executemany('INSERT INTO youtube_shorts_slot VALUES(?,?,?,?)',
-                              [(tid,k,opt['publish_at'],run) for k in opt['channel_ids']])
+                              [(tid,k,trigger_at or opt['publish_at'],run) for k in opt['channel_ids']])
+            notice = '已提交 '+str(len(picks))+' 条' if picks else '此排期无匹配素材'
+            if opt['mode']=='profile_pool':
+                notice = f'素材池已选 {len(picks)} 条，跳过 {len(skip)} 个频道'
+                if not picks and skip:
+                    notice += ' · ' + skip[0]['reason'][:110]
             c.execute('UPDATE youtube_shorts_template SET notice=? WHERE id=?',
-                      ('已提交 '+str(len(picks))+' 条' if picks else '此排期无匹配素材',tid))
+                      (notice,tid))
     except sqlite3.IntegrityError:
         with w.db() as c:
             prior = c.execute('SELECT id,digest FROM youtube_shorts_run WHERE tenant=? AND owner=? AND operation_id=?',
