@@ -4,8 +4,9 @@
   const panel = el('landing');
   if (!panel) return;
   const outcomes=['tracked','eligible','activations','activated_visits','activation_rate','orders','iap','iaa','revenue'];
+  const signals=['nav_hidden','nav_stay','nav_return'];
   const metrics = {
-    outcomes: ['pv','converted',...outcomes],
+    outcomes: ['pv','converted',...outcomes,...signals],
     lookup: ['pv','uv','page_error','search','featured','other','search_uv','hit','miss','limited','failed','rate','matched'],
     actions: ['ready','lists','guide','invalid','attempts','ui_errors','shown','continued','opened','outbound','click_rate','submitted','empty','details','previews','saved','converted','visit_rate']
   };
@@ -51,7 +52,8 @@
   function comparison(selected) {
     el('experiment')?.remove();
     const periods=[
-      {label:data.abc_since?'A/B/C':'固定 A/B',rows:data.experiment,from:data.experiment_since,abc:!!data.abc_since,fixed:data.sticky},
+      {label:data.direct_since?'推荐直达 A/B/C':data.abc_since?'A/B/C':'固定 A/B',rows:data.experiment,from:data.experiment_since,abc:!!data.abc_since,fixed:data.sticky,direct:!!data.direct_since},
+      {label:'历史详情 A/B/C',rows:data.detail_experiment,from:data.abc_since,to:data.direct_since,abc:true,fixed:true},
       {label:'历史固定 A/B',rows:data.sticky_experiment,from:data.sticky_since,to:data.abc_since,fixed:true},
       {label:'历史按次 A/B',rows:data.previous_experiment,from:data.previous_since,to:data.sticky_since||data.experiment_since}
     ].filter(p=>p.rows?.length);
@@ -67,7 +69,7 @@
       ? '首访 A、B 各 50% · 同一浏览器回访时沿用首次版本'
       : '历史数据 · 每次打开随机分组 · A、B 各 50%'));
     const columns=['pv','uv','converted','visit_rate',
-      'tracked','eligible','activations','activation_rate','revenue','orders','iap','iaa',
+      'tracked','eligible','activations','activation_rate',...(period.direct?signals:[]),'revenue','orders','iap','iaa',
       'ready','submitted','search','rate','shown','continued','opened','outbound','details','previews','saved','page_error'];
     const tr=node('tr',''),thead=node('thead',''),tbody=node('tbody','');
     const names={search:'搜索查找',converted:'有出站的访问',visit_rate:'出站率',shown:'搜索结果展示',
@@ -83,7 +85,7 @@
       });
       first.append(action);line.append(first);
       for (const key of columns) {
-        const v=['a','random_a','abc_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
+        const v=['a','random_a','abc_a','direct_a'].includes(row.key) && ['details','previews','saved'].includes(key)?null:row.metrics[key];
         const cell=node('td','');
         cell.append(['activations','revenue'].includes(key)?node('strong',outcomeText(key,row.metrics)):fmt(key,v));
         line.append(cell);
@@ -111,6 +113,9 @@
     }
     grid.append(thead,tbody);scroll.className='tt-scroll';scroll.append(grid);
     box.append(heading,scroll);
+    if (period.direct) {
+      box.append(node('p','B、C 推荐直达，查码后点继续观看。离页、4 秒仍在本页、返回按带标识访问去重，可重叠。切后台也会触发离页，不能据此确认目标页已到达。激活以安装回单为准。'));
+    }
     const info=data.outcomes||{};
     const started=info.since ? date(info.since)+' 起采集出站标识。' : '';
     const latest=info.through ? '站点最新激活时间为 '+date(info.through)+'。' : '激活回传暂不可用。';

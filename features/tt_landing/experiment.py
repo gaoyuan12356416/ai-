@@ -6,7 +6,8 @@ def boundaries(db):
     ab = starts.get('tt-detail-v1', '')
     sticky = starts.get('tt-detail-sticky-v1', '')
     abc = starts.get('tt-detail-abc-v1', '')
-    return dict(first=ab or sticky or abc, ab=ab, sticky=sticky, abc=abc)
+    return dict(first=ab or sticky or abc, ab=ab, sticky=sticky, abc=abc,
+                direct=starts.get('tt-direct-abc-v1', ''))
 
 
 # e is the event, p the original opening. The event can be from a later

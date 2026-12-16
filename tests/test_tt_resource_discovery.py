@@ -101,6 +101,13 @@ class ResourceDiscoveryTest(unittest.TestCase):
             self.fixture(temp)
             stats=build.build(resources,['2026-11-30','2026-12-01','2026-12-02'],activate=False)
             snapshot=Path(temp)/'snapshots'/stats['version']
+            for lang,words in build.LOCALES.items():
+                for arm in 'abc':
+                    html=(snapshot/'html'/f'{arm}-{lang}.html').read_text(encoding='utf8')
+                    self.assertEqual(html.count('id="quickWatch"'),int(arm!='a'))
+                    if arm!='a':
+                        self.assertIn('data-i="watch">'+build.ESC(words['watch'])+'</span>',html)
+                        self.assertIn('id="quickResult" aria-live="polite" hidden',html)
             page=(snapshot/'html'/'c-en.html').read_text(encoding='utf8')
             config=json.loads(page.split('id="copy">')[1].split('</script>')[0])
             self.assertEqual([c['code'] for c in config['pinned']],['B000'])

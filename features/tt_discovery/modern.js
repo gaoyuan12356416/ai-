@@ -152,6 +152,30 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
     bookmark();
   };
   $('movieLink').addEventListener('click',outbound);
+  $('quickWatch').addEventListener('click',outbound);
+  function clearCode() {
+    $('quickResult').hidden=true;
+    $('quickWatch').removeAttribute('href');
+    $('quickCover').removeAttribute('src');
+    $('guide').hidden=false;
+  }
+  function showCode(item,event) {
+    input.blur();
+    input.value=event.q.toUpperCase();
+    results();
+    $('guide').hidden=true;
+    $('results-section').hidden=true;
+    $('quickCode').textContent=copy.code+' · '+input.value;
+    $('quickTitle').textContent=item.title;
+    const img=$('quickCover');
+    img.hidden=!item.cover_url;
+    img.onerror=()=>{img.hidden=true;};
+    if(item.cover_url)img.src=item.cover_url;
+    $('quickWatch').href=item.target_url;
+    $('quickResult').hidden=false;
+    const rect=$('quickResult').getBoundingClientRect();
+    if(rect.top<0 || rect.bottom>window.innerHeight) $('quickResult').scrollIntoView({block:'nearest'});
+  }
   $('preview').onclick=()=>{
     const {item,event}=current;
     $('movieTitle').textContent=item.title;
@@ -220,6 +244,7 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
     episode.prepare(item.content_id);
   }
   function back() {
+    clearCode();
     episode.clear();
     if(!opened)return;
     opened=false;
@@ -239,5 +264,5 @@ function createTTDetails({$,page,copy,config,track,node,observePosters,rankedCar
   $('goSearch').onclick=()=>leave(true);
   window.addEventListener('popstate',()=>{if(opened)back();});
   localize();
-  return {show,back,results,warm:episode.warm};
+  return {show,showCode,back,results,warm:episode.warm};
 }

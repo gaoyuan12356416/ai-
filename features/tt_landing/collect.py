@@ -23,6 +23,8 @@ ROOT = Path('/mnt/data-disk/tt-landing-analytics')
 DB = ROOT / 'events.sqlite3'
 LOCALES = set('ar cs de el en es fr hi id it ja ko ms pl pt ro ru th tl tr vi zh-hans zh-tw'.split())
 EVENTS = set('page_ready guide invalid attempt result continue featured_open featured_list ui_error detail preview save query_submit search_empty'.split())
+NAVIGATION = {'nav_hidden', 'nav_stay', 'nav_return'}
+EVENTS.update(NAVIGATION)
 ARM = re.compile(rb' "tt=([ab]|abc_[abc]):([0-9a-f]{32})" "eo=[^"]*"\s*$')
 RESOLVER_VISIT = re.compile(rb' "visit=([0-9a-f]{32})" "eo=[^"]*"\s*$')
 CODE = re.compile(r'[A-Za-z0-9]{4}\Z')
@@ -50,6 +52,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS tt_assigned ON tt_visit(visit) WHERE arm<>'';
 CREATE TABLE IF NOT EXISTS tt_outbound(
   token TEXT PRIMARY KEY, file_key TEXT NOT NULL, offset INTEGER NOT NULL,
   UNIQUE(file_key,offset)) WITHOUT ROWID;
+-- Optional lifecycle observations. They cannot create exits or assign an arm.
+CREATE TABLE IF NOT EXISTS tt_navigation(
+  token TEXT, kind TEXT, stamp TEXT NOT NULL, PRIMARY KEY(token,kind)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cursor(file_key TEXT PRIMARY KEY, offset INTEGER NOT NULL,
   first TEXT NOT NULL, last TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS archive(name TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, file_key TEXT);
@@ -218,7 +223,7 @@ def project(line, key, routes):
             row['content'] = raw
     elif row['kind'] in ('resolve','invalid','attempt'):
         row['input_type'] = 'invalid'
-    if (row['kind'] in ('continue','featured_open') and row.get('visit') and row['mode']
+    if ((row['kind'] in ('continue','featured_open') or row['kind'] in NAVIGATION) and row.get('visit') and row['mode']
             and row['content'] and row['source'] and param('tl')):
         raw_key = '|'.join(row[k] for k in ('visit','source','mode','code','content'))
         token = hashlib.sha256(raw_key.encode('ascii')).hexdigest()[:24]
@@ -281,14 +286,17 @@ def ingest(db, path, key, routes):
             pending = not lines[-1].endswith(b'\n')
             if pending:
                 lines.pop()
-            batch, visits, abc, exits = [], [], [], []
+            batch, visits, abc, exits, navigation = [], [], [], [], []
             for line in lines:
                 if any(token in line for token in TARGETS):
                     try:
                         event = project(line, key, routes)
                     except (UnicodeError, ValueError):
                         event = None
-                    if event:
+                    if event and event['kind'] in NAVIGATION:
+                        if event.get('outbound_token') and event['traffic']!='机器人或工具':
+                            navigation.append((event['outbound_token'],event['kind'],event['stamp']))
+                    elif event:
                         from .edgeone import identity
                         event_key,event_offset = identity(line,file_key,offset)
                         batch.append((event_key,event_offset,*(event[k] for k in FIELDS)))
@@ -305,6 +313,7 @@ def ingest(db, path, key, routes):
                     db.executemany('INSERT OR IGNORE INTO event VALUES (' + ','.join('?' for _ in range(len(FIELDS)+2))+')', batch)
                     db.executemany('INSERT OR IGNORE INTO tt_visit VALUES (?,?,?,?)', visits)
                     db.executemany('INSERT OR IGNORE INTO tt_outbound VALUES (?,?,?)', exits)
+                    db.executemany('INSERT OR IGNORE INTO tt_navigation VALUES (?,?,?)', navigation)
                     if abc:
                         db.execute("""INSERT INTO tt_experiment VALUES ('tt-detail-abc-v1',?)
                                       ON CONFLICT(name) DO UPDATE SET start=excluded.start

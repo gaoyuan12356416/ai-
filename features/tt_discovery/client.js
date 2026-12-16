@@ -19,7 +19,7 @@
   function track(event, fields = {}) {
     if (entry !== '/tt' && entry !== '/tt-code') return;
     const p = new URLSearchParams({event, entry, ui: page.initialLocale, ...fields});
-    if (event!=='continue' && event!=='featured_open') p.delete('tl');
+    if (event!=='continue' && event!=='featured_open' && !event.startsWith('nav_')) p.delete('tl');
     if (visit) p.set('visit',visit);
     const account = new URLSearchParams(location.search).get('af_adset_id') || '';
     if (/^@?[A-Za-z0-9_.-]{1,48}$/.test(account)) p.set('account', account);
@@ -28,6 +28,38 @@
       if (!navigator.sendBeacon || !navigator.sendBeacon(url))
         fetch(url, {method:'POST', keepalive:true, credentials:'omit'}).catch(() => {});
     } catch (_) {}
+  }
+  // Mobile WebViews can keep a link in the foreground, suspend this page or
+  // restore it from the back-forward cache. None of these proves a destination load.
+  let pendingExit=null, exitTimer;
+  function startExit(fields) {
+    track(fields.source==='Featured'?'featured_open':'continue',fields);
+    if (!modern) return;
+    clearTimeout(exitTimer);
+    if (!fields.tl) {pendingExit=null;return;}
+    pendingExit={fields,hidden:false};
+    exitTimer=setTimeout(()=>{
+      if (!pendingExit || pendingExit.hidden) return;
+      if (document.hidden) {leftPage();return;}
+      track('nav_stay',fields);
+      pendingExit=null;
+    },4000);
+  }
+  function leftPage() {
+    if (!pendingExit || pendingExit.hidden) return;
+    clearTimeout(exitTimer);
+    pendingExit.hidden=true;
+    track('nav_hidden',pendingExit.fields);
+  }
+  function returned() {
+    if (document.hidden || !pendingExit?.hidden) return;
+    track('nav_return',pendingExit.fields);
+    pendingExit=null;
+  }
+  if (modern) {
+    window.addEventListener('pagehide',leftPage);
+    window.addEventListener('pageshow',returned);
+    document.addEventListener('visibilitychange',()=>document.hidden?leftPage():returned());
   }
   async function json(url, signal, headers={}) {
     const response = await fetch(url, {signal, credentials:'omit', headers:{Accept:'application/json',...headers}});
@@ -196,17 +228,25 @@
     if (rank && source==='Featured') Object.assign(fields,{rank, list:'dynamic',lang:page.lang});
     track('attempt',fields);
     try {
-      if (modern) detail.warm(q);
+      if (modern && source==='Search' && !isCode(q)) detail.warm(q);
       const item=await resolve(q,source,task.controller.signal,expected,initial);
       if (token!==serial || task.controller!==pickRequest) return false;
       const event={...fields,cid:item.content_id,mode:item.route_mode};
       if (item.tl) event.tl=item.tl;
-      if (modern) {
+      if (modern && source==='Featured') {
+        startExit(event);
+        location.assign(item.target_url);
+      } else if (modern && item.query_type==='code') {
+        selection=event;
+        status('');
+        detail.showCode(item,event);
+        track('result',event);
+      } else if (modern) {
         selection=event;
         status('');
         $('watch').href=item.target_url;
         detail.show(item,event);
-        if (source==='Search') track('result',event);
+        track('result',event);
         track('detail',event);
       } else if (displayResult) {
         selection=event;
@@ -232,7 +272,7 @@
   }
   async function choose(q,source,expected,rank,button) {
     const token=++serial;
-    if (!modern) resetExact();
+    if (!modern || !$('quickResult').hidden) resetExact();
     clearTimeout(debounce); closeSuggest(); status('');
     if (searchRequest) searchRequest.abort();
     searchRequest=new AbortController();
@@ -380,7 +420,7 @@
     if (b) choose(b.dataset.query||b.dataset.cid,b.dataset.source,b.dataset.expected||b.dataset.cid,b.dataset.rank,b);
   });
   function outbound() {
-    if (selection) track(selection.source==='Featured'?'featured_open':'continue',selection);
+    if (selection) startExit(selection);
   }
   $('watch').addEventListener('click',outbound);
   if (!modern) $('guide').addEventListener('toggle',()=>{

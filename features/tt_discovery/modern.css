@@ -228,3 +228,14 @@ html:not(:lang(en)):not(:lang(zh)) #headline em{font-size:1.21em;line-height:1.2
 [dir=rtl] .banner,[dir=rtl] #art{transform:scaleX(-1)}
 [dir=rtl] #back svg,[dir=rtl] .muted svg{transform:scaleX(-1)}
 @media(prefers-reduced-motion:reduce){#exact,dialog[open]{animation:none!important}}
+#quickResult{margin:14px 0 22px;padding:14px;border-radius:20px;border:1px solid #ffb6c438;background:#211920f5;box-shadow:0 8px 30px #09040c4d}
+.quickInfo,.quickMeta,#quickWatch{display:flex;align-items:center}
+.quickInfo{gap:13px;min-height:74px;margin-bottom:14px}
+.quickInfo>div{min-width:0}
+#quickCover{border-radius:9px;background:#302632;flex:none}
+.quickMeta{color:#ffb2bd;font-size:13px;font-weight:600;gap:5px}
+.quickMeta .icon{width:15px;height:15px;padding:2px;background:#ff516e;border-radius:50%;stroke-width:3;color:white}
+#quickTitle{font-size:19px;letter-spacing:-.025em;overflow-wrap:anywhere;margin-top:4px;line-height:1.22;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#quickWatch{justify-content:center;gap:8px;min-height:52px;text-decoration:none;text-align:center;padding:11px 14px;line-height:1.2;touch-action:manipulation}
+#quickWatch span{overflow-wrap:anywhere;min-width:0}
+#quickWatch:active{filter:brightness(.91)}

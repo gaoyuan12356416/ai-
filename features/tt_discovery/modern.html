@@ -51,6 +51,14 @@ $preload
      </div>
      <div id="suggest" role="status" hidden></div>
     </form>
+    <article id="quickResult" aria-live="polite" hidden>
+     <div class="quickInfo">
+      <img id="quickCover" alt="" width="56" height="74" decoding="async" hidden>
+      <div><div class="quickMeta"><svg class="icon"><use href="#ic-check"/></svg><span id="quickCode"></span></div>
+       <h2 id="quickTitle" dir="auto"></h2></div>
+     </div>
+     <a id="quickWatch" class="hot" rel="noreferrer"><svg class="icon"><use href="#ic-play"/></svg><span data-i="watch">$watch</span></a>
+    </article>
     <button id="guide" aria-haspopup="dialog"><svg class="icon"><use href="#ic-tt"/></svg><span data-i="guide">$guide</span><svg class="icon"><use href="#ic-right"/></svg></button>
    </div>
   </div>

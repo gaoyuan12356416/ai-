@@ -16,6 +16,21 @@ const render=(current,query='',src='Search',ua=userAgent)=>
 const detail=url=>new URL(new URL(url.searchParams.get('af_dp')).searchParams.get('redirect'),'https://dramawave.app').searchParams;
 
 const client=readFileSync(new URL('../features/tt_discovery/client.js',import.meta.url),'utf8');
+test('B/C observe lifecycle only for the selected tagged exit, without extra conversions',()=>{
+  for (const modern of [false,true]){
+    const observed=[], listeners={};
+    let tick;
+    const addEventListener=(k,cb)=>listeners[k]=cb;
+    const start=runInNewContext(client.slice(client.indexOf('let pendingExit='),client.indexOf('async function json('))+'\nstartExit',
+      {modern,track:(k,v)=>observed.push(k+'-'+v.tl),window:{addEventListener},
+        document:{addEventListener,hidden:false},setTimeout:cb=>{tick=cb},clearTimeout:()=>{tick=null}});
+    start({source:'Featured',tl:'one'});
+    if (!modern) {assert.deepEqual(observed,['featured_open-one']);assert.equal(tick,undefined);continue;}
+    listeners.pagehide();listeners.pagehide();listeners.pageshow();listeners.pageshow();
+    start({source:'Search',tl:'two'});tick();listeners.pagehide();
+    assert.deepEqual(observed,['featured_open-one','nav_hidden-one','nav_return-one','continue-two','nav_stay-two']);
+  }
+});
 const tag=(arm,query='',visit='1'.repeat(32))=>runInNewContext(
   client.slice(client.indexOf('async function tagExit('),client.indexOf('async function resolve('))+'\ntagExit',
   {crypto,TextEncoder,URL,entry:'/tt',page:{arm},params:new URLSearchParams(query),visit,isCode:q=>q.length===4});

@@ -33,15 +33,19 @@ OUTCOMES = dict(tracked='带标识出站访问', eligible='可核对出站访问
                 activated_visits='已激活出站访问', activation_rate='出站激活率', orders='内购笔数',
                 iap='内购收入（USD）', iaa='广告收入（USD）', revenue='归因收入（USD）')
 METRICS.update(OUTCOMES)
+SIGNALS = dict(nav_hidden='出站后切后台或离页', nav_stay='4 秒仍在本页', nav_return='离页后返回')
+METRICS.update(SIGNALS)
 ARMS = {'a':'A · 原版', 'b':'B · 新版'}
 PREVIOUS_ARMS = {'random_' + key: label + '（按次分流）' for key, label in ARMS.items()}
 ABC_ARMS = {'abc_a':'A · 原版', 'abc_b':'B · 详情页 → W2A', 'abc_c':'C · 详情页 → OneLink'}
-VARIANTS = {**ARMS, **PREVIOUS_ARMS, **ABC_ARMS}
+DIRECT_ARMS = {'direct_a':'A · 原版', 'direct_b':'B · 推荐直达 W2A', 'direct_c':'C · 推荐直达 OneLink'}
+VARIANTS = {**ARMS, **PREVIOUS_ARMS, **ABC_ARMS, **DIRECT_ARMS}
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
 BROWSER = set('converted visit_rate submitted empty details previews saved ready lists guide invalid attempts ui_errors shown continued opened outbound click_rate'.split())
 BROWSER.update(OUTCOMES)
+BROWSER.update(SIGNALS)
 SITE = set('converted visit_rate submitted empty details previews saved pv uv page_error ready lists guide invalid attempts'.split())
 BUSINESS = set('channel material publish_template owner language link_type publication'.split())
 UNKNOWN = '未提供 / 不适用'
@@ -60,6 +64,7 @@ SUPPORT = {
 for supported in SUPPORT.values():
     if 'outbound' in supported:
         supported.update(OUTCOMES)
+        supported.update(SIGNALS)
 
 
 def outcome_snapshot(path):
@@ -173,6 +178,11 @@ class Totals:
                 self.people['exits'].add(e['visit'])
                 if e.get('token'):
                     self.people['tracked'].add(e['visit'])
+                    if e['variant'] in ('direct_b','direct_c'):
+                        self.people['monitored'].add(e['visit'])
+                        for name in e.get('signals',()):
+                            if name in SIGNALS:
+                                self.people[name].add(e['visit'])
                 if 'outcome' in e:
                     self.people['eligible'].add(e['visit'])
                     outcome = e['outcome']
@@ -209,6 +219,8 @@ class Totals:
         c = self.count
         result = {k:c[k] for k in METRICS}
         result.update(dict.fromkeys(OUTCOMES))
+        for key in SIGNALS:
+            result[key] = len(self.people[key]) if self.people['monitored'] else None
         tracked = len(self.people['tracked'])
         eligible = len(self.people['eligible'])
         if tracked:
@@ -288,6 +300,15 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         # Never move an existing visit between arms or rewrite the event ledger.
         periods = boundaries(db)
         first, since, sticky, abc = (periods[k] for k in ('first','ab','sticky','abc'))
+        direct = periods['direct']
+        navigation = defaultdict(set)
+        if direct and end>=direct and db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_navigation'").fetchone():
+            # The original exit owns back/forward restores, even across midnight.
+            for token,kind in db.execute("""SELECT n.token,n.kind FROM tt_navigation n
+                    JOIN tt_outbound x USING(token) JOIN event e USING(file_key,offset)
+                    WHERE e.stamp BETWEEN ? AND ? AND n.stamp>=strftime('%Y-%m-%dT%H:%M:%SZ',e.stamp,'-2 seconds')""",
+                    (max(start,direct),end)):
+                navigation[token].add(kind)
         start = max(start, first)
         in_range = bool(first and start<=end)
         arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
@@ -305,6 +326,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                     tomorrow=shifted(start[:10]+'T00:00:00Z',86400)))}
         # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
         sql = f"""SELECT e.*, a.visit, x.token, CASE
+                   WHEN :direct<>'' AND p.stamp>=:direct AND a.arm IN ('abc_a','abc_b','abc_c')
+                        THEN 'direct_' || substr(a.arm,5)
                    WHEN a.arm IN ('a','b') AND p.stamp<:sticky THEN 'random_' || a.arm
                    ELSE a.arm END AS variant
                  FROM event e {ORIGIN}
@@ -323,6 +346,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 continue
             if e['kind']=='page' and e['visit'] in later_exits:
                 e['later_exit'] = True
+            if e.get('token') and e['variant'] in ('direct_b','direct_c'):
+                e['signals'] = navigation.get(e['token'],())
             # An install on a later UTC day is proof even when there were
             # no site installations on the exit day itself.
             if e.get('token') and (e['token'] in outcomes.get('totals', {}) or
@@ -333,6 +358,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
             if group == 'variant':
                 names[key] = VARIANTS[key] + ('（历史固定 A/B）' if abc and key in ARMS else '')
+                if direct and key in ABC_ARMS:
+                    names[key] += '（改版前）'
             if e['variant'] in arms:
                 arms[e['variant']].add(e)
             grouped[key].add(e)
@@ -352,6 +379,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         if ((b<since and (cuts.get('variant') in VARIANTS or (grouped_field=='variant' and not stat.count)))
                 or (b<sticky and cuts.get('variant') in ARMS)
                 or (b<abc and cuts.get('variant') in ABC_ARMS)
+                or (b<direct and cuts.get('variant') in DIRECT_ARMS)
+                or (direct and a>=direct and cuts.get('variant') in ABC_ARMS and not stat.count)
                 or (abc and a>=abc and cuts.get('variant') in ARMS and not stat.count)):
             values={k:None for k in values}
         return dict(metrics=values,history=h,telemetry=t)
@@ -385,11 +414,13 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         return in_range and lower and end>=lower and (
             not upper or start<upper or any(arms[k].count for k in labels if k in arms))
     fixed = comparison(ARMS,sticky or since) if present(ARMS,sticky or since,abc) else []
-    active = (comparison(ABC_ARMS,abc) if present(ABC_ARMS,abc) else []) if abc else fixed
+    details = comparison(ABC_ARMS,abc) if present(ABC_ARMS,abc,direct) else []
+    active = (comparison(DIRECT_ARMS,direct) if present(DIRECT_ARMS,direct) else []) if direct else (details if abc else fixed)
     previous = comparison(PREVIOUS_ARMS,since) if sticky and present(PREVIOUS_ARMS,since,sticky) else []
     return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active,
                 test_since=first or None, in_experiment_range=in_range,
-                experiment_since=abc or sticky or since or None, sticky=bool(sticky or abc),
+                experiment_since=direct or abc or sticky or since or None, sticky=bool(sticky or abc),
+                direct_since=direct or None, detail_experiment=details if direct else [],
                 abc_since=abc or None, sticky_since=sticky or None, sticky_experiment=fixed if abc else [],
                 previous_experiment=previous, previous_since=since or None,
                 outcomes={k:outcomes.get(k) for k in ('through','refreshed','iaa_day','since')},

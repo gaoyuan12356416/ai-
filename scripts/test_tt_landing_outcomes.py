@@ -225,6 +225,35 @@ class Attribution(unittest.TestCase):
         self.assertEqual(sum(r['metrics']['converted'] for r in both['rows']),3)
         self.assertEqual(self.view()['total']['metrics']['revenue'],0.5)
 
+    def test_direct_uses_opening_and_deduplicates_signals_without_creating_exits(self):
+        log=self.root/'direct.log'
+        def event(kind, token, vid=2):
+            return line(8, '/api/public/tt-landing/event?event='+kind+
+                        '&source=Search&visit='+str(vid)*32+'&q=AB12&mode=code_exact&cid=StoryABCDE&tl='+token)
+        token=self.tokens[1]
+        log.write_bytes(event('nav_hidden',token)*2 + event('nav_return',token) +
+                        event('nav_stay',token,4) + event('w2a_view',token))
+        with closing(database(self.path)) as db:
+            with db:
+                db.execute('INSERT INTO tt_experiment VALUES (?,?)',('tt-direct-abc-v1',DAY+'T10:00:02Z'))
+            ingest(db,log,b'x'*32,{})
+            self.assertEqual(db.execute('SELECT count(*) FROM tt_navigation').fetchone()[0],2)
+        self.reader.query.return_value=[bill('install'),bill('install',token=token,owner='b')]
+        refresh(self.reader,self.root,FIRST_DAY)
+        data=self.view(by=['variant'])
+        a,b,c=[r['metrics'] for r in data['experiment']]
+        self.assertEqual((a['pv'],b['pv'],c['pv']),(0,2,1))
+        self.assertEqual((b['nav_hidden'],b['nav_return'],b['nav_stay']),(1,1,0))
+        self.assertEqual((b['converted'],b['outbound'],b['activations']),(1,1,1))
+        self.assertNotIn('w2a_view',b)
+        old=data['detail_experiment'][0]['metrics']
+        self.assertEqual((old['pv'],old['activations'],old['outbound']),(1,1,2))
+        self.assertIsNone(old['nav_hidden'])
+        self.assertEqual(self.view(cut=['variant:direct_b'])['total']['metrics']['nav_return'],1)
+        self.assertEqual(self.view(cut=['variant:abc_a'])['experiment'],[])
+        self.assertEqual(data['total']['metrics']['activations'],2)
+        self.assertNotIn(token,json.dumps(data))
+
     def test_reject_mismatched_unproven_or_ambiguous_bills(self):
         for records in [
             [bill('install',token='f'*24)],
