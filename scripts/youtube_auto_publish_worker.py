@@ -59,7 +59,7 @@ def main():
     pools=PoolPlanner(workflow,lambda item: current_operator(app,workflow,item),enabled=enabled)
     pools.thread.start()
     from features.youtube_auto_publish.shorts_worker import Planner
-    shorts=Planner(workflow,lambda item: current_operator(app,workflow,item),
+    shorts=Planner(workflow,lambda item: current_operator(app,workflow,item,shorts=True),
                    lambda: enabled() and dispatch_enabled)
     logging.info("YouTube channel pool planner started; interval=60s, horizon=24h")
     logging.info('YouTube %s slots=%s started','enqueue planner' if dispatch_enabled else 'preparation',preparation.workers)

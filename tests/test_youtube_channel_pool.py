@@ -372,7 +372,13 @@ class ChannelPools(unittest.TestCase):
         actor=current_operator(app,self.w,item)
         self.assertEqual(actor['open_id'],'person')
         self.assertNotIn('permissions_json',actor)
+        self.assertEqual(app.navigation_item_access.call_args.args[1],'youtubeAutoPublish')
+        self.assertEqual(current_operator(app,self.w,item,shorts=True)['open_id'],'person')
+        self.assertEqual(app.has_module_permission.call_args.args[1],'youtube_shorts')
+        self.assertEqual(app.navigation_item_access.call_args.args[1],'youtubeShorts')
         app.navigation_item_access.return_value={'allowed':False}
+        with self.assertRaises(WorkflowError):
+            current_operator(app,self.w,item,shorts=True)
         with self.assertRaises(WorkflowError):
             current_operator(app,self.w,item)
         app.navigation_item_access.return_value={'allowed':True}

@@ -145,33 +145,30 @@
     const expected=t.config.channel_map?.[k];
     return ch&&(!expected||expected===ch.channel_id)?ch:null;
   }
+  let publishedToday=null;
   function overview(){
     const active=templates.filter(t=>t.enabled),off=templates.length-active.length;
     const used=new Set(active.flatMap(t=>t.config.channel_ids));
     const alerts=runs.filter(attention);
     const cards=[
-      ['layers','启用模板',active.length,' / '+templates.length,`${off} 个已停用`,'status-filter'],
-      ['calendar','每日计划',active.reduce((num,t)=>num+workload(t),0),' 条',`已启用模板覆盖 ${used.size} 个频道`,'active-plans'],
+      ['layers','已启用模板',active.length,' / '+templates.length,`${off} 个已停用`,'status-filter'],
+      ['calendar','每日计划',active.reduce((num,t)=>num+workload(t),0),' 条',`覆盖 ${used.size} 个频道`,'active-plans'],
+      ['play','今日已发布',publishedToday??'—',' 条','按北京时间统计',''],
       ['checklist','待处理批次',runState==='ready'?alerts.length:'—','',runState==='ready'?'近 100 批 · 待审 / 失败 / 待核对':runState==='loading'?'正在读取记录':'读取失败，点击重试','issues']
     ];
-    id('totals').innerHTML=cards.map(([sym,label,value,unit,sub,a])=>
-      `<button data-action="${a}" class="measure"><i>${icon(sym)}</i><span>${label}${icon('right')}</span><strong>${value}<em>${unit}</em></strong><small>${sub}</small></button>`).join('');
+    id('totals').innerHTML=cards.map(([sym,label,value,unit,sub,a])=>{
+      const node=a?'button':'div';
+      return `<${node} ${a?'data-action="'+a+'"':''} class="measure"><i>${icon(sym)}</i><span>${label}${a?icon('right'):''}</span><strong>${value}<em>${unit}</em></strong><small>${sub}</small></${node}>`;
+    }).join('');
   }
   function renderHealth(){
     const stats=id('channel-stats');
     if(busyChannels()||!channels.length){
-      const title=channelState==='error'?'频道核验失败':channelState==='ready'?'还没有频道':'正在核验频道授权…';
-      stats.innerHTML=`<div class="loading-state">${icon('screen')}<div>${title}<small>${channelState==='error'?'请重新核验':channels.length?`已读入 ${channels.length} 个频道，等待核验完成`:''}</small></div></div>`;
+      stats.textContent=channelState==='error'?'频道核验失败，请重新核验':channelState==='ready'?'还没有频道':'正在核验频道授权…';
       return;
     }
-    const groups=Object.keys(categories).map(key=>[key,channels.filter(c=>classify(c)===key)]);
-    const sum=channels.length,ratio=n=>100*n/sum;
-    const a=ratio(groups[0][1].length),b=a+ratio(groups[1][1].length);
-    stats.innerHTML=`<div class="distribution">
-      <div class="dial" style="--a:${a}%;--b:${b}%"><div><b>${sum}</b><small>全部频道</small></div></div>
-      <div class="legend">${groups.map(([key,items])=>`<button data-action="open-links" data-key="${key}">
-        <i class="${key}"></i>${categories[key]}<b>${items.length}</b>${icon('right')}</button>`).join('')}</div>
-      </div>`;
+    stats.innerHTML=`<span>共 ${channels.length} 个频道</span>`+Object.keys(categories).map(key=>
+      `<button data-action="open-links" data-key="${key}"><i class="${key}"></i>${categories[key]} <b>${channels.filter(c=>classify(c)===key).length}</b>${icon('right')}</button>`).join('');
   }
   function matchedChannels(t){
     const ids=t.config.channel_ids,items=ids.map(k=>mapped(t,k)).filter(Boolean);
@@ -205,39 +202,57 @@
     if(available==null||total==null)return '库存待查询';
     return `可用 ${Number(available)} 条 · 共 ${Number(total)} 条`;
   }
-  function templateCard(t){
-    const c=t.config,k=t.id;
-    const pool=c.model==='pool',quick=[['drama','指定爆款剧'],['material','指定素材'],['serial','短剧连载']];
-    if(!pool)quick.splice(2,0,['stock','素材池']);
-    return `<article class="template-card ${t.enabled?'live':''}" data-template="${escape(k)}">
-      <header><div class="card-identity"><i class="card-logo">${icon('layers')}</i>
-        <div><div class="card-name"><h3>${escape(t.name)}</h3>${tag(t.enabled?'on':'off')}</div>
-        <small>#${escape(k)} <span>·</span> v${escape(t.version)} <span>·</span> ${stamp(t.updated_at)} 更新</small></div>
-      </div><div class="main-ops">
-         ${action('execute','预演与执行',k,'eye','primary')}${action('edit','编辑',k,'edit')}${action('toggle',t.enabled?'停用':'启用',k,t.enabled?'pause':'play',t.enabled?'':'enable')}
-      </div></header>
-      <div class="short-row">
-        ${action('channels',c.channel_ids.length+' 个频道',k,'screen','text')}
-        <span>${icon('clock')}${planTime(c)}</span>
-        ${action('expand','查看详情',k,'down','text')}
-      </div>
-      <div class="facts">
-        <div><label>${icon('screen')}发布频道</label><div data-channel-summary>${matchedChannels(t)}</div></div>
-        <div><label>${icon('clock')}每日排期</label><strong title="${escape(schedule(c))}">${planTime(c)}</strong><small>每频道 ${countPerDay(c)} 条 · 北京时间</small></div>
-        <div><label>${icon('filter')}选材方式</label><strong>${escape(models[c.model])}</strong><small>${(c.cooldown_days??7)===0?'不限同剧间隔':`同剧冷却 ${Number(c.cooldown_days??7)} 天`}</small></div>
-        <div><label>${icon('chart')}筛选排序</label><div class="rules-pair"><span>剧目</span>${ruleName(c,'drama')}<span>素材</span>${ruleName(c,'material')}</div></div>
-      </div>
-      <div class="configuration"><span>${icon('camera')}180s 剧码引导</span><span>${icon('file')}${escape(writers[c.ai_copy])}</span>
-      <span>${icon('spark')}${c.cover_mode==='auto'?'YouTube 自动选帧':escape(covers[c.cover_mode])}</span></div>
-      ${pool?`<div class="pool-strip row apart">
-        <div><strong>${icon('stock')}素材池 · ${poolCount(t)}</strong>
-        <small>${t.inventory_available===0?'暂无可用素材，到点将跳过。':'到点按画像匹配，未匹配的频道跳过。'}</small></div>
-        ${action('stock','管理素材池',k,'plus')}
-      </div>`:''}
-      ${t.notice?`<p class="feedback">${icon('info')}${escape(t.notice)}</p>`:''}
-      <footer><div>${quick.map(([a,name])=>action(a,name,k,a,'text')).join('')}</div>
-        <div>${action('copy','复制模板',k,'copy','text')}${action('records','记录',k,'history','text')}</div></footer>
-    </article>`;
+  function lastRun(t){
+    if(runState!=='ready')return runState==='error'?button('reload-overview','读取失败，重试',''):'读取中…';
+    const r=runs.find(row=>String(row.template_id)===String(t.id));
+    if(!r)return `<small>${runs.length>=100?'近 100 批无记录':'暂无记录'}</small>`;
+    return `<button class="text last-result" data-action="detail" data-key="${escape(r.id)}">${tag(r.status)} ${icon('right')}</button>
+      <small>${stamp(r.created_at)}</small>`;
+  }
+  function templateRow(t){
+    const c=t.config,k=t.id,pool=c.model==='pool';
+    const more=[['drama','指定爆款剧'],['material','指定素材'],['serial','短剧连载'],['copy','复制模板'],['records','运行记录']];
+    const next=t.enabled?(t.next_plan_at?stamp(t.next_plan_at):'待刷新'):'—';
+    return `<tbody class="template-row" data-template="${escape(k)}">
+      <tr class="entry">
+        <th scope="row"><div class="template-name"><button type="button" class="text expand-row" data-action="expand" aria-expanded="false" aria-controls="info-${escape(k)}" aria-label="展开 ${escape(t.name)} 的详情">${icon('right')}</button>
+          <div><strong>${escape(t.name)}</strong><small>#${escape(k)} · v${escape(t.version)}${t.owner_name?' · '+escape(t.owner_name):''}</small></div>
+        </div></th>
+        <td class="switch-state" data-name="状态">${tag(t.enabled?'on':'off')}</td>
+        <td data-name="频道" data-channel-summary>${matchedChannels(t)}</td>
+        <td data-name="选材方式"><strong>${escape(models[c.model])}</strong><small>${pool?'定时从池内选材':'同剧冷却 '+(c.cooldown_days??7)+' 天'}</small></td>
+        <td data-name="素材池"><button class="text stock-open" data-action="stock" data-key="${escape(k)}">${icon('stock')}${pool?'管理素材池':'手动分配'}</button>
+          <small class="${pool&&t.inventory_available===0?'attention':''}">${pool&&t.inventory_available===0?'库存不足 · ':''}${poolCount(t)}</small></td>
+        <td data-name="每日排期"><strong title="${escape(schedule(c))}">${planTime(c)}</strong><small>每频道 ${countPerDay(c)} 条</small></td>
+        <td data-name="下次计划" class="next-plan">${next}</td>
+        <td data-name="最近运行" data-recent>${lastRun(t)}</td>
+        <td data-name="操作"><div class="main-ops">
+          ${action('execute','预演',k,'eye','primary')}${button('edit','编辑',k,'')}
+          ${button('toggle',t.enabled?'停用':'启用',k,t.enabled?'pause':'enable')}
+          <details class="more"><summary>更多${icon('down')}</summary>
+            <div>${more.map(([a,l])=>action(a,l,k,a==='records'?'history':a,'text')).join('')}</div>
+          </details>
+        </div></td>
+      </tr>
+      ${t.notice?`<tr class="feedback"><td colspan="9">${icon('info')}${escape(t.notice)}</td></tr>`:''}
+      <tr class="facts" id="info-${escape(k)}" hidden><td colspan="9"><div class="extra">
+        <span>剧目排序 <b>${ruleName(c,'drama')}</b></span><span>素材排序 <b>${ruleName(c,'material')}</b></span>
+        <span>同剧冷却 <b>${(c.cooldown_days??7)===0?'不限制':Number(c.cooldown_days??7)+' 天'}</b></span>
+        <span>${escape(schedule(c))} · 北京时间</span><span>${escape(writers[c.ai_copy])}</span>
+        <span>${escape(covers[c.cover_mode])}</span><button type="button" class="text" data-action="guide">180 秒剧码引导</button>
+        <span>${stamp(t.updated_at)} 更新</span></div></td></tr>
+    </tbody>`;
+  }
+  function setExpanded(row,open){
+    row.querySelector('.facts').hidden=!open;
+    const control=row.querySelector('[data-action=expand]');
+    control.setAttribute('aria-expanded',String(open));
+    control.setAttribute('aria-label',(open?'收起':'展开')+' '+row.querySelector('.template-name strong').textContent+' 的详情');
+  }
+  function setDensity(compact){
+    id('density').setAttribute('aria-pressed',String(compact));
+    id('list').classList.toggle('compact',compact);
+    for(const row of id('list').querySelectorAll('[data-template]'))setExpanded(row,!compact);
   }
   function empty(sym,title,detail='',control=''){
     return `<div class="empty-state"><i>${icon(sym)}</i><div><b>${escape(title)}</b>${detail?`<small>${escape(detail)}</small>`:''}</div>${control}</div>`;
@@ -252,27 +267,26 @@
       });
     });
     overview();
-    id('density').hidden=templates.length<2;
-    id('list').classList.toggle('compact',templates.length>1&&id('density').getAttribute('aria-pressed')==='true');
     id('count').textContent=q||flag?`${filtered.length} / ${templates.length}`:templates.length;
+    const headings=['模板 / 创建人','状态','频道','选材方式','素材池','每日排期','下次计划','最近运行','操作'];
     id('list').innerHTML=(flag||q?`<div class="active-filter"><small>${filtered.length} 个匹配模板</small>${button('reset','清除筛选')}</div>`:'')+
-      (filtered.length?filtered.map(templateCard).join(''):templates.length?empty('search','没有符合条件的模板','试试其他关键词或清除筛选。'):
+      (filtered.length?`<table class="template-table" aria-label="发布模板，北京时间">
+        <thead><tr>${headings.map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead>
+        ${filtered.map(templateRow).join('')}</table>`:templates.length?empty('search','没有符合筛选条件的模板','试试其他关键词或清除筛选。'):
        empty('layers','创建第一个发布模板','选择频道和选材规则，设置发布时间。新模板默认停用。',action('new','创建模板','','plus','primary')));
+    setDensity(id('density').getAttribute('aria-pressed')==='true');
     const saved=runFilter.value;
     runFilter.innerHTML='<option value="">全部模板</option>'+opts(Object.fromEntries(templates.map(t=>[t.id,t.name])),saved);
   }
   async function loadTemplates(){
     const data=await api('/templates');
-    templates=data.items;renderList();
+    publishedToday=data.published_today??null;templates=data.items;renderList();
   }
   function recent(){
-    const el=id('recent-runs');
-    if(runState==='error'){el.innerHTML=empty('info','暂时无法读取批次','',button('reload-overview','重试'));return;}
-    if(runState==='loading'){el.textContent='正在读取批次…';return;}
-    el.innerHTML=runs.length?runs.slice(0,4).map(r=>`<button data-action="detail" data-key="${escape(r.id)}">
-        <span><b>${escape(r.template_name)}</b><small>#${escape(r.id)} · ${escape(runModes[r.mode])}</small></span>
-        <small>${stamp(r.created_at)}</small>${tag(r.status)}${icon('right')}</button>`).join(''):
-      empty('history','暂无运行记录','首次执行后，可在这里查看批次状态和发布结果。');
+    for(const cell of id('list').querySelectorAll('[data-recent]')){
+      const item=template(cell.closest('[data-template]').dataset.template);
+      if(item)cell.innerHTML=lastRun(item);
+    }
   }
   function renderRuns(){
     if(runState!=='ready')return;
@@ -329,15 +343,6 @@
       <path fill="url(#${key}-fade)" d="M0 0h292v186H0z"/>
     </svg>`;
   }
-  function renderTreatment(){
-    id('treatment').innerHTML=`<div class="row apart"><h2>成片方案</h2><span class="format">竖屏 / 方形</span></div>
-      <button type="button" data-action="guide" class="poster">${skyline('yt-poster')}
-        <span class="poster-title"><small>SHORTS &nbsp; / &nbsp; 180s</small><strong>追剧码引导</strong>
-          <span>${icon('play')}查看引导示意</span></span></button>
-      <div class="track"><i></i><i></i><i></i></div>
-      <ol class="cut-list"><li>正片播放<b>0 – 160 秒</b></li><li>叠加剧码提醒<b>160 – 170 秒</b></li><li>追加主页引导<b>9.8 秒</b></li></ol>
-      <p>按 170 秒正片示例，短素材提前进入引导。成片总长不超过 180 秒。</p>`;
-  }
   const guideSteps=[
     ['记住追剧码','正片最后 10 秒叠加提醒。标题开头、说明首行和片尾使用同一个码。'],
     ['进入频道主页','点击当前 Shorts 的发布者头像，进入该频道。'],
@@ -349,7 +354,7 @@
       <div class="phone" aria-live="polite">${skyline('yt-scene')}<div id="scene"></div></div>
       <div><div class="guide-steps">${guideSteps.map(([title,detail],i)=>`
         <button type="button" data-action="guide-step" data-key="${i}"><b>${i+1}</b><span>${title}<small>${detail}</small></span></button>`).join('')}</div>
-      <p class="hint">DEMO 是示例码。正式执行时分配追剧码，片尾按频道语种制作。</p></div></div>`);
+      <p class="hint">正片最多 170 秒，接 9.8 秒频道引导，总长不超过 180 秒。DEMO 仅作示例，发布时按频道资料和语种制作。</p></div></div>`);
     guideStep(0);
   }
   function guideStep(step){
@@ -370,7 +375,7 @@
       id(tab.dataset.view).hidden=!active;
       if(active)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');
     }
-    if(view!=='templates')window.scrollTo(0,0);
+    window.scrollTo(0,0);
     if(view==='runs'){
       if(filter){runFilter.value=filter;id('run-mode').value='';id('run-status').value='';}
       await refreshRuns();
@@ -524,7 +529,7 @@
     const selected=(c.drama_rule?.resource_type_v2||[]).map(String);
     const typeSet={...types,100:'小说'};
     for(const k of selected)if(!typeSet[k])typeSet[k]='其他类型';
-    area.innerHTML=`<div class="row apart"><div class="row">${button('back','← 返回列表')}<h2>${edit?'编辑模板':copy?'复制模板':'创建模板'}</h2></div><a href="/youtube-channels.html" target="_blank" rel="noopener">管理频道语种与封面 ↗</a></div>
+    area.innerHTML=`<div class="row apart"><div class="row">${button('back','← 返回列表')}<h2>${edit?'编辑模板':copy?'复制模板':'创建模板'}</h2></div>${canOpen('youtubeChannelList')?'<a href="/youtube-channels.html" target="_blank" rel="noopener">管理频道语种与封面 ↗</a>':''}</div>
       <form id="edit-form" class="split"><div class="plates">
       <section class="box"><h2>基础信息</h2><div class="grid">
         <label class="span">模板名称<input required maxlength="120" name="template_name" placeholder="例如 英语频道 · 晚间追剧" value="${escape((t?.name||'')+(copy?' 副本':''))}"></label>
@@ -663,7 +668,7 @@
       const copy=r.title||r.description;
       const actions=[];
       if(r.video_id)actions.push(`<a target="_blank" rel="noopener" href="https://www.youtube.com/shorts/${encodeURIComponent(r.video_id)}">查看视频 ↗</a>`);
-      if(r.task_id&&(r.has_task??!['pending','reserved'].includes(r.status)))actions.push(`<a target="_blank" rel="noopener" href="/youtube-publish.html?task_id=${encodeURIComponent(r.task_id)}">${r.status==='review'?'审核封面':'查看任务'} ↗</a>`);
+      if(canOpen('youtubeAutoPublish')&&r.task_id&&(r.has_task??!['pending','reserved'].includes(r.status)))actions.push(`<a target="_blank" rel="noopener" href="/youtube-publish.html?task_id=${encodeURIComponent(r.task_id)}">${r.status==='review'?'审核封面':'查看任务'} ↗</a>`);
       if(r.task_id&&r.can_retry)actions.push(button('retry','重试准备',r.task_id));
       if(r.task_id&&r.can_release)actions.push(button('release','结束本次预留',r.task_id));
       const reason=r.reason||r.error_message||r.error_code||(r.status==='failed'?(r.has_task?'请打开原任务核对失败原因。':'准备失败，请核对素材和频道。'):'');
@@ -713,7 +718,7 @@
       serial:(profilePool?'所有分集都需要在该模板的素材池中。':'')+'请按集序输入同一部剧的素材 ID，最多 500 集。整部剧绑定一个频道，首集公开后才按模板排期续发。请保持模板启用。'
     };
     const symbols={template:'layers',drama:'drama',material:'material',pool:'stock',serial:'serial'};
-    modal(`预演与执行 · ${t.name}`,`<form id="execute-form"><fieldset>
+    modal(`发布预演 · ${t.name}`,`<form id="execute-form"><fieldset>
       <div class="grid">
         <div class="span mode-buttons${profilePool?' pool-modes':''}">${Object.entries(choices).map(([key,name])=>`<button type="button" data-mode="${key}">${icon(symbols[key])}${name}</button>`).join('')}</div>
         <label class="mode-select">选材方式<select name="mode">${opts(choices,mode)}</select></label>
@@ -772,7 +777,7 @@
         preview.innerHTML=`<h3>预演结果 · 可执行 ${pending} 条 · 预留 ${reserved} 条 · 跳过 ${result.skipped} 条</h3>
           ${result.mode==='profile_pool'?`<p class="hint">${models.pool} · 仅反映当前库存和画像，排期到点后重新匹配。</p>`:''}
           <p class="hint">${ai}DEMO 仅为占位，正式执行会分配四位码，并自动添加到标题开头、说明首行和片尾。</p>
-          ${rowsHtml(result)}<div class="row end">${pending?'<button id="run-now" type="button" class="primary">确认执行</button>':'没有可执行的素材，请调整后重新预演。'}</div>`;
+          ${rowsHtml(result)}<div class="row end">${pending?'<button id="run-now" type="button" class="primary">确认发布</button>':'没有可执行的素材，请调整后重新预演。'}</div>`;
         preview.hidden=false;
         preview.scrollIntoView({block:'nearest'});
         if(!pending)return;
@@ -794,10 +799,11 @@
   }
   async function inventory(t) {
     const pool=t.config.model==='pool';
-    modal(`素材池 · ${t.name}`,`<div class="study pool-overview">
+    modal(`${pool?'管理素材池':'手动素材池'} · ${t.name}`,`<div class="study pool-overview">
       <div class="row apart"><strong>${icon('stock')}${pool?models.pool:'手动分配'}</strong>
       ${pool?`<span>${tag(t.enabled?'on':'off')} 北京时间 · ${escape(schedule(t.config))}</span>`:''}</div>
-      <p>${pool?poolHint+' '+poolTiming:'当前模板按入库顺序手动分配。要从池内定时选材，请在编辑模板时选择「素材池 · 频道画像」并启用模板。'}</p>
+      <p>${pool?poolHint+' '+poolTiming:'当前仅支持按入库顺序手动分配。启用模板也不会自动使用这个池。要定时选材，请将选材方式切换为「素材池 · 频道画像」。'}</p>
+      ${pool?'':button('edit-pool','前往编辑，改用素材池选材',t.id)}
     </div>
     <form id="add-stock">${poolInput('material_ids',true)}
       <div class="row apart"><button type="submit" class="primary" disabled>${icon('plus')}加入素材池</button>${button('pool',pool?'按画像预演':'预演分配',t.id,'')}</div>
@@ -888,15 +894,8 @@
     if(locked){toast('正在处理，请勿重复操作');return;}
     if(btn.dataset.view){await showTab(btn.dataset.view);return;}
     switch(a){
-      case 'density':{
-        const compact=id('list').classList.toggle('compact');
-        btn.setAttribute('aria-pressed',String(compact));break;
-      }
-      case 'expand':{
-        const details=btn.closest('.template-card').classList.toggle('expanded');
-        btn.innerHTML=icon('down')+(details?'收起详情':'查看详情');
-        btn.setAttribute('aria-expanded',String(details));break;
-      }
+      case 'density':setDensity(id('density').getAttribute('aria-pressed')!=='true');break;
+      case 'expand':setExpanded(btn.closest('[data-template]'),btn.getAttribute('aria-expanded')!=='true');break;
       case 'guide':showGuide();break;
       case 'guide-step':guideStep(Number(k));break;
       case 'channels':showChannels(t);break;
@@ -956,6 +955,12 @@
         try{displayRun(await api(`/runs/${run}/${a}`,data));refreshRuns();}finally{locked=false;}
         break;
       }
+      case 'edit-pool':{
+        if(body.querySelector('#add-stock textarea')?.value.trim()&&!await ask('离开素材池？','未加入素材池的 ID 将不会保留。','离开'))return;
+        dialog.close();openEditor(t);
+        const model=id('edit-form').elements.model;
+        model.value='pool';model.dispatchEvent(new Event('input',{bubbles:true}));model.focus();break;
+      }
       case 'stock':await inventory(t);break;
       case 'execute':openExecution(t);break;
       case 'pool':
@@ -965,12 +970,80 @@
       case 'close':dialog.close();break;
     }
   }
+  // Keep site navigation independent of channel and template requests.
+  function fitNavigation(){
+    const bar=document.querySelector('.sidebar'),active=id('quickNav').querySelector('a.active');
+    if(!active||!active.getClientRects().length)return;
+    const viewport=id('quickNav').classList.contains('open')?id('quickNav'):bar;
+    const r=active.getBoundingClientRect(),v=viewport.getBoundingClientRect();
+    if(r.bottom>v.bottom)viewport.scrollTop+=r.bottom-v.bottom+12;
+    else if(r.top<v.top)viewport.scrollTop+=r.top-v.top-12;
+  }
+  function setupChrome(){
+    const header=document.querySelector('.topbar'),side=document.querySelector('.sidebar');
+    const measure=()=>{
+      const small=matchMedia('(max-width:760px)').matches;
+      const offset=(small?side.offsetHeight:0)+8;
+      const pinned=header.offsetHeight+offset<window.innerHeight*.43;
+      document.documentElement.style.setProperty('--bar-start',offset+'px');
+      document.documentElement.style.setProperty('--bar-end',(offset+(pinned?header.offsetHeight:0)+12)+'px');
+      header.classList.toggle('pinned',pinned);
+    };
+    const observer=new ResizeObserver(measure);
+    observer.observe(header);observer.observe(id('nav-open'));
+    const indicate=()=>header.classList.toggle('raised',window.scrollY>8);
+    window.addEventListener('scroll',indicate,{passive:true});
+    window.addEventListener('resize',()=>{measure();fitNavigation();});measure();indicate();
+    const nav=id('quickNav'),toggle=id('nav-open');
+    function setNav(open){
+      nav.classList.toggle('open',open);
+      toggle.setAttribute('aria-expanded',String(open));
+      toggle.textContent=open?'收起导航':'快速导航';
+      if(open)fitNavigation();
+    }
+    toggle.onclick=()=>setNav(!nav.classList.contains('open'));
+    function closeMenus(except){
+      for(const el of document.querySelectorAll('.more[open]'))if(el!==except)el.open=false;
+    }
+    document.addEventListener('click',ev=>{
+      if(!side.contains(ev.target)&&nav.classList.contains('open'))setNav(false);
+      closeMenus(ev.target.closest('.more summary')?.parentElement);
+    },true);
+    document.addEventListener('keydown',ev=>{
+      if(ev.key!=='Escape'||document.querySelector('dialog[open]'))return;
+      if(nav.classList.contains('open')){setNav(false);toggle.focus();}
+      const menu=document.querySelector('.more[open]');
+      if(menu){closeMenus();menu.querySelector('summary').focus();}
+    });
+    document.addEventListener('focusin',ev=>closeMenus(ev.target.closest('.more')));
+    id('list').addEventListener('toggle',ev=>{
+      const menu=ev.target;
+      if(!menu.matches('.more[open]'))return;
+      const bounds=menu.getBoundingClientRect(),need=menu.querySelector('div').offsetHeight+12;
+      menu.classList.toggle('above',innerHeight-bounds.bottom<need && bounds.top>need+header.offsetHeight);
+    },true);
+    window.addEventListener('beforeunload',ev=>{if(dirty||locked){ev.preventDefault();ev.returnValue=true;}});
+    document.addEventListener('click',async ev=>{
+      const link=ev.target.closest('a[href]');
+      const control=ev.target.closest('#refreshPage,#authButton');
+      if(!control&&(!link||link.target==='_blank'||ev.ctrlKey||ev.metaKey||ev.shiftKey))return;
+      if(!dirty&&!locked)return;
+      ev.preventDefault();ev.stopImmediatePropagation();
+      if(locked){toast('正在处理，请稍后再离开');return;}
+      if(!await ask('放弃编辑？','未保存的修改将丢失。','放弃并继续'))return;
+      dirty=false;
+      if(control)control.click();else location.assign(link.href);
+    },true);
+  }
+  function canOpen(key){
+    return !!id('quickNav').querySelector(`[data-quick-nav-key="${key}"]`);
+  }
   async function start(){
     document.querySelectorAll('[data-icon]').forEach(span=>span.innerHTML=icon(span.dataset.icon));
-    renderTreatment();
+    setupChrome();
+    const navOptions={container:'#quickNav',activeKey:'youtubeShorts'};
+    QuickNav.render(navOptions).catch(report);
     id('authButton').onclick=()=>UiTopbar.handleAuthAction({auth});
-    id('nav-open').onclick=()=>id('nav-open').setAttribute('aria-expanded',id('quickNav').classList.toggle('open'));
-    window.addEventListener('beforeunload',ev=>{if(dirty||locked){ev.preventDefault();ev.returnValue=true;}});
     dialog.oncancel=ev=>{if(locked)ev.preventDefault();};
     dialog.onclose=()=>{++seq;body.replaceChildren();status();};
     document.addEventListener('click',async ev=>{
@@ -985,7 +1058,12 @@
     for(const element of [runFilter,id('run-mode'),id('run-status')])element.onchange=renderRuns;
     auth=await api('/api/ui/topbar');
     UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton',refreshButton:'#refreshPage'});
-    QuickNav.render({container:'#quickNav',activeKey:'youtubeShorts',auth}).catch(report);
+    id('authButton').disabled=id('refreshPage').disabled=false;
+    QuickNav.render({...navOptions,auth}).then(()=>{
+      fitNavigation();
+      document.querySelector('.tools a[href="/youtube-channels.html"]').hidden=!canOpen('youtubeChannelList');
+      document.querySelector('.tools a[href^="/social-analytics.html"]').hidden=!canOpen('socialAnalytics');
+    }).catch(report);
     if(!auth.authenticated){message('请先登录后台，登录后查看发布模板。');return;}
     await loadTemplates();
     id('home').hidden=false;message();

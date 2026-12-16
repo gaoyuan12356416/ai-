@@ -3,30 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Shorts 自动发布 · YouTube</title>
+  <title>Shorts 自动发布 · AI自动后台</title>
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
-  <link rel="stylesheet" href="/ui-topbar.css">
-  <link rel="stylesheet" href="/youtube-shorts.css?v=20261216-pool1">
-  <script defer src="/quick-nav.js"></script>
-  <script defer src="/ui-topbar.js"></script>
-  <script defer src="/youtube-shorts.js?v=20261216-pool1"></script>
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8">
+  <link rel="stylesheet" href="/youtube-shorts.css?v=20261216-shell1">
+  <script defer src="/quick-nav.js?v=ca5de95fc53a"></script>
+  <script defer src="/ui-topbar.js?v=db2d3427364e"></script>
+  <script defer src="/youtube-shorts.js?v=20261216-shell1"></script>
 </head>
 <body class="shorts">
 <div class="app">
   <aside class="sidebar">
     <div class="brand"><div class="brand-mark">剧</div><div><strong>AI自动后台</strong><small>内容制作与发布管理</small></div></div>
-    <button type="button" id="nav-open" aria-controls="quickNav" aria-expanded="false">展开后台导航</button>
+    <button type="button" id="nav-open" aria-controls="quickNav" aria-expanded="false">快速导航</button>
     <nav id="quickNav" class="nav" aria-label="后台主导航"></nav>
     <div class="sidebar-note"><strong>YouTube · Shorts</strong><span>DramaWave 短视频发布</span></div>
   </aside>
   <main class="main">
     <header class="topbar">
-      <div class="page-brand">
-        <svg class="brand-short" viewBox="0 0 40 48" aria-hidden="true"><path d="M16 2Q25-3 31 5Q37 15 27 20Q38 24 35 34Q34 38 29 40L15 47Q4 51 1 40Q-1 32 8 28Q-1 25 1 16Q2 11 7 8Z"/><path fill="#fff" d="M14 17L27 24L14 31Z"/></svg>
-        <div><h1>Shorts 自动发布</h1><p>YouTube <span>/</span> DramaWave</p></div>
-      </div>
+      <div><h1>Shorts 自动发布</h1><p>按频道画像选材，生成追剧码并按北京时间发布短视频。</p></div>
       <div class="toolbar"><div class="user-card" id="userCard"></div>
-        <button class="btn btn-secondary" id="authButton">登录</button><button class="btn btn-secondary" id="refreshPage">刷新</button></div>
+        <button class="btn btn-secondary" id="authButton" disabled>登录</button><button class="btn btn-secondary" id="refreshPage" disabled>刷新</button></div>
     </header>
     <div id="notice" class="note-box note-blue" role="status">正在加载发布模板…</div>
     <div id="home" hidden>
@@ -36,39 +33,30 @@
           <button data-view="runs"><span data-icon="history"></span>运行记录</button>
           <button data-view="links"><span data-icon="link"></span>频道主页链接</button>
         </nav>
-        <div class="row tools"><a href="/social-analytics.html?platform=youtube#yt-landing" target="_blank" rel="noopener"><span data-icon="chart"></span>中间页报表</a>
-          <a href="/youtube-channels.html"><span data-icon="screen"></span>管理频道<span data-icon="external"></span></a></div>
+        <div class="row tools"><button type="button" data-action="guide" class="text"><span data-icon="play"></span>引导示意</button><a href="/social-analytics.html?platform=youtube#yt-landing" target="_blank" rel="noopener" hidden><span data-icon="chart"></span>中间页报表</a>
+          <a href="/youtube-channels.html" hidden><span data-icon="screen"></span>管理频道<span data-icon="external"></span></a></div>
       </div>
       <section id="templates">
-        <div class="workspace-left">
-          <div id="totals"></div>
-          <div class="library">
-            <div class="shelf">
-              <div class="row"><h2>模板列表 <span id="count"></span></h2>
-                <button id="density" type="button" data-action="density" aria-pressed="false" hidden><span data-icon="rows"></span>紧凑</button>
-              </div>
-              <div class="find">
-                <label class="search"><span data-icon="search"></span><input type="search" id="search" aria-label="搜索模板" placeholder="模板、频道或 ID"></label>
-                <select id="enabled" aria-label="模板状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
-                <button data-action="refresh" title="刷新列表" aria-label="刷新列表"><span data-icon="refresh"></span></button>
-                <button data-action="new" class="primary"><span data-icon="plus"></span>创建模板</button>
-              </div>
+        <div id="totals" aria-label="模板与发布概览"></div>
+        <section class="box library" aria-label="发布模板列表">
+          <div class="shelf">
+            <div class="row"><h2>模板列表 <span id="count"></span></h2>
+              <button id="density" type="button" data-action="density" aria-pressed="true"><span data-icon="rows"></span>紧凑</button>
             </div>
-            <div id="list"></div>
+            <div class="find">
+              <label class="search"><span data-icon="search"></span><input type="search" id="search" aria-label="搜索模板" placeholder="模板、频道或 ID"></label>
+              <select id="enabled" aria-label="模板状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
+              <button data-action="refresh" title="刷新列表" aria-label="刷新列表"><span data-icon="refresh"></span></button>
+              <button data-action="new" class="primary"><span data-icon="plus"></span>创建模板</button>
+            </div>
           </div>
-          <section class="box recent">
-            <div class="row apart"><h2><span data-icon="history"></span>最近运行</h2><button data-action="all-runs" class="text">全部记录<span data-icon="right"></span></button></div>
-            <div id="recent-runs" aria-live="polite">正在读取批次…</div>
-          </section>
-        </div>
-        <aside class="insights" aria-label="频道与制作">
-          <section class="box health">
-            <div class="row apart"><h2>频道状态</h2><button data-action="refresh-channels" class="text" title="重新核验频道"><span data-icon="refresh"></span>核验</button></div>
-            <div id="channel-stats"></div>
-            <button class="manage-links" data-action="open-links"><span data-icon="link"></span>查看频道主页链接<span data-icon="right"></span></button>
-          </section>
-          <section id="treatment" class="box"></section>
-        </aside>
+          <div id="list" class="compact"></div>
+        </section>
+        <section class="box health" aria-label="频道状态">
+          <h2><span data-icon="screen"></span>频道状态</h2>
+          <div id="channel-stats" aria-live="polite"></div>
+          <button data-action="refresh-channels" class="text" title="重新核验频道"><span data-icon="refresh"></span>核验频道</button>
+        </section>
       </section>
       <section id="runs" class="box" hidden>
         <div class="row apart"><h2><span data-icon="history"></span>运行记录</h2><button data-action="refresh-runs"><span data-icon="refresh"></span>刷新记录</button></div>

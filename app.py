@@ -3692,6 +3692,7 @@ MODULE_PERMISSIONS = {
     "tt_promotion_auto": "TT 自动发布（新版）",
     "fb_page_posts": "Facebook Page 自动发布",
     "youtube_auto_publish": "YouTube 自动发布",
+    "youtube_shorts": "Shorts 自动发布",
     "social_analytics": "社媒数据报表",
     "socialkit_analytics": "SocialKit 效果报表",
 
@@ -3763,6 +3764,7 @@ DEFAULT_USER_PERMISSIONS = {
     "tt_promotion_auto": False,
     "fb_page_posts": False,
     "youtube_auto_publish": False,
+    "youtube_shorts": False,
     "social_analytics": False,
     "socialkit_analytics": False,
     "settings": False,
@@ -8977,6 +8979,10 @@ def normalize_user_permissions(value, role="user"):
         # new independent V3 permission.
         if inherit_v3_from_legacy:
             permissions["ad_control_v3"] = bool(value.get("ad_control_center"))
+        # Pre-split accounts used YouTube publishing for both pages. Never
+        # override an explicit Shorts choice, including a later revocation.
+        if "youtube_shorts" not in value:
+            permissions["youtube_shorts"] = permissions["youtube_auto_publish"]
 
 
 
@@ -93453,8 +93459,9 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         if not str(session.get("tenant_key") or "").strip() or not str(session.get("user_id") or "").strip():
             json_response(self, 401, {"error": "cookie_auth_required"}, no_store=True)
             return None
-        if not has_module_permission(session, "youtube_auto_publish"):
-            json_response(self, 403, {"error": "permission_denied", "module": "youtube_auto_publish"}, no_store=True)
+        module = "youtube_shorts" if navigation_key == "youtubeShorts" else "youtube_auto_publish"
+        if not has_module_permission(session, module):
+            json_response(self, 403, {"error": "permission_denied", "module": module}, no_store=True)
             return None
         try:
             navigation = load_navigation_config()
@@ -93583,7 +93590,9 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
         # Reads from the publishing form keep its existing navigation authorization.
         nav_key = "youtubeAutoPublish"
         channel_action = path in ("/channel-list/delete", "/channel-list/restore")
-        if channel_pool or global_pool or profile or channel_action or path == "/channel-list" or (channel_template and self.command == "POST"):
+        if path.startswith("/shorts/"):
+            nav_key = "youtubeShorts"
+        elif channel_pool or global_pool or profile or channel_action or path == "/channel-list" or (channel_template and self.command == "POST"):
             nav_key = "youtubeChannelList"
         elif channel_template:
             nav_key = ("youtubeAutoPublish", "youtubeChannelList")

@@ -138,6 +138,8 @@ class Fixture:
 def check(page, fixture, out):
     page.set_default_timeout(6000)
     def click(a):
+        if a in ('copy','records','serial','material','drama'):
+            page.locator('#list .more summary:visible').first.click()
         page.locator(f'[data-action="{a}"]:visible').first.click()
 
     def shot(name):
@@ -159,13 +161,14 @@ def check(page, fixture, out):
     expect(at('totals').locator('[data-action=active-plans] strong')).to_contain_text('7 条')
     expect(page.locator('[data-quick-nav-key=youtubeShorts]')).to_have_class('nav-item active')
     shot('01  模板列表')
-    click('density')
+    expect(at('density')).to_have_attribute('aria-pressed','true')
     expect(cards.first.locator('.facts')).to_be_hidden()
     click('expand')
     expect(cards.first.locator('.facts')).to_be_visible()
     expect(cards.nth(1).locator('.facts')).to_be_hidden()
     click('density')
     expect(cards.nth(1).locator('.facts')).to_be_visible()
+    click('density')
 
     # Searching by a secondary channel must find the card even if only the first name is shown.
     at('search').fill('stories daily')

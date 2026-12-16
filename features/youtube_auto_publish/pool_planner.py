@@ -12,7 +12,7 @@ from .templates import DEFAULT_DESCRIPTION, WorkflowError
 LOG = logging.getLogger(__name__)
 
 
-def current_operator(app, workflow, item):
+def current_operator(app, workflow, item, *, shorts=False):
     with workflow.db() as c:
         row = c.execute("""SELECT tenant_key,user_id,open_id,name,role,permissions_json FROM drama_admin_user
                            WHERE tenant_key=? AND user_id=? AND status='active'""",
@@ -22,8 +22,9 @@ def current_operator(app, workflow, item):
         actor['permissions'] = app.normalize_user_permissions(actor.pop('permissions_json'), actor['role'])
         actor['is_admin'] = actor['role'] == 'admin'
         nav = app.load_navigation_config()
-        if (app.has_module_permission(actor, 'youtube_auto_publish')
-                and app.navigation_item_access(actor, 'youtubeAutoPublish', nav)['allowed']):
+        module, key = ('youtube_shorts','youtubeShorts') if shorts else ('youtube_auto_publish','youtubeAutoPublish')
+        if (app.has_module_permission(actor, module)
+                and app.navigation_item_access(actor, key, nav)['allowed']):
             actor.pop('permissions')
             return actor
     raise WorkflowError('operator_unavailable', '入池人已无 YouTube 发布权限', 403)

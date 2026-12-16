@@ -324,6 +324,43 @@
     ]
   },
   {
+    "key": "youtube_platform",
+    "label": "YouTube 社媒",
+    "order": 45,
+    "items": [
+      {
+        "key": "youtubeAutoPublish",
+        "label": "YouTube 自动发布",
+        "description": "选择视频素材、审核封面并发布到 YouTube",
+        "kind": "page",
+        "href": "/youtube-publish.html",
+        "module": "youtube_auto_publish",
+        "enabled": true,
+        "order": 10
+      },
+      {
+        "key": "youtubeShorts",
+        "label": "Shorts 自动发布",
+        "description": "按频道选材、生成追剧码并定时发布短视频",
+        "kind": "page",
+        "href": "/youtube-shorts.html",
+        "module": "youtube_shorts",
+        "enabled": true,
+        "order": 15
+      },
+      {
+        "key": "youtubeChannelList",
+        "label": "YouTube 频道列表",
+        "description": "查看频道信息并配置共用发布文案模板",
+        "kind": "page",
+        "href": "/youtube-channels.html",
+        "module": "youtube_auto_publish",
+        "enabled": true,
+        "order": 20
+      }
+    ]
+  },
+  {
     "key": "system",
     "label": "设置",
     "order": 90,

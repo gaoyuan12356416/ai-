@@ -6,7 +6,7 @@ import re
 import secrets
 import sqlite3
 
-from .channel_pool import iso, utc, HHMM, MID
+from .channel_pool import iso, utc, BJ, HHMM, MID
 from .templates import WorkflowError
 
 SCHEMA = """
@@ -180,11 +180,41 @@ WITH_INVENTORY = """SELECT t.*,
             """
 
 
+def _summaries(c,rows,tenant):
+    """Project the same Beijing slots as the worker, without making reservations."""
+    from .shorts_worker import upcoming
+    now = utc()
+    names = {}
+    if rows and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drama_admin_user'").fetchone():
+        names = dict(c.execute("""SELECT u.user_id,u.name FROM drama_admin_user u
+          WHERE u.tenant_key=? AND u.user_id IN (SELECT owner FROM youtube_shorts_template WHERE tenant=?)""",
+          (tenant,tenant)))
+    items = []
+    for row in rows:
+        item = present(row)
+        item['owner_name'] = names.get(item['owner']) or ''
+        item['next_plan_at'] = ''
+        if item['enabled']:
+            cfg = item['config']
+            keys = cfg['channel_ids'] if cfg['schedule']['mode']=='random' else cfg['channel_ids'][:1]
+            item['next_plan_at'] = min((next(upcoming(item,k,now),'') for k in keys),default='')
+        items.append(item)
+    return items
+
+
 def listing(w,actor):
     tenant,owner = scope(w,actor)
     with w.db() as c:
-        return {'items':[present(r) for r in c.execute(WITH_INVENTORY+"""
-            WHERE t.tenant=? AND (?='' OR t.owner=?) GROUP BY t.id ORDER BY t.id DESC""",(tenant,owner,owner))]}
+        rows = c.execute(WITH_INVENTORY+"""
+            WHERE t.tenant=? AND (?='' OR t.owner=?) GROUP BY t.id ORDER BY t.id DESC""",(tenant,owner,owner)).fetchall()
+        today = utc().astimezone(BJ).date().isoformat()
+        published = c.execute("""SELECT COUNT(DISTINCT l.video_id) FROM youtube_shorts_run r
+            JOIN youtube_shorts_job j ON j.run_id=r.id
+            JOIN drama_youtube_publish l ON l.preparation_id=j.task_id AND l.workflow='reviewed_thumbnail'
+            WHERE r.tenant=? AND (?='' OR r.owner=?) AND l.video_state='published'
+            AND l.public_status='succeeded' AND l.video_id<>'' AND date(l.video_published_at_utc,'+8 hours')=?""",
+            (tenant,owner,owner,today)).fetchone()[0]
+        return dict(items=_summaries(c,rows,tenant),published_today=published)
 
 
 def _change_inventory(c, tid, data):
@@ -244,7 +274,7 @@ def save(w,actor,tid,action,data):
                 (tid,)).fetchone()
             check(not outside,'请先将待续发的连载素材加入本模板素材池，再切换选材方式')
         saved = c.execute(WITH_INVENTORY+' WHERE t.id=? AND t.tenant=? GROUP BY t.id',(tid,tenant)).fetchone()
-        return {'template':present(saved), **changes}
+        return {'template':_summaries(c,[saved],tenant)[0], **changes}
 
 
 JOIN = """ FROM youtube_shorts_job j
