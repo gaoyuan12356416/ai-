@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from common import ROOT, TARGET, load, now, require, save
 from cut_report import slots
+from scoring import VERSION, meets_standard
 from publish import FB, FDB, POSTS, XDB, X, rows
 
 
@@ -104,19 +105,29 @@ def review_counts(d, seq, record_index=False):
     # Deduplicate retries and approved files. A scan of rejects alone is biased.
     marks = load(d / "review-index.json", {})
 
-    def record(sid, mark):
+    def record(sid, mark, duration=None):
         if not isinstance(mark, dict) or not mark.get("sha") or not mark.get("rubric"):
             return
         compact = {k: mark[k] for k in ("scheme", "safe", "pass", "opening_coherent", "rubric") if k in mark}
+        if duration and mark.get("scheme") == VERSION:
+            compact["quality_ok"] = meets_standard(mark, duration)
+        elif mark.get("quality_ok") is not None:
+            compact["quality_ok"] = mark["quality_ok"]
+        else:
+            previous = marks.get(mark["sha"], [None, {}])[1]
+            if "quality_ok" in previous:
+                compact["quality_ok"] = previous["quality_ok"]
         marks[mark["sha"]] = (sid, compact)
 
     for path in (d / "rejects").glob("*.json"):
         for mark in load(path, {}).get("reviews", []):
             record(path.stem, mark)
     for path in (d / "scratch").glob("*/v*/score.json"):
-        record(path.parent.parent.name.split("-")[-1], load(path))
+        record(path.parent.parent.name.split("-")[-1], load(path),
+               load(path.parent / "qa01/record.json", {}).get("duration"))
     for s in seq:
-        for mark in s.get("previous_reviews", []) + [s["mark"]]:
+        record(s["row"]["sid"], s["mark"], s["qa"].get("duration"))
+        for mark in s.get("previous_reviews", []):
             record(s["row"]["sid"], mark)
     if record_index:
         save(d / "review-index.json", marks)
@@ -131,6 +142,7 @@ def review_counts(d, seq, record_index=False):
                 sum(m["rubric"]) >= 90
                 and not (
                     m.get("safe") is True and m.get("pass") is True and m.get("opening_coherent") is True
+                    and m.get("quality_ok", True) is True
                 )
                 for _, m in rows
             ),

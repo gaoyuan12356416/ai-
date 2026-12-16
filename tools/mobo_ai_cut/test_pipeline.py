@@ -49,6 +49,23 @@ class Evidence(unittest.TestCase):
         self.review["checks"][2][3] = 2
         self.assertFalse(self.grade())
 
+    def test_paid_turn_requires_trigger_even_at_93(self):
+        # Same source, the second cut ends on a resolved memory.
+        from scoring import weak_points
+
+        self.review["checks"] = [[4, 5, 5, 5, 5], [5, 5, 4, 4, 5], [5, 3, 5, 4], [5] * 3, [5, 4, 5]]
+        self.assertFalse(self.grade())
+        self.assertEqual(sum(self.review["rubric"]), 93)
+        self.assertEqual(len(weak_points(self.review)), 1)
+        self.review["checks"][2] = [5, 5, 5, 5]
+        self.assertTrue(self.grade())
+        for i, j in ((0, 1), (0, 4), (1, 1), (2, 3)):
+            self.review["checks"][i][j] = 3
+            self.assertFalse(self.grade())
+            self.review["checks"][i][j] = 5
+        self.review["evidence"][1]["t"] = 4
+        self.assertFalse(self.grade())
+
     def test_invalid_evidence(self):
         self.review["evidence"][2]["t"] = 120
         self.assertFalse(self.grade())

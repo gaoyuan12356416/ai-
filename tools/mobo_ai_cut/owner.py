@@ -213,6 +213,10 @@ def make_one(row, src, root, history, meta, n):
                 mark = final_review(row, src, plan, qa, directory)
                 save(directory / "score.json", mark)
             ok = verdict(qa, mark)
+            if mark.get("scheme") and "quality_ok" not in mark:
+                from scoring import meets_standard
+                mark["quality_ok"] = meets_standard(mark, qa["duration"])
+                save(directory / "score.json", mark)
             if "scheme" not in mark:
                 ok = False  # Only legacy rejected work can be in an uncommitted scratch folder.
             note("review", row["sid"], sum(mark["rubric"]), ok)

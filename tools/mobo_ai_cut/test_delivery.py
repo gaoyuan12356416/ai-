@@ -47,6 +47,21 @@ class Coverage(unittest.TestCase):
 
 
 class ReviewCounts(unittest.TestCase):
+    def test_editorial_veto_after_scratch_cleanup(self):
+        from common import save
+        from delivery import review_counts
+        from scoring import VERSION
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        bad = dict(sha="c", rubric=[24, 23, 17, 15, 14], safe=True, scheme=VERSION,
+                   opening_coherent=True, quality_ok=False)
+        bad["pass"] = True
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            save(d / "rejects/3.json", dict(reviews=[bad]))
+            self.assertEqual(review_counts(d, [], True)[VERSION]["high_score_veto"], 1)
+
     def test_approved_plus_revisions_are_counted_once(self):
         import tempfile
         from pathlib import Path

@@ -12,10 +12,10 @@ GUIDE = """独立逐项看片。不要估总分、看产量、按影片档次套
 按顺序给出 checks 五组，五组分别有 5、5、4、3、3 项。
 1 首几秒人物行动可认、核心冲突具体、代价可感、第一处反应抓人、30秒内主线接住问题。
 2 动机有铺垫、因果和人物关系清楚、升级有新信息而非反复、停顿和动作推进有节奏、至少一次有力的阶段回报。
-3 结尾与主线相扣、逼到具体选择或真相、在完整语句与动作的恰当节点断开、答案未泄且继续观看有价值。
+3 结尾与主线相扣、逼到具体选择或真相、在完整语句与动作的恰当节点断开、答案未泄且继续观看有价值。先忽略尾卡，只看末场能否指出最后的触发动作、谁现在面临什么选择或真相以及答案是否出现。仅有全剧尚未解决的矛盾而末场情绪已收束，第二项最多3。重复介绍旧问题、泛泛预告或仅靠尾卡新造悬念，第四项最多3。给5要有具体的临界动作并在证据中指出。
 4 目标语与事实准确、文字可读且避开重点、追剧提示清楚并对应正确剧名。
 5 画面流畅无异常、原声清楚且音画吻合、转场和接缝自然。
-evidence 给五项，逐组用成片秒数 t 和具体可见或可听事实 fact 支撑亮点及所有扣分。叙事举正文中段的事，悬念举末场的事。fix 写出最值得修复的实际剪点和保留的必要反应；没有实质瑕疵可写一条可选优化。安全、误导、关键断句、因果断裂、技术告警等硬性退回条件独立生效，不能被其他分项抵消。"""
+evidence 给五项，逐组用成片秒数 t 和具体可见或可听事实 fact 支撑亮点及所有扣分。叙事举开头30秒后且离结尾至少60秒的正文中段事件，悬念举末场的事。fix 写出最值得修复的实际剪点和保留的必要反应；没有实质瑕疵可写一条可选优化。安全、误导、关键断句、因果断裂、技术告警等硬性退回条件独立生效，不能被其他分项抵消。"""
 
 
 def totals(mark, duration):
@@ -40,10 +40,27 @@ def totals(mark, duration):
     return sums
 
 
+def weak_points(mark):
+    """A closing card cannot compensate for an absent turning point in the film."""
+    if mark.get("scheme") != VERSION:
+        return []
+    checks = mark["checks"]
+    essential = (
+        (0, 1, "让第一场动作交代具体冲突"),
+        (0, 4, "让前30秒直接承接主线问题"),
+        (1, 1, "补回动机、行动与人物关系之间缺少的因果"),
+        (2, 1, "移动片尾剪点，保留让当事人立即面临选择或真相的具体事件"),
+        (2, 3, "改在观众想马上看到的答案揭晓之前断开，保留必要的真实反应"),
+    )
+    return [msg for i, j, msg in essential if checks[i][j] < 4]
+
+
 def meets_standard(mark, duration):
     require(mark.get("scheme") == VERSION and totals(mark, duration) == mark["rubric"], "grade mismatch")
     return (
         mark["evidence"][0]["t"] <= 30
+        and 30 <= mark["evidence"][1]["t"] <= duration - 60
+        and not weak_points(mark)
         and mark["evidence"][2]["t"] >= duration - 60
         and all(s >= 4 * n for s, n in zip(mark["rubric"], GROUPS))
         and all(min(group) >= 3 for group in mark["checks"])
