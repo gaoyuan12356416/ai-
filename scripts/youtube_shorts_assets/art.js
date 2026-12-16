@@ -80,33 +80,9 @@ function grade(t){
  const glint=span(t,-.81,.12,.25,1.75)
  group(glint*.68,()=>{light(715,367,466,666,'#76c9ff6b');light(18,662,530,275,'#d5a0603c')})
 }
-// Video is composited through the clear window. Only the channel's banner and
-// profile picture use the supplied texture. No player chrome, counts or comments.
+// This plate deliberately has no channel identity. The per-video renderer
+// composites the channel's own avatar, banner and labels in these two shots.
 const pink='#ff254f',ink='#121214'
-function portrait(x,y,r){
- save(()=>{
-  circle(x,y,r,'#16151e');g.clip()
-  if(imageBank.channel){
-   g.drawImage(imageBank.channel,45,620,190,190,x-r,y-r,r*2,r*2)
-  }else{
-   draw('logo',x-r,y-r,r*2,r*2)
-  }
- })
-}
-function banner(){
- save(()=>{
-  rr(65,374,532,146,12,'#12111a');g.clip()
-  if(imageBank.channel){
-   g.drawImage(imageBank.channel,44,286,992,272,65,374,532,146)
-  }else{
-   rect(65,374,532,146,linear(65,385,580,520,[0,'#170f38'],[.45,'#7e2080'],[1,'#ff3f63']))
-   light(550,399,279,153,'#ffbd528e')
-   for(let n=0;n<5;n++)circle(565,444,74+n*29,null,'#ffffff27',2)
-   mark(171,447,74)
-   txt('DramaWave',224,445,51,milk,'UI',700,-1.4,'left',302)
-  }
- })
-}
 function iconRail(){
  const stroke=(y,d)=>shift(1,565,y,()=>{shape(d,'#fff',false,3.4)})
  save(()=>{
@@ -116,7 +92,6 @@ function iconRail(){
   stroke(578,'M-14 18 V-19 H14 V18 L0 8 Z')
   stroke(651,'M-14 -17 H14 Q19 -17 19 -12 V6 Q19 11 14 11 H2 L-7 19 V11 H-14 Q-19 11 -19 6 V-12 Q-19 -17 -14 -17 Z M-9 -6 H9 M-9 1 H3')
   rr(542,707,46,46,12,'#14151a','#fff',3.6)
-  save(()=>{rr(544,709,42,42,10,'#14151a');g.clip();portrait(565,730,27)})
  })
 }
 // A pointing finger and its contact ring share the exact target in both views.
@@ -169,10 +144,9 @@ function feed(t){
    txt('Shorts',115,398,29,'#fff','UI',700,-.8,'left')
    iconRail()
    const x=112,y=661
-   portrait(x,y,35)
+   // Leave a 34px radius inside the outline for the channel avatar.
    circle(x,y,35,null,'#fff',1.6)
-   txt(imageBank.channel?'@dramazone0210':'DramaWave',174,660,31,'#fff','UI',700,-.5,'left',333)
-   txt(imageBank.channel?'DramaWave   #Shorts':'#DramaWave   #Shorts',204,726,24,'#fff','UI',500,0,'left',308)
+   txt('#Shorts',215,726,24,'#fff','UI',500,0,'left',308)
    ln(69,780,593,780,'#ffffff60',3.2)
    ln(69,780,516,780,pink,3.4)
    circle(516,780,4.2,pink)
@@ -182,7 +156,7 @@ function feed(t){
     circle(x,y,size,null,pink,5.4)
     arrow(t,149,615,2.22)
    })
-   press(t,3.08,121,685,-.46)
+   press(t,3.08,121,696,-.46)
   })
  })
 }
@@ -190,18 +164,6 @@ function profile(t){
  const p=span(t,3.78,4.07,5.75,6.05)
  shift(p,42*(1-p),0,()=>{
   rr(45,357,572,440,26,'#fff')
-  banner()
-  portrait(114,593,48)
-  if(imageBank.channel){
-   txt('Mundo de Series',184,552,41,ink,'Condensed',700,-.8,'left',381)
-   txt('Cortas',184,596,41,ink,'Condensed',700,-.8,'left')
-   txt('@dramazone0210',184,640,24,ink,'UI',600,-.35,'left')
-   txt('Gracias por amar estas historias 💖',67,683,21,'#52525b','UI',500,-.2,'left',387)
-  }else{
-   txt('DramaWave',184,572,42,ink,'UI',700,-1.2,'left')
-   txt('Shorts',184,623,25,'#54545b','UI',600,0,'left')
-   txt('#DramaWave   #Shorts',67,683,22,'#52525b','UI',500,0,'left')
-  }
   group(span(t,4.03,4.39,5.68,5.94),()=>{
    rr(59,709,414,65,15,'#fff2f5',pink,5)
    arrow(t,474,705,2.19)
