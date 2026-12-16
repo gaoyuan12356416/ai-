@@ -183,3 +183,34 @@ class ProductionDay(unittest.TestCase):
                 self.assertEqual(owner.operational_day(dt.datetime(2026, 12, 16, hour, minute)), expected)
             save(Path(tmp) / "days" / "20261216" / "meta.json", {"target": 50})
             self.assertEqual(owner.operational_day(dt.datetime(2026, 12, 16, 4)), "20261216")
+
+
+class ShortSubtitles(unittest.TestCase):
+    def test_question_between_second_marks(self):
+        from audit import review_points
+
+        points = review_points(17165, 525, [21.0, 148.0], False)
+        self.assertTrue(any(22.56 <= f / 25 <= 22.84 for f in points))
+        self.assertTrue(any(23.6 <= f / 25 <= 24.0 for f in points))
+        self.assertIn(513, points)
+        self.assertIn(533, points)
+
+    def test_full_review_within_model_budget(self):
+        from audit import review_points
+
+        points = review_points(30000, 282, [11.28] + [45.36 + 28.24 * i for i in range(35)], True)
+        self.assertLessEqual(len(points), 11 * 36)
+        self.assertIn(281, points)
+        self.assertIn(283, points)
+
+
+class RevisionTests(unittest.TestCase):
+    def test_respect_content_veto_when_selecting_base(self):
+        from director import best_previous
+        cut = dict(cold=[],body=[[1,0,650]])
+        weak = dict(cold=[],body=[[1,2,650]])
+        good = dict(safe=True, opening_coherent=True, rubric=[22,22,19,13,13])
+        good["pass"]=True
+        high=dict(safe=True,opening_coherent=True,rubric=[25,24,20,14,15])
+        high["pass"]=False
+        self.assertEqual(best_previous([(cut,good),(weak,high)])["previous"],cut)
