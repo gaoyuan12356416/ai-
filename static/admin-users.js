@@ -32,7 +32,8 @@ function catalog(nav, backend, retired) {
   for (const group of nav) {
     if (group.enabled === false || group.adminOnly) continue;
     for (const item of group.items || []) {
-      if (item.enabled === false || item.adminOnly) continue;
+      // The report link was migrated, its old route still shares the channel permission.
+      if (item.enabled === false || item.adminOnly || item.key === "youtubeAnalytics") continue;
       const key = item.module || group.module;
       if (!key || !Object.hasOwn(backend, key)) continue;
       if (!links.has(key)) links.set(key, {group:group.label, pages:[], needs:new Set()});

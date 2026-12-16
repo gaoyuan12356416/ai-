@@ -20030,7 +20030,7 @@ function buildJobRow(job) {
     let userDirectory;
     async function loadUsers() {
       if (!state.auth.user?.is_admin) return;
-      const { createDirectory } = await import("/admin-users.js?v=20261216b");
+      const { createDirectory } = await import("/admin-users.js?v=20261216c");
       if (!state.auth.user?.is_admin || !els.adminUsers.closest(".section.active")) return;
       userDirectory ||= createDirectory(els.adminUsers, api, toast);
       await userDirectory.refresh(state.auth);
