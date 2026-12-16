@@ -1,12 +1,13 @@
 """Private in-memory catalogs and temporary ledgers. No external YouTube calls."""
 import io
+import hashlib
 import os
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from datetime import timedelta
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 from PIL import Image
 
@@ -155,12 +156,70 @@ class Shorts(unittest.TestCase):
         b=YouTubeNativeBridge(self.w)
         job=dict(id=9,channel='youtube',stage='publish',family='publish',generation=1,source_key='youtube:video:1',source_id='1')
         claim=dict(claim_token='c'*32)
+        self.w.channel_directory = Mock()
+        b.client = MagicMock()
+        owner = self.channels[0]['channel_id']
+        item = dict(id=owner, snippet=dict(title='Show 1', customUrl='@show1',
+                    thumbnails=dict(high=dict(url='https://yt3.ggpht.com/one'))),
+                    brandingSettings=dict(image=dict(bannerExternalUrl='https://yt3.googleusercontent.com/two')))
+        response = b.client.session_factory.return_value.__enter__.return_value.get.return_value
+        response.status_code = 200
+        response.json.return_value = {'items': [item]}
+        b.client.refresh_access_token.return_value = 'private-test-value'
         d=b.reserve(job,claim)
+        profile = d['request']['shorts_profile']
+        self.assertEqual(profile, dict(id=owner, name='Show 1', handle='@show1',
+                         avatar='https://yt3.ggpht.com/one', banner='https://yt3.googleusercontent.com/two'))
+        self.assertNotIn('private-test-value', json.dumps(d))
+        self.assertEqual(b.reserve(job,claim), d)
+        b.client.refresh_access_token.assert_called_once()
+        task = dict(channel_id=owner, channel_local_id='1', app_id='1479', youtube_account_id='5')
+        item['brandingSettings'] = {}
+        self.assertEqual(b._shorts_profile(task)['banner'], '')
+        item['id'] = self.channels[1]['channel_id']
+        self.assertEqual(b._shorts_profile(task), {'error':'identity'})
+        response.status_code = 403
+        self.assertEqual(b._shorts_profile(task), {'error':'unavailable'})
+        # Stop the real node path at the local source checkpoint. No platform
+        # operation may occur before the correct profile has been composed.
+        if os.environ.get('SHORTS_DISPATCH_ROOT'):
+            from features.pipeline_dispatch.executors import NodeExecutors, ExecutionError
+            from features.youtube_auto_publish import shorts_profile, shorts_render
+            from types import SimpleNamespace
+            class StopAtSource(Exception):
+                pass
+            import sys
+            api, context = Mock(), Mock()
+            context.checkpoint.side_effect = StopAtSource()
+            api.download.side_effect = lambda url,path,**kw: path.write_bytes(b'video')
+            node = SimpleNamespace(work_root=self.root, config={'backend':'cpu'},
+                                   platform_clients={'youtube_publish':api})
+            wrong = dict(d,request=dict(d['request'],shorts_profile=dict(profile,id=item['id'])))
+            with self.assertRaisesRegex(ExecutionError, 'profile_identity'):
+                NodeExecutors.youtube_publish(node,wrong,d['artifact'],context)
+            api.download.assert_not_called()
+            with patch.dict(sys.modules,{'features.pipeline_dispatch.youtube_production':Mock()}), \
+                    patch.dict(os.environ,PIPELINE_MEDIA_ALLOWED_HOSTS='example.org'), \
+                    patch('subprocess.run',return_value=Mock(stdout='{"streams":[{"codec_type":"video"}],"format":{"duration":"200"}}')), \
+                    patch.object(shorts_profile,'load_profile',return_value=object()) as load, \
+                    patch.object(shorts_render,'render',side_effect=lambda src,dst,**kw:dst.write_bytes(b'render')) as render, \
+                    patch.object(shorts_render,'probe',return_value=dict(width=720,height=1280,duration_ms=179800)):
+                with self.assertRaises(StopAtSource):
+                    NodeExecutors.youtube_publish(node,d,d['artifact'],context)
+                load.assert_called_once_with(owner,profile,context.check)
+                self.assertIs(render.call_args.kwargs['profile'],load.return_value)
+                self.assertEqual(render.call_args.kwargs['channel_id'],owner)
+                source=context.checkpoint.call_args.args[1]
+                self.assertEqual(source['production']['profile_sha256'],hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest())
+                context.operation.assert_not_called()
         self.assertNotIn('approved_cover',d['request'])
         prod=d['request']['production']
         self.assertEqual(prod['code'],batch['rows'][0]['code'])
         receipt=dict(url=d['artifact']['url'],sha256='a'*64,size=500,duration_ms=180001,width=720,height=1280,
                      production=dict(prod,sha256='b'*64,size=600))
+        with self.assertRaisesRegex(AdapterError, 'profile_mismatch'):
+            b.checkpoint(job,claim,'youtube_source',dict(receipt,duration_ms=179800))
+        receipt['production']['profile_sha256'] = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
         with self.assertRaises(AdapterError):
             b.checkpoint(job,claim,'youtube_source',receipt)
         receipt['duration_ms']=179800

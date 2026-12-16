@@ -238,11 +238,62 @@ class YouTubeNativeBridge:
                             "sha256": task["production_input_sha256"], "size": int(task["production_input_size"])}
                         if task["production_template"] == "shorts_180_v1":
                             descriptor["request"]["production"].update(code=code,automatic=automatic)
+                            # The SQLite lease transaction is closed. Freeze only public data
+                            # once per claim. No access token or image bytes enter the ledger.
+                            descriptor["request"]["shorts_profile"] = self._shorts_profile(task)
                     if task["workflow"] == "reviewed_thumbnail" and not automatic:
                         descriptor["request"]["approved_cover"] = inline_image(content, mime)
             with self.workflow.db(True) as conn:
                 conn.execute("INSERT INTO pipeline_youtube_claim(source_key,stage,generation,claim_hash,task_json,descriptor_json) VALUES(?,?,?,?,?,?)", (*key, claim_hash(claim), encode(saved), encode(descriptor)))
             return descriptor
+
+    def _shorts_profile(self, task):
+        """Read the owner of this exact upload. A failed lookup must still
+        yield a complete claim so the worker can report a safe pre-upload failure.
+        """
+        channel = task["channel_id"]
+        try:
+            import requests
+            from features.drama_synthesis.youtube import read_authorized_channels
+            credential = self.workflow.channel_directory.repository.credential(
+                app_id=task["app_id"], channel_local_id=task["channel_local_id"],
+                account_id=task["youtube_account_id"], expected_channel_id=channel)
+            token = self.client.refresh_access_token(credential)
+            with self.client.session_factory() as session:
+                session.trust_env = False
+                for attempt in range(2):
+                    try:
+                        response = read_authorized_channels(
+                            session, token, part="id,snippet,brandingSettings", timeout=(4, 8))
+                        if response.status_code < 500 and response.status_code != 429:
+                            break
+                    except requests.RequestException:
+                        if attempt:
+                            raise
+                    if not attempt:
+                        time.sleep(1)
+                if response.status_code != 200:
+                    return {"error": "unavailable"}
+                items = response.json()["items"]
+            if len(items) != 1 or items[0]["id"] != channel:
+                return {"error": "identity"}
+            item = items[0]
+            snippet = item["snippet"]
+            name = snippet["title"].strip()
+            handle = (snippet.get("customUrl") or "").strip()
+            images = snippet["thumbnails"]
+            avatar = next((images[k]["url"] for k in ("high", "medium", "default")
+                           if images.get(k, {}).get("url")), "")
+            # A channel without a banner has no image block. Do not interpret
+            # missing requested branding data as an intentionally blank banner.
+            banner = item["brandingSettings"].get("image", {}).get("bannerExternalUrl", "")
+            if not name or not avatar or not isinstance(banner, str):
+                return {"error": "incomplete"}
+            return {"id": channel, "name": name, "handle": handle if handle.startswith("@") else "",
+                    "avatar": avatar, "banner": banner}
+        except Exception:
+            # Never serialize errors from the OAuth client or an upstream URL.
+            return {"error": "unavailable"}
 
     def begin_operation(self, job, claim, operation):
         with self._source_lock(job):
@@ -390,6 +441,12 @@ class YouTubeNativeBridge:
                 if receipt.get("url") != task["source_url"] or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256") or "")) or int(receipt.get("size", 0)) <= 0 or int(receipt.get("duration_ms", 0)) <= 0 or task["video_attempt_count"]:
                     raise AdapterError("youtube_source_receipt_invalid")
                 if task.get("production_template"):
+                    if task["production_template"] == "shorts_180_v1":
+                        profile = descriptor["request"].get("shorts_profile") or {}
+                        expected = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+                        if (profile.get("id") != task["channel_id"] or not profile.get("avatar")
+                                or (receipt.get("production") or {}).get("profile_sha256") != expected):
+                            raise AdapterError("youtube_shorts_profile_mismatch")
                     self._record_production(task, native, receipt)
                 else:
                     if receipt.get("production") or (task["source_sha256"] and (task["source_sha256"] != receipt["sha256"] or task["source_size"] != receipt["size"])):
@@ -559,7 +616,17 @@ class YouTubeNativeBridge:
                 return {"canonical_terminal": True, "dispatch_completed": True, **self.reconcile(job)}
             task, native = self._owned(job, saved)
             unknown = bool(task["video_attempt_count"] or task["video_id"] or task["resumable_session_uri"] or receipt.get("unknown_outcome"))
-            self.store.fail_youtube(task["id"], phase="comment" if task["comment_attempt_count"] else "video", code=str(receipt.get("error_code") or "node_execution_failed"), message="节点操作已停止，已保留原视频与回执供核对", unknown=unknown, **native)
+            failure = str(receipt.get("error_code") or "node_execution_failed")
+            message = "节点操作已停止，已保留原视频与回执供核对"
+            if not unknown and task.get("production_template") == "shorts_180_v1":
+                message = {
+                    "youtube_shorts_profile_unavailable": "无法获取 YouTube 频道资料，请检查频道授权后重试。视频未上传。",
+                    "youtube_shorts_profile_incomplete": "频道名称或头像缺失，请检查 YouTube 频道资料。视频未上传。",
+                    "youtube_shorts_profile_identity": "频道资料与发布频道不一致，已停止上传。",
+                    "youtube_shorts_profile_avatar": "频道头像下载或解码失败，视频未上传。",
+                    "youtube_shorts_profile_banner": "频道横幅下载或解码失败，视频未上传。",
+                }.get(failure, message)
+            self.store.fail_youtube(task["id"], phase="comment" if task["comment_attempt_count"] else "video", code=failure, message=message, unknown=unknown, **native)
             if not unknown:
                 with self.workflow.db(True) as conn:
                     conn.execute("UPDATE drama_youtube_publish SET pipeline_dispatch_key='' WHERE id=? AND pipeline_dispatch_key=?", (task["id"], job["source_key"]))

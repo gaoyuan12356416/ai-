@@ -15,16 +15,12 @@ from fractions import Fraction
 from pathlib import Path
 
 from PIL import Image
+from features.youtube_auto_publish.shorts_profile import ChannelProfile, cards as profile_cards
 
 
 ASSETS = Path(__file__).with_name('shorts_assets')
 FPS, REMINDER, TAIL, LIMIT = 30, 300, 294, 5100
 TEXT_TOP = 224
-# Only verified channel artwork belongs in this map. Never derive file paths
-# from a request, or infer the channel from its language.
-CHANNEL_GUIDES = {
-    'UCWHFGxdz9Da5xLxyFpY6O4A': 'guide-v2-UCWHFGxdz9Da5xLxyFpY6O4A.mp4',
-}
 ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 LANGUAGES = frozenset('en es fr de pt it id ms tr vi ru pl ro cs zh-cn zh-tw ko ja th hi ar fil'.split())
 ALIASES = {'jp': 'ja', 'kr': 'ko', 'in': 'id', 'vn': 'vi', 'tl': 'fil', 'zh': 'zh-cn',
@@ -113,7 +109,7 @@ def _place(layer, sprite, x, y, opacity):
     layer.alpha_composite(sprite, (round(x-sprite.width/2), round(y-sprite.height/2)-TEXT_TOP))
 
 
-def _labels(path, code, language, skip, heartbeat):
+def _labels(path, code, language, skip, heartbeat, identity):
     """Small transparent text plane synchronized to the motion plate.
 
     Bake only changed poses. A PNG packet is repeated for a held pose so this
@@ -150,9 +146,16 @@ def _labels(path, code, language, skip, heartbeat):
                     cards.append((k, round(top+15*(1-a)-11*b), round(a*(1-b), 3)))
             entered = max(0, min(4, int((t-6.22)/.21)+1)) if t >= 6.22 else 0
             field = round(1-_ease(t, 7.94, 8.32), 3) if entered else 0
-            pose = (x, y, size, opacity, cards, entered, field)
+            # Match feed() and profile() in art.js, including the overlapping
+            # transition. The moving white profile card occludes the feed.
+            slide = _ease(t, 3.68, 3.99)
+            f = _ease(t, 1.84, 2.16)*(1-slide)
+            p = _ease(t, 3.78, 4.07)*(1-_ease(t, 5.75, 6.05))
+            pose = (x, y, size, opacity, cards, entered, field, f, p)
             if pose != last:
                 layer = Image.new('RGBA', (640, 944-TEXT_TOP))
+                _place(layer, identity[0], 320-24*slide, 577+18*(1-f), f*(1-p))
+                _place(layer, identity[1], 320+42*(1-p), 577, p)
                 for k, top, a in cards:
                     _place(layer, text[k], 331, top, a)
                 _place(layer, digits.resize((size, round(size*130/384)), LANCZOS), x, y, opacity)
@@ -236,7 +239,7 @@ def _verify(path, frames, heartbeat):
 
 
 def render(source: Path, target: Path, *, code: str, language: str, heartbeat=None, backend='cpu',
-           channel_id: str = '') -> None:
+           channel_id: str = '', profile: ChannelProfile = None) -> None:
     """Render and verify before atomically exposing the result to the uploader."""
     if not re.fullmatch('[A-Z0-9]{4}', code or ''):
         raise ValueError('Four uppercase letters or digits required for Shorts')
@@ -247,10 +250,11 @@ def render(source: Path, target: Path, *, code: str, language: str, heartbeat=No
     if meta['width'] > meta['height']:
         raise ValueError('Shorts requires a portrait or square source')
     frames = min(LIMIT, max(1, math.floor(seconds*FPS)))
+    identity = profile_cards(channel_id, profile)
     with TemporaryDirectory(prefix='yt-shorts-', dir=str(target.parent)) as scratch:
         labels, result = Path(scratch)/'titles.bin', Path(scratch)/'shorts.mp4'
-        _labels(labels, code, language, max(0, REMINDER-frames), heartbeat)
-        guide = ASSETS / CHANNEL_GUIDES.get(channel_id, 'guide-v2.mp4')
+        _labels(labels, code, language, max(0, REMINDER-frames), heartbeat, identity)
+        guide = ASSETS / 'guide-v3.mp4'
         command = [os.environ.get('PIPELINE_FFMPEG_BIN') or 'ffmpeg', '-v', 'error', '-nostdin', '-y',
                    '-threads', '2', '-t', f'{frames/FPS:.8f}', '-i', str(source),
                    '-threads', '2', '-i', str(guide), '-i', str(ASSETS/'score.m4a'),

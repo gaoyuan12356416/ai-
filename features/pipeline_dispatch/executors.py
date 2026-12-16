@@ -919,6 +919,16 @@ class NodeExecutors:
         cover = request.get("approved_cover")
         treatment = request.get("production") or {}
         automatic = not legacy and treatment.get("template")=="shorts_180_v1" and treatment.get("automatic") is True
+        if not video_id and treatment.get("template") == "shorts_180_v1":
+            from features.youtube_auto_publish.shorts_profile import load_profile, ProfileError
+            if legacy or artifact.get("identity_mode") != "source_to_fingerprint":
+                raise ExecutionError("youtube_shorts_profile_unavailable")
+            context.phase("download")
+            metadata = request.get("shorts_profile")
+            try:
+                profile = load_profile(request.get("channel_id"), metadata, context.check)
+            except ProfileError as exc:
+                raise ExecutionError(exc.code) from None
         with tempfile.TemporaryDirectory(dir=self.work_root) as temp:
             root = Path(temp)
             if not legacy and not automatic: (root / "cover").write_bytes(image_bytes(cover))
@@ -955,7 +965,7 @@ class NodeExecutors:
                                 from features.youtube_auto_publish import shorts_render
                                 target = root/"shorts.mp4"
                                 shorts_render.render(media,target,code=production["code"],language=production["language"],
-                                                     channel_id=request.get("channel_id", ""),
+                                                     channel_id=request["channel_id"],profile=profile,
                                                      heartbeat=context.check,backend=self.config["backend"])
                                 media = target
                                 info = shorts_render.probe(media)
@@ -967,9 +977,13 @@ class NodeExecutors:
                                         fingerprint.update(chunk)
                                 output = dict(sha256=fingerprint.hexdigest(),size=media.stat().st_size,
                                               duration_ms=info["duration_ms"],width=info["width"],height=info["height"])
+                                production = dict(production, profile_sha256=hashlib.sha256(
+                                    json.dumps(metadata, sort_keys=True).encode()).hexdigest())
                             else:
                                 media, output = render(media, media_info, production["language"], self.config["backend"], context.check)
                         except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                            if production["template"] == "shorts_180_v1" and isinstance(exc, ProfileError):
+                                raise ExecutionError(exc.code) from None
                             raise ExecutionError("youtube_shorts_render_failed" if production["template"]=="shorts_180_v1" else "youtube_comment_guide_render_failed") from exc
                         source_receipt["production"] = dict(production, sha256=artifact["sha256"], size=artifact["size"])
                         source_receipt.update(output)

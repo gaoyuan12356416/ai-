@@ -1,13 +1,28 @@
 """Local media only. There is no publisher, Google client or routing dependency."""
 from pathlib import Path
+import io
 import os
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from features.youtube_auto_publish import shorts_render as renderer
+from features.youtube_auto_publish import shorts_profile as profiles
+
+
+CHANNEL = 'UC' + 'a'*22
+
+
+def image(color, size=(96, 96)):
+    stream = io.BytesIO()
+    renderer.Image.new('RGB', size, color).save(stream, format='PNG')
+    return stream.getvalue()
+
+
+def profile():
+    return profiles.ChannelProfile(CHANNEL, 'True Stories', '@stories', image('red'), image('navy', (512, 288)))
 
 
 class TestShortsContract(unittest.TestCase):
@@ -22,23 +37,67 @@ class TestShortsContract(unittest.TestCase):
                 for n in range(5):
                     self.assertTrue(img.crop((0,n*112,600,(n+1)*112)).getbbox())
 
-    def test_channel_guide_is_selected_by_exact_identity(self):
-        # Same language on two channels must never cross-promote the first one.
-        channel = 'UCWHFGxdz9Da5xLxyFpY6O4A'
-        for key, expected in [(channel, f'guide-v2-{channel}.mp4'),
-                              (channel[:-1]+'B', 'guide-v2.mp4'), ('', 'guide-v2.mp4'),
-                              ('../'+channel, 'guide-v2.mp4')]:
+    def test_no_permission_to_render_generic_or_wrong_channel(self):
+        for key, data in [(CHANNEL,None),('',profile()),('UC'+'b'*22,profile()),('../'+CHANNEL,profile())]:
             with self.subTest(key=key), TemporaryDirectory() as tmp:
                 probe = (dict(width=720, height=1280), dict(index=0), None, 10)
-                with patch.object(renderer, '_probe', return_value=probe), \
-                        patch.object(renderer, '_labels'), patch.object(renderer, '_verify'), \
-                        patch.object(renderer, '_run') as encode, patch.object(renderer.os, 'replace'):
-                    renderer.render(Path(tmp)/'in.mp4', Path(tmp)/'out.mp4', code='DEMO',
-                                    language='es', channel_id=key)
-                command = encode.call_args.args[0]
-                inputs = [command[n+1] for n, flag in enumerate(command) if flag == '-i']
-                self.assertEqual(Path(inputs[1]), renderer.ASSETS / expected)
-                self.assertTrue(Path(inputs[1]).is_file())
+                with patch.object(renderer, '_probe', return_value=probe), patch.object(renderer, '_run') as encode:
+                    with self.assertRaises(profiles.ProfileError):
+                        renderer.render(Path(tmp)/'in.mp4', Path(tmp)/'out.mp4', code='DEMO',
+                                        language='es', channel_id=key, profile=data)
+                    encode.assert_not_called()
+
+    def test_both_layers_use_correct_portrait_and_optional_banner(self):
+        feed, home = profiles.cards(CHANNEL, profile())
+        self.assertEqual(feed.getpixel((112,304)), (255,0,0,255))
+        self.assertEqual(feed.getpixel((565,373)), (255,0,0,255))
+        self.assertEqual(home.getpixel((114,236)), (255,0,0,255))
+        self.assertEqual(home.getpixel((331,60)), (0,0,128,255))
+        cid='UC'+'b'*22
+        for name in ('Velora Drama Stories', 'ละครฮิต', '一刻追劇', '몰입극장', 'A'*98, '🎬Moon'):
+            second = profiles.ChannelProfile(cid, name, '@actual', image('blue'))
+            feed, home = profiles.cards(cid, second)
+            self.assertEqual(feed.getpixel((112,304)), (0,0,255,255))
+            self.assertEqual(home.getpixel((331,100)), (0,0,255,255))
+            self.assertEqual(home.getpixel((100,60))[-1], 0)
+            self.assertLessEqual(home.getbbox()[3], 347)
+
+    def test_corrupt_content_cannot_become_generic(self):
+        for avatar, banner, error in ((b'error', b'', 'avatar'), (image('blue'), b'error', 'banner')):
+            data = profiles.ChannelProfile(CHANNEL, 'ABC', '@test', avatar, banner)
+            with self.assertRaisesRegex(profiles.ProfileError, error):
+                profiles.cards(CHANNEL, data)
+
+    def test_download_rejects_identity_or_url_changes_before_network(self):
+        with patch.object(profiles.requests.Session, 'get') as get:
+            for url in ('https://yt3.ggpht.com.evil.test/a', 'http://yt3.ggpht.com/a',
+                        'https://yt3.ggpht.com@evil.test/a', 'file:///test', 'https://yt3.ggpht.com/../a'):
+                with self.assertRaises(profiles.ProfileError):
+                    profiles.load_profile(CHANNEL,dict(id=CHANNEL,name='Show',avatar=url,banner=''))
+            with self.assertRaisesRegex(profiles.ProfileError,'identity'):
+                profiles.load_profile(CHANNEL,dict(id='UC'+'b'*22,name='Show',avatar='https://yt3.ggpht.com/a',banner=''))
+            get.assert_not_called()
+
+    def test_no_banner_only_if_omitted_by_channel(self):
+        data = dict(id=CHANNEL,name='Show',handle='@abc',avatar='https://yt3.ggpht.com/ytc/a=s800',banner='')
+        with patch.object(profiles.requests.Session, 'get') as get:
+            get.return_value.__enter__.return_value = result = Mock(status_code=200,headers={})
+            result.iter_content.return_value = [image('green')]
+            self.assertEqual(profiles.load_profile(CHANNEL,data).banner, b'')
+            self.assertEqual(get.call_count, 1)
+            self.assertFalse(get.call_args.kwargs['allow_redirects'])
+            data['banner'] = 'https://yt3.googleusercontent.com/b'
+            result.status_code=302
+            with self.assertRaisesRegex(profiles.ProfileError, 'avatar'):
+                profiles.load_profile(CHANNEL,data)
+            result.status_code=200
+            result.headers = {'Content-Length':str(profiles.MAX_IMAGE+1)}
+            with self.assertRaisesRegex(profiles.ProfileError, 'avatar'):
+                profiles.load_profile(CHANNEL,data)
+            result.headers = {}
+            get.return_value.__enter__.side_effect = [result,Mock(status_code=404)]
+            with self.assertRaisesRegex(profiles.ProfileError, 'banner'):
+                profiles.load_profile(CHANNEL,data)
 
     def test_invalid_job_stops_before_media(self):
         for value in ('ABC', 'abc4', '@234', 'ABCDE', ''):
@@ -81,7 +140,7 @@ class TestShortsMedia(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'portrait'):
                             renderer.render(source, target, code='A7BC',language='ar')
                         continue
-                    renderer.render(source,target,code='A7BC',language='zh-tw')
+                    renderer.render(source,target,code='A7BC',language='zh-tw',channel_id=CHANNEL,profile=profile())
                     meta = renderer.probe(target)
                     self.assertEqual((meta['width'],meta['height']), (720,1280))
                     self.assertAlmostEqual(meta['duration_ms'],desired,delta=35)
