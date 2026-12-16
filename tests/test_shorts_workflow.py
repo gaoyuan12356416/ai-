@@ -284,6 +284,32 @@ class Shorts(unittest.TestCase):
             stamps=[r[0] for r in c.execute('SELECT at_utc FROM youtube_shorts_slot ORDER BY at_utc')]
         self.assertEqual(stamps,[iso(self.due),iso(self.due+timedelta(days=1))])
 
+    def test_switch_publish_type_keeps_inventory_and_uses_only_the_selected_source(self):
+        due = utc().replace(second=0,microsecond=0)+timedelta(minutes=5)
+        schedule = dict(mode='fixed',times=[due.astimezone(BJ).strftime('%H:%M')])
+        config = dict(self.cfg,channel_ids=['1'],model='pool',schedule=schedule,cooldown_days=0)
+        pool = db.save(self.w,self.actor,1,None,dict(name='Switch',version=1,config=config,
+                                                    material_ids=['191','192']))['template']
+        self.assertFalse(pool['enabled'])
+        self.tick(due)
+        self.assertEqual(self.count('youtube_shorts_job'),0)
+        enabled = db.save(self.w,self.actor,1,'enable',dict(version=pool['version']))['template']
+        self.tick(due+timedelta(days=1)-timedelta(seconds=1))
+        self.assertEqual(self.count('youtube_shorts_job'),0)
+        self.tick(due+timedelta(days=1))
+        self.assertEqual(db.runs(self.w,self.actor,1)['rows'][0]['material_id'],'191')
+        regular = db.save(self.w,self.actor,1,None,dict(name='Switch',version=enabled['version'],
+                                                        config=dict(config,model='rules')))['template']
+        self.assertTrue(regular['enabled'])
+        self.tick(due+timedelta(days=1,minutes=1))
+        self.assertEqual(db.runs(self.w,self.actor,2)['rows'][0]['material_id'],'101')
+        self.assertEqual(db.listing(self.w,self.actor)['items'][0]['inventory_available'],1)
+        db.save(self.w,self.actor,1,None,dict(name='Switch',version=regular['version'],config=config))
+        self.tick(due+timedelta(days=2))
+        self.assertEqual(self.count('youtube_shorts_job'),2)  # The previous type already booked this slot.
+        self.tick(due+timedelta(days=3))
+        self.assertEqual(db.runs(self.w,self.actor,3)['rows'][0]['material_id'],'192')
+
     def test_pool_no_catchup_before_enable_or_after_grace_even_at_midnight(self):
         self.enable_pool(['101'])
         midnight=self.due.astimezone(BJ).replace(hour=0,minute=0)+timedelta(days=2)

@@ -148,6 +148,8 @@ def check(page, fixture, out):
 
     field=lambda k: page.locator(f'[name="{k}"]')
     at=lambda k: page.locator('#'+k)
+    automatic=page.get_by_role('radio',name='自动发布',exact=True)
+    from_pool=page.get_by_role('radio',name='素材池发布',exact=True)
     # Keep previous batches separate from tasks created during this test.
     fixture.history=[dict(id=i,template_id=2,template_name='西语 · 热门剧集',version=2,
                           status=status,mode='template',created_at=TIMESTAMP,
@@ -162,6 +164,9 @@ def check(page, fixture, out):
     expect(page.locator('[data-quick-nav-key=youtubeShorts]')).to_have_class('nav-item active')
     shot('01  模板列表')
     expect(at('density')).to_have_attribute('aria-pressed','true')
+    expect(at('list').locator('thead')).to_contain_text('发布类型')
+    expect(cards.first.locator('[data-name=发布类型]')).to_contain_text('自动发布')
+    expect(cards.nth(1).locator('[data-name=发布类型]')).to_contain_text('模板规则')
     expect(cards.first.locator('.facts')).to_be_hidden()
     click('expand')
     expect(cards.first.locator('.facts')).to_be_visible()
@@ -234,9 +239,34 @@ def check(page, fixture, out):
 
     click('edit')
     expect(at('summary')).to_contain_text('4 条')
+    expect(automatic).to_be_checked()
+    expect(field('model')).to_have_value('income')
+    expect(field('model').locator('option')).to_have_count(2)
+    expect(at('editor-pool')).to_be_hidden()
     expect(page.locator('[data-mark="5"]')).to_be_disabled()
     shot('02  模板设置')
     click('back')
+    # An existing rules template can move between types without losing the unsaved selection.
+    cards.nth(1).locator('[data-action=edit]').click()
+    expect(automatic).to_be_checked()
+    expect(field('model')).to_have_value('rules')
+    from_pool.check()
+    expect(field('model')).to_be_disabled()
+    expect(at('summary')).to_contain_text('素材池发布')
+    expect(at('save-hint')).to_contain_text('已创建的任务不变')
+    automatic.check()
+    expect(field('model')).to_have_value('rules')
+    expect(at('summary')).to_contain_text('模板规则')
+    click('back')
+    at('proceed').click()
+    # The shortcut only changes the editor. Opening it must never save or enable the template.
+    click('stock')
+    click('edit-pool')
+    expect(from_pool).to_be_checked()
+    expect(at('editor-pool')).to_be_visible()
+    click('back')
+    at('proceed').click()
+    assert not fixture.writes
     page.locator('[data-view=links]').click()
     expect(at('directory')).to_contain_text('https://ai.yingliangads.com/yt?af_adset_id=UCExampleEnglishDrama001')
     shot('03  频道主页链接')
@@ -339,6 +369,8 @@ def check(page, fixture, out):
     page.locator('[data-view=templates]').click()
     click('new')
     field('template_name').fill('创建草稿')
+    expect(automatic).to_be_checked()
+    field('model').select_option('rules')
     page.locator('#edit-form [data-language]').select_option('en')
     page.locator('[data-select=add]').click()
     field('schedule').select_option('random')
@@ -351,6 +383,7 @@ def check(page, fixture, out):
     at('edit-form').locator('[type=submit]').click()
     expect(at('list')).to_contain_text('创建草稿')
     cfg=fixture.templates[0]['config']
+    assert cfg['model']=='rules'
     assert cfg['channel_ids']==['1','2']
     assert cfg['material_rule']['x_visits_min']==10 and cfg['material_rule']['sort_by']=='x_visits'
     assert cfg['schedule']==dict(mode='random',daily_count=3,times=[])
@@ -362,7 +395,10 @@ def check(page, fixture, out):
     field('template_name').fill('英语追剧频道')
     page.locator('#edit-form [data-language]').select_option('en')
     page.locator('[data-select=add]').click()
-    field('model').select_option('pool')
+    from_pool.check()
+    expect(at('summary')).to_contain_text('素材池发布')
+    expect(field('model')).to_be_hidden()
+    expect(at('save-hint')).to_contain_text('启用后才会到点')
     expect(at('pool-timing')).to_be_visible()
     field('pool_ids').fill('001 201 invalid')
     writes=len(fixture.writes)
@@ -371,13 +407,13 @@ def check(page, fixture, out):
     assert len(fixture.writes)==writes
     ids='8200231，8200232\n8200231 800'
     field('pool_ids').fill(ids)
-    field('model').select_option('income')
+    automatic.check()
     expect(at('editor-pool')).to_be_hidden()
     at('edit-form').locator('[type=submit]').click()
     expect(at('confirm-text')).to_contain_text('原有库存不变')
     at('cancel').click()
     assert len(fixture.writes)==writes
-    field('model').select_option('pool')
+    from_pool.check()
     expect(field('pool_ids')).to_have_value(ids)
     expect(at('editor-pool')).to_contain_text('已去重 1 个')
     page.evaluate('window.scrollTo(0,0)')
@@ -389,12 +425,15 @@ def check(page, fixture, out):
     expect(field('pool_ids')).to_have_value(ids)
     at('edit-form').locator('[type=submit]').click()
     card=at('list').locator('[data-template="5"]')
+    expect(card.locator('[data-name=发布类型]')).to_contain_text('素材池发布')
+    expect(card).to_contain_text('已停用')
     expect(card).to_contain_text('可用 2 条 · 共 3 条')
     payload=fixture.writes[-1][2]
     assert payload['config']['model']=='pool' and 'material_ids' not in payload['config']
     assert payload['material_ids']==['8200231','8200232','800']
     assert payload['config']['schedule']['mode']=='fixed'
     click('edit')
+    expect(from_pool).to_be_checked()
     expect(at('editor-pool')).to_contain_text('可用 2 条 · 共 3 条')
     field('pool_ids').fill('8200232 8200233')
     field('schedule').select_option('random')
@@ -403,9 +442,11 @@ def check(page, fixture, out):
     assert fixture.writes[-1][1]==BASE+'/templates/5'
     assert fixture.templates[0]['config']['schedule']['mode']=='random'
     click('toggle')
+    expect(at('confirm-text')).to_contain_text('素材池发布')
     expect(at('confirm-text')).to_contain_text('每天到排期时间再选材')
     at('cancel').click()
     click('copy')
+    expect(from_pool).to_be_checked()
     expect(at('editor-pool')).to_contain_text('新池不复制原素材')
     expect(field('pool_ids')).to_have_value('')
     click('back')
@@ -441,7 +482,7 @@ def check(page, fixture, out):
     expect(field('mode')).to_have_value('template')
     expect(at('mode-hint')).to_contain_text('只从本模板素材池')
     at('execute-form').locator('[type=submit]').click()
-    expect(at('preview')).to_contain_text('素材池 · 频道画像')
+    expect(at('preview')).to_contain_text('素材池发布 · 频道画像')
     assert fixture.writes[-1][1]==BASE+'/templates/5/preview'
     assert fixture.writes[-1][2]['mode']=='template'
     assert len(fixture.runs)==1
@@ -452,9 +493,9 @@ def check(page, fixture, out):
     batch['rows'][0].update(status='pending',scheduled_at='',pool_trigger_at=TIMESTAMP)
     click('records')
     at('run-mode').select_option('profile_pool')
-    expect(at('history')).to_contain_text('素材池 · 频道画像')
+    expect(at('history')).to_contain_text('素材池发布 · 频道画像')
     click('detail')
-    expect(at('dialog-body')).to_contain_text('素材池 · 频道画像')
+    expect(at('dialog-body')).to_contain_text('素材池发布 · 频道画像')
     expect(at('dialog-body')).to_contain_text('尽快公开')
     expect(at('dialog-body')).to_contain_text('计划选材 12/15 14:30')
     click('close')
@@ -469,6 +510,17 @@ def check(page, fixture, out):
         if action:
             click(action)
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    expect(from_pool).to_be_checked()
+    shot('pool-type-mobile')
+    automatic.check()
+    expect(field('model')).to_be_visible()
+    expect(at('editor-pool')).to_be_hidden()
+    at('edit-form').locator('[type=submit]').click()
+    expect(card.locator('[data-name=发布类型]')).to_contain_text('自动发布')
+    expect(card).to_contain_text('可用 3 条 · 共 4 条')
+    assert fixture.templates[0]['config']['model']=='income'
+    assert 'material_ids' not in fixture.writes[-1][2]
+    assert not fixture.templates[0]['enabled']
     assert not fixture.external, fixture.external
 
 

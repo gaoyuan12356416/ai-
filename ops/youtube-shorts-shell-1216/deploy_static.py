@@ -1,4 +1,4 @@
-"""Pin the shared static-only installer to the activated navigation release."""
+"""Pin the publish-type UI update to the activated Shorts sidebar release."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -9,7 +9,7 @@ TOOL = ROOT/'ops/youtube-shorts-1216/deploy_static.py'
 spec = importlib.util.spec_from_file_location('static_installer', TOOL)
 ui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ui)
-ui.BASE = 'cc123ec532119550b4ac1d6bf721811d8ecf91c5'
+ui.BASE = '05d83b75674b264980f3d64e48fbbd6a0127e82c'
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

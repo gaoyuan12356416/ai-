@@ -11,8 +11,12 @@
   const states = {on:'已启用',off:'已停用',pending:'待执行',skipped:'已跳过',preparing:'准备中',review:'待审封面',queued:'排队中',published:'已发布',unknown:'待核对',failed:'失败',cancelled:'已取消',scheduled:'已预约',available:'可用',reserved:'已预留',waiting:'待续发',processing:'处理中'};
   const labels = {roas:'D0 ROAS',spend:'消耗',x_views:'播放',x_likes:'点赞',x_comments:'评论',x_shares:'分享',x_revenue:'归属收入',x_visits:'落地页访问'};
   const sources = {x:'X',facebook:'Facebook',all:'X + Facebook 合计',youtube:'YouTube'};
-  const models = {income:'频道收入画像',pool:'素材池 · 频道画像',rules:'模板规则'};
-  const runModes = {...modes,profile_pool:models.pool};
+  const autoModels = {income:'频道收入画像',rules:'模板规则'};
+  const publishTypes = {auto:'自动发布',pool:'素材池发布'};
+  // Keep the scheduler's existing model as the only stored source of truth.
+  const publishType = cfg=>cfg.model==='pool'?'pool':'auto';
+  const selection = cfg=>cfg.model==='pool'?'池内按频道画像匹配':autoModels[cfg.model]||autoModels.income;
+  const runModes = {...modes,profile_pool:'素材池发布 · 频道画像'};
   const poolHint='只从本模板素材池按频道画像选材。画像数据不足时按模板排序，没有符合条件的素材时跳过该频道。已预约的连载优先续发。';
   const poolTiming='每天到排期时间再选材，制作和上传需要时间，实际公开可能稍晚。';
   const covers = {auto:'YouTube 自动选帧',review:'AI 封面 · 人工审核'};
@@ -220,7 +224,7 @@
         </div></th>
         <td class="switch-state" data-name="状态">${tag(t.enabled?'on':'off')}</td>
         <td data-name="频道" data-channel-summary>${matchedChannels(t)}</td>
-        <td data-name="选材方式"><strong>${escape(models[c.model])}</strong><small>${pool?'定时从池内选材':'同剧冷却 '+(c.cooldown_days??7)+' 天'}</small></td>
+        <td data-name="发布类型"><strong>${publishTypes[publishType(c)]}</strong><small>${escape(selection(c))}</small></td>
         <td data-name="素材池"><button class="text stock-open" data-action="stock" data-key="${escape(k)}">${icon('stock')}${pool?'管理素材池':'手动分配'}</button>
           <small class="${pool&&t.inventory_available===0?'attention':''}">${pool&&t.inventory_available===0?'库存不足 · ':''}${poolCount(t)}</small></td>
         <td data-name="每日排期"><strong title="${escape(schedule(c))}">${planTime(c)}</strong><small>每频道 ${countPerDay(c)} 条</small></td>
@@ -268,7 +272,7 @@
     });
     overview();
     id('count').textContent=q||flag?`${filtered.length} / ${templates.length}`:templates.length;
-    const headings=['模板 / 创建人','状态','频道','选材方式','素材池','每日排期','下次计划','最近运行','操作'];
+    const headings=['模板 / 创建人','状态','频道','发布类型','素材池','每日排期','下次计划','最近运行','操作'];
     id('list').innerHTML=(flag||q?`<div class="active-filter"><small>${filtered.length} 个匹配模板</small>${button('reset','清除筛选')}</div>`:'')+
       (filtered.length?`<table class="template-table" aria-label="发布模板，北京时间">
         <thead><tr>${headings.map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead>
@@ -424,7 +428,7 @@
     const active=templates.filter(t=>t.enabled);
     modal('每日计划 · 北京时间',active.length?
       `<p class="hint">计划按启用模板计算。实际发布条数以频道核验、选材和执行结果为准。</p>`+
-      table(['模板','频道数','每频道排期','每日计划'],active.map(t=>[escape(t.name),t.config.channel_ids.length,escape(schedule(t.config)),workload(t)+' 条'])):
+      table(['模板','发布类型','频道数','每频道排期','每日计划'],active.map(t=>[escape(t.name),publishTypes[publishType(t.config)],t.config.channel_ids.length,escape(schedule(t.config)),workload(t)+' 条'])):
       empty('calendar','暂无自动排期','启用模板后，这里会列出每个模板的发布时间和计划条数。'));
   }
   function picker(edit=true) {
@@ -522,6 +526,16 @@
     note.classList.toggle('invalid',!!error);
     return {ids,error};
   }
+  function typePicker(cfg){
+    const choice=(key,symbol,hint)=>`<label class="publish-choice">
+      <input type="radio" name="publish_type" value="${key}" aria-labelledby="type-${key}" aria-describedby="hint-${key}" ${publishType(cfg)===key?'checked':''}>
+      <span><strong id="type-${key}">${icon(symbol)}${publishTypes[key]}</strong>
+        <small id="hint-${key}">${hint}</small></span></label>`;
+    return `<fieldset class="span publish-types"><legend>发布类型</legend><div>
+      ${choice('auto','calendar','从素材库按频道画像或模板规则选材，按排期发布。')}
+      ${choice('pool','stock','启用后，到点仅从本模板素材池按频道画像选材并发布。')}
+    </div></fieldset>`;
+  }
   function openEditor(t,copy=false) {
     const edit=t&&!copy,c=t?.config||{},s=c.schedule||{},area=id('editor');
     dirty=false;id('home').hidden=true;area.hidden=false;message();
@@ -533,14 +547,16 @@
       <form id="edit-form" class="split"><div class="plates">
       <section class="box"><h2>基础信息</h2><div class="grid">
         <label class="span">模板名称<input required maxlength="120" name="template_name" placeholder="例如 英语频道 · 晚间追剧" value="${escape((t?.name||'')+(copy?' 副本':''))}"></label>
-        <label>选材方式<select name="model">${opts(models,c.model||'income')}</select></label>
+        ${typePicker(c)}
+        <label>选材方式<select name="model">${opts(autoModels,c.model==='rules'?'rules':'income')}</select></label>
+        <div class="pool-method" hidden><span>选材方式</span><strong>${icon('stock')}按频道画像匹配</strong></div>
         <label>封面方式<select name="cover_mode">${opts(covers,c.cover_mode||'auto')}</select></label>
       </div>
       <div id="editor-pool" class="pool-editor" hidden>
         <div class="row apart"><strong>${icon('stock')}模板素材池</strong><span>${edit?poolCount(t):copy?'新池不复制原素材':'新素材池'}</span></div>
-        <p>${poolHint} 仍需满足语种、画幅、筛选、同剧冷却和跨频道排重要求。</p>
+        <p>素材需满足语种、画幅、筛选、冷却和排重要求。画像不足时按模板排序，池内没有合适素材就跳过该频道。已预约的连载优先续发。</p>
         ${poolInput('pool_ids')}
-        <small>保存时仅追加，留空不更改库存。保存后可在模板卡片中管理素材。</small>
+        <small>保存时追加素材，留空保留原库存。保存后可在模板列表点击「管理素材池」补充素材。</small>
       </div>
       <p class="hint" id="cover-note"></p>
       <div class="study film"><div class="row apart"><strong>180s 追剧码引导</strong>${action('guide','查看示意','','eye','text')}</div>
@@ -571,7 +587,7 @@
       </div><p class="hint">标题自动加【四位码】前缀，说明首行自动加 🔍 【四位码】。AI 正式执行时按剧集语种生成，生成失败时使用模板。Shorts 说明中的网址不可点击。</p></section></div>
       <aside class="box summary"><h2>保存摘要</h2><dl id="summary"></dl><p id="save-error" class="warn" hidden></p>
         <button type="submit" class="primary">${edit?'保存新版本':'保存草稿'}</button>
-        <small class="hint">${edit?'更新后保留模板启停状态。':'保存后默认停用，可先预演再启用。'}</small></aside></form>`;
+        <small id="save-hint" class="hint" aria-live="polite"></small></aside></form>`;
     const form=id('edit-form'), e=form.elements;
     const sections=[...form.querySelectorAll('.plates > section')];
     const nav=document.createElement('nav');
@@ -591,15 +607,20 @@
     function summary(){
       const fixed=e.schedule.value==='fixed',n=channelsSelected().length,count=fixed?slots().length:Number(e.daily_count.value);
       id('times').hidden=!fixed;
-      const pool=e.model.value==='pool';
+      const pool=e.publish_type.value==='pool';
+      e.model.parentElement.hidden=e.model.disabled=pool;
+      form.querySelector('.pool-method').hidden=e.pool_ids.disabled=!pool;
       id('pool-timing').hidden=id('editor-pool').hidden=!pool;
       if(pool)parsePool(e.pool_ids);
+      id('save-hint').textContent=edit&&t.enabled?
+        '模板已启用，保存后按新配置选材。已创建的任务不变。':
+        (edit?'保存后仍为停用状态。':'新模板默认停用。')+(pool?'启用后才会到点从池内选材。':'可先预演再启用。');
       id('cover-note').textContent=e.cover_mode.value==='auto'?'默认由 YouTube 自动选帧，无需制作或审核封面。':'AI 封面需要先设置频道的封面要求并人工审核，Shorts 的实际展示由 YouTube 决定。';
       id('slots').querySelectorAll('input').forEach(input=>input.disabled=!fixed);
       e.daily_count.disabled=e.daily_count.parentElement.hidden=fixed;
       const types=form.querySelectorAll('[name=resource]:checked').length;
       id('type-count').textContent=types?'已选 '+types+' 类':'不限';
-      id('summary').innerHTML=[['模板版本',edit?'v'+t.version:'新草稿'],['频道数量',n+' 个'],['每日计划',count*n+' 条'],['选材方式',models[e.model.value]],['剧目排序',labels[e.drama_sort_by.value]],['素材排序',labels[e.material_sort_by.value]],['视频制作','180s 追剧码'],['封面',covers[e.cover_mode.value]],['文案',writers[e.ai_copy.value]]]
+      id('summary').innerHTML=[['模板版本',edit?'v'+t.version:'新草稿'],['频道数量',n+' 个'],['每日计划',count*n+' 条'],['发布类型',publishTypes[e.publish_type.value]],['选材方式',pool?'按频道画像匹配':autoModels[e.model.value]],['剧目排序',labels[e.drama_sort_by.value]],['素材排序',labels[e.material_sort_by.value]],['视频制作','180s 追剧码'],['封面',covers[e.cover_mode.value]],['文案',writers[e.ai_copy.value]]]
         .map(([k,v])=>`<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('');
     }
     function changed(){dirty=true;id('save-error').hidden=true;summary();}
@@ -626,7 +647,8 @@
         const cfg={channel_ids:channelsSelected(),schedule:{mode:e.schedule.value,times:e.schedule.value==='fixed'?slots():[],daily_count:Number(e.daily_count.value)}};
         if(!cfg.channel_ids.length)throw new Error('请选择至少一个频道。');
         if(e.schedule.value==='fixed'&&(!slots().length||new Set(slots()).size!==slots().length))throw new Error('至少选择一个时间点，且不能重复。');
-        for(const k of ['model','cover_mode','ai_copy','title_template','caption_template','drama_launch_window_days'])cfg[k]=e[k].value.trim();
+        cfg.model=e.publish_type.value==='pool'?'pool':e.model.value;
+        for(const k of ['cover_mode','ai_copy','title_template','caption_template','drama_launch_window_days'])cfg[k]=e[k].value.trim();
         for(const k of ['metric_window_days','material_window_days','cooldown_days'])cfg[k]=Number(e[k].value);
         for(const node of form.querySelectorAll('[data-level]')){
           const rule={};
@@ -640,7 +662,7 @@
           if(error){e.pool_ids.focus();throw new Error(error);}
           if(ids.length)data.material_ids=ids;
         }else if(e.pool_ids.value.trim()){
-          if(!await ask('放弃本次填写的素材 ID？','当前选材方式未使用素材池。继续保存将忽略本次填写的 ID，原有库存不变。','继续保存'))return;
+          if(!await ask('放弃本次填写的素材 ID？','当前选择了「自动发布」。继续保存将忽略本次填写的 ID，原有库存不变。','继续保存'))return;
         }
         locked=form.inert=submit.disabled=true;
         const result=await api('/templates'+(edit?'/'+t.id:''),data);
@@ -706,7 +728,7 @@
   function openExecution(t,mode='template') {
     const c=t.config,profilePool=c.model==='pool',choices={...modes};
     if(profilePool){
-      choices.template=models.pool;
+      choices.template=runModes.profile_pool;
       delete choices.pool;
       if(mode==='pool')mode='template';
     }
@@ -775,7 +797,7 @@
         const pending=result.rows.filter(r=>r.status==='pending').length,reserved=result.rows.filter(r=>r.status==='reserved').length;
         const ai=c.ai_copy==='general'?'AI 于正式任务生成，当前显示备用文案。':'';
         preview.innerHTML=`<h3>预演结果 · 可执行 ${pending} 条 · 预留 ${reserved} 条 · 跳过 ${result.skipped} 条</h3>
-          ${result.mode==='profile_pool'?`<p class="hint">${models.pool} · 仅反映当前库存和画像，排期到点后重新匹配。</p>`:''}
+          ${result.mode==='profile_pool'?`<p class="hint">${runModes.profile_pool} · 仅反映当前库存和画像，排期到点后重新匹配。</p>`:''}
           <p class="hint">${ai}DEMO 仅为占位，正式执行会分配四位码，并自动添加到标题开头、说明首行和片尾。</p>
           ${rowsHtml(result)}<div class="row end">${pending?'<button id="run-now" type="button" class="primary">确认发布</button>':'没有可执行的素材，请调整后重新预演。'}</div>`;
         preview.hidden=false;
@@ -800,10 +822,10 @@
   async function inventory(t) {
     const pool=t.config.model==='pool';
     modal(`${pool?'管理素材池':'手动素材池'} · ${t.name}`,`<div class="study pool-overview">
-      <div class="row apart"><strong>${icon('stock')}${pool?models.pool:'手动分配'}</strong>
+      <div class="row apart"><strong>${icon('stock')}${pool?runModes.profile_pool:'手动分配'}</strong>
       ${pool?`<span>${tag(t.enabled?'on':'off')} 北京时间 · ${escape(schedule(t.config))}</span>`:''}</div>
-      <p>${pool?poolHint+' '+poolTiming:'当前仅支持按入库顺序手动分配。启用模板也不会自动使用这个池。要定时选材，请将选材方式切换为「素材池 · 频道画像」。'}</p>
-      ${pool?'':button('edit-pool','前往编辑，改用素材池选材',t.id)}
+      <p>${pool?poolHint+' '+(t.enabled?poolTiming:'模板已停用。启用后才会到点从池内选材。'):'当前发布类型为「自动发布」，这里的素材仅供手动分配。要到点从池内选材，请改为「素材池发布」并启用模板。'}</p>
+      ${pool?'':button('edit-pool','前往编辑，切换为素材池发布',t.id)}
     </div>
     <form id="add-stock">${poolInput('material_ids',true)}
       <div class="row apart"><button type="submit" class="primary" disabled>${icon('plus')}加入素材池</button>${button('pool',pool?'按画像预演':'预演分配',t.id,'')}</div>
@@ -929,8 +951,10 @@
       }
       case 'toggle':{
         const text=t.enabled?'停用':'启用';
-        const pool=t.config.model==='pool'?`\n素材池 · ${poolCount(t)}\n${poolTiming}\n${poolHint}`:'';
-        if(!await ask(`${text}「${t.name}」`,t.enabled?'停用后停止新排期，已创建的发布任务不受影响。':`按北京时间自动发布，计划覆盖 ${t.config.channel_ids.length} 个频道。\n${schedule(t.config)}${pool}\n请先确认频道主页链接。`,text))return;
+        const type=publishType(t.config);
+        const source=type==='pool'?`${poolCount(t)}\n${poolTiming}\n${poolHint}`:`从素材库按${selection(t.config)}选材。`;
+        const review=t.config.cover_mode==='review'?'\n此模板需要人工审核封面，审核通过后才能发布。':'';
+        if(!await ask(`${text}「${t.name}」`,t.enabled?'停用后停止新排期，已创建的发布任务不受影响。':`${publishTypes[type]} · ${t.config.channel_ids.length} 个频道\n北京时间 ${schedule(t.config)}\n${source}${review}\n请先确认频道主页链接。`,text))return;
         const result=await api(`/templates/${k}/${t.enabled?'disable':'enable'}`,{version:t.version});
         templates=templates.map(row=>row===t?result.template:row);renderList();toast('模板已'+text);
         break;
@@ -958,8 +982,8 @@
       case 'edit-pool':{
         if(body.querySelector('#add-stock textarea')?.value.trim()&&!await ask('离开素材池？','未加入素材池的 ID 将不会保留。','离开'))return;
         dialog.close();openEditor(t);
-        const model=id('edit-form').elements.model;
-        model.value='pool';model.dispatchEvent(new Event('input',{bubbles:true}));model.focus();break;
+        const pool=id('edit-form').querySelector('[name=publish_type][value=pool]');
+        pool.click();pool.focus();break;
       }
       case 'stock':await inventory(t);break;
       case 'execute':openExecution(t);break;
