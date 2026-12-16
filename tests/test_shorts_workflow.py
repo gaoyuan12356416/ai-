@@ -4,6 +4,8 @@ import hashlib
 import os
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from datetime import timedelta
@@ -438,6 +440,53 @@ class Shorts(unittest.TestCase):
         for kind in ('fixed','random'):
             t['config']['schedule'].update(mode=kind,daily_count=4)
             self.assertEqual(list(upcoming(t,'1',now)),list(upcoming(t,'1',now)))
+
+    def test_manual_submission_survives_disconnect_and_coalesces(self):
+        path='/templates/1/publish-now'
+        body=dict(version=1,operation_id='manual-job-1')
+        started,release=threading.Event(),threading.Event()
+        def slow_source(*args):
+            started.set()
+            if not release.wait(10):
+                raise AssertionError('test did not release selection')
+            return self.src
+        with patch('features.youtube_auto_publish.shorts_plan.source_for',side_effect=slow_source):
+            ticket=route(self.w,self.actor,'POST',path,body)
+            result_url='/requests/'+ticket['request_id']
+            try:
+                self.assertTrue(ticket['pending'] and started.wait(3))
+                self.assertEqual(route(self.w,self.actor,'POST',path,dict(body,operation_id='double-click')),ticket)
+                with self.assertRaises(WorkflowError):
+                    route(self.w,dict(self.actor,user_id='other'),'GET',result_url,None)
+                view=route(self.w,self.actor,'GET','/templates',None)
+                self.assertEqual(view['items'][0]['pending_publish'],ticket['request_id'])
+            finally:
+                release.set()
+            # Do not poll. A closed tab must not prevent the commit.
+            until=time.monotonic()+8
+            while not self.count('youtube_shorts_run') and time.monotonic()<until:
+                time.sleep(.02)
+            self.assertEqual(self.count('youtube_shorts_run'),1)
+            while (result:=route(self.w,self.actor,'GET',result_url,None)).get('pending') and time.monotonic()<until:
+                time.sleep(.02)
+            self.assertEqual(result['id'],1)
+            self.assertEqual(route(self.w,self.actor,'POST',path,body),ticket)
+            self.assertNotIn('pending_publish',route(self.w,self.actor,'GET','/templates',None)['items'][0])
+            self.assertEqual(self.count('youtube_shorts_job'),1)
+            self.assertEqual(self.count('youtube_shorts_code'),1)
+            self.assertEqual(self.count('youtube_shorts_slot'),0)
+            self.assertFalse(db.listing(self.w,self.actor)['items'][0]['enabled'])
+
+    def test_background_template_requires_owner_version_and_fixed_options(self):
+        path='/templates/1/publish-now'
+        data=dict(version=1,operation_id='manual-invalid')
+        for body in (dict(data,version=2),dict(data,mode='material'),dict(data,publish_at=''),
+                     dict(data,channel_ids=['2']),dict(data,operation_id='')):
+            with self.assertRaises(WorkflowError):
+                route(self.w,self.actor,'POST',path,body)
+        with self.assertRaises(WorkflowError):
+            route(self.w,dict(self.actor,user_id='other'),'POST',path,data)
+        self.assertEqual(self.count('youtube_shorts_job'),0)
     def test_scheduled_slot_and_preview(self):
         self.assertEqual(len(route(self.w,self.actor,'GET','/channels',None)['channels']),2)
         db.save(self.w,self.actor,1,'enable',dict(version=1))

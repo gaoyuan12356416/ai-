@@ -231,11 +231,6 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts #editor .publish-choice{padding:10px 12px}
 }
 .shorts #dialog:has(#add-stock){width:min(850px,96vw)}
-.shorts #dialog:has(.manual-publish){width:min(580px,96vw)}
-.shorts .manual-publish p{font-size:13px;color:var(--muted);margin-top:6px}
-.shorts .manual-publish :is(.scroll,p+button){margin-top:14px}
-.shorts .manual-publish .skip-reasons table{min-width:0}
-.shorts .skip-reasons th:first-child{width:34%}
 .shorts .pool-overview{margin:0 0 16px}
 .shorts .pool-overview strong{display:flex;align-items:center;gap:7px;color:#244580;font-size:14px}
 .shorts .pool-overview [data-action=edit-pool]{margin-top:10px}

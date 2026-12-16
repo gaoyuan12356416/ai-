@@ -97,6 +97,9 @@ class Fixture:
             return dict(items=items,added=max(0,len(items)-old),removed=max(0,old-len(items)))
         if path.startswith('/requests/'):
             return self.polls[path.split('/')[-1]]
+        if path.endswith('/publish-now'):
+            t=next(x for x in self.templates if x['id']==int(path.split('/')[2]))
+            return self.api(path.removesuffix('/publish-now')+'/run',dict(data,mode='template',publish_at='',channel_ids=t['config']['channel_ids']))
         if path.endswith(('/preview','/run')):
             commit=path.endswith('/run')
             code='W9F3' if commit else 'DEMO'
@@ -566,52 +569,52 @@ def check_manual(page,fixture,out):
     expect(publish).to_be_visible()
     if out:
         page.screenshot(path=out/'manual-list.png')
-    close=at('#dialog [data-action=close]')
     for entry in (t,fixture.templates[1]):
         tid=entry['id']
+        target=at(f'#list [data-template="{tid}"]')
         original=(entry['version'],entry['enabled'],entry['config']['schedule'].copy())
         n=len(fixture.writes)
-        at(f'#list [data-template="{tid}"] [data-action=publish-now]').dblclick()
-        expect(close).to_be_disabled()
-        page.keyboard.press('Escape')
-        expect(at('#dialog')).to_be_visible()
-        expect(at('#confirm')).to_be_hidden()
-        expect(at('#execute-form')).to_have_count(0)
-        expect(at('#dialog-title')).to_contain_text('批次 #',timeout=12000)
-        expect(at('#dialog-body')).to_contain_text('已创建 1 条任务 · 跳过 0 条')
-        expect(at('#dialog-body')).to_contain_text('W9F3')
-        expect(at('#dialog-body')).not_to_contain_text('DEMO')
-        req=dict(mode='template',channel_ids=entry['config']['channel_ids'],version=entry['version'],publish_at='')
-        check,send=fixture.writes[n:]
-        assert check==('POST',BASE+f'/templates/{tid}/preview',req)
-        assert send[:2]==('POST',BASE+f'/templates/{tid}/run')
-        assert send[2]['operation_id'] and send[2]==dict(req,operation_id=send[2]['operation_id'],preview_hash='example-hash')
+        ctrl=target.locator('[data-action=publish-now]')
+        ctrl.dblclick()
+        expect(ctrl).to_be_disabled()
+        expect(target).to_contain_text('后台处理中')
+        expect(at('dialog[open],.toast')).to_have_count(0)
+        if tid==3:
+            if out:
+                page.screenshot(path=out/'background.png')
+            expect(at('#list [data-template="2"] [data-action=publish-now]')).to_be_enabled()
+            target.locator('[data-action=stock]').click()
+            expect(at('#stock-count')).to_be_visible()
+        expect(target).to_contain_text('已创建 1 条任务，跳过 0 个频道',timeout=8000)
+        expect(ctrl).to_be_enabled()
+        if tid==3:
+            expect(at('#stock-count')).to_be_visible()
+            at('#dialog [data-action=close]').click()
+        expect(at('dialog[open],.toast')).to_have_count(0)
+        send,=fixture.writes[n:]
+        assert send[:2]==('POST',BASE+f'/templates/{tid}/publish-now')
+        assert send[2]['operation_id'] and send[2]==dict(version=entry['version'],operation_id=send[2]['operation_id'])
         assert original==(entry['version'],entry['enabled'],entry['config']['schedule'])
-        close.click()
     assert len(fixture.runs)==2 and fixture.runs[0]['mode']=='profile_pool'
-    assert len({d['operation_id'] for _,url,d in fixture.writes if url.endswith('/run')})==2
-    # No match must have no side effects and still explain the skipped channel.
-    preview=BASE+'/templates/3/preview'
-    run=BASE+'/templates/3/run'
+    assert len({d['operation_id'] for _,url,d in fixture.writes if url.endswith('/publish-now')})==2
+    # Reopening the page only observes a pending submission, never resubmits it.
     n=len(fixture.writes)
-    page.route('**'+preview,lambda route:route.fulfill(json=dict(template_id=3,mode='profile_pool',
-               preview_hash='empty',rows=[dict(status='skipped',channel_name='Pocket Drama',reason='素材池为空')])),times=1)
-    publish.click()
-    expect(at('#dialog')).to_contain_text('未创建发布任务')
-    expect(at('#dialog')).to_contain_text('素材池为空')
+    t['pending_publish']='skip'
+    fixture.polls['skip']=dict(status='skipped',skipped=1,reason='素材池为空')
+    page.reload()
+    expect(publish).to_be_disabled()
+    expect(row).to_contain_text('素材池为空')
+    expect(publish).to_be_enabled()
+    del t['pending_publish']
     assert len(fixture.writes)==n
-    close.click()
-    # A changed selection must not be reselected and committed behind the user's back.
+    run=BASE+'/templates/3/publish-now'
     page.route('**'+run,lambda route:route.fulfill(status=409,json=dict(error='preview_changed',message='候选变化')),times=1)
     publish.click()
-    expect(at('#dialog')).to_contain_text('本次未创建任务')
-    close.click()
+    expect(row).to_contain_text('本次未创建任务')
     page.route('**'+run,lambda route:route.abort(),times=1)
     publish.click()
-    expect(at('#dialog')).to_contain_text('避免重复发布')
-    at('#dialog [data-action=records]').click()
-    expect(at('#run-filter')).to_have_value('3')
-    assert [url for _,url,_ in fixture.writes[n:]]==[preview,preview]
+    expect(row).to_contain_text('避免重复发布')
+    expect(at('dialog[open],.toast')).to_have_count(0)
     assert len(fixture.runs)==2 and not fixture.external
 
 

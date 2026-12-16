@@ -3,7 +3,8 @@ import logging
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from threading import Lock
 from . import shorts_store as db
 from .templates import WorkflowError
@@ -14,18 +15,52 @@ _lock = Lock()
 _requests = {}
 
 
-def submit(w,actor,tid,body,commit):
+@dataclass
+class _Request:
+    actor: tuple
+    started: float
+    future: Future
+    manual_template: str = ''
+    operation: str = ''
+
+
+def _publish_now(w,actor,tid,body):
+    """Finish both stages even if the browser disconnects after acceptance."""
+    from .shorts_plan import execute
+    data = dict(version=body['version'], mode='template', publish_at='')
+    preview = execute(w,actor,tid,data)
+    if not any(row['status']=='pending' for row in preview['rows']):
+        return dict(status='skipped',skipped=preview['skipped'],
+                    reason=next((r['reason'] for r in preview['rows'] if r.get('reason')), '没有匹配的素材'))
+    return execute(w,actor,tid,dict(data,operation_id=body['operation_id'],
+                                  preview_hash=preview['preview_hash']),commit=True)
+
+
+def submit(w,actor,tid,body,commit,*,manual=False):
     from .shorts_plan import execute
     key = w._actor(actor)
+    if manual:
+        db.check(set(body)=={'version','operation_id'} and type(body['version']) is int
+                 and isinstance(body['operation_id'],str) and re.fullmatch('[a-zA-Z0-9_-]{8,128}',body['operation_id']),
+                 '请提供模板版本与本次操作标识')
+        with w.db() as c:
+            db.template(w,c,actor,tid,body['version'])
     now = time.monotonic()
     token = uuid.uuid4().hex
     with _lock:
-        for old,(_,at,future) in list(_requests.items()):
-            if future.done() and now-at > 1800:
+        for old,item in list(_requests.items()):
+            if item.future.done() and now-item.started > 1800:
                 del _requests[old]
-        db.check(sum(not f.done() for _,_,f in _requests.values())<12,
+            elif manual and item.actor==key and item.manual_template==tid and (
+                    not item.future.done() or item.operation==body['operation_id']):
+                return dict(request_id=old,pending=True)
+        db.check(sum(not item.future.done() for item in _requests.values())<12,
                  '选材正在进行，请稍后重试','busy',429)
-        _requests[token]=(key,now,_pool.submit(execute,w,actor,tid,body,commit=commit))
+        if manual:
+            future = _pool.submit(_publish_now,w,actor,tid,body)
+            _requests[token] = _Request(key,now,future,tid,body['operation_id'])
+        else:
+            _requests[token] = _Request(key,now,_pool.submit(execute,w,actor,tid,body,commit=commit))
     return dict(request_id=token,pending=True)
 
 
@@ -35,12 +70,20 @@ def route(w,actor,method,path,body,refresh=False):
         if m:
             with _lock:
                 row = _requests.get(m[1])
-            db.check(row and w._actor(actor)==row[0],'请求已过期，请核对执行记录','not_found',404)
-            return row[2].result() if row[2].done() else dict(pending=True,request_id=m[1])
+            db.check(row and w._actor(actor)==row.actor,'请求已过期，请核对执行记录','not_found',404)
+            return row.future.result() if row.future.done() else dict(pending=True,request_id=m[1])
         if path=='/channels':
             return w.channel_list(actor,refresh=refresh)
         if path=='/templates':
-            return db.listing(w,actor)
+            key = w._actor(actor)
+            with _lock:
+                pending = {r.manual_template:token for token,r in _requests.items()
+                           if r.manual_template and r.actor==key and not r.future.done()}
+            result = db.listing(w,actor)
+            for item in result['items']:
+                if str(item['id']) in pending:
+                    item['pending_publish'] = pending[str(item['id'])]
+            return result
         m = re.fullmatch(r'/runs(?:/(\d+))?',path)
         if m:
             return db.runs(w,actor,m[1])
@@ -52,6 +95,9 @@ def route(w,actor,method,path,body,refresh=False):
         db.check(w.enabled,'YouTube 自动发布暂未启用','feature_disabled',503)
         if path=='/templates':
             return db.save(w,actor,None,'',body)
+        m = re.fullmatch(r'/templates/(\d+)/publish-now',path)
+        if m:
+            return submit(w,actor,m[1],body,True,manual=True)
         m = re.fullmatch(r'/templates/(\d+)(?:/(enable|disable|inventory|preview|run))?',path)
         if m:
             if m[2]=='inventory':

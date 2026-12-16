@@ -27,6 +27,7 @@
   const dialog = id('dialog'), body = id('dialog-body');
   let templates=[],runs=[],channels=[],auth={},dirty=false,locked=false,seq=0,channelSeq=0;
   const runFilter = id('run-filter');
+  const manualPending=new Map(),manualNotes=new Map();
   const table = (head,rows,zero='暂无记录',cls='') => rows.length?
     `<div class="scroll ${cls}"><table><thead><tr>${head.map(x=>`<th>${escape(x)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((x,i)=>`<td data-name="${escape(head[i])}">${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:
     `<div class="zero">${escape(zero)}</div>`;
@@ -55,7 +56,7 @@
     const timer=setTimeout(()=>controller.abort(),45000);
     try {
       const response=await fetch(route.startsWith('/api/')?route:base+'/shorts'+route,
-        {credentials:'same-origin',cache:'no-store',signal:controller.signal,
+        {credentials:'same-origin',cache:'no-store',signal:controller.signal,keepalive:route.endsWith('/publish-now'),
         ...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});
       const result=await response.json();
       if (!response.ok) throw Object.assign(new Error(result.message||(response.status===401?'请先登录后台':response.status===403?'没有发布权限':'请求未完成，请刷新记录核对')), {code:result.error,known:true,httpStatus:response.status});
@@ -207,6 +208,8 @@
     return `可用 ${Number(available)} 条 · 共 ${Number(total)} 条`;
   }
   function lastRun(t){
+    const progress=manualPending.get(String(t.id));
+    if(progress)return `<span class="tag pending" role="status">${progress}</span>`;
     if(runState!=='ready')return runState==='error'?button('reload-overview','读取失败，重试',''):'读取中…';
     const r=runs.find(row=>String(row.template_id)===String(t.id));
     if(!r)return `<small>${runs.length>=100?'近 100 批无记录':'暂无记录'}</small>`;
@@ -215,6 +218,7 @@
   }
   function templateRow(t){
     const c=t.config,k=t.id,pool=c.model==='pool';
+    const notice=manualNotes.get(String(k))||t.notice;
     const more=[['execute','发布预演','eye'],['drama','指定爆款剧'],['material','指定素材'],['serial','短剧连载'],['copy','复制模板'],['records','运行记录','history']];
     const next=t.enabled?(t.next_plan_at?stamp(t.next_plan_at):'待刷新'):'—';
     return `<tbody class="template-row" data-template="${escape(k)}">
@@ -231,7 +235,7 @@
         <td data-name="下次计划" class="next-plan">${next}</td>
         <td data-name="最近运行" data-recent>${lastRun(t)}</td>
         <td data-name="操作"><div class="main-ops">
-          <button type="button" class="primary" data-action="publish-now" data-key="${escape(k)}"
+          <button type="button" class="primary" data-action="publish-now" data-key="${escape(k)}" ${manualPending.has(String(k))?'disabled':''}
             title="立即按当前模板发布一批，每个频道最多 1 条，自动排期不变">${icon('play')}手动发布</button>${button('edit','编辑',k,'')}
           ${button('toggle',t.enabled?'停用':'启用',k,t.enabled?'pause':'enable')}
           <details class="more"><summary>更多${icon('down')}</summary>
@@ -239,7 +243,7 @@
           </details>
         </div></td>
       </tr>
-      ${t.notice?`<tr class="feedback"><td colspan="9">${icon('info')}${escape(t.notice)}</td></tr>`:''}
+      <tr class="feedback" ${notice?'':'hidden'}><td colspan="9">${icon('info')}<span data-notice role="status">${escape(notice)}</span></td></tr>
       <tr class="facts" id="info-${escape(k)}" hidden><td colspan="9"><div class="extra">
         <span>剧目排序 <b>${ruleName(c,'drama')}</b></span><span>素材排序 <b>${ruleName(c,'material')}</b></span>
         <span>同剧冷却 <b>${(c.cooldown_days??7)===0?'不限制':Number(c.cooldown_days??7)+' 天'}</b></span>
@@ -286,6 +290,7 @@
   async function loadTemplates(){
     const data=await api('/templates');
     publishedToday=data.published_today??null;templates=data.items;renderList();
+    for(const t of templates)if(t.pending_publish)publishNow(t,t.pending_publish);
   }
   function recent(){
     for(const cell of id('list').querySelectorAll('[data-recent]')){
@@ -710,41 +715,67 @@
     loadTemplates().catch(()=>message('批次已创建，模板列表刷新失败，请刷新列表。',true));
     refreshRuns();
   }
-  async function publishNow(t){
-    const c=t.config,pool=c.model==='pool',title=`手动发布 · ${t.name}`;
-    const data={version:t.version,mode:'template',channel_ids:c.channel_ids,publish_at:''};
-    if(!data.channel_ids.length)throw new Error('请先为模板选择频道。');
-    const close=dialog.querySelector('[data-action=close]');
-    let submitting=false;
-    locked=close.disabled=true;
+  function updateManual(key){
+    const t=template(key),row=id('list').querySelector(`[data-template="${key}"]`);
+    if(!t||!row)return;
+    row.querySelector('[data-action=publish-now]').disabled=manualPending.has(key);
+    row.querySelector('[data-recent]').innerHTML=lastRun(t);
+    const note=manualNotes.get(key)||t.notice;
+    row.querySelector('.feedback').hidden=!note;
+    row.querySelector('[data-notice]').textContent=note||'';
+  }
+  async function publishNow(t,requestId=''){
+    const key=String(t.id);
+    if(manualPending.has(key))return;
+    manualNotes.delete(key);
+    manualPending.set(key,requestId?'后台处理中':'提交中…');
+    updateManual(key);
     try{
-      modal(title,`<div class="manual-publish">
-        <h3>${publishTypes[publishType(c)]} · ${c.channel_ids.length} 个频道 · v${escape(t.version)}</h3>
-        <p>本次每个频道最多发布 1 条。${t.enabled?'原定时排期不变。':'自动排期保持停用。'}${c.cover_mode==='review'?'封面需人工审核。':''}</p></div>`);
-      status(pool?'正在从本模板素材池按频道画像选材…':'正在按模板规则匹配素材…',true);
-      // Both entry points must use the server's selection proof. Never silently reselect on conflict.
-      const result=await request(`/templates/${t.id}/preview`,data);
-      if(String(result.template_id)!==String(t.id)||result.mode!==(pool?'profile_pool':'template')||!result.preview_hash)
-        throw new Error('模板选材结果无法核对，请刷新列表。');
-      const count=result.rows.filter(r=>r.status==='pending').length;
-      if(!count){
-        modal(title,`<div class="manual-publish"><div class="row apart"><h3>没有匹配素材，未创建发布任务</h3>
-          ${pool?button('stock','添加素材',t.id,''):''}</div>
-          ${table(['频道','跳过原因'],result.rows.map(r=>[escape(r.channel_name||r.channel_id),escape(r.reason)]),'没有可参与的频道。','skip-reasons')}</div>`);
-        return;
+      // Only observe the accepted request. Never submit a second write when polling fails.
+      if(!requestId){
+        const accepted=await api(`/templates/${key}/publish-now`,{
+          version:t.version,operation_id:crypto.randomUUID()
+        });
+        requestId=accepted.request_id;
+        if(!requestId)throw new Error('缺少请求编号');
+        manualPending.set(key,'后台处理中');
+        updateManual(key);
       }
-      const payload={...data,operation_id:crypto.randomUUID(),preview_hash:result.preview_hash};
-      status(`已匹配 ${count} 条，正在核对并提交本次发布任务…`,true);
-      submitting=true;
-      await submitBatch(t,payload);
+      let result;
+      for(let i=0;i<90;i++){
+        await delay(i<10?2000:5000);
+        result=await api('/requests/'+encodeURIComponent(requestId));
+        if(!result.pending)break;
+      }
+      if(result.pending){
+        manualNotes.set(key,'任务仍在后台处理，请刷新列表或查看运行记录。');
+      }else if(!result.id&&result.status==='skipped'){
+        manualNotes.set(key,`未创建任务 · 跳过 ${result.skipped} 个频道 · ${result.reason}`);
+      }else if(result.id){
+        manualNotes.set(key,`批次 #${result.id} · 已创建 ${result.total-result.skipped} 条任务，跳过 ${result.skipped} 个频道`);
+        refreshRuns();
+        // Refresh counts without changing the current tab, editor, open dialog or filters.
+        const latest=await api('/templates').catch(()=>null);
+        const item=latest?.items.find(v=>String(v.id)===key),current=template(key);
+        if(item&&current&&current.version===item.version){
+          Object.assign(current,{notice:item.notice,inventory_total:item.inventory_total,inventory_available:item.inventory_available});
+          const stock=id('list').querySelector(`[data-template="${key}"] [data-stock-count]`);
+          if(stock){
+            stock.textContent=poolCount(current);
+            stock.classList.toggle('attention',current.config.model==='pool'&&current.inventory_available===0);
+          }
+        }
+      }else throw new Error('未取得批次信息');
     }catch(err){
-      const unknown=submitting&&(!err.known||err.httpStatus>=500||[401,403,404].includes(err.httpStatus));
-      const reason=unknown?'提交结果待核对，请先查看运行记录，避免重复发布。':
-        ['preview_changed','reservation_conflict'].includes(err.code)?'选中的素材或排期已变化，本次未创建任务。请刷新列表核对。':err.message;
-      modal(title,`<div class="manual-publish"><h3>${unknown?'暂时无法确认提交结果':'未创建发布任务'}</h3>
-        <p>${escape(reason)}</p>${unknown?button('records','查看运行记录',t.id,''):''}</div>`);
+      const unknown=!err.known||err.httpStatus>=500||err.code==='not_found';
+      const reason=unknown?'提交结果待核对，请查看运行记录，避免重复发布。':
+        ['preview_changed','reservation_conflict'].includes(err.code)?'素材或排期已变化，本次未创建任务。请刷新列表核对。':err.message;
+      manualNotes.set(key,reason);
       if(unknown)refreshRuns();
-    }finally{locked=close.disabled=false;}
+    }finally{
+      manualPending.delete(key);
+      updateManual(key);
+    }
   }
   function openExecution(t,mode='template') {
     const c=t.config,profilePool=c.model==='pool',choices={...modes};
@@ -1024,7 +1055,7 @@
         templates=templates.map(row=>row===t?result.template:row);renderList();toast('模板已'+text);
         break;
       }
-      case 'records':if(dialog.open)dialog.close();await showTab('runs',k);break;
+      case 'records':await showTab('runs',k);break;
       case 'refresh-runs':await showTab('runs');break;
       case 'detail':await runDetail(k);break;
       case 'release':
