@@ -43,6 +43,17 @@ class Ranking(unittest.TestCase):
         self.assertEqual(choose(["a"], FACTS, ch)[0][0]["asset_id"], "2")
         self.assertEqual(choose(["a"], FACTS, ch[:1])[0][0]["asset_id"], "1")
 
+    def test_first_small_income_keeps_matching_trial(self):
+        thin = channel("1", points=10000, cents=8)
+        other = channel("3", points=1, cents=6)
+        other["branches"] = {"male": {"horror": 10000}}
+        ch = [thin, channel("2", points=8500), other]
+        rows, stages = choose(["a"] * 20, FACTS, ch)
+        self.assertEqual(Counter(r["asset_id"] for r in rows), {"1": 2, "2": 18})
+        self.assertEqual(stages.count("trial"), 2)
+        thin["paid_spend"] = 1000
+        self.assertNotIn("trial", choose(["a"] * 20, FACTS, ch)[1])
+
     def test_cross_request_near_best_and_trial(self):
         ch = [
             channel("1", points=6000),

@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 import random
 
-# Only requests with both real matches and unprofiled alternatives use this quota.
+# Only requests with both matches and trial candidates use this quota.
 TRIAL_INTERVAL = 10
 NEAR_BEST_PERCENT = 85
 
@@ -55,16 +55,23 @@ def choose(ids, facts, channels, usage=None, *, single_asset=False):
                 score = min(affinity(ch, a, ts) for a, ts in interests)
                 if score > 0:
                     scores.append((score, ch))
-            trial = False
-            if scores and empty:
-                usage.turns[lang] += 1
-                trial = usage.turns[lang] % TRIAL_INTERVAL == 0
-            if scores and not trial:
+            if scores:
                 best = max(s for s, _ in scores)
                 stage = "profile"
                 eligible = [c for s, c in scores if s * 100 >= best * NEAR_BEST_PERCENT]
+                # A first small conversion should not end discovery. Only matching
+                # thin profiles outside the competitive set can join this trial.
+                trial = empty + [
+                    c
+                    for s, c in scores
+                    if s * 100 < best * NEAR_BEST_PERCENT and max(c["cents"], c.get("paid_spend", 0)) < 500
+                ]
+                if trial:
+                    usage.turns[lang] += 1
+                    if usage.turns[lang] % TRIAL_INTERVAL == 0:
+                        stage, eligible = "trial", trial
             elif empty:
-                stage, eligible = ("trial" if trial else "empty_profile"), empty
+                stage, eligible = "empty_profile", empty
             elif single_asset and len(requested) > 1:
                 stage = "no_common_profile"
             else:

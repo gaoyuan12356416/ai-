@@ -26,7 +26,10 @@ def candidates(lang,aud,themes,channels):
             scores[v["asset_id"]]=points
     empties=sorted(v["asset_id"] for v in lanes if not v["branches"] and not v.get("paid"))
     if scores:
-        return ["profile",sorted(k for k,v in scores.items() if v+1e-8>=.85*max(scores.values())),empties]
+        best=sorted(k for k,v in scores.items() if v+1e-8>=.85*max(scores.values()))
+        thin=[v["asset_id"] for v in lanes if v["asset_id"] in scores and v["asset_id"] not in best
+              and max(v["cents"],v.get("paid_spend",0))<500]
+        return ["profile",best,sorted(empties+thin)]
     if empties:
         return ["empty_profile",empties,[]]
     lowest=min(v["cents"] for v in lanes)
