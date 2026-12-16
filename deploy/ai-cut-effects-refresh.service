@@ -14,3 +14,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths=/mnt/data-disk/ai-cut-effects
+# Read-only SQLite WAL connections can still need the adjacent -shm and -wal files.
+# Keep database files read-only and use mode=ro + query_only for all ledger access.
+ReadWritePaths=/mnt/data-disk/moboreels-library/data /mnt/data-disk/fb-auto-post-publisher /var/lib/x-post-automation /mnt/data-disk/x-tag-publisher
+ReadOnlyPaths=/mnt/data-disk/moboreels-library/data/short-links.sqlite3 /mnt/data-disk/moboreels-library/data/clicks.sqlite3 /mnt/data-disk/moboreels-library/data/reports.sqlite3
+ReadOnlyPaths=/mnt/data-disk/fb-auto-post-publisher/fb-auto-post.sqlite3 /var/lib/x-post-automation/accounts.sqlite3 /mnt/data-disk/x-tag-publisher/posts.sqlite3

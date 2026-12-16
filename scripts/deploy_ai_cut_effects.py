@@ -85,10 +85,12 @@ def rollback(backup):
         run('systemctl','disable','--now',UNITS[1])
     if FILES['deploy/'+UNITS[0]].is_file():
         run('systemctl','stop',UNITS[0])
+    changed = digest(FILES[API]) != log['files'][API]['before']
     for f,p in FILES.items():
-        if f in BASEFILES:
+        if f in BASEFILES and digest(p)!=log['files'][f]['before']:
             replace(backup/f,p)
-    activate()
+    if changed:
+        activate()
     for f,p in FILES.items():
         if f not in BASEFILES:
             p.unlink(missing_ok=True)
