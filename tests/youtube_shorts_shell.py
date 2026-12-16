@@ -21,6 +21,9 @@ def check(browser, width, height, out):
                          for i in range(30)]
     groups = json.loads((STATIC/'navigation.json').read_text(encoding='utf-8'))
     items = next(g['items'] for g in groups if g['key']=='youtube_platform')
+    # Saved navigation still includes the old report for API permission checks.
+    items.append(dict(key='youtubeAnalytics', label='YouTube 数据报表', enabled=True,
+                      href='/youtube-analytics.html', module='youtube_auto_publish', order=30))
     shorts = next(i for i in items if i['key']=='youtubeShorts')
     shorts['label'] = '测试导航'
     for i in range(9):
@@ -34,6 +37,9 @@ def check(browser, width, height, out):
     expect(at('#home')).to_be_visible()
     expect(at('.entry')).to_have_count(30)
     expect(active).to_contain_text('测试导航')
+    youtube = at('#quickNav [data-quick-nav-group="youtube_platform"] a')
+    assert youtube.evaluate_all('links => links.map(a => a.dataset.quickNavKey)') == [
+        'youtubeAutoPublish', 'youtubeShorts', 'youtubeChannelList', 'youtubeGlobalPool']
     expect(at('#quickNav .nav-group:not(.collapsed)')).to_have_count(1)
     assert not at('#quickNav a[href^="#"]').count()
     if width <= 760:
