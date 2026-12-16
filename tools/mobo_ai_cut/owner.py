@@ -223,8 +223,11 @@ def make_job(job, prior, meta):
     from mobo_editor import EditorBusy
     row, root, n = job["row"], job["root"], job["number"]
     try:
-        with PREP:
+        if (root / "source.json").is_file():
             src = prep(row, root)
+        else:
+            with PREP:
+                src = prep(row, root)
         note("study ready", n, row["sid"], src["dur"])
         slot = make_one(row, src, root, prior, meta, n)
         return "ok", slot

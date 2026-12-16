@@ -12,7 +12,7 @@ ExecStart=/usr/bin/python3 -u owner.py run
 UMask=0077
 Nice=10
 CPUQuota=1250%
-Environment=MOBO_WORKERS=6
+Environment=MOBO_WORKERS=8
 CPUWeight=35
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

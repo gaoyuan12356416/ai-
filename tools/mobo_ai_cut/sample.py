@@ -65,7 +65,7 @@ def download(row, epi, root):
 def engine():
     from faster_whisper import WhisperModel
 
-    return WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
+    return WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=3, local_files_only=True)
 
 
 def transcribe(video, dest, lang):
@@ -188,16 +188,22 @@ def study(rt, row, root):
     duration = sum(e["dur"] for e in facts)
     require(duration > 612, "insufficient free duration")
     spoken = None
-    for ep in facts:
-        stem = "e%02d" % ep["ep"]
-        src = r / (stem + ".mp4")
-        rec = transcribe(src, r / (stem + ".speech"), spoken)
-        if len(rec["lines"]) >= 6:
-            spoken = rec["language"]
-        ep["black"] = contact(src, r / (stem + ".jpg"), ep["dur"])
-        ep["lines"] = rec["lines"]
-        ep["language"] = rec["language"]
-        ep["engine"] = rec.get("engine", "cpu-small")
+    # One independent chronological scan per story. Do not hold up speech
+    # recognition on the 1080p black-frame and thumbnail decode.
+    with ThreadPoolExecutor(max_workers=1) as scan:
+        sheets = []
+        for ep in facts:
+            stem = "e%02d" % ep["ep"]
+            src = r / (stem + ".mp4")
+            sheets.append(scan.submit(contact, src, r / (stem + ".jpg"), ep["dur"]))
+            rec = transcribe(src, r / (stem + ".speech"), spoken)
+            if len(rec["lines"]) >= 6:
+                spoken = rec["language"]
+            ep["lines"] = rec["lines"]
+            ep["language"] = rec["language"]
+            ep["engine"] = rec.get("engine", "cpu-small")
+        for ep, sheet in zip(facts, sheets):
+            ep["black"] = sheet.result()
     require(sum(len(e["lines"]) for e in facts) > 10, "dialogue evidence unavailable")
     data = dict(sid=row["sid"], dur=round(duration, 2), episodes=facts)
     save(root / "source.json", data)

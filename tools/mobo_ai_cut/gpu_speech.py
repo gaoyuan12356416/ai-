@@ -27,6 +27,20 @@ def validate_response(result, digest, seconds, lang):
 
 
 def offload(wav, lang):
+    # One GPU decoder. Other processes should use CPU immediately instead of
+    # transferring a whole episode and waiting for a busy device.
+    import fcntl
+    if not (CONFIG / "enabled").is_file():
+        return
+    try:
+        with (CONFIG / "device.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return _send(wav, lang)
+    except OSError:
+        return
+
+
+def _send(wav, lang):
     if not (CONFIG / "enabled").is_file() or not 0 < wav.stat().st_size < LIMIT:
         return
     try:
