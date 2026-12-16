@@ -143,6 +143,14 @@ class XAutoPostStoreError(RuntimeError):
         super().__init__(str(message or "X auto publishing storage error")[:500])
 
 
+class BatchUsageChanged(XAutoPostStoreError):
+    """Another account claimed a copy before this selection could commit."""
+
+    def __init__(self, used_by_others: int):
+        super().__init__("x_auto_batch_usage_changed", "同批素材分配次数已变化，重新排序", 409)
+        self.used_by_others = used_by_others
+
+
 @dataclass(frozen=True)
 class AuditActor:
     user_id: str = ""
@@ -2913,6 +2921,12 @@ class XAutoPostStore:
                     raise XAutoPostStoreError(
                         "x_auto_batch_material_limit", "该素材已达到本批分配账号上限", 409
                     )
+                # Check the captured count before contacting the reuse broker.
+                # Account assignments only grow, even after a provisional release.
+                allocation = (selection_snapshot or {}).get("material_allocation")
+                if (allocation and allocation.get("policy") == "x-material-coverage-v1"
+                        and allocation["prior_accounts"] < used_by_others):
+                    raise BatchUsageChanged(used_by_others)
             if task["trigger_priority"] == 1 and "mobo_upcoming" in (selection_snapshot or {}):
                 timing = selection_snapshot.get("hit_publish_timing") or {}
                 self._check_mobo_daily_limit(conn, task, max(now, timing.get("publish_at_utc") or now))
@@ -3268,6 +3282,15 @@ class XAutoPostStore:
             ).fetchone()
         assert result is not None
         return _task_from_row(result)
+
+    def batch_material_usage(self, run_id: int, account_id: str) -> Dict[str, int]:
+        """One slot per distinct sibling account, including pending reservations."""
+        with self._reader() as conn:
+            return dict(conn.execute(
+                """SELECT material_id, COUNT(*) FROM x_auto_batch_material_account
+                   WHERE run_id=? AND account_id<>? GROUP BY material_id""",
+                (run_id, account_id),
+            ))
 
     def batch_full_material_ids(self, run_id: int, account_id: str, limit: int) -> frozenset[str]:
         with self._reader() as conn:

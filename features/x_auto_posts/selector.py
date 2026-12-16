@@ -14,6 +14,8 @@ from features import material_upload_time
 from features.hit_publish import future_allowed, future_scope, FUTURE_TIMES, target_language
 from features.drama_launch_window import normalize as launch_window, bounds as launch_bounds, is_range, release_timing
 
+import heapq
+from itertools import count
 import re
 import urllib.parse
 from dataclasses import dataclass, field, replace
@@ -461,6 +463,7 @@ class SelectionRequest:
     wait_for_availability: bool = False
     batch_full_material_ids: frozenset[str] = frozenset()
     release_anchor: Optional[int] = None
+    batch_material_usage: Optional[Mapping[str, int]] = None
     upload_bounds: Optional[Tuple[Optional[int], Optional[int]]] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -1148,17 +1151,40 @@ class TwoStageSelector:
             from features.x_tag_publish.release_coverage import ordered
             dramas = ordered(self._run_store, request, dramas, drama_rows,
                              initial_blacklist.material_data_source_ids, self._profile_context.value)
-        for drama in dramas:
-            if percentile_materials is not None:
-                materials = percentile_materials[drama.catalog, drama.content_id]
-            else:
-                material_rows = self.source.list_material_rows(content_id=drama.content_id,
-                                                                language=language, **source_filters)
-                materials = self._eligible_materials(request, drama, material_rows, initial_blacklist,
-                                                     metric_snapshot, rejection_counts)
+        usage = request.batch_material_usage
+        deferred = []
+        sequence = count()
+        rejected_titles = set()
+
+        def defer(drama, material, used):
+            # The original drama/material rank breaks ties at the same load.
+            heapq.heappush(deferred, (used, next(sequence), drama, material))
+
+        def groups():
+            # Keep catalog reads lazy. Try unused originals in the normal order,
+            # then the least used remaining ones across *all* eligible dramas.
+            for drama in dramas:
+                if percentile_materials is not None:
+                    materials = percentile_materials[drama.catalog, drama.content_id]
+                else:
+                    rows = self.source.list_material_rows(content_id=drama.content_id,
+                                                          language=language, **source_filters)
+                    materials = self._eligible_materials(request, drama, rows, initial_blacklist,
+                                                         metric_snapshot, rejection_counts)
+                yield drama, materials, 0
+            while deferred:
+                used, _, drama, item = heapq.heappop(deferred)
+                if (drama.catalog, drama.content_id) not in rejected_titles:
+                    yield drama, (item,), used
+
+        for drama, materials, prior in groups():
             for material in materials:
-                if material.source.material_id in request.batch_full_material_ids:
+                mid = material.source.material_id
+                if mid in request.batch_full_material_ids:
                     self._reject(rejection_counts, "material_batch_limit")
+                    continue
+                if usage is not None and not prior and usage.get(mid, 0):
+                    defer(drama, material, usage[mid])
                     continue
                 if not _https_url(material.source.media_url):
                     self._reject(rejection_counts, "material_hard_gate")
@@ -1218,6 +1244,9 @@ class TwoStageSelector:
                 if request.candidate_pool:
                     from features.publish_candidate_pool import POLICY
                     snapshot["candidate_pool"] = dict(policy=POLICY, run_id=request.run_id)
+                if usage is not None:
+                    snapshot["material_allocation"] = dict(
+                        policy="x-material-coverage-v1", prior_accounts=prior, material_id=mid)
                 if is_range(window) and drama.deploy_time > now_epoch:
                     snapshot["hit_publish_timing"] = release_timing(drama.deploy_time, now_utc)
                 if not reserve:
@@ -1250,6 +1279,11 @@ class TwoStageSelector:
                     if conflict_code == 'x_dw_daily_full':
                         self._reject(rejection_counts, conflict_code)
                         break
+                    if conflict_code == "x_auto_batch_usage_changed" and usage is not None:
+                        # Reconsider this original at its new load. A concurrent
+                        # assignment must not consume this account's last option.
+                        defer(drama, material, exc.used_by_others)
+                        continue
                     if conflict_code == "x_auto_batch_material_limit":
                         self._reject(rejection_counts, "material_batch_limit")
                         continue
@@ -1287,6 +1321,10 @@ class TwoStageSelector:
                     initial_blacklist_sha256=initial_blacklist.sha256,
                     final_blacklist_sha256=final_blacklist.sha256,
                 )
+            else:
+                continue
+            # A break rejects the entire title, including its deferred edits.
+            rejected_titles.add((drama.catalog, drama.content_id))
         if request.release_anchor:
             coverage = self._profile_context.value.get('coverage', {})
             if coverage.get('missing'):

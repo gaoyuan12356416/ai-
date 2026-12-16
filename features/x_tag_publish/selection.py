@@ -166,7 +166,13 @@ class ProfileSelector(TwoStageSelector):
                     raise NoEligibleMaterial({'x_dw_prelaunch_paused': 1})
                 request = replace(request, release_anchor=launch_anchor(run))
             limit = frozen.get('batch_material_account_limit')
-            if limit is not None:
+            pool = (frozen.get('candidate_pool') or {}).get('pool') or {}
+            if (reserve and limit is not None and limit > 1 and pool.get('kind') == 'material'
+                    and len(pool['ids']) > 1):
+                usage = self._run_store.batch_material_usage(run.id, request.account_id)
+                full = frozenset(mid for mid, used in usage.items() if used >= limit)
+                request = replace(request, batch_full_material_ids=full, batch_material_usage=usage)
+            elif limit is not None:
                 full = self._run_store.batch_full_material_ids(run.id, request.account_id, limit)
                 request = replace(request, batch_full_material_ids=full)
             if frozen.get('candidate_pool'):
