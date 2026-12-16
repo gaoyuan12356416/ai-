@@ -334,6 +334,32 @@
       return false;
     } finally { if (current === serial && generation === epoch) { busy = false; updateControls(); } }
   }
+  function isYesterday() {
+    const day = utcDate(new Date(Date.now() - 86400000));
+    return applied?.get('start') === day && applied.get('end') === day;
+  }
+  function canFollowYesterday() {
+    return allowed && !document.hidden && !busy && !dirty && !exporting && !retained
+      && report?.meta.warehouse_version && isYesterday()
+      && !$('#fetch-report-data')?.disabled && !document.querySelector('.multi-filter[open]');
+  }
+  let checkingVersion = false;
+  async function followYesterday() {
+    if (checkingVersion || !canFollowYesterday()) return;
+    const current = serial, generation = epoch, version = report.meta.warehouse_version;
+    checkingVersion = true;
+    try {
+      // GET only. Never start a collection when a report tab is left open.
+      const result = await request(API + '/refresh?after=' + encodeURIComponent(version));
+      if (generation !== epoch || current !== serial || !canFollowYesterday()) return;
+      if (result.state === 'complete' && result.version > version) {
+        await loadReport(new URLSearchParams(applied));
+      }
+    } catch (error) {
+      // A failed status check must leave the displayed report intact.
+      if (generation === epoch && current === serial && (error.status === 401 || error.status === 403)) denied(error);
+    } finally { checkingVersion = false; }
+  }
   function renderQuality() {
     const quality = report.quality, warnings = [];
     const missing = Array.isArray(quality.missing_dates) ? quality.missing_dates : [];
@@ -511,7 +537,7 @@
     const platforms = applied.getAll('platform');
     $('#report-period').textContent = (report.meta.start || applied.get('start')) + ' — ' + (report.meta.end || applied.get('end')) + ' · UTC · ' + (platforms.length ? platforms.map(platformLabel).join(' / ') : '全部渠道') + (report.quality.complete === false ? ' · 合计不完整' : '');
     $('#report-updated').textContent = report.meta.data_source === 'ads_ai_hourly_warehouse'
-      ? '每小时更新 · 最近同步：' + stamp(report.meta.fetched_at) + (report.meta.snapshot_stale ? ' · 更新延迟，正在显示上次成功数据' : '')
+      ? '每小时更新 · 最近同步：' + stamp(report.meta.fetched_at) + (report.meta.snapshot_stale ? ' · 更新延迟，正在显示上次成功数据' : '') + (isYesterday() ? ' · 新数据就绪后自动刷新' : '')
       : '源数据更新：' + stamp(report.meta.source_updated_at) + ' · 查询时间：' + stamp(report.meta.fetched_at);
     renderQuality(); renderKpis(); renderGantt(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
   }
@@ -624,5 +650,7 @@
   document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!event.composedPath().includes(node)) node.open = false; }); });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; }); });
   window.addEventListener('pagehide',() => { ++epoch; ++serial; ++exportSerial; reportController?.abort(); exportController?.abort(); });
+  window.setInterval(followYesterday, 60000);
+  document.addEventListener('visibilitychange', followYesterday);
   void initialize();
 })();

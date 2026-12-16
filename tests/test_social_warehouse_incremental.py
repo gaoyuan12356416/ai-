@@ -145,6 +145,27 @@ class IncrementalRefresh(unittest.TestCase):
         self.assertEqual(len(data['coverage']), 5)
         self.assertEqual({row['date']: row['revenue_cents'] for row in data['metrics']}, {OLD: 100, DAY: 321})
 
+    def test_late_purchase_feed_marks_only_the_site_and_day_using_provisional_income(self):
+        def batches(reader, catalog, platform, site, windows, first):
+            yield windows, [dict(kind='coverage', date=DAY, site_id=site), metric(date=DAY, kind='metric')]
+
+        def bills(query, day, site, *, provisional_purchases=False):
+            if day != DAY:
+                return []
+            if provisional_purchases:
+                return [metric(date=DAY, purchase_events=1, ad_events=0, iap_cents=130, iaa_cents=0)]
+            return [metric(date=DAY, purchase_events=0, ad_events=1, iap_cents=0, iaa_cents=42)]
+
+        with patch.object(job, 'read_catalogs', return_value=(self.catalog, CatalogErrors())), \
+             patch.object(job, 'PLATFORMS', {'facebook': {'sources': [{'site_id': '2049'}]}}), \
+             patch('features.social_analytics.publish_templates.freeze_labels'), \
+             patch.object(job, 'query_batches', batches), patch.object(job, 'daily_campaign_bills', bills), \
+             patch('builtins.print'):
+            data = job.collect({}, self.reader, end=TODAY, baseline=self.base())
+        self.assertEqual(data['provisional_purchase_days'], {SITE: [DAY]})
+        self.assertEqual(data['iaa_coverage'], {SITE: [DAY]})
+        self.assertEqual(data['metrics'][0]['revenue_cents'], 172)
+
 
 if __name__ == '__main__':
     unittest.main()

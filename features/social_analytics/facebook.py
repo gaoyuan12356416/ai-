@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -24,6 +25,8 @@ DEFAULT_LEDGER = "/mnt/data-disk/social-analytics/attribution.sqlite3"
 VERSION = "facebook-report-attribution-v1"
 SITES = ("2049", "2310")
 PARAMETERS = {"c", "af_adset", "af_adset_id", "af_ad", "af_ad_id", "af_channel", "af_c_id", "af_dp"}
+CONTROL_CHAR = re.compile(r"[\x00-\x1f]")
+logger = logging.getLogger(__name__)
 
 
 class AttributionError(ValueError):
@@ -61,7 +64,7 @@ def required(value):
     if isinstance(value, bool) or value is None:
         raise AttributionError("identity_field_invalid")
     result = str(value)
-    if not result or result != result.strip() or len(result) > 4096 or any(ord(c) < 32 for c in result):
+    if not result or result != result.strip() or len(result) > 4096 or CONTROL_CHAR.search(result):
         raise AttributionError("identity_field_invalid")
     return result
 
@@ -88,8 +91,8 @@ def take(row, names):
 
 
 @contextmanager
-def readonly(path):
-    deadline = time.monotonic() + 45
+def readonly(path, *, budget_seconds=45):
+    deadline = time.monotonic() + budget_seconds
     conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
     try:
         conn.row_factory = sqlite3.Row
@@ -733,8 +736,11 @@ def read_facebook(app):
     except (TypeError, ValueError):
         max_age = 300
     catalog, errors, metadata = [], {}, {}
+    started = time.monotonic()
     try:
-        with readonly(path) as conn:
+        # The progress handler also counts Python's per-link validation between
+        # SQLite steps. Keep both sites on one snapshot, with room for that work.
+        with readonly(path, budget_seconds=120) as conn:
             if [row[0] for row in conn.execute("SELECT version FROM social_facebook_schema")] != [VERSION]:
                 raise AttributionError("ledger_version_unsupported")
             pool_owners = index(rows(conn, "social_facebook_pool_owner", "*"), "record_id")
@@ -754,7 +760,8 @@ def read_facebook(app):
                                          error=("归属证据存在冲突，已列待归属" if state["conflict_count"] else
                                                 "归属采集过期或失败，使用上次安全快照" if not fresh else ""))
                     site_rows = []
-                    for record in iter_rows(conn, "social_facebook_identity", "*", "site_id='" + site + "'"):
+                    columns = "record_id,version,status,identity_json,publications_json,evidence_json"
+                    for record in iter_rows(conn, "social_facebook_identity", columns, "site_id='" + site + "'"):
                         if record["version"] != VERSION:
                             raise AttributionError("ledger_version_unsupported")
                         identity = obj(record["identity_json"])
@@ -795,13 +802,24 @@ def read_facebook(app):
                             identity.update(owner="", owner_label="待归属")
                         site_rows.append(identity)
                     catalog.extend(site_rows)
-                except Exception:
+                except Exception as exc:
+                    logger.warning("facebook_catalog_read_failed site=%s error=%s seconds=%.2f", site,
+                                   _catalog_error(exc), time.monotonic() - started)
                     metadata[key] = dict(state="unavailable", freshness="stale",
                                          error="归属账本未同步或读取失败，待核实")
                     errors[key] = metadata[key]["error"]
-    except Exception:
+    except Exception as exc:
+        logger.warning("facebook_catalog_read_failed site=all error=%s seconds=%.2f",
+                       _catalog_error(exc), time.monotonic() - started)
         for site in SITES:
             key = "facebook:" + site
             errors[key] = "归属账本未同步或读取失败，待核实"
             metadata[key] = dict(state="unavailable", freshness="stale", error=errors[key])
     return catalog, errors, metadata
+
+
+def _catalog_error(exc):
+    # Never include a path, a URL, or the contents of a frozen identity.
+    if isinstance(exc, sqlite3.OperationalError) and str(exc) == "interrupted":
+        return "sqlite_interrupted"
+    return type(exc).__name__

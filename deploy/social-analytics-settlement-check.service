@@ -1,0 +1,12 @@
+[Unit]
+Description=Check yesterday's verified social analytics settlement
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/social-analytics-warehouse/current
+ExecStart=/usr/bin/python3 -B -m features.social_analytics.settlement_check
+TimeoutStartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true

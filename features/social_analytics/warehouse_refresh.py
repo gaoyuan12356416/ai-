@@ -175,10 +175,33 @@ def query_batches(reader, catalog, platform, site, windows, first):
             yield from pool.map(read_batch, batches[offset:offset + workers])
 
 
-def collect(env, reader, start=None, end=None, *, baseline=None):
+def publication_catalog(env):
+    started = time.monotonic()
     catalog, errors = read_catalogs(env, list(PLATFORMS))
     if errors:
-        raise RuntimeError('publication_catalog_unavailable')
+        failed = {key.partition(':')[0] for key in errors}
+        print(encoded(dict(event='catalog_retry', sources=sorted(errors),
+                           seconds=round(time.monotonic() - started, 2))), flush=True)
+        # Both Facebook sites must come from one transaction. Discard any
+        # partial result for that platform before opening its replacement.
+        catalog = [row for row in catalog if row['platform'] not in failed]
+        time.sleep(2)
+        retry, retry_errors = read_catalogs(env, sorted(failed))
+        if retry_errors:
+            print(encoded(dict(event='catalog_failed', sources=sorted(retry_errors))), flush=True)
+            raise RuntimeError('publication_catalog_unavailable')
+        catalog.extend(retry)
+        order = {platform: index for index, platform in enumerate(PLATFORMS)}
+        catalog.sort(key=lambda row: order[row['platform']])
+        errors.source_metadata.update(retry_errors.source_metadata)
+        errors.clear()
+    print(encoded(dict(event='catalog_complete', rows=len(catalog),
+                       seconds=round(time.monotonic() - started, 2))), flush=True)
+    return catalog, errors
+
+
+def collect(env, reader, start=None, end=None, *, baseline=None):
+    catalog, errors = publication_catalog(env)
     from .publish_templates import freeze_labels
     freeze_labels(catalog, env)
     end = end or datetime.now(timezone.utc).date().isoformat()
@@ -235,7 +258,7 @@ def collect(env, reader, start=None, end=None, *, baseline=None):
         if platform == 'tiktok':
             from .tiktok_scope import keyed, reconcile_insight_cents
             reconcile_insight_cents(source_rows)
-        covered = []
+        covered, provisional = [], []
         if end >= FIRST_DAY:
             daily = defaultdict(list)
             for row in source_rows:
@@ -247,6 +270,7 @@ def collect(env, reader, start=None, end=None, *, baseline=None):
                 print(encoded(dict(event='bill_read', date=day, site=site)), flush=True)
                 bills = daily_campaign_bills(reader.query, day, site)
                 if any(r["ad_events"] for r in bills) and not any(r["purchase_events"] for r in bills):
+                    provisional.append(day)
                     bills.extend(daily_campaign_bills(reader.query, day, site, provisional_purchases=True))
                 if platform == 'tiktok':
                     allocate_tiktok_cents(bills)
@@ -258,22 +282,25 @@ def collect(env, reader, start=None, end=None, *, baseline=None):
             source_rows = [row for batch in daily.values() for row in batch]
         if platform == 'tiktok':
             source_rows = [keyed(row) for row in source_rows]
-        return source_key(platform, site), source_rows, sorted(populated), covered
+        return source_key(platform, site), source_rows, sorted(populated), covered, provisional
 
     # A short window has a single batch per source. Read at most two at
     # once. Longer ranges already parallelize within the Facebook reader.
     short = (date.fromisoformat(end) - date.fromisoformat(start)).days < 7
+    provisional_days = {}
     if short:
         with ThreadPoolExecutor(max_workers=2) as pool:
             batches = list(pool.map(fetch, sources))
         # One full-catalog collision/eligibility pass for all five sources.
-        raw = (row for _, rows, _, _ in batches for row in rows)
+        raw = (row for _, rows, _, _, _ in batches for row in rows)
         _, accepted, _, _ = restrict(catalog, raw, end)
-        for key, rows, days, covered in batches:
+        for key, rows, days, covered, provisional in batches:
+            provisional_days[key] = provisional
             coverage[key], iaa_coverage[key] = days, covered
             print(encoded(dict(event='window_complete', source=key, rows=len(rows))), flush=True)
     else:
-        for key, rows, days, covered in map(fetch, sources):
+        for key, rows, days, covered, provisional in map(fetch, sources):
+            provisional_days[key] = provisional
             _, facts, _, audit = restrict(catalog, rows, end)
             accepted.extend(facts)
             coverage[key], iaa_coverage[key] = days, covered
@@ -290,7 +317,8 @@ def collect(env, reader, start=None, end=None, *, baseline=None):
         titles.update({value: dict(drama_english_name='', drama_english_status='unavailable') for value in missing})
     print(encoded(dict(event='titles_complete', rows=len(titles))), flush=True)
     return dict(catalog=catalog, metrics=accepted, coverage=coverage, iaa_coverage=iaa_coverage, titles=titles,
-                start=start, end=end, catalog_errors=dict(errors), source_metadata=errors.source_metadata)
+                start=start, end=end, catalog_errors=dict(errors), source_metadata=errors.source_metadata,
+                provisional_purchase_days=provisional_days)
 
 
 def collect_titles(reader, ids):
@@ -554,6 +582,9 @@ def refresh(env, root, start=None, end=None, *, full=False):
             raise RuntimeError('warehouse_duplicate_effect')
         manifest = {key: data[key] for key in ('start', 'end', 'coverage', 'catalog_errors', 'source_metadata')}
         manifest['iaa_coverage'] = data.get('iaa_coverage', {})
+        # Only for the just-read window. This does not change billing or
+        # mark a legitimate day with zero purchases as unavailable.
+        manifest['provisional_purchase_days'] = data.get('provisional_purchase_days', {})
         manifest.update(version=version, started_at=started, generated_at=now(),
                         database='snapshots/' + version + '.sqlite3', tables={table: len(rows) for table, rows in values.items()})
         manifest['refresh_start'] = baseline.cut if baseline else data['start']
