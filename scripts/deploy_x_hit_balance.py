@@ -43,6 +43,11 @@ def stage(folder, commit):
         (candidate/name).chmod(0o644)
     for suite in SUITES:
         name = suite.replace('.', '/') + '.py'
+        if suite == 'scripts.test_x_auto_post_runner':
+            # The installed Tag runner and its tests use port 18843 and
+            # distinct locks. Keep that pair together on the composite image.
+            assert (candidate/name).read_bytes() == (previous/name).read_bytes()
+            continue
         release.atomic(owner.inside(candidate, name), (SOURCE/name).read_bytes())
     env = dict(os.environ, MOBOREELS_INSTITUTION_USER_ID='fixture',
                PYTHONPATH=str(candidate/'tests'),
