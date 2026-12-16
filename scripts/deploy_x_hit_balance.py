@@ -1,4 +1,4 @@
-"""Extend X Tag balancing to drama pools without replacing the publishing ledger."""
+"""Extend X Tag balancing to automatic templates without replacing the publishing ledger."""
 import argparse
 import json
 import os
@@ -12,13 +12,14 @@ sys.path.insert(0, str(SOURCE))
 from scripts import deploy_mobo_upcoming as owner
 from scripts import deploy_hit_drama as release
 
-owner.BASE = 'ac6c5d806b49e9e504e8be9cf5899316acfa6838'
+owner.BASE = 'a978d8f16841a0dbcedbdb94433e51222865b855'
 LINK, _, DB = release.settings('x')
-FILES = ('features/x_tag_publish/selection.py',)
+FILES = ('features/x_tag_publish/selection.py', 'features/x_auto_posts/service.py')
 SUITES = ('tests.test_x_material_coverage', 'tests.test_x_batch_material_limit',
           'tests.test_x_drama_limit', 'tests.test_x_mobo_upcoming', 'tests.test_x_mobo_paid_metrics',
           'scripts.test_x_auto_post_selector', 'scripts.test_x_auto_post_store',
-          'scripts.test_x_auto_post_validation')
+          'scripts.test_x_auto_post_validation', 'scripts.test_x_auto_post_service',
+          'scripts.test_x_auto_post_runner', 'tests.test_dw_x_coverage')
 
 
 def stage(folder, commit):
@@ -44,6 +45,7 @@ def stage(folder, commit):
         name = suite.replace('.', '/') + '.py'
         release.atomic(owner.inside(candidate, name), (SOURCE/name).read_bytes())
     env = dict(os.environ, MOBOREELS_INSTITUTION_USER_ID='fixture',
+               PYTHONPATH=str(candidate/'tests'),
                MOBOREELS_MACRO_ENV_FILE=str(folder/'unused-fixture.env'))
     subprocess.run([sys.executable, '-B', '-m', 'unittest', '-q', *SUITES],
                    env=env, cwd=candidate, check=True, timeout=180)

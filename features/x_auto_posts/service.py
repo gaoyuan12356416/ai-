@@ -639,6 +639,7 @@ class XAutoPostService:
                         rules=selector_rules(template.config, account=account),
                         preview_upcoming=preview_plan,
                         batch_full_material_ids=frozenset(full),
+                        batch_material_usage=dict(usage),
                         now=self._now(),
                     )
                 )

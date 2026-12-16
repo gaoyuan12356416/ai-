@@ -66,7 +66,7 @@ class BatchLimitTests(unittest.TestCase):
     @patch("features.x_auto_posts.service.TwoStageSelector", TwoStageSelector)
     @patch("features.x_material_effects.reuse.client", return_value={"ok":True,"blocked":[]})
     def test_preview_falls_through_and_exhausts_without_persistent_allocations(self, _broker):
-        for limit, expected in [(1, ["101","102"]), (2, ["101","101","102","102"])]:
+        for limit, expected in [(1, ["101","102"]), (2, ["101","102","101","102"])]:
             t = self.template(limit)
             for _ in range(2):
                 result = self.service.preview(t["id"], {"expected_version": t["version"]})

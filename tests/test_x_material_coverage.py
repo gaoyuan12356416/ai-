@@ -46,18 +46,22 @@ class Coverage(unittest.TestCase):
         ids = [mid for mid,_ in edits] if kind == 'material' else titles
         pool = dict(policy=POLICY, targets=[dict(catalog='dramawave', content_ids=titles)],
                     account_ids=accounts, pool=dict(kind=kind, ids=ids))
+        if kind == 'auto':
+            self.store.set_template_enabled(template.id, True, expected_version=template.version)
+        explicit = kind in ('material', 'drama')
         run = self.store.create_run(run_key='run-' + str(template.id), template_id=template.id,
-                                    template_version=template.version, trigger_type='manual',
+                                    template_version=template.version, trigger_type='auto' if kind == 'auto' else 'manual',
                                     scheduled_at_utc=NOW, shanghai_date='2026-08-05', publish_time='18:00',
-                                    blacklist_snapshot={'candidate_pool':pool})
+                                    blacklist_snapshot={'candidate_pool':pool} if explicit else {})
         self.run_id = run.id
         src = FakeSource([drama(d) for d in titles],
                          {d:[material(mid,d) for mid,c in edits if c==d] for d in titles})
         # A same-title edit is allowed only for drama pools. Other languages
         # and titles outside the pool must never enter either path.
         src.materials['C1'] += [material('103','C1'), material('104','C1',language='ja')]
-        src.dramas.append(drama('C0'))
-        src.materials['C0'] = [material('100','C0')]
+        if explicit:
+            src.dramas.append(drama('C0'))
+            src.materials['C0'] = [material('100','C0')]
         base = selector(src, FakeMetricStore())
         self.sel = ProfileSelector(src,base.metrics,base.history,self.store,material_validator=self.validator)
         return [self.store.create_task(run_id=run.id,account_id=a,language='en',
@@ -153,6 +157,44 @@ class Coverage(unittest.TestCase):
         self.assertNotIn('-', picked)
         self.assertEqual(self.store.batch_material_usage(self.run_id, '999'), Counter(picked))
         self.assertEqual(sum(call.args[0] == 'reserve' for call in self.broker.call_args_list), len(tasks))
+
+    def test_automatic_templates_balance_across_titles_and_keep_the_cap(self):
+        for kind in ('auto', 'run-now'):
+            tasks = self.plan(cap=2, size=13, kind=kind)
+            first = ['101','102','103','201','301','401']
+            window = rules(material_window_days=30)
+            self.assertEqual([self.choose(t, window) for t in tasks], first * 2 + ['-'])
+            self.assertEqual(self.choose(tasks[0], window), first[0])
+            self.assertEqual(self.store.batch_material_usage(self.run_id, '999'), Counter(first * 2))
+            for i, task in enumerate(tasks[:-1]):
+                info = self.store.get_task(task.id).selection['material_allocation']
+                self.assertEqual(info['prior_accounts'], i // len(first))
+
+    def test_automatic_legacy_history_still_forbids_reuse(self):
+        tasks = self.plan(cap=3, size=7, kind='auto')
+        self.assertEqual(list(map(self.choose, tasks)), ['101','102','103','201','301','401','-'])
+
+    def test_automatic_filters_on_each_account_before_balancing(self):
+        tasks = self.plan(cap=1, size=5, kind='auto')
+        self.validator.rejected = {'102', '201'}
+        with patch.object(self.store, 'full_dramas', return_value={('dramawave','C1')}):
+            self.assertEqual(self.choose(tasks[0]), '301')
+        self.assertEqual(list(map(self.choose, tasks[1:])), ['101','103','401','-'])
+        self.assertNotIn('104', self.validator.calls)
+
+    def test_concurrent_automatic_workers_recheck_prior_accounts(self):
+        tasks = self.plan(cap=3, size=10, kind='auto')
+        barrier = Barrier(len(tasks))
+        def stale(run_id, account):
+            barrier.wait(timeout=20)
+            return {}
+        with patch.object(self.store, 'batch_material_usage', side_effect=stale):
+            with ThreadPoolExecutor(max_workers=len(tasks)) as workers:
+                window = rules(material_window_days=30)
+                results = list(workers.map(lambda t: self.choose(t, window), tasks))
+        self.assertEqual(sorted(Counter(results).values()), [1,1,2,2,2,2])
+        self.assertNotIn('-', results)
+        self.assertEqual(self.store.batch_material_usage(self.run_id, '999'), Counter(results))
 
     def test_changed_load_can_still_fill_an_account_with_only_one_choice(self):
         tasks = self.plan(cap=2,size=3)

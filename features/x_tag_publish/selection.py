@@ -167,10 +167,11 @@ class ProfileSelector(TwoStageSelector):
                 request = replace(request, release_anchor=launch_anchor(run))
             limit = frozen.get('batch_material_account_limit')
             pool = (frozen.get('candidate_pool') or {}).get('pool') or {}
-            # One submitted drama can have many edits. Count originals across
-            # all titles in this run, keeping the frozen account cap.
+            from features.x_auto_posts.drama_limit import automatic_selection
+            # Scheduled and run-now templates share the same run ledger.
+            # Legacy explicit assignments keep their original targets.
             if reserve and limit is not None and (
-                pool.get('kind') == 'drama'
+                automatic_selection(frozen) or pool.get('kind') == 'drama'
                 or (pool.get('kind') == 'material' and limit > 1 and len(pool['ids']) > 1)
             ):
                 usage = self._run_store.batch_material_usage(run.id, request.account_id)
