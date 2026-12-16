@@ -140,9 +140,9 @@ class ChannelPool:
                 c.execute("ALTER TABLE youtube_channel_pool ADD COLUMN production_template TEXT NOT NULL DEFAULT 'channel'")
 
             fields = {row[1] for row in c.execute('PRAGMA table_info(youtube_channel_pool_item)')}
-            for name in ('content_id','app_id','assignment','channel_name','global_pool'):
+            for name in ('content_id','app_id','assignment','channel_name','global_pool','pin_order'):
                 if name not in fields:
-                    kind = "INTEGER NOT NULL DEFAULT 0" if name == 'global_pool' else "TEXT NOT NULL DEFAULT ''"
+                    kind = "INTEGER NOT NULL DEFAULT 0" if name in ('global_pool','pin_order') else "TEXT NOT NULL DEFAULT ''"
                     c.execute('ALTER TABLE youtube_channel_pool_item ADD COLUMN ' + name + ' ' + kind)
             c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS yt_pool_content
                          ON youtube_channel_pool_item(tenant,channel_id,content_id)
@@ -323,21 +323,33 @@ class ChannelPool:
         if (not isinstance(ids, list) or not 1 <= len(ids) <= 200
                 or any(type(i) is not int or not 0 < i < 2**63 for i in ids) or len(set(ids)) != len(ids)):
             raise WorkflowError('invalid_items', '请先选择要操作的待发布项')
-        rows = c.execute("""SELECT id,position FROM youtube_channel_pool_item WHERE tenant=? AND channel_id=?
-                            AND state='pending' ORDER BY position""", key).fetchall()
+        shared = not key[1]
+        rows = c.execute("""SELECT id,position,pin_order FROM youtube_channel_pool_item
+                            WHERE tenant=? AND channel_id=? AND global_pool=? AND state='pending'
+                            ORDER BY pin_order DESC,position,id""", (*key, int(shared))).fetchall()
         positions = {r['id']: i for i, r in enumerate(rows)}
         if any(i not in positions for i in ids):
-            raise WorkflowError('pool_item_changed', '只能操作当前频道尚未生成任务的队列项', 409)
+            raise WorkflowError('pool_item_changed', '该素材已不在当前待分配队列，请刷新后重试', 409)
         if action == 'remove':
             c.executemany("UPDATE youtube_channel_pool_item SET state='removed' WHERE id=?", [(i,) for i in ids])
             return
         i = positions[ids[0]]
-        offset = {'up': -1, 'down': 1}.get(str(data.get('direction')))
-        if not offset or not 0 <= i + offset < len(rows):
+        direction = data.get('direction')
+        if shared and direction in ('pin', 'unpin'):
+            # The caller checked the pool version under the same write lock.
+            # Keep the ordinary position intact so unpin restores it.
+            order = data['expected_version'] + 1 if direction == 'pin' else 0
+            c.execute("UPDATE youtube_channel_pool_item SET pin_order=? WHERE id=?", (order, ids[0]))
+            return
+        offset = {'up': -1, 'down': 1}.get(str(direction))
+        pinned = bool(rows[i]['pin_order'])
+        if (not offset or not 0 <= i + offset < len(rows)
+                or bool(rows[i + offset]['pin_order']) != pinned):
             raise WorkflowError('invalid_move', '该素材已在队列边界')
         other = rows[i + offset]
-        c.executemany("UPDATE youtube_channel_pool_item SET position=? WHERE id=?",
-                      [(other['position'], ids[0]), (rows[i]['position'], other['id'])])
+        field = 'pin_order' if pinned else 'position'
+        c.executemany(f"UPDATE youtube_channel_pool_item SET {field}=? WHERE id=?",
+                      [(other[field], ids[0]), (rows[i][field], other['id'])])
 
     def change(self, actor, local_id, action, data):
         if not isinstance(data, dict):

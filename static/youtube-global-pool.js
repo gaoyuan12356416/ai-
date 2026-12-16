@@ -132,18 +132,28 @@
       $('state').className='badge badge-'+(p.enabled?'green':'amber');
       $('state').textContent=(p.enabled?'已启用':'已暂停')+(dirty?' · 设置未保存':'');
     }
-    function item(r) {
+    function englishTitle(r) {
+      return r.english_title || ({loading:'读取中…',ambiguous:'英文名待核实',unavailable:'暂时无法读取'}[r.english_title_status] || '暂无英文名');
+    }
+    function item(r,index) {
+      const canMove=step=>{
+        if (tab==='all' && !r.pinned) return true;
+        const other=data.items[index+step];
+        return other ? other.pinned===r.pinned : step<0 ? page>1 : page*50<data.counts[tab];
+      };
       const jump = r.task_id ? `<a class="yg-link" href="/youtube-publish.html?task_id=${encodeURIComponent(r.task_id)}" target="_blank" rel="noopener">${r.group==='review'?'审核封面':'查看任务'} ↗</a>`:'';
       const video = /^[A-Za-z0-9_-]{11}$/.test(r.video_id||'') ? `<a class="yg-link" href="https://www.youtube.com/watch?v=${esc(r.video_id)}" target="_blank" rel="noopener">查看视频 ↗</a>`:'';
-      return `<article class="yg-entry">
-        <div><strong>${esc(r.name)}</strong><small>素材 ${esc(r.material_id)} · 内容 ${esc(r.content_id)} · ${esc(r.language||'未设语种')}</small>
+      return `<article class="yg-entry${r.pinned?' yg-pinned':''}">
+        <div>${r.pinned?'<span class="yg-pin-mark">已置顶</span>':''}<strong>${esc(r.name)}</strong><small>素材 ${esc(r.material_id)} · 内容 ${esc(r.content_id)} · ${esc(r.language||'未设语种')}</small>
         <small>入池人 ${esc(r.owner_name)}　${esc(time(r.created_at))}</small></div>
+        <div class="yg-english"><span>英文剧名</span><bdi class="${r.english_title?'':'yg-muted'}" data-english="${r.id}">${esc(englishTitle(r))}</bdi></div>
         <div><strong>${esc(r.channel_name||r.channel_id||'尚未分配')}</strong><small>${esc(r.assignment)}</small>
         ${r.reason?`<span class="yg-warning">${esc(r.reason)}</span>`:''}</div>
         <div><span class="badge badge-${r.group==='published'?'green':r.reason?'amber':'blue'}">${esc(r.label)}</span>
         <small>${r.published_at?'公开 '+esc(time(r.published_at)):r.publish_at?'计划 '+esc(time(r.publish_at)):''}</small></div>
-        <div class="yp-actions">${jump}${video}${r.queued?`<button class="yg-link" data-up="${r.id}">上移</button>
-        <button class="yg-link" data-down="${r.id}">下移</button><button class="yg-link yg-warning" data-remove="${r.id}">移除</button>`:''}</div>
+        <div class="yp-actions">${jump}${video}${r.queued?`<button type="button" class="yg-link yg-pin" data-pin="${r.id}" aria-pressed="${Boolean(r.pinned)}">${r.pinned?'取消置顶':'置顶'}</button>
+        <button class="yg-link" data-up="${r.id}" ${canMove(-1)?'':'disabled'}>上移</button>
+        <button class="yg-link" data-down="${r.id}" ${canMove(1)?'':'disabled'}>下移</button><button class="yg-link yg-warning" data-remove="${r.id}">移除</button>`:''}</div>
         </article>`;
     }
     function render(reset) {
@@ -159,6 +169,7 @@
       const meta=data.profile_meta;
       $('asof').textContent=meta.end?'画像统计至 '+meta.end+'（UTC） · 更新于 '+time(meta.updated_at):'收入画像正在准备';
       $('tabs').innerHTML=Object.entries(tabs).map(([key,name])=>`<button type="button" data-tab="${key}" aria-pressed="${tab===key}">${name}<b>${data.counts[key]}</b></button>`).join('');
+      $('head').hidden=!data.items.length;
       $('list').innerHTML=data.items.map(item).join('') || `<div class="yg-empty">${data.counts.all?'暂无「'+tabs[tab]+'」素材':'还没有素材，可从素材库选择视频或批量粘贴素材 ID。'}</div>`;
       const pages=Math.max(1,Math.ceil(data.counts[tab]/50));
       $('prev').disabled=page<=1;
@@ -167,14 +178,40 @@
       renderChannels();
       renderPlans();
     }
+    async function fillTitles(token,url) {
+      // Late responses may update only the same queue item's label. Keep the
+      // displayed order, version and unsaved schedule edits intact.
+      const waiting=new Map(data.items.filter(r=>r.english_title_status==='loading')
+        .map(r=>[r.id,$('list').querySelector(`[data-english="${r.id}"]`)]));
+      if (!waiting.size) return;
+      for (const delay of [600,1200,2400,4000,6000,12000]) {
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        if (token!==serial) return;
+        let result;
+        try { result=await api(url); } catch { break; }
+        if (token!==serial) return;
+        for (const r of result.items) {
+          const cell=waiting.get(r.id);
+          if (!cell || r.english_title_status==='loading') continue;
+          cell.textContent=englishTitle(r);
+          cell.classList.toggle('yg-muted',!r.english_title);
+          waiting.delete(r.id);
+        }
+        if (!waiting.size) return;
+      }
+      for (const cell of waiting.values()) cell.textContent='暂时无法读取';
+    }
     async function read(reset=false,text='') {
       const token=++serial;
+      const url='/global-pool?'+new URLSearchParams({state:tab,page});
       lock(true);
       try {
-        data=await api('/global-pool?'+new URLSearchParams({state:tab,page}));
+        const result=await api(url);
         if (token!==serial) return;
+        data=result;
         if (!data.items.length && page>1) { page--; return await read(reset,text); }
         render(reset); notice(text);
+        void fillTitles(token,url);
       } catch(err) { notice(err.message,true); }
       finally { if (token===serial) lock(false); }
     }
@@ -184,7 +221,9 @@
       try {
         await api('/global-pool/'+action,{method:'POST',body:JSON.stringify({...body,expected_version:action==='settings'?editVersion:data.pool.version})});
         if (dirty && action!=='settings' && editVersion===data.pool.version) editVersion++;
+        if (body.direction==='pin') page=1;
         await read(action==='settings',text);
+        if (body.direction==='pin') $('tabs').scrollIntoView({block:'nearest'});
       } catch(err) { notice(err.message,true); }
       finally { lock(false); }
     }
@@ -227,9 +266,12 @@
         </fieldset></section>
         <section class="panel"><fieldset id="yg-tools" disabled>
           <div class="yg-line"><h2>素材队列</h2><div class="yp-actions">${btn('refresh','刷新队列')+btn('paste','批量添加 ID')+btn('choose','从素材库选择',true)}</div></div>
+          <small>置顶素材优先安排到符合条件的最早空档。已分配和已预约的任务保持不变。</small>
           <div id="yg-pastebox" hidden><textarea id="yg-ids" class="textarea" rows="4" placeholder="粘贴素材 ID，支持换行或逗号分隔" aria-label="素材 ID"></textarea>
           <div class="yp-actions">${btn('preview','校验并预览',true)}<small>按输入顺序入池，大批量自动拆分，统一确认。</small></div></div>
-          <nav id="yg-tabs" aria-label="全局素材状态"></nav><div id="yg-list"></div>
+          <nav id="yg-tabs" aria-label="全局素材状态"></nav>
+          <div id="yg-head" hidden><span>素材信息</span><span>英文剧名</span><span>分配频道</span><span>发布状态</span><span>操作</span></div>
+          <div id="yg-list"></div>
           <footer class="yp-actions">${btn('prev','上一页')}<span id="yg-page"></span>${btn('next','下一页')}</footer>
         </fieldset></section>`;
       const options = {notice,lock,done:async(n,skipped)=>{
@@ -272,7 +314,12 @@
         if (key) {tab=key;page=1;void read();}
       };
       $('list').onclick=e=>{
-        const {remove,up,down}=e.target.dataset;
+        const {remove,up,down,pin}=e.target.dataset;
+        if (pin) {
+          const pinned=e.target.getAttribute('aria-pressed')==='true';
+          void change('move',{item_id:Number(pin),direction:pinned?'unpin':'pin'},
+            pinned?'已取消置顶，恢复普通排队。':'已置顶，匹配到可用频道后优先安排。');
+        }
         if (remove && window.confirm('确定从全局池移除这条素材？')) void change('remove',{item_ids:[Number(remove)]},'已移除。');
         if (up||down) void change('move',{item_id:Number(up||down),direction:up?'up':'down'},'已更新队列顺序。');
       };

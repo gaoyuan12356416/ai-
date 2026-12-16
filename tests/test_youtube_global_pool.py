@@ -7,6 +7,7 @@ import unittest
 
 import test_youtube_channel_pool as support
 from features.youtube_auto_publish.global_pool import random_times, upcoming_slots
+from features.youtube_auto_publish.pool_titles import catalog_titles
 from features.youtube_auto_publish.pool_profiles import attribution, details, refresh, language
 from features.youtube_auto_publish.templates import WorkflowError
 
@@ -173,14 +174,112 @@ class GlobalTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as workers:
             list(workers.map(lambda _:self.case.planner.tick(),range(2)))
         self.case.planner.tick()
-        self.assertEqual([r['material']['id'] for r in self.case.tasks()],['11','10'])
-        self.assertEqual(len({r['channel']['id'] for r in self.case.tasks()}),2)
+        # Parallel preparations can commit in reverse order. Check which
+        # material actually won the first-ranked channel's reservation.
+        self.assertEqual(sorted((r['channel']['id'],r['material']['id']) for r in self.case.tasks()),
+                         [('1','11'),('2','10')])
         self.add('18')
         with patch.object(self.case.planner,'prepare',return_value=False):
             self.case.planner.tick()
         self.post('pause')
         self.assertEqual(len(self.listing('pending')['items']),1)
         self.assertEqual(len(self.case.tasks()),2)
+
+    def test_pin_page_two_multiple_pins_and_restore_normal_order(self):
+        self.add(*(str(n) for n in range(100,154)))
+        last = self.pool.listing(self.actor,'pending',2)['items'][-1]['id']
+        before = self.listing('pending')
+        first, second = [r['id'] for r in before['items'][:2]]
+        self.post('move', item_id=last, direction='pin')
+        with self.assertRaises(WorkflowError) as stale:
+            self.post('move', item_id=first, direction='pin', expected_version=before['pool']['version'])
+        self.assertEqual(stale.exception.status,409)
+        self.post('move', item_id=second, direction='pin')
+        self.assertEqual([r['id'] for r in self.listing('pending')['items'][:3]], [second,last,first])
+        self.assertEqual([r['id'] for r in self.listing()['items'][:2]], [second,last])
+        self.post('move', item_id=last, direction='up')
+        self.assertEqual([r['id'] for r in self.listing('pending')['items'][:2]], [last,second])
+        with self.assertRaises(WorkflowError):
+            self.post('move', item_id=first, direction='up')
+        self.post('move', item_id=last, direction='unpin')
+        self.post('move', item_id=second, direction='unpin')
+        self.assertEqual(self.listing('pending')['items'],before['items'])
+        self.assertEqual(self.pool.listing(self.actor,'pending',2)['items'][-1]['id'], last)
+
+    def test_pin_wins_first_eligible_slot_without_blocking_or_reassigning(self):
+        self.seed(ch=1)  # Normally wins the drama, but has the later time.
+        self.configure(mode='random',daily_count=1)
+        with self.w.db(True) as c:
+            for ch, at in zip(self.channels,('12:00','18:00')):
+                c.execute("UPDATE youtube_global_plan SET times=? WHERE channel_id=?", (json.dumps([at]), ch))
+        self.add('11','3','10')
+        normal, japanese, priority = [r['id'] for r in self.listing('pending')['items']]
+        self.post('move', item_id=priority, direction='pin')
+        self.post('move', item_id=japanese, direction='pin')  # No Japanese channel.
+        self.post('enable')
+        self.case.planner.tick()
+        tasks = self.case.tasks()
+        self.assertEqual([(t['material']['id'],t['channel']['id']) for t in tasks],[('10','1'),('11','2')])
+        self.assertLess(tasks[0]['publish_at'],tasks[1]['publish_at'])
+        self.assertTrue(self.listing('unmatched')['items'][0]['pinned'])
+        self.assertFalse(any(r['pinned'] or r['queued'] for r in self.listing('assigned')['items']))
+        with self.assertRaises(WorkflowError) as bound:
+            self.post('move', item_id=normal, direction='pin')
+        self.assertEqual(bound.exception.status,409)
+        self.post('move', item_id=japanese, direction='unpin')
+        self.case.planner.tick()
+        self.assertEqual(self.case.tasks(), tasks)
+
+    def test_pin_invalidates_plan_in_progress_and_is_tenant_scoped(self):
+        from features.youtube_auto_publish.global_planner import rank
+        self.configure(channels=self.channels[:1],times=['12:00'])
+        self.add('10','11')
+        target = self.listing('pending')['items'][1]['id']
+        with self.assertRaises(WorkflowError):
+            self.pool.change(dict(self.actor,tenant_key='other'),'move',
+                             dict(item_id=target,direction='pin',expected_version=0))
+        self.post('enable')
+        def on_rank(*args):
+            if not self.listing('pending')['items'][0]['pinned']:
+                self.post('move',item_id=target,direction='pin')
+            return rank(*args)
+        with patch('features.youtube_auto_publish.global_planner.rank',side_effect=on_rank):
+            self.case.planner.tick()
+        self.assertEqual(self.case.tasks(),[])
+        self.case.planner.tick()
+        self.assertEqual([t['material']['id'] for t in self.case.tasks()],['11'])
+        self.assertIn('已安排',self.listing('unmatched')['items'][0]['reason'])
+
+    def test_english_titles_use_product_exact_content_and_unique_series(self):
+        keys = (('1479','a'), ('3360','a'), ('1479','b'), ('1479','c'), ('1479','d'))
+        rows = [(1479,'a','1','One'),(1479,'A','2','Other'),(3360,'a','4','Two'),
+                (1479,'b','3','Name'),(1479,'b','3','Alternate'),(1479,'c','4','Same'),
+                (1479,'c','5','Same'),(1479,'d','6',None)]
+        def query(sql):
+            self.assertIn('e.app_id=s.app_id',sql)
+            self.assertIn("e.language='en'",sql)
+            return [(json.dumps(r).encode().hex(),) for r in rows]
+        titles = catalog_titles(query,keys)
+        self.assertEqual([titles[k] for k in keys],[('One','matched'),('Two','matched'),
+                         ('','ambiguous'),('','ambiguous'),('','missing')])
+
+    def test_snapshot_and_catalog_fallback_do_not_block_queue(self):
+        self.add('10','62')
+        self.case.catalog.query_runner = lambda sql: []
+        titles = {('1479','a'):('Story <A>', 'matched')}
+        with patch('features.youtube_auto_publish.pool_titles.warehouse_titles',return_value=titles) as snapshot, \
+             patch.object(self.pool.titles.cache,'read',return_value=([],{'refreshing':True})) as read:
+            items = self.listing('pending')['items']
+            snapshot.assert_called_once_with(['a'])
+            self.assertEqual(read.call_args.args[0],(('3360','original-62'),))
+            self.assertEqual(items[0]['english_title'],'Story <A>')
+            self.assertEqual(items[1]['english_title_status'],'loading')
+        with patch('features.youtube_auto_publish.pool_titles.warehouse_titles',side_effect=OSError), \
+             patch.object(self.pool.titles.cache,'read',side_effect=WorkflowError('error','unavailable',503)):
+            self.post('move',item_id=items[1]['id'],direction='pin')
+            updated = self.listing('pending')['items']
+            self.assertTrue(updated[0]['pinned'])
+            self.assertEqual([r['english_title_status'] for r in updated],['unavailable','unavailable'])
 
     def test_manual_repeat_not_blocked_and_pool_recheck(self):
         self.configure(channels=self.channels[:1])

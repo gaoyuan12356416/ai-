@@ -114,8 +114,9 @@ def plan(planner,tenant):
             "SELECT content_id,language,body FROM youtube_pool_classification")}
         desc = c.execute("SELECT description FROM youtube_auto_setting WHERE tenant=?",(tenant,)).fetchone()
         description = (desc[0] if desc else '') or DEFAULT_DESCRIPTION
-        queue = c.execute("""SELECT id,tenant,material_id,content_id,app_id,language,reason FROM youtube_channel_pool_item
-                             WHERE tenant=? AND global_pool=1 AND state='pending' ORDER BY position,id""",(tenant,)).fetchall()
+        queue = c.execute("""SELECT id,tenant,material_id,content_id,app_id,language,reason,pin_order
+                             FROM youtube_channel_pool_item WHERE tenant=? AND global_pool=1 AND state='pending'
+                             ORDER BY pin_order DESC,position,id""",(tenant,)).fetchall()
     reasons = []
     for row in queue:
         if not planner.active():
@@ -140,6 +141,10 @@ def plan(planner,tenant):
         if waiting or tags is None:
             reasons.append(('等待首份频道收入画像' if waiting else '等待更新剧目标签',row['id']))
             continue
+        if row['pin_order']:
+            # Among eligible channels take the first free time, then use the usual profile ranking.
+            earliest = min(slots[ch][0] for ch in eligible)
+            eligible = [ch for ch in eligible if slots[ch][0] == earliest]
         ch = min(eligible, key=lambda k: rank(profiles.get(k,{}),tags or {},load[k],k)[0])
         _,reason = rank(profiles.get(ch,{}),tags or {},load[ch],ch)
         slot = slots[ch][0]

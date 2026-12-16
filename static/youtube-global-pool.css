@@ -68,8 +68,21 @@
 #yg-tabs b { margin-left:8px; font-variant-numeric:tabular-nums; }
 #yg-tabs button[aria-pressed=true] { color:#154cc6; border-color:#b1c9ff; background:#eaf2ff; }
 #yg-tools footer { margin-top:14px; justify-content:flex-end; color:#607696; font-size:13px; }
-.yg-entry { display:grid; grid-template-columns:2fr 1.5fr 1.15fr minmax(130px,auto); padding:16px 5px; gap:16px; align-items:center;
-  border-bottom:1px solid #e2eaf6; font-size:14px; overflow-wrap:anywhere; }
+#yg-head,.yg-entry { display:grid; grid-template-columns:minmax(0,2.15fr) minmax(0,1.3fr) minmax(0,1.15fr) minmax(0,1fr) 178px;
+  gap:16px; align-items:center; padding:15px 12px; overflow-wrap:anywhere; }
+#yg-head { padding-block:10px; font-size:12px; font-weight:600; color:#536987; background:#f4f7fc; border-radius:8px; }
+#yg-head span:last-child { text-align:right; }
+.yg-entry { border-bottom:1px solid #e2eaf6; font-size:14px; line-height:1.55; }
+.yg-entry .yp-actions { justify-content:flex-end; gap:12px; }
+.yg-entry .yg-link { white-space:nowrap; }
+.yg-entry .yg-link:disabled { color:#9eacc2; cursor:default; text-decoration:none; }
+.yg-entry:hover { background:#f8faff; }
+.yg-english { color:#243f65; }
+.yg-english span { display:none; }
+.yg-pin { font-weight:600; }
+.yg-entry.yg-pinned { box-shadow:inset 3px 0 #4074ed; background:#f2f7ff; }
+.yg-pin-mark { display:inline-block; font-size:12px; color:#174dbb; font-weight:600; padding:1px 6px;
+  background:#dfeaff; border-radius:5px; margin-right:7px; white-space:nowrap; }
 .yg-empty { text-align:center; padding:54px 12px; border:1px dashed #d4e0f2; border-radius:12px; color:#5f7697; margin-top:18px; font-size:14px; }
 .yg-profile-link { display:grid; min-width:124px; gap:7px; width:100%; color:#173456; }
 .yg-profile-link small { color:#62799a; }
@@ -92,7 +105,14 @@
   .channel-list th:last-child,.channel-list td:last-child { position:sticky; right:0; background:white; box-shadow:-6px 0 9px -8px #8ca4c9; }
 }
 @media(max-width:1000px) {
-  .yg-schedule,.yg-entry,.yg-plan-row { grid-template-columns:1fr; gap:10px; }
+  .yg-schedule,.yg-plan-row { grid-template-columns:1fr; gap:10px; }
+  #yg-head { display:none; }
+  .yg-entry { grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:14px 10px; font-size:13px; }
+  .yg-entry>div:first-child,.yg-english,.yg-entry .yp-actions { grid-column:1/-1; }
+  .yg-entry>div:nth-child(4) { text-align:right; max-width:138px; }
+  .yg-english span { display:inline; margin-right:10px; color:#607696; font-size:12px; }
+  .yg-entry .yp-actions { gap:18px; }
+  .yg-entry .yg-link { padding-block:5px; }
   #global-pool .yp-actions { flex-wrap:wrap; }
 }
 @media(min-width:1001px) {
@@ -105,6 +125,8 @@
   .channel-list td:last-child { min-width:246px; }
 }
 @media(min-width:1001px) and (max-width:1280px) {
+  #yg-head,.yg-entry { gap:10px; padding-inline:8px; grid-template-columns:minmax(0,2fr) minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr) 118px; }
+  .yg-entry .yp-actions:has(.yg-pin) { display:grid; grid-template-columns:auto auto; gap:8px 14px; }
   .yg-channel-table { min-width:0; font-size:12px; }
   .yg-channel-table th,.yg-channel-table td { padding:9px 7px; }
   .yg-channel-table th:first-child { width:30%; }

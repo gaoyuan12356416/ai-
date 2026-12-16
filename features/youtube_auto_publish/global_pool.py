@@ -5,6 +5,7 @@ import secrets
 
 from .channel_pool import BJ, HHMM, classify, iso, utc, release_claims
 from .channel_removal import removal_states
+from .pool_titles import PoolTitles
 from .pool_profiles import profile_meta, SCHEMA as PROFILE_SCHEMA
 from .templates import WorkflowError
 
@@ -83,6 +84,7 @@ def stage(row):
 class GlobalPool:
     def __init__(self,workflow):
         self.w = workflow
+        self.titles = PoolTitles(workflow.source)
         with workflow.db() as c:
             c.executescript(SCHEMA + PROFILE_SCHEMA)
 
@@ -97,7 +99,8 @@ class GlobalPool:
             config = settings(c,tenant)
             plans = calendar(c,tenant,config,utc())
             meta = profile_meta(c)
-            query = """SELECT i.id,i.material_id,i.content_id,i.name,i.language,i.state,i.reason,i.assignment,
+            query = """SELECT i.id,i.material_id,i.app_id,i.content_id,i.name,i.language,i.state,i.reason,i.assignment,
+                i.pin_order,
                 i.channel_name,i.channel_id,i.owner,i.owner_name,i.slot,i.preparation_id,i.created_at,
                 p.state phase,json_extract(p.body,'$.error.message') prep_error,
                 coalesce(nullif(l.publish_at,''),json_extract(p.body,'$.publish_at'),i.slot) publish_at,
@@ -107,16 +110,22 @@ class GlobalPool:
                 LEFT JOIN youtube_auto_preparation p ON p.id=i.preparation_id
                 LEFT JOIN drama_youtube_publish l ON l.preparation_id=p.id AND l.workflow='reviewed_thumbnail'
                 WHERE i.tenant=? AND i.global_pool=1 ORDER BY """
-            query += "i.position,i.id" if tab in ('pending','unmatched') else 'i.id DESC'
+            if tab in ('pending','unmatched'):
+                query += "i.pin_order DESC,i.position,i.id"
+            elif tab=='all':
+                query += "CASE WHEN i.state='pending' THEN i.pin_order ELSE 0 END DESC,i.id DESC"
+            else:
+                query += 'i.id DESC'
             for row in c.execute(query,(tenant,)):
                 group,label = stage(row)
                 counts[group] += 1
                 counts['all'] += 1
                 if tab not in ('all',group) or not start < counts[tab] <= start+50:
                     continue
-                item = {k:row[k] for k in ('id','material_id','content_id','name','language','reason','assignment',
+                item = {k:row[k] for k in ('id','material_id','app_id','content_id','name','language','reason','assignment',
                         'channel_name','channel_id','owner_name','publish_at','created_at')}
-                item.update(group=group,label=label,queued=row['state']=='pending')
+                item.update(group=group,label=label,queued=row['state']=='pending',
+                            pinned=row['state']=='pending' and bool(row['pin_order']))
                 if owner==row['owner'] or actor.get('role')=='admin':
                     item['task_id'] = row['preparation_id']
                     if group=='failed':
@@ -124,6 +133,7 @@ class GlobalPool:
                 if group=='published':
                     item.update(video_id=row['video_id'],published_at=row['video_published_at_utc'])
                 items.append(item)
+        self.titles.enrich(items)
         return dict(pool=config,plans=plans,counts=counts,items=items,page=page,profile_meta=meta)
 
     def change(self,actor,action,data):

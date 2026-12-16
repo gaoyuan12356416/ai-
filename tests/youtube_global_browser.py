@@ -16,11 +16,21 @@ def test(page, directory):
 
     # A saved plan can refer to a channel that disappeared from the directory.
     orphan='UC'+'9'*22
+    cold=True
     def previous_config(route):
+        nonlocal cold
         response=route.fetch()
         body=response.json()
         body['pool']['channels'].append(orphan)
         body['plans'][orphan]={'2026-12-14':['09:30']}
+        for row in body['items']:
+            row['english_title']='The Story of '+row['material_id']
+            row['english_title_status']='matched'
+            if row['material_id']=='7':
+                row['english_title']='The Heiress & the <Stranger>'
+            elif row['material_id']=='6' and cold:
+                row.update(english_title='',english_title_status='loading')
+                cold=False
         route.fulfill(response=response,json=body)
     page.route('**/api/youtube-auto-publish/global-pool?*',previous_config)
     page.get_by_role('link',name='全局素材池').click()
@@ -73,8 +83,20 @@ def test(page, directory):
     assert '可入池 8 条' in page.locator('#yp-results').inner_text()
     page.locator('#yp-commit').click()
     page.wait_for_function("document.querySelectorAll('.yg-entry').length===8")
+    page.locator('.yg-english').get_by_text('The Story of 6',exact=True).wait_for()
     page.locator('[data-up]').nth(1).click()
     page.wait_for_function("document.querySelector('.yg-entry strong').textContent==='Drama 2'")
+    assert '英文剧名' in el('head').inner_text()
+    row=page.locator('.yg-entry').filter(has_text='Drama 7')
+    assert row.locator('bdi').inner_text()=='The Heiress & the <Stranger>'
+    row.get_by_role('button',name='置顶',exact=True).click()
+    page.wait_for_function("document.querySelector('.yg-pinned strong')?.textContent==='Drama 7'")
+    assert page.locator('.yg-entry strong').first.inner_text()=='Drama 7'
+    assert row.locator('[data-up]').is_disabled() and row.locator('[data-down]').is_disabled()
+    el('tabs').scroll_into_view_if_needed()
+    el('tools').screenshot(path=directory/'queue-pin.png')
+    row.get_by_role('button',name='取消置顶').click()
+    page.wait_for_function("!document.querySelector('.yg-pinned') && document.querySelector('.yg-entry strong').textContent==='Drama 2'")
     page.once('dialog',lambda d:d.accept())
     page.locator('[data-remove]').last.click()
     page.wait_for_function("document.querySelectorAll('.yg-entry').length===7")
@@ -100,6 +122,13 @@ def test(page, directory):
     page.wait_for_function("document.querySelector('#yg-tabs [data-tab=pending] b').textContent==='220'")
     el('next').click()
     page.wait_for_function("document.querySelector('#yg-page').textContent==='2 / 5'")
+    first_on_page_two=page.locator('.yg-entry strong').first.inner_text()
+    page.locator('[data-pin]').first.click()
+    page.wait_for_function("document.querySelector('#yg-page').textContent==='1 / 5' && document.querySelector('.yg-pinned')")
+    assert page.locator('.yg-entry strong').first.inner_text()==first_on_page_two
+    el('refresh').click()
+    page.locator('#yg-tools:enabled').wait_for()
+    assert page.locator('.yg-pinned strong').first.inner_text()==first_on_page_two
     el('mode').select_option('fixed')
     el('times').fill('07:00, 17:25')
     el('save').click()
@@ -110,8 +139,11 @@ def test(page, directory):
     el('selection').scroll_into_view_if_needed()
     page.screenshot(path=directory/'global-mobile.png')
     assert el('channels').evaluate('t=>t.parentNode.parentNode.scrollWidth<=t.parentNode.parentNode.clientWidth+1')
+    page.locator('.yg-pinned').scroll_into_view_if_needed()
+    assert page.locator('.yg-pinned .yg-english span').is_visible()
+    page.screenshot(path=directory/'queue-mobile.png')
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-    print('Global pool desktop/mobile, profiles, settings, schedule, picker, bulk, pagination OK')
+    print('Global pool desktop/mobile, profiles, settings, schedule, picker, bulk, titles, pin/unpin and pagination OK')
 
 
 if __name__=='__main__':
