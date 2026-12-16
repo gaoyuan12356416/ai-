@@ -53,8 +53,11 @@ class Coverage(unittest.TestCase):
         self.run_id = run.id
         src = FakeSource([drama(d) for d in titles],
                          {d:[material(mid,d) for mid,c in edits if c==d] for d in titles})
-        # Neither this additional edit nor a different language can leak in.
+        # A same-title edit is allowed only for drama pools. Other languages
+        # and titles outside the pool must never enter either path.
         src.materials['C1'] += [material('103','C1'), material('104','C1',language='ja')]
+        src.dramas.append(drama('C0'))
+        src.materials['C0'] = [material('100','C0')]
         base = selector(src, FakeMetricStore())
         self.sel = ProfileSelector(src,base.metrics,base.history,self.store,material_validator=self.validator)
         return [self.store.create_task(run_id=run.id,account_id=a,language='en',
@@ -107,14 +110,49 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.choose(tasks[3]),'301')
         self.assertNotIn('103',self.validator.calls)
 
-    def test_single_copy_drama_pool_and_single_id_are_unchanged(self):
+    def test_single_copy_and_single_material_are_unchanged(self):
         for kw, expected in [
                 (dict(cap=1), ['101','102','201','301','401','-']),
-                (dict(cap=2,kind='drama'), ['101','101','102','102','103','103']),
                 (dict(cap=2,edits=[('101','C1')]), ['101','101','-','-','-','-'])]:
             tasks = self.plan(size=6,**kw)
             self.assertEqual(list(map(self.choose,tasks)),expected)
             self.assertNotIn('material_allocation',self.store.get_task(tasks[0].id).selection)
+
+    def test_drama_pool_uses_all_titles_and_edits_before_reuse(self):
+        tasks = self.plan(cap=2, size=13, kind='drama')
+        first = ['101', '102', '103', '201', '301', '401']
+        picked = list(map(self.choose, tasks))
+        self.assertEqual(picked, first * 2 + ['-'])
+        self.assertEqual(self.choose(tasks[0]), '101')
+        self.assertEqual(self.store.batch_material_usage(self.run_id, '999'), Counter(first * 2))
+        for i, task in enumerate(tasks[:-1]):
+            info = self.store.get_task(task.id).selection['material_allocation']
+            self.assertEqual((info['material_id'], info['prior_accounts']), (picked[i], i // len(first)))
+
+    def test_single_drama_is_not_a_single_material(self):
+        tasks = self.plan(cap=3, size=8, kind='drama', edits=[('101','C1'), ('102','C1')])
+        self.assertEqual(list(map(self.choose, tasks)), ['101','102','103','101','102','103','101','102'])
+
+    def test_drama_pool_keeps_single_account_cap_and_rejects_bad_edits(self):
+        self.validator.rejected = {'102', '201'}
+        tasks = self.plan(cap=1, size=5, kind='drama')
+        self.assertEqual(list(map(self.choose, tasks)), ['101','103','301','401','-'])
+        self.assertNotIn('104', self.validator.calls)
+        self.assertNotIn('100', self.validator.calls)
+
+    def test_concurrent_drama_accounts_reconsider_stale_usage(self):
+        tasks = self.plan(cap=3, size=9, kind='drama')
+        barrier = Barrier(len(tasks))
+        def stale(run_id, account):
+            barrier.wait(timeout=20)
+            return {}
+        with patch.object(self.store, 'batch_material_usage', side_effect=stale):
+            with ThreadPoolExecutor(max_workers=len(tasks)) as workers:
+                picked = list(workers.map(self.choose, tasks))
+        self.assertEqual(sorted(Counter(picked).values()), [1,1,1,2,2,2])
+        self.assertNotIn('-', picked)
+        self.assertEqual(self.store.batch_material_usage(self.run_id, '999'), Counter(picked))
+        self.assertEqual(sum(call.args[0] == 'reserve' for call in self.broker.call_args_list), len(tasks))
 
     def test_changed_load_can_still_fill_an_account_with_only_one_choice(self):
         tasks = self.plan(cap=2,size=3)

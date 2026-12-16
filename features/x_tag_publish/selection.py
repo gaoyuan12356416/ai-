@@ -167,8 +167,12 @@ class ProfileSelector(TwoStageSelector):
                 request = replace(request, release_anchor=launch_anchor(run))
             limit = frozen.get('batch_material_account_limit')
             pool = (frozen.get('candidate_pool') or {}).get('pool') or {}
-            if (reserve and limit is not None and limit > 1 and pool.get('kind') == 'material'
-                    and len(pool['ids']) > 1):
+            # One submitted drama can have many edits. Count originals across
+            # all titles in this run, keeping the frozen account cap.
+            if reserve and limit is not None and (
+                pool.get('kind') == 'drama'
+                or (pool.get('kind') == 'material' and limit > 1 and len(pool['ids']) > 1)
+            ):
                 usage = self._run_store.batch_material_usage(run.id, request.account_id)
                 full = frozenset(mid for mid, used in usage.items() if used >= limit)
                 request = replace(request, batch_full_material_ids=full, batch_material_usage=usage)

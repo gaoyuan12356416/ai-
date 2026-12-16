@@ -1,4 +1,4 @@
-"""Deploy the X Tag material selection change without touching the publishing ledger."""
+"""Extend X Tag balancing to drama pools without replacing the publishing ledger."""
 import argparse
 import json
 import os
@@ -12,10 +12,9 @@ sys.path.insert(0, str(SOURCE))
 from scripts import deploy_mobo_upcoming as owner
 from scripts import deploy_hit_drama as release
 
-owner.BASE = '0018b63a15f4f98ce474461af3f1fbf6b251e942'
+owner.BASE = 'ac6c5d806b49e9e504e8be9cf5899316acfa6838'
 LINK, _, DB = release.settings('x')
-FILES = ('features/x_auto_posts/core.py', 'features/x_auto_posts/selector.py',
-         'features/x_tag_publish/selection.py')
+FILES = ('features/x_tag_publish/selection.py',)
 SUITES = ('tests.test_x_material_coverage', 'tests.test_x_batch_material_limit',
           'tests.test_x_drama_limit', 'tests.test_x_mobo_upcoming', 'tests.test_x_mobo_paid_metrics',
           'scripts.test_x_auto_post_selector', 'scripts.test_x_auto_post_store',
