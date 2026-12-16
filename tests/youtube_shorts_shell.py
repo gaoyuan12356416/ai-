@@ -39,6 +39,9 @@ def check(browser, width, height, out):
     if width <= 760:
         at('#nav-open').click()
     expect(active).to_be_in_viewport(ratio=.98)
+    if width>760:
+        expect(at('.sidebar .brand')).to_be_in_viewport(ratio=.99)
+        assert at('#quickNav').evaluate('e=>e.scrollTop>0')
     if width <= 760:
         page.keyboard.press('Escape')
         expect(at('#quickNav')).to_be_hidden()
@@ -58,6 +61,8 @@ def check(browser, width, height, out):
         page.screenshot(path=out/f'scroll-{width}.png')
     print(width, side, head, flush=True)
     assert side['y']==0 and abs(head['y']-8-(side['height'] if width<=760 else 0))<1
+    if width>760:
+        expect(at('.sidebar .brand')).to_be_in_viewport(ratio=.99)
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     if width > 1120:
         row = at('.template-table thead th').first.bounding_box()

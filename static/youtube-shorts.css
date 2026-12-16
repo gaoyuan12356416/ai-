@@ -130,8 +130,11 @@
 /* The YouTube pages share the app grid, headings, toolbar and user card. */
 html{scroll-padding-top:var(--bar-end,100px)}
 .shorts{--gap:18px;--edge:#dfe6f1;--panel:0 4px 14px #253e7310;font-variant-numeric:tabular-nums}
-.shorts .sidebar{position:sticky;top:0;height:100dvh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#415070 transparent}
+.shorts .sidebar{position:sticky;top:0;height:100dvh;overflow:hidden}
 .shorts .sidebar>*{flex:none}
+.shorts #quickNav{min-height:0;flex:1 1 auto;align-content:start;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#415070 transparent}
+@media(max-height:1300px){.shorts .sidebar-note{display:none}}
+@media(max-height:360px){.shorts .brand{display:none}}
 .shorts .topbar.pinned{position:sticky;top:var(--bar-start,0px);z-index:8;isolation:isolate}
 .shorts .topbar.pinned.raised::before{content:"";position:absolute;inset:-8px -14px;z-index:-1;background:#f8faff;border-bottom:1px solid #dbe3ef;box-shadow:0 6px 12px #2434580c}
 .shorts .summary{position:sticky;top:var(--bar-end,104px);max-height:calc(100dvh - var(--bar-end,104px) - 14px);overflow:auto}

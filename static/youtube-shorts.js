@@ -972,12 +972,14 @@
   }
   // Keep site navigation independent of channel and template requests.
   function fitNavigation(){
-    const bar=document.querySelector('.sidebar'),active=id('quickNav').querySelector('a.active');
+    const viewport=id('quickNav'),active=viewport.querySelector('a.active');
     if(!active||!active.getClientRects().length)return;
-    const viewport=id('quickNav').classList.contains('open')?id('quickNav'):bar;
     const r=active.getBoundingClientRect(),v=viewport.getBoundingClientRect();
-    if(r.bottom>v.bottom)viewport.scrollTop+=r.bottom-v.bottom+12;
-    else if(r.top<v.top)viewport.scrollTop+=r.top-v.top-12;
+    if(r.top>=v.top&&r.bottom<=v.bottom)return;
+    const group=active.closest('.nav-group')?.getBoundingClientRect();
+    const target=group&&group.height<=v.height-20?group:r;
+    if(target.bottom>v.bottom)viewport.scrollTop+=target.bottom-v.bottom+10;
+    else if(target.top<v.top)viewport.scrollTop+=target.top-v.top-10;
   }
   function setupChrome(){
     const header=document.querySelector('.topbar'),side=document.querySelector('.sidebar');
@@ -993,7 +995,10 @@
     observer.observe(header);observer.observe(id('nav-open'));
     const indicate=()=>header.classList.toggle('raised',window.scrollY>8);
     window.addEventListener('scroll',indicate,{passive:true});
-    window.addEventListener('resize',()=>{measure();fitNavigation();});measure();indicate();
+    window.addEventListener('resize',()=>{
+      if(innerWidth>760&&nav.classList.contains('open'))setNav(false);
+      measure();fitNavigation();
+    });measure();indicate();
     const nav=id('quickNav'),toggle=id('nav-open');
     function setNav(open){
       nav.classList.toggle('open',open);
