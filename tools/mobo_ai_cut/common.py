@@ -79,12 +79,16 @@ def service_settings(service):
 
 def setup():
     os.umask(0o077)
-    sys.path[:0] = [
+    # Spawned editors inherit this path before their first import. Keep this
+    # package ahead of unrelated backend modules.
+    paths = [
+        str(HERE),
         "/opt/ai-video-editing/current",
         "/opt/moboreels-library/current",
         str(LIVE),
         "/opt/moboreels-social-daily-report/current/features/moboreels_daily_report",
     ]
+    sys.path[:] = paths + [p for p in sys.path if p not in paths]
     import features
 
     if str(LIVE / "features") not in features.__path__:

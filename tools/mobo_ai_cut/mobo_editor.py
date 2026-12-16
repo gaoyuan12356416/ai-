@@ -9,7 +9,7 @@ import tempfile
 import argparse
 import time
 from common import ROOT, HERE, require, load, save, sha, now
-from report import view, slots
+from cut_report import view, slots
 
 WORK = ROOT / "mobo-editor"
 MODEL = "gpt-6.3-astra"

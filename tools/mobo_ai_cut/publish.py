@@ -12,7 +12,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from common import APP, EDITOR, LIVE, ROOT, load, now, require, save, service_settings
-from report import slots
+from cut_report import slots
 
 FB = 9
 X = 9000000000008

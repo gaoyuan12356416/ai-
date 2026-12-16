@@ -17,7 +17,7 @@ from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from common import ROOT, TARGET, save, load, require, now, setup, current
 from director import best_previous, refine, Unsuitable, write_cut, final_review, verdict, too_close
 from library import Artifacts, request, valid_owner, advance
-from report import slots, export, view, thumb
+from cut_report import slots, export, view, thumb
 from render import render
 from sample import study
 from selection import select

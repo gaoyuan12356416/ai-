@@ -127,3 +127,24 @@ class SpeechTests(unittest.TestCase):
                           ({**hdr,"lang":"not a code"},data),({**hdr,"digest":"wrong"},data)):
             with self.assertRaises(ValueError):
                 read(head, pcm)
+
+
+def check_isolation():
+    import owner
+    import cut_report as report
+    return Path(report.__file__).resolve().parent == Path(owner.__file__).resolve().parent
+
+
+class SpawnTests(unittest.TestCase):
+    def test_sibling_module_collision(self):
+        import sys
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "report.py").write_text("raise RuntimeError('shadowed')", encoding="utf8")
+            sys.path.insert(0,tmp)
+            try:
+                with ProcessPoolExecutor(max_workers=1,mp_context=multiprocessing.get_context("spawn")) as pool:
+                    self.assertTrue(pool.submit(check_isolation).result(timeout=30))
+            finally:
+                sys.path.remove(tmp)
