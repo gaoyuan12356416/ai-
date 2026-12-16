@@ -80,17 +80,138 @@ function grade(t){
  const glint=span(t,-.81,.12,.25,1.75)
  group(glint*.68,()=>{light(715,367,466,666,'#76c9ff6b');light(18,662,530,275,'#d5a0603c')})
 }
-function linkIcon(x,y,color){
- shift(1,x,y,()=>{
-  g.rotate(-pi*.24)
-  shape('M-3 9 H-8 a9 9 0 0 1 0 -18 H-3 M3 -9 H8 a9 9 0 0 1 0 18 H3 M-7 0 H7',color,false,3.1)
+// Video is composited through the clear window. Only the channel's banner and
+// profile picture use the supplied texture. No player chrome, counts or comments.
+const pink='#ff254f',ink='#121214'
+function portrait(x,y,r){
+ save(()=>{
+  circle(x,y,r,'#16151e');g.clip()
+  if(imageBank.channel){
+   g.drawImage(imageBank.channel,45,620,190,190,x-r,y-r,r*2,r*2)
+  }else{
+   draw('logo',x-r,y-r,r*2,r*2)
+  }
  })
 }
-function avatar(x,y,r) {
-  circle(x,y,r,'#274460','#7a96b3',1.5)
-  circle(x,y-r*.24,r*.32,'#e6eff5')
-  save(()=>{circle(x,y,r-.5,'#ffffff00');g.clip()
-    g.beginPath();g.ellipse(x,y+r*.92,r*.72,r*.60,0,0,TW);g.fillStyle='#e6eff5';g.fill()})
+function banner(){
+ save(()=>{
+  rr(65,374,532,146,12,'#12111a');g.clip()
+  if(imageBank.channel){
+   g.drawImage(imageBank.channel,44,286,992,272,65,374,532,146)
+  }else{
+   rect(65,374,532,146,linear(65,385,580,520,[0,'#170f38'],[.45,'#7e2080'],[1,'#ff3f63']))
+   light(550,399,279,153,'#ffbd528e')
+   for(let n=0;n<5;n++)circle(565,444,74+n*29,null,'#ffffff27',2)
+   mark(171,447,74)
+   txt('DramaWave',224,445,51,milk,'UI',700,-1.4,'left',302)
+  }
+ })
+}
+function iconRail(){
+ const stroke=(y,d)=>shift(1,565,y,()=>{shape(d,'#fff',false,3.4)})
+ save(()=>{
+  shadow('#030718bf',5,0,1)
+  stroke(432,'M0 19 C-13 9 -24 2 -20 -11 C-17 -21 -6 -21 0 -13 C6 -21 17 -21 20 -11 C24 2 13 9 0 19 Z')
+  stroke(506,'M-19 16 Q-18 -6 -1 -7 L-1 -18 L21 -2 L-1 15 L-1 5 Q-12 5 -19 16 Z')
+  stroke(578,'M-14 18 V-19 H14 V18 L0 8 Z')
+  stroke(651,'M-14 -17 H14 Q19 -17 19 -12 V6 Q19 11 14 11 H2 L-7 19 V11 H-14 Q-19 11 -19 6 V-12 Q-19 -17 -14 -17 Z M-9 -6 H9 M-9 1 H3')
+  rr(542,707,46,46,12,'#14151a','#fff',3.6)
+  save(()=>{rr(544,709,42,42,10,'#14151a');g.clip();portrait(565,730,27)})
+ })
+}
+// A pointing finger and its contact ring share the exact target in both views.
+function press(t,hit,x,y,angle){
+ const u=t-hit,arrive=at(u,-.65,-.21),release=at(u,.31,.67)
+ const down=span(u,-.18,0,.095,.29)
+ group(span(u,-.59,-.34,.37,.59),()=>{
+  for(const dt of [0,.19]){
+   const z=at(u,dt-.08,dt+.52)
+   if(z>0&&z<1)circle(x,y,11+43*z,null,'rgba(255,37,79,'+(1-z)+')',5-3*z)
+  }
+ })
+ shift(arrive*(1-release),x+25*(1-arrive+release),y+34*(1-arrive+release),()=>{
+  g.rotate(angle)
+  const s=1-.17*down
+  g.scale(s,s)
+  let d='M-7 50 L-7 7 C-7 -3 7 -3 7 7 L7 33 C7 24 21 24 21 34 L21 38 C21 29 35 30 35 40 L35 44 C35 37 48 37 48 47 L48 60 Q48 72 39 86 H0 C-5 77 -13 70 -23 58 L-32 47 C-37 39 -28 32 -20 38 L-7 50 Z'
+  save(()=>{shadow('#0b0e2570',9,2,4);shape(d,'#fff',true)})
+  shape(d,'#171722',false,3.5)
+ })
+}
+function arrow(t,x,y,angle){
+ shift(1,x,y,()=>{
+  g.rotate(angle)
+  g.translate(-4-6*Math.sin(10*t),0)
+  const d='M-109 -13 Q-72 -27 -32 -9 L-32 -27 L0 0 L-39 19 L-35 3 Q-68 -15 -109 -13 Z'
+  save(()=>{shadow('#20082099',6,1,3);shape(d,'#fff',false,7)})
+  shape(d,pink,true)
+ })
+}
+function feed(t){
+ const opacity=span(t,1.84,2.16,3.68,3.99)
+ if(!opacity)return
+ // Punch through to the moving episode instead of showing unrelated footage.
+ save(()=>{
+  const y=18*(1-opacity)
+  g.translate(-24*at(t,3.68,3.99),y)
+  save(()=>{
+   g.globalCompositeOperation='destination-out'
+   group(opacity,()=>rr(45,357,572,440,26,'#000'))
+  })
+  group(opacity,()=>{
+   save(()=>{
+    rr(45,357,572,440,26,'#00000000');g.clip()
+    rect(45,357,572,440,linear(0,357,0,797,[0,'#08081090'],[.30,'#14132618'],[.55,'#00010d5e'],[.86,'#05050bdf'],[1,'#010104f8']))
+    rect(506,357,112,440,linear(506,0,618,0,[0,'#00000000'],[1,'#05041070']))
+   })
+   rr(45,357,572,440,26,null,'#e6e9ff57',2)
+   shape('M92 386 L78 400 L92 414','#fff',false,4)
+   txt('Shorts',115,398,29,'#fff','UI',700,-.8,'left')
+   iconRail()
+   const x=112,y=661
+   portrait(x,y,35)
+   circle(x,y,35,null,'#fff',1.6)
+   txt(imageBank.channel?'@dramazone0210':'DramaWave',174,660,31,'#fff','UI',700,-.5,'left',333)
+   txt(imageBank.channel?'DramaWave   #Shorts':'#DramaWave   #Shorts',204,726,24,'#fff','UI',500,0,'left',308)
+   ln(69,780,593,780,'#ffffff60',3.2)
+   ln(69,780,516,780,pink,3.4)
+   circle(516,780,4.2,pink)
+   group(span(t,2.12,2.46,3.65,3.86),()=>{
+    const size=45+2*Math.cos(9*t)
+    circle(x,y,size,null,'#fff',9)
+    circle(x,y,size,null,pink,5.4)
+    arrow(t,149,615,2.22)
+   })
+   press(t,3.08,121,685,-.46)
+  })
+ })
+}
+function profile(t){
+ const p=span(t,3.78,4.07,5.75,6.05)
+ shift(p,42*(1-p),0,()=>{
+  rr(45,357,572,440,26,'#fff')
+  banner()
+  portrait(114,593,48)
+  if(imageBank.channel){
+   txt('Mundo de Series',184,552,41,ink,'Condensed',700,-.8,'left',381)
+   txt('Cortas',184,596,41,ink,'Condensed',700,-.8,'left')
+   txt('@dramazone0210',184,640,24,ink,'UI',600,-.35,'left')
+   txt('Gracias por amar estas historias 💖',67,683,21,'#52525b','UI',500,-.2,'left',387)
+  }else{
+   txt('DramaWave',184,572,42,ink,'UI',700,-1.2,'left')
+   txt('Shorts',184,623,25,'#54545b','UI',600,0,'left')
+   txt('#DramaWave   #Shorts',67,683,22,'#52525b','UI',500,0,'left')
+  }
+  group(span(t,4.03,4.39,5.68,5.94),()=>{
+   rr(59,709,414,65,15,'#fff2f5',pink,5)
+   arrow(t,474,705,2.19)
+  })
+  shift(1,94,741,()=>{
+   shape('M-5 9 H-10 A9 9 0 0 1 -10 -9 H-4 M5 -9 H10 A9 9 0 0 1 10 9 H4 M-7 0 H7',ink,false,3.5)
+  })
+  txt('ai.yingliangads.com/yt',126,739,30,ink,'UI',700,-.5,'left',327)
+  press(t,5.22,454,754,-.63)
+ })
 }
 function brand(y) {
   mark(C-102,y,46)
@@ -98,7 +219,7 @@ function brand(y) {
 }
 function progress(t) {
   const p=at(t,1.54,2.06)*(1-at(t,7.9,8.3))
-  group(p,()=>{
+  shift(p,0,-150*(1-at(t,5.78,6.18)),()=>{
     for(let i=0;i<3;i++) {
       const x=C+80*(i-1)
       const a=at(t,[1.54,3.74,5.81][i],[2.02,4.14,6.24][i])
@@ -126,32 +247,8 @@ function scene(t) {
     ornament(C,811,205,hero)
     shine(C-198+396*at(t,-.2,1.32),811,15,Math.sin(pi*at(t,-.2,1.32)))
   })
-  // Thumbnail-free, generic YouTube channel illustration. Never imply an @handle.
-  const v=span(t,1.84,2.19,3.70,4.04)
-  shift(v,0,21*(1-v),()=>{
-    light(258,649,310,161,'#32639c39')
-    rr(101,597,460,135,26,'#0b182898','#aec3d12f',1.2)
-    avatar(171,664,38)
-    rr(238,640,137,14,7,'#f2f8ffff');rr(238,674,82,10,5,'#8897a8')
-    rr(410,643,114,42,21,'#e0e9f2')
-    shape('M468 653 V675 M457 664 H479','#243646',false,3)
-    const hov=at(t,2.25,2.66)
-    group(hov,()=>{circle(171,664,47,null,gold,2);shine(143,627,9,.9)})
-    tap(t,3.08,185,678,0,1.16)
-  })
-  const p=span(t,3.79,4.12,5.74,6.03)
-  shift(p,0,17*(1-p),()=>{
-    avatar(173,602,39)
-    rr(244,575,215,13,6.5,'#eff6ffff')
-    rr(244,609,145,10,5,'#b7cbdcca')
-    focus(112,671,438,83,21,t,at(t,4.1,4.44))
-    linkIcon(155,712,gold)
-    txt('DramaWave',197,712,33,'#fdf6dc','UI',600,-.2,'left',274)
-    shape('M495 722 L515 702 M497 702 H515 V720',gold,false,3)
-    let k=at(t,4.32,4.98)
-    ln(197,737,197+181*k,737,gold,1.5);shine(197+181*k,737,9,Math.sin(pi*k))
-    tap(t,5.23,343,722,0,1.04)
-  })
+  feed(t)
+  profile(t)
   const s=span(t,5.80,6.15,7.94,8.34)
   shift(s,0,15*(1-s),()=>{
     brand(596)

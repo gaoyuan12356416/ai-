@@ -22,6 +22,24 @@ class TestShortsContract(unittest.TestCase):
                 for n in range(5):
                     self.assertTrue(img.crop((0,n*112,600,(n+1)*112)).getbbox())
 
+    def test_channel_guide_is_selected_by_exact_identity(self):
+        # Same language on two channels must never cross-promote the first one.
+        channel = 'UCWHFGxdz9Da5xLxyFpY6O4A'
+        for key, expected in [(channel, f'guide-v2-{channel}.mp4'),
+                              (channel[:-1]+'B', 'guide-v2.mp4'), ('', 'guide-v2.mp4'),
+                              ('../'+channel, 'guide-v2.mp4')]:
+            with self.subTest(key=key), TemporaryDirectory() as tmp:
+                probe = (dict(width=720, height=1280), dict(index=0), None, 10)
+                with patch.object(renderer, '_probe', return_value=probe), \
+                        patch.object(renderer, '_labels'), patch.object(renderer, '_verify'), \
+                        patch.object(renderer, '_run') as encode, patch.object(renderer.os, 'replace'):
+                    renderer.render(Path(tmp)/'in.mp4', Path(tmp)/'out.mp4', code='DEMO',
+                                    language='es', channel_id=key)
+                command = encode.call_args.args[0]
+                inputs = [command[n+1] for n, flag in enumerate(command) if flag == '-i']
+                self.assertEqual(Path(inputs[1]), renderer.ASSETS / expected)
+                self.assertTrue(Path(inputs[1]).is_file())
+
     def test_invalid_job_stops_before_media(self):
         for value in ('ABC', 'abc4', '@234', 'ABCDE', ''):
             with self.assertRaises(ValueError):

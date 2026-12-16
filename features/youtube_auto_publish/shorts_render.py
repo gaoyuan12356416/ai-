@@ -19,6 +19,12 @@ from PIL import Image
 
 ASSETS = Path(__file__).with_name('shorts_assets')
 FPS, REMINDER, TAIL, LIMIT = 30, 300, 294, 5100
+TEXT_TOP = 224
+# Only verified channel artwork belongs in this map. Never derive file paths
+# from a request, or infer the channel from its language.
+CHANNEL_GUIDES = {
+    'UCWHFGxdz9Da5xLxyFpY6O4A': 'guide-v2-UCWHFGxdz9Da5xLxyFpY6O4A.mp4',
+}
 ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 LANGUAGES = frozenset('en es fr de pt it id ms tr vi ru pl ro cs zh-cn zh-tw ko ja th hi ar fil'.split())
 ALIASES = {'jp': 'ja', 'kr': 'ko', 'in': 'id', 'vn': 'vi', 'tl': 'fil', 'zh': 'zh-cn',
@@ -104,7 +110,7 @@ def _place(layer, sprite, x, y, opacity):
     if opacity < 1:
         sprite = sprite.copy()
         sprite.putalpha(sprite.getchannel('A').point(lambda v: int(v*opacity)))
-    layer.alpha_composite(sprite, (round(x-sprite.width/2), round(y-sprite.height/2)-396))
+    layer.alpha_composite(sprite, (round(x-sprite.width/2), round(y-sprite.height/2)-TEXT_TOP))
 
 
 def _labels(path, code, language, skip, heartbeat):
@@ -123,7 +129,7 @@ def _labels(path, code, language, skip, heartbeat):
             row, col = divmod(ALPHABET.index(letter), 6)
             digits.paste(glyphs.crop((col*96, row*130, col*96+96, row*130+130)), (i*96, 0))
     # Heading, start, end and centre ordinate, in the plate's design coordinates.
-    headings = ((-.45, 1.86, 587), (1.77, 3.95, 470), (3.84, 5.99, 470),
+    headings = ((-.45, 1.86, 587), (1.77, 3.95, 297), (3.84, 5.99, 297),
                 (5.89, 8.17, 470), (8.08, 9.74, 592))
     last, packet = None, None
     with path.open('wb') as stream:
@@ -146,7 +152,7 @@ def _labels(path, code, language, skip, heartbeat):
             field = round(1-_ease(t, 7.94, 8.32), 3) if entered else 0
             pose = (x, y, size, opacity, cards, entered, field)
             if pose != last:
-                layer = Image.new('RGBA', (640, 548))
+                layer = Image.new('RGBA', (640, 944-TEXT_TOP))
                 for k, top, a in cards:
                     _place(layer, text[k], 331, top, a)
                 _place(layer, digits.resize((size, round(size*130/384)), LANCZOS), x, y, opacity)
@@ -200,7 +206,7 @@ def _filters(meta, video, audio, frames):
                 '[colour][alpha]alphamerge[art]',
                 '[bg][art]overlay=shortest=1:format=yuv420[painted]',
                 f'[3:v]{clock},format=yuva420p[type]',
-                '[painted][type]overlay=x=0:y=396:shortest=1:format=yuv420,'
+                f'[painted][type]overlay=x=0:y={TEXT_TOP}:shortest=1:format=yuv420,'
                 f'fade=t=out:s={REMINDER+TAIL-skip-10}:n=10,{clock}[scene]',
                 ('[head][scene]concat=n=2:v=1:a=0' if prefix else '[scene]null') +
                 f',{clock},setsar=1,format=yuv420p[outv]']
@@ -229,7 +235,8 @@ def _verify(path, frames, heartbeat):
         raise ValueError('Invalid Shorts duration, dimensions or audio')
 
 
-def render(source: Path, target: Path, *, code: str, language: str, heartbeat=None, backend='cpu') -> None:
+def render(source: Path, target: Path, *, code: str, language: str, heartbeat=None, backend='cpu',
+           channel_id: str = '') -> None:
     """Render and verify before atomically exposing the result to the uploader."""
     if not re.fullmatch('[A-Z0-9]{4}', code or ''):
         raise ValueError('Four uppercase letters or digits required for Shorts')
@@ -243,9 +250,10 @@ def render(source: Path, target: Path, *, code: str, language: str, heartbeat=No
     with TemporaryDirectory(prefix='yt-shorts-', dir=str(target.parent)) as scratch:
         labels, result = Path(scratch)/'titles.bin', Path(scratch)/'shorts.mp4'
         _labels(labels, code, language, max(0, REMINDER-frames), heartbeat)
+        guide = ASSETS / CHANNEL_GUIDES.get(channel_id, 'guide-v2.mp4')
         command = [os.environ.get('PIPELINE_FFMPEG_BIN') or 'ffmpeg', '-v', 'error', '-nostdin', '-y',
                    '-threads', '2', '-t', f'{frames/FPS:.8f}', '-i', str(source),
-                   '-threads', '2', '-i', str(ASSETS/'guide.mp4'), '-i', str(ASSETS/'score.m4a'),
+                   '-threads', '2', '-i', str(guide), '-i', str(ASSETS/'score.m4a'),
                    '-threads', '2', '-f', 'image2pipe', '-framerate', '30', '-c:v', 'png', '-i', str(labels),
                    '-filter_complex_threads', '2', '-filter_complex', _filters(meta, video, audio, frames),
                    '-map', '[outv]', '-map', '[outa]', '-map_metadata', '-1', '-map_chapters', '-1',

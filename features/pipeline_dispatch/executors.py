@@ -955,6 +955,7 @@ class NodeExecutors:
                                 from features.youtube_auto_publish import shorts_render
                                 target = root/"shorts.mp4"
                                 shorts_render.render(media,target,code=production["code"],language=production["language"],
+                                                     channel_id=request.get("channel_id", ""),
                                                      heartbeat=context.check,backend=self.config["backend"])
                                 media = target
                                 info = shorts_render.probe(media)
