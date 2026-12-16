@@ -15,10 +15,10 @@ def effective_limit(config):
 
 
 class MaterialQuota:
-    def __init__(self, config, conn=None, run_id=None):
+    def __init__(self, config, conn=None, run_id=None, *, track_usage=False):
         self.limit = effective_limit(config)
         self.counts = Counter()
-        if self.limit and run_id is not None:
+        if run_id is not None and (self.limit or track_usage):
             # A slot conflict stores the attempted ID for diagnosis only. All
             # actual assignments still count even if execution later failed.
             self.counts.update(dict(conn.execute("""
@@ -26,7 +26,7 @@ class MaterialQuota:
                 WHERE run_id=? AND material_id<>'' AND skip_reason<>'fb_auto_page_task_conflict'
                 GROUP BY material_id
             """, (run_id,))))
-        self.full = {mid for mid, count in self.counts.items() if count >= self.limit}
+        self.full = {mid for mid, count in self.counts.items() if self.limit and count >= self.limit}
 
     def record(self, material_id):
         if self.limit:

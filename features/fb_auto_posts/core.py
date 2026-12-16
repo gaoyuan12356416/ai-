@@ -20,7 +20,7 @@ from .strategy import daily_capacity, in_slot, planned_time, cooldown_content_id
 from features import social_random_schedule as target_daily
 from . import target_schedule, upcoming, release_coverage, drama_limit
 from . import page_caption
-from . import mobo_allocation
+from . import mobo_allocation, pool_balance
 from .mobo_paid_metrics import priority as mobo_paid_priority
 from . import explicit_publish
 from .video_template import ready_original, ready_media_sql
@@ -686,6 +686,8 @@ class FBAutoPostStore:
         checked_page_counts(page_rows)
         source_pages = upcoming_claim.scoped(page_rows) if upcoming_claim else page_rows
         paid_priority = mobo_paid_priority(config)
+        balance_pool = bool(submitted_pool and submitted_pool['pool']['kind'] == 'material'
+                            and not hit_drama.get('match_policy'))
         with self.connect() as conn:
             max_reserved = 0 if paid_priority else max(
                 (len(self._cooldown_material_ids(conn, p.page_id, int(config['cooldown_days']))) for p in source_pages),
@@ -694,6 +696,9 @@ class FBAutoPostStore:
             # Explicit operator requests retain their targeted catalog contract.
             depths = {} if hit_drama else drama_limit.depths(conn, source_pages, config)
         candidate_limit, per_drama = candidate_depth(config, len(page_rows), max_reserved)
+        if balance_pool and per_drama:
+            # An explicit list has at most 200 IDs. Keep even the 21st edit of a title.
+            per_drama = max(per_drama, len(submitted_pool['pool']['ids']))
         profile_supported = paid_priority or ((not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479')
         profile_snapshot = load_profiles([p.page_id for p in page_rows]) if profile_supported else ({'pages': {}}, {})
         profile_identity = [template_id, int(template['current_version']), slot_key]
@@ -833,24 +838,31 @@ class FBAutoPostStore:
 
             # Final Page guards, run-wide assignments and task inserts share
             # one transaction, including continuations of an upcoming run.
-            quota = MaterialQuota(config, conn, run_id if upcoming_claim else None)
+            quota = MaterialQuota(config, conn, run_id if upcoming_claim else None, track_usage=balance_pool)
             coverage = None
-            if paid_priority or dw_plan is not None:
+            if paid_priority or balance_pool or dw_plan is not None:
                 contexts = {p.page_id: page_context(p) for p in page_rows}
             if dw_plan is not None:
                 coverage = release_coverage.Coverage(conn, run_id, dw_plan, page_rows, contexts, now, template_id, config)
-            if paid_priority:
+            if balance_pool:
+                eligible_contexts = {p.page_id: contexts[p.page_id] for p in page_rows
+                                     if p.eligible_token_count > 0 and not contexts[p.page_id][3]}
+                batch_picks = pool_balance.allocate(
+                    self, conn, config, eligible_contexts, candidate_snapshots, caption_snapshot,
+                    profile_snapshot, profile_identity, now, quota=quota, materials=materials,
+                    slot_key=slot_key, scores=effect_scores)
+            elif paid_priority:
                 publish_times = {p.page_id: contexts[p.page_id][1] for p in page_rows
                                  if p.eligible_token_count > 0 and not contexts[p.page_id][3]}
-                paid_picks = mobo_allocation.allocate(
+                batch_picks = mobo_allocation.allocate(
                     self, conn, config, publish_times, candidate_snapshots, caption_snapshot,
                     profile_snapshot, profile_identity, now, quota=quota)
             for page in page_rows:
                 language, task_publish_at, original_due, pre_reason = (
-                    contexts[page.page_id] if paid_priority or coverage else page_context(page))
+                    contexts[page.page_id] if paid_priority or balance_pool or coverage else page_context(page))
                 material, selection, dw_wait = None, {}, None
-                if paid_priority:
-                    pick = paid_picks.get(page.page_id)
+                if paid_priority or balance_pool:
+                    pick = batch_picks.get(page.page_id)
                     if pick is not None:
                         material, selection, pre_reason = pick.material, pick.selection, pick.reason
                 elif page.eligible_token_count > 0 and not pre_reason:
