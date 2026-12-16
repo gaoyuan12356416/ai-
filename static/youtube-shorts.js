@@ -225,8 +225,8 @@
         <td class="switch-state" data-name="状态">${tag(t.enabled?'on':'off')}</td>
         <td data-name="频道" data-channel-summary>${matchedChannels(t)}</td>
         <td data-name="发布类型"><strong>${publishTypes[publishType(c)]}</strong><small>${escape(selection(c))}</small></td>
-        <td data-name="素材池"><button class="text stock-open" data-action="stock" data-key="${escape(k)}">${icon('stock')}${pool?'管理素材池':'手动分配'}</button>
-          <small class="${pool&&t.inventory_available===0?'attention':''}">${pool&&t.inventory_available===0?'库存不足 · ':''}${poolCount(t)}</small></td>
+        <td data-name="素材池"><button class="stock-open ${pool?'add-material':'text'}" data-action="stock" data-key="${escape(k)}">${icon(pool?'plus':'stock')}${pool?'添加素材':'手动分配'}</button>
+          <small data-stock-count class="${pool&&t.inventory_available===0?'attention':''}">${poolCount(t)}</small></td>
         <td data-name="每日排期"><strong title="${escape(schedule(c))}">${planTime(c)}</strong><small>每频道 ${countPerDay(c)} 条</small></td>
         <td data-name="下次计划" class="next-plan">${next}</td>
         <td data-name="最近运行" data-recent>${lastRun(t)}</td>
@@ -512,19 +512,12 @@
     }
     if(sort.selectedIndex<0||sort.selectedOptions[0]?.disabled)sort.value='roas';
   }
-  function poolInput(name,required=false){
-    return `<label>批量添加素材 ID<textarea rows="3" name="${name}" ${required?'required':''}
-      placeholder="粘贴素材 ID，用换行、空格或逗号分隔，每次最多 1000 个"></textarea></label>
-      <small class="pool-feedback" data-pool-feedback aria-live="polite"></small>`;
-  }
-  function parsePool(input){
-    const raw=split(input.value),ids=[...new Set(raw)],invalid=ids.filter(v=>!/^[1-9][0-9]{0,18}$/.test(v));
+  function parsePool(value){
+    const raw=split(value),ids=[...new Set(raw)],invalid=ids.filter(v=>!/^[1-9][0-9]{0,18}$/.test(v));
     const error=invalid.length?`有 ${invalid.length} 个 ID 格式错误，请检查 ${invalid.slice(0,3).join('、').slice(0,60)}`:
-      ids.length>1000?'每次最多添加 1000 个 ID，请分批添加。':input.required&&!ids.length?'请先填写素材 ID。':'';
-    const note=input.form.querySelector('[data-pool-feedback]');
-    note.textContent=error||(ids.length?`待提交 ${ids.length} 个 ID${raw.length>ids.length?' · 已去重 '+(raw.length-ids.length)+' 个':''}，池内已有的素材会自动跳过。`:'');
-    note.classList.toggle('invalid',!!error);
-    return {ids,error};
+      ids.length>1000?'每次最多添加 1000 个 ID，请分批添加。':'';
+    const note=ids.length?`待提交 ${ids.length} 个 ID${raw.length>ids.length?' · 已去重 '+(raw.length-ids.length)+' 个':''}，池内已有的素材会自动跳过。`:'';
+    return {ids,error,note};
   }
   function typePicker(cfg){
     const choice=(key,symbol,hint)=>`<label class="publish-choice">
@@ -551,12 +544,6 @@
         <label>选材方式<select name="model">${opts(autoModels,c.model==='rules'?'rules':'income')}</select></label>
         <div class="pool-method" hidden><span>选材方式</span><strong>${icon('stock')}按频道画像匹配</strong></div>
         <label>封面方式<select name="cover_mode">${opts(covers,c.cover_mode||'auto')}</select></label>
-      </div>
-      <div id="editor-pool" class="pool-editor" hidden>
-        <div class="row apart"><strong>${icon('stock')}模板素材池</strong><span>${edit?poolCount(t):copy?'新池不复制原素材':'新素材池'}</span></div>
-        <p>素材需满足语种、画幅、筛选、冷却和排重要求。画像不足时按模板排序，池内没有合适素材就跳过该频道。已预约的连载优先续发。</p>
-        ${poolInput('pool_ids')}
-        <small>保存时追加素材，留空保留原库存。保存后可在模板列表点击「管理素材池」补充素材。</small>
       </div>
       <p class="hint" id="cover-note"></p>
       <div class="study film"><div class="row apart"><strong>180s 追剧码引导</strong>${action('guide','查看示意','','eye','text')}</div>
@@ -609,12 +596,11 @@
       id('times').hidden=!fixed;
       const pool=e.publish_type.value==='pool';
       e.model.parentElement.hidden=e.model.disabled=pool;
-      form.querySelector('.pool-method').hidden=e.pool_ids.disabled=!pool;
-      id('pool-timing').hidden=id('editor-pool').hidden=!pool;
-      if(pool)parsePool(e.pool_ids);
-      id('save-hint').textContent=edit&&t.enabled?
+      form.querySelector('.pool-method').hidden=id('pool-timing').hidden=!pool;
+      const saveHint=edit&&t.enabled?
         '模板已启用，保存后按新配置选材。已创建的任务不变。':
         (edit?'保存后仍为停用状态。':'新模板默认停用。')+(pool?'启用后才会到点从池内选材。':'可先预演再启用。');
+      id('save-hint').textContent=saveHint+(pool?(copy?'副本不复制库存。':'')+'保存后在列表点击「添加素材」。':'');
       id('cover-note').textContent=e.cover_mode.value==='auto'?'默认由 YouTube 自动选帧，无需制作或审核封面。':'AI 封面需要先设置频道的封面要求并人工审核，Shorts 的实际展示由 YouTube 决定。';
       id('slots').querySelectorAll('input').forEach(input=>input.disabled=!fixed);
       e.daily_count.disabled=e.daily_count.parentElement.hidden=fixed;
@@ -657,19 +643,11 @@
         }
         cfg.drama_rule.resource_type_v2=new FormData(form).getAll('resource');
         const data={name:e.template_name.value.trim(),config:cfg,version:edit?t.version:0};
-        if(cfg.model==='pool'){
-          const {ids,error}=parsePool(e.pool_ids);
-          if(error){e.pool_ids.focus();throw new Error(error);}
-          if(ids.length)data.material_ids=ids;
-        }else if(e.pool_ids.value.trim()){
-          if(!await ask('放弃本次填写的素材 ID？','当前选择了「自动发布」。继续保存将忽略本次填写的 ID，原有库存不变。','继续保存'))return;
-        }
         locked=form.inert=submit.disabled=true;
         const result=await api('/templates'+(edit?'/'+t.id:''),data);
         dirty=false;leave();id('search').value=id('enabled').value='';
         templates=[result.template,...templates.filter(x=>x.id!==result.template.id)];renderList();
-        const added=result.added==null?'':` · 素材池新增 ${result.added} 条`;
-        toast((edit?'已保存新版本':'草稿已保存，可以开始预演')+added);
+        toast(cfg.model==='pool'?'模板已保存，点击「添加素材」可分批补充库存。':edit?'已保存新版本':'草稿已保存，可以开始预演');
       }catch(err){report(err);}finally{locked=form.inert=submit.disabled=false;}
     };
     summary();window.scrollTo(0,0);
@@ -821,17 +799,27 @@
   }
   async function inventory(t) {
     const pool=t.config.model==='pool';
-    modal(`${pool?'管理素材池':'手动素材池'} · ${t.name}`,`<div class="study pool-overview">
+    modal(`${pool?'添加素材':'手动素材池'} · ${t.name} #${t.id}`,`<div class="study pool-overview">
       <div class="row apart"><strong>${icon('stock')}${pool?runModes.profile_pool:'手动分配'}</strong>
       ${pool?`<span>${tag(t.enabled?'on':'off')} 北京时间 · ${escape(schedule(t.config))}</span>`:''}</div>
       <p>${pool?poolHint+' '+(t.enabled?poolTiming:'模板已停用。启用后才会到点从池内选材。'):'当前发布类型为「自动发布」，这里的素材仅供手动分配。要到点从池内选材，请改为「素材池发布」并启用模板。'}</p>
       ${pool?'':button('edit-pool','前往编辑，切换为素材池发布',t.id)}
     </div>
-    <form id="add-stock">${poolInput('material_ids',true)}
-      <div class="row apart"><button type="submit" class="primary" disabled>${icon('plus')}加入素材池</button>${button('pool',pool?'按画像预演':'预演分配',t.id,'')}</div>
+    <form id="add-stock">
+      <label for="stock-ids">批量添加素材 ID</label>
+      <textarea id="stock-ids" name="material_ids" rows="4" required autofocus spellcheck="false"
+        aria-describedby="stock-tip stock-feedback" aria-keyshortcuts="Control+Enter Meta+Enter"
+        placeholder="粘贴素材 ID，用换行、空格或逗号分隔"></textarea>
+      <small class="pool-feedback" id="stock-feedback" aria-live="polite"></small>
+      <div class="row apart">
+        <small id="stock-tip">每批最多 1000 个 ID，自动去重。按 Ctrl + Enter 可快速加入。</small>
+        <button type="submit" class="primary" disabled>${icon('plus')}加入素材池</button>
+      </div>
     </form>
     <section class="results" id="stock-list" hidden>
-      <div class="row apart"><h3 id="stock-count"></h3><button type="button" id="stock-remove" disabled>移除选中</button></div>
+      <div class="row apart"><h3 id="stock-count"></h3><div class="row">
+        ${button('pool',pool?'按画像预演':'预演分配',t.id,'')}
+        <button type="button" id="stock-remove" disabled>移除选中</button></div></div>
       <small>仅可移除可用素材。可用数量不代表匹配数量，分配时会检查语种、画幅和跨频道排重。</small>
       <div class="filters"><input type="search" id="stock-search" aria-label="查找池内素材" placeholder="素材 ID 或分配频道">
         <select id="stock-filter" aria-label="素材可用状态"><option value="">全部状态</option><option value="available">仅可用</option><option value="used">不可用</option></select>
@@ -840,14 +828,20 @@
       <div id="stock-table"></div>
     </section>`);
     const n=seq,form=id('add-stock'),route=`/templates/${t.id}/inventory`;
-    const input=form.elements.material_ids,add=form.querySelector('[type=submit]'),preview=form.querySelector('[data-action=pool]');
+    const input=form.elements.material_ids,add=form.querySelector('[type=submit]'),preview=id('stock-list').querySelector('[data-action=pool]');
+    const feedback=id('stock-feedback');
     const remove=id('stock-remove'),list=id('stock-table'),search=id('stock-search'),filter=id('stock-filter');
-    let rows=[],available=0;
+    let rows=[],available=0,ready=false,batch=[];
     preview.disabled=true;
+    input.focus({preventScroll:true});
+    function syncActions(){
+      add.disabled=locked||!ready||!batch.length;
+      preview.disabled=locked||!available||!!input.value.trim();
+    }
     function updateSelection(){
       const selected=list.querySelectorAll('input:checked').length;
       remove.textContent=selected?`移除选中（${selected}）`:'移除选中';
-      remove.disabled=!selected;
+      remove.disabled=locked||!selected;
     }
     function renderStock(){
       const q=search.value.trim().toLowerCase();
@@ -863,27 +857,48 @@
       rows=result.items;
       available=rows.filter(r=>r.status==='available').length;
       t.inventory_total=rows.length;t.inventory_available=available;
-      renderList();
+      const counter=id('list').querySelector(`[data-template="${t.id}"] [data-stock-count]`);
+      if(counter){
+        counter.textContent=poolCount(t);
+        counter.classList.toggle('attention',pool&&available===0);
+      }
       id('stock-list').hidden=false;
       id('stock-count').textContent=`库存 ${rows.length} 条 · 可用 ${available} 条`;
-      preview.disabled=!available||!!input.value.trim();
       renderStock();
     }
     async function update(data){
       if(locked)return;
-      locked=add.disabled=input.disabled=true;
+      locked=add.disabled=input.disabled=preview.disabled=remove.disabled=true;
+      const adding=data.action!=='remove';
+      if(adding){
+        feedback.classList.remove('invalid','success');
+        feedback.textContent='正在加入素材池…';
+      }
       try{
         const result=await api(route,data);
         if(n!==seq)return;
         status();
-        if(data.action==='remove'){
+        if(!adding){
           toast(`已移除 ${result.removed} 条，已占用的素材会保留。`);
+          if(!input.value.trim())feedback.textContent='';
         }else{
+          batch=[];
           input.value=search.value=filter.value='';
-          form.querySelector('[data-pool-feedback]').textContent=`本次新增 ${result.added} 条，跳过已有 ${data.material_ids.length-result.added} 条。`;
+          feedback.classList.add('success');
+          feedback.textContent=`本次新增 ${result.added} 条，跳过已有 ${data.material_ids.length-result.added} 条。可继续粘贴下一批。`;
         }
         applyStock(result);
-      }catch(err){report(err);}finally{locked=add.disabled=input.disabled=false;}
+      }catch(err){
+        if(adding){
+          feedback.classList.add('invalid');
+          feedback.textContent=err.message;
+        }else report(err);
+      }finally{
+        locked=input.disabled=false;
+        syncActions();
+        updateSelection();
+        if(adding&&n===seq)input.focus();
+      }
     }
     search.oninput=filter.onchange=renderStock;
     list.onchange=updateSelection;
@@ -895,21 +910,29 @@
         await update({action:'remove',material_ids:ids});
     };
     input.oninput=()=>{
-      preview.disabled=!available||!!input.value.trim();
-      if(input.value.trim())parsePool(input);
-      else form.querySelector('[data-pool-feedback]').textContent='';
+      const {ids,error,note}=parsePool(input.value);
+      batch=error?[]:ids;
+      feedback.classList.remove('success');
+      feedback.classList.toggle('invalid',!!error);
+      feedback.textContent=error||note;
+      input.setAttribute('aria-invalid',String(!!error));
+      syncActions();
+    };
+    input.onkeydown=ev=>{
+      if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)&&!ev.isComposing){
+        ev.preventDefault();
+        if(!ev.repeat&&!add.disabled)form.requestSubmit();
+      }
     };
     form.onsubmit=async ev=>{
       ev.preventDefault();
       if(add.disabled||locked)return;
-      const {ids,error}=parsePool(input);
-      if(error){input.focus();return;}
-      await update({material_ids:ids});
+      await update({material_ids:batch});
     };
     status('正在读取素材池…',true);
     const result=await api(route);
     if(n!==seq)return;
-    status();applyStock(result);add.disabled=false;
+    status();applyStock(result);ready=true;syncActions();
   }
   async function handle(btn){
     const a=btn.dataset.action,k=btn.dataset.key,t=template(k);

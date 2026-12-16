@@ -193,6 +193,8 @@ html{scroll-padding-top:var(--bar-end,100px)}
 .shorts .template-channels b{flex:none;background:#eaf0ff;font-size:12px;padding:0 4px;border-radius:5px}
 .shorts .template-channels .s-icon{flex:none}
 .shorts .template-table .entry .stock-open{gap:4px}
+.shorts .template-table .entry .add-material{color:var(--blue);border-color:#b7caff;background:#f2f6ff;border-radius:8px;padding:6px 9px;white-space:nowrap}
+.shorts .template-table .entry .add-material:hover{background:#e5edff;border-color:#839eeb}
 .shorts .template-table .entry .next-plan{font-weight:500}
 .shorts .template-table .main-ops{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .shorts .main-ops>button,.shorts .main-ops summary{font-size:13px;padding:6px 10px;gap:4px;border-radius:9px;white-space:nowrap}
@@ -228,20 +230,20 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts .publish-types>div{grid-template-columns:1fr;gap:8px}
   .shorts #editor .publish-choice{padding:10px 12px}
 }
-.shorts .pool-editor{border-radius:12px;background:#f1f6ff;color:#35558f;font-size:13px}
-.shorts :is(.pool-editor,.pool-overview) strong{display:flex;align-items:center;gap:7px;color:#244580;font-size:14px}
-.shorts .pool-editor small{display:block;margin-top:4px}
+.shorts #dialog:has(#add-stock){width:min(850px,96vw)}
+.shorts .pool-overview{margin:0 0 16px}
+.shorts .pool-overview strong{display:flex;align-items:center;gap:7px;color:#244580;font-size:14px}
 .shorts .pool-overview [data-action=edit-pool]{margin-top:10px}
-.shorts .pool-editor{margin:16px 0;padding:16px}
-.shorts .pool-editor p,.shorts .pool-overview p{margin:8px 0 12px}
-.shorts .pool-overview{margin-top:0}
-.shorts .pool-overview p{margin-bottom:0}
-.shorts .pool-feedback{display:block;margin-top:6px;overflow-wrap:anywhere}
+.shorts .pool-overview p{margin:6px 0 0}
+.shorts #stock-ids{display:block;margin-top:6px}
+.shorts .pool-feedback{display:block;margin-top:6px;min-height:20px;overflow-wrap:anywhere}
 .shorts .pool-feedback.invalid{color:#b83434}
+.shorts .pool-feedback.success{color:#087956;font-weight:600}
 .shorts #add-stock .row{margin-top:12px}
 .shorts #stock-remove:enabled{color:#b83434;border-color:#e9c5c5}
 .shorts #stock-list :is(.filters input,.filters select){width:auto}
 .shorts #stock-list .filters input{flex:1 1 135px;max-width:320px}
+.shorts .scroll.inventory{max-height:min(34dvh,360px)}
 .shorts .scroll.inventory table{min-width:0}
 .shorts .scroll.inventory td{padding:10px 12px}
 .shorts .inventory tr:has(input:checked){background:#f2f6ff}
@@ -320,12 +322,15 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts .measure small{grid-column:1/-1}
   .shorts .find{gap:8px}
 }
+@media(max-width:1340px){
+  .shorts .template-table .entry .add-material{padding-inline:6px}
+  .shorts .template-table .entry .stock-open .s-icon{display:none}
+}
 @media(max-width:1240px){
   .shorts .template-table thead th:nth-child(2){width:72px}
   .shorts .template-table thead th:nth-child(3){width:13%}
   .shorts .template-table thead th:nth-child(4),.shorts .template-table thead th:nth-child(5){width:12%}
   .shorts .template-table thead th:first-child{width:13%}
-  .shorts .template-table .entry .stock-open .s-icon{display:none}
   .shorts .template-name{gap:1px;font-size:14px}
   .shorts .template-table .template-channels{font-size:12px}
   .shorts .template-table .entry .next-plan,.shorts .template-table small{font-size:12px}

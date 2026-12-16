@@ -148,6 +148,7 @@ def check(page, fixture, out):
 
     field=lambda k: page.locator(f'[name="{k}"]')
     at=lambda k: page.locator('#'+k)
+    editor_stock=at('edit-form').locator('[name=pool_ids],[name=material_ids],#editor-pool')
     automatic=page.get_by_role('radio',name='自动发布',exact=True)
     from_pool=page.get_by_role('radio',name='素材池发布',exact=True)
     # Keep previous batches separate from tasks created during this test.
@@ -242,7 +243,7 @@ def check(page, fixture, out):
     expect(automatic).to_be_checked()
     expect(field('model')).to_have_value('income')
     expect(field('model').locator('option')).to_have_count(2)
-    expect(at('editor-pool')).to_be_hidden()
+    expect(editor_stock).to_have_count(0)
     expect(page.locator('[data-mark="5"]')).to_be_disabled()
     shot('02  模板设置')
     click('back')
@@ -263,7 +264,7 @@ def check(page, fixture, out):
     click('stock')
     click('edit-pool')
     expect(from_pool).to_be_checked()
-    expect(at('editor-pool')).to_be_visible()
+    expect(editor_stock).to_have_count(0)
     click('back')
     at('proceed').click()
     assert not fixture.writes
@@ -400,46 +401,71 @@ def check(page, fixture, out):
     expect(field('model')).to_be_hidden()
     expect(at('save-hint')).to_contain_text('启用后才会到点')
     expect(at('pool-timing')).to_be_visible()
-    field('pool_ids').fill('001 201 invalid')
-    writes=len(fixture.writes)
-    at('edit-form').locator('[type=submit]').click()
-    expect(at('editor-pool')).to_contain_text('格式错误')
-    assert len(fixture.writes)==writes
-    ids='8200231，8200232\n8200231 800'
-    field('pool_ids').fill(ids)
-    automatic.check()
-    expect(at('editor-pool')).to_be_hidden()
-    at('edit-form').locator('[type=submit]').click()
-    expect(at('confirm-text')).to_contain_text('原有库存不变')
-    at('cancel').click()
-    assert len(fixture.writes)==writes
-    from_pool.check()
-    expect(field('pool_ids')).to_have_value(ids)
-    expect(at('editor-pool')).to_contain_text('已去重 1 个')
+    expect(editor_stock).to_have_count(0)
+    expect(at('save-hint')).to_contain_text('保存后在列表点击「添加素材」')
     page.evaluate('window.scrollTo(0,0)')
     expect(page.locator('.toast')).to_have_count(0)
     shot('pool-editor')
     fixture.reject_once='/templates'
     at('edit-form').locator('[type=submit]').click()
     expect(at('save-error')).to_contain_text('模拟保存失败')
-    expect(field('pool_ids')).to_have_value(ids)
+    expect(from_pool).to_be_checked()
     at('edit-form').locator('[type=submit]').click()
     card=at('list').locator('[data-template="5"]')
     expect(card.locator('[data-name=发布类型]')).to_contain_text('素材池发布')
     expect(card).to_contain_text('已停用')
-    expect(card).to_contain_text('可用 2 条 · 共 3 条')
+    expect(card).to_contain_text('可用 0 条 · 共 0 条')
     payload=fixture.writes[-1][2]
     assert payload['config']['model']=='pool' and 'material_ids' not in payload['config']
-    assert payload['material_ids']==['8200231','8200232','800']
+    assert 'material_ids' not in payload
     assert payload['config']['schedule']['mode']=='fixed'
+    # Repeated batches share the dialog but never save the template or enable it.
+    previous=list(fixture.inventory[3])
+    version=fixture.templates[0]['version']
+    writes=len(fixture.writes)
+    card.get_by_role('button',name='添加素材',exact=True).click()
+    expect(at('dialog-title')).to_contain_text('添加素材 · 英语追剧频道')
+    expect(at('stock-count')).to_have_text('库存 0 条 · 可用 0 条')
+    entry=at('stock-ids')
+    add=at('add-stock').locator('[type=submit]')
+    expect(entry).to_be_focused()
+    for invalid,hint in [('001 201 invalid','格式错误'),(' '.join(map(str,range(1,1002))),'最多添加 1000')]:
+        entry.fill(invalid)
+        expect(at('stock-feedback')).to_contain_text(hint)
+        expect(add).to_be_disabled()
+        entry.press('Control+Enter')
+        assert len(fixture.writes)==writes
+    entry.fill('8200231，8200232\n8200231 800')
+    expect(at('stock-feedback')).to_contain_text('已去重 1 个')
+    add.click()
+    expect(at('stock-count')).to_have_text('库存 3 条 · 可用 2 条')
+    expect(at('stock-feedback')).to_contain_text('本次新增 3 条')
+    expect(entry).to_have_value('')
+    expect(entry).to_be_focused()
+    expect(add).to_be_disabled()
+    entry.fill('8200232 8200233')
+    entry.press('Control+Enter')
+    expect(at('stock-count')).to_have_text('库存 4 条 · 可用 3 条')
+    expect(at('stock-feedback')).to_contain_text('本次新增 1 条，跳过已有 1 条')
+    expect(entry).to_have_value('')
+    expect(entry).to_be_focused()
+    expect(card).to_contain_text('可用 3 条 · 共 4 条')
+    assert fixture.writes[writes:]==[
+        ('POST',BASE+'/templates/5/inventory',dict(material_ids=['8200231','8200232','800'])),
+        ('POST',BASE+'/templates/5/inventory',dict(material_ids=['8200232','8200233']))]
+    assert fixture.inventory[3]==previous and fixture.templates[0]['version']==version
+    assert not fixture.templates[0]['enabled']
+    expect(page.locator('.toast')).to_have_count(0)
+    shot('pool-batches')
+    click('close')
     click('edit')
     expect(from_pool).to_be_checked()
-    expect(at('editor-pool')).to_contain_text('可用 2 条 · 共 3 条')
-    field('pool_ids').fill('8200232 8200233')
+    expect(editor_stock).to_have_count(0)
     field('schedule').select_option('random')
     at('edit-form').locator('[type=submit]').click()
     expect(card).to_contain_text('可用 3 条 · 共 4 条')
     assert fixture.writes[-1][1]==BASE+'/templates/5'
+    assert 'material_ids' not in fixture.writes[-1][2]
     assert fixture.templates[0]['config']['schedule']['mode']=='random'
     click('toggle')
     expect(at('confirm-text')).to_contain_text('素材池发布')
@@ -447,8 +473,8 @@ def check(page, fixture, out):
     at('cancel').click()
     click('copy')
     expect(from_pool).to_be_checked()
-    expect(at('editor-pool')).to_contain_text('新池不复制原素材')
-    expect(field('pool_ids')).to_have_value('')
+    expect(at('save-hint')).to_contain_text('副本不复制库存')
+    expect(editor_stock).to_have_count(0)
     click('back')
     expect(page.locator('.toast')).to_have_count(0)
     shot('pool-card')
@@ -471,7 +497,8 @@ def check(page, fixture, out):
     field('material_ids').fill('8200231；8200234 8200234')
     fixture.reject_once='/templates/5/inventory'
     at('add-stock').locator('[type=submit]').click()
-    expect(at('dialog-status')).to_contain_text('模拟保存失败')
+    expect(at('stock-feedback')).to_contain_text('模拟保存失败')
+    expect(entry).to_be_focused()
     expect(field('material_ids')).to_have_value('8200231；8200234 8200234')
     at('add-stock').locator('[type=submit]').click()
     expect(at('add-stock')).to_contain_text('本次新增 1 条，跳过已有 1 条')
@@ -514,7 +541,7 @@ def check(page, fixture, out):
     shot('pool-type-mobile')
     automatic.check()
     expect(field('model')).to_be_visible()
-    expect(at('editor-pool')).to_be_hidden()
+    expect(editor_stock).to_have_count(0)
     at('edit-form').locator('[type=submit]').click()
     expect(card.locator('[data-name=发布类型]')).to_contain_text('自动发布')
     expect(card).to_contain_text('可用 3 条 · 共 4 条')
