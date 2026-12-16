@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile daily Mobo material coverage with X and Facebook receipts
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mobo-ai-cut/publisher
+ExecStart=/usr/bin/python3 -B delivery.py --record
+UMask=0077
+Nice=15
+Environment=OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONUTF8=1
+TimeoutStartSec=120

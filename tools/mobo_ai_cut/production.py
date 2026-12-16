@@ -1,19 +1,32 @@
 """Choose distinct work for isolated processes. Only the owner may write a slot."""
+
 import time
-from common import load, save, require, now
+
+from common import load, now, require, save
 
 
 def reach():
     # Advisory only. The native publishers re-check live eligibility and cooldowns.
-    from publish import XDB, FDB, X, FB, rows
+    from publish import FB, FDB, XDB, X, rows
+
     result = {}
     for lane, db, sql, tid in (
-        ("x", XDB, """select language,count(distinct account_id) n from x_auto_task
+        (
+            "x",
+            XDB,
+            """select language,count(distinct account_id) n from x_auto_task
           where run_id=(select max(id) from x_auto_run where template_id=?)
-          and language<>'' group by language""", X),
-        ("fb", FDB, """select language,count(distinct page_id) n from fb_auto_run_page
+          and language<>'' group by language""",
+            X,
+        ),
+        (
+            "fb",
+            FDB,
+            """select language,count(distinct page_id) n from fb_auto_run_page
           where run_id=(select max(id) from fb_auto_run where template_id=?)
-          and eligible_token_count>0 and language<>'' group by language""", FB),
+          and eligible_token_count>0 and language<>'' group by language""",
+            FB,
+        ),
     ):
         try:
             result[lane] = {r["language"]: int(r["n"]) for r in rows(db, sql, (tid,))}
@@ -43,9 +56,18 @@ def jobs(d, plan, accepted, history, capacity):
         if number:
             require(number not in used, "conflicting number on resume")
             used.add(number)
-        tasks.append(dict(row=row, root=root, number=number, index=i,
-                          started=root.exists(), prior=bool(history.get(sid)),
-                          retry=state.get("retry", 0), after=state.get("after", 0)))
+        tasks.append(
+            dict(
+                row=row,
+                root=root,
+                number=number,
+                index=i,
+                started=root.exists(),
+                prior=bool(history.get(sid)),
+                retry=state.get("retry", 0),
+                after=state.get("after", 0),
+            )
+        )
     return tasks
 
 
@@ -65,11 +87,18 @@ def choose(tasks, occupied, target, counts, capacity, clock):
         one = counts[lang] < max(x.get(lang, 0), fb.get(lang, 0))
         # The editorial order already mixes ad signals, revenue, age and recommendation.
         # Use the latest account mix to avoid producing inaccessible languages first.
-        return (not job["number"], not job["started"], not one, not both,
-                job["prior"], job["index"] + (12 if row["pay"] < 7 else 0))
+        return (
+            not job["number"],
+            not job["started"],
+            not one,
+            not both,
+            job["prior"],
+            job["index"] + (12 if row["pay"] < 7 else 0),
+        )
 
-    next_job = min((j for j in tasks if j["after"] <= clock and (j["number"] or free)),
-                   key=priority, default=None)
+    next_job = min(
+        (j for j in tasks if j["after"] <= clock and (j["number"] or free)), key=priority, default=None
+    )
     if next_job:
         tasks.remove(next_job)
         next_job["number"] = next_job["number"] or free[0]
@@ -78,8 +107,16 @@ def choose(tasks, occupied, target, counts, capacity, clock):
 
 
 def persist(job):
-    save(job["root"] / "lease.json", dict(number=job["number"], sid=job["row"]["sid"],
-         retry=job["retry"], after=job["after"], at=now().isoformat()))
+    save(
+        job["root"] / "lease.json",
+        dict(
+            number=job["number"],
+            sid=job["row"]["sid"],
+            retry=job["retry"],
+            after=job["after"],
+            at=now().isoformat(),
+        ),
+    )
 
 
 def backoff(job, tasks, error, busy=False):

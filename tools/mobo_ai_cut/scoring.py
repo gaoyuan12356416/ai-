@@ -1,5 +1,7 @@
 """Criterion-level evidence for the five original dimensions. Never rescale or round."""
+
 import math
+
 from common import require
 
 VERSION = "evidence-20-v1"
@@ -23,8 +25,12 @@ def totals(mark, duration):
     sums = []
     seen = set()
     for group, count, ev in zip(groups, GROUPS, facts):
-        require(isinstance(group, list) and len(group) == count and
-                all(type(x) is int and 0 <= x <= 5 for x in group), "invalid review checks")
+        require(
+            isinstance(group, list)
+            and len(group) == count
+            and all(type(x) is int and 0 <= x <= 5 for x in group),
+            "invalid review checks",
+        )
         require(isinstance(ev, dict), "bad evidence")
         t, fact = ev.get("t"), ev.get("fact")
         require(type(t) in (int, float) and math.isfinite(t) and 0 <= t <= duration, "evidence time")
@@ -36,7 +42,9 @@ def totals(mark, duration):
 
 def meets_standard(mark, duration):
     require(mark.get("scheme") == VERSION and totals(mark, duration) == mark["rubric"], "grade mismatch")
-    return (mark["evidence"][0]["t"] <= 30
-            and mark["evidence"][2]["t"] >= duration - 60
-            and all(s >= 4 * n for s, n in zip(mark["rubric"], GROUPS))
-            and all(min(group) >= 3 for group in mark["checks"]))
+    return (
+        mark["evidence"][0]["t"] <= 30
+        and mark["evidence"][2]["t"] >= duration - 60
+        and all(s >= 4 * n for s, n in zip(mark["rubric"], GROUPS))
+        and all(min(group) >= 3 for group in mark["checks"])
+    )

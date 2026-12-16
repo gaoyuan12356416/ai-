@@ -1,14 +1,14 @@
 """Acquire only free episodes, extract dialogue and visual evidence, keep actual media local."""
 
-import subprocess
-import re
-import json
-import shutil
 import functools
-from urllib.parse import urlsplit
+import json
+import re
+import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
-from common import current, save, load, require
+from common import current, load, require, save
 
 
 def cmd(args):
@@ -42,7 +42,8 @@ def download(row, epi, root):
                 for b in r.iter_content(262144):
                     out.write(b)
             require(
-                not r.headers.get("Content-Length") or temp.stat().st_size == int(r.headers["Content-Length"]),
+                not r.headers.get("Content-Length")
+                or temp.stat().st_size == int(r.headers["Content-Length"]),
                 "short read",
             )
             temp.replace(f)
@@ -90,6 +91,7 @@ def transcribe(video, dest, lang):
         ]
     )
     from gpu_speech import offload
+
     remote = offload(wav, lang)
     if remote is not None:
         save(dest, remote)
@@ -108,7 +110,9 @@ def transcribe(video, dest, lang):
         if not s.text.strip() or s.no_speech_prob > 0.84:
             continue
         words = [
-            [round(float(w.start), 2), round(float(w.end), 2), w.word] for w in s.words if w.probability > 0.20
+            [round(float(w.start), 2), round(float(w.end), 2), w.word]
+            for w in s.words
+            if w.probability > 0.20
         ]
         lines.append([round(float(s.start), 2), round(float(s.end), 2), s.text.strip(), words])
     wav.unlink(missing_ok=True)

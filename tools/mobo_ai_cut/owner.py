@@ -5,19 +5,27 @@ import collections
 import datetime as dt
 import multiprocessing
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
 import sys
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from pathlib import Path
 
-from common import ROOT, TARGET, save, load, require, now, setup, current
-from director import best_previous, refine, Unsuitable, write_cut, final_review, verdict, too_close
-from library import Artifacts, request, valid_owner, advance
-from cut_report import slots, export, view, thumb
+from common import ROOT, TARGET, load, now, require, save, setup
+from cut_report import export, slots, thumb, view
+from director import (
+    Unsuitable,
+    best_previous,
+    final_review,
+    refine,
+    too_close,
+    verdict,
+    write_cut,
+)
+from library import Artifacts, advance, request, valid_owner
 from render import render
 from sample import study
 from selection import select
@@ -146,6 +154,8 @@ def make_one(row, src, root, history, meta, n):
     if history and src["dur"] < 705:
         raise Unsuitable("insufficient distinct footage for another long edit")
     for version in (1, 2, 3):
+        if version > 1 and time.time() >= meta.get("deadline", float("inf")):
+            break
         directory = root / f"v{version}"
         try:
             plan = load(directory / "plan.json")
@@ -200,8 +210,10 @@ def make_one(row, src, root, history, meta, n):
             if not mark.get("safe") or sum(mark["rubric"]) < 65:
                 break
             # A third full recut is justified only for a remaining, actionable near miss.
-            if version == 2 and (not best_previous(feedback) or max(
-                (sum(m["rubric"]) for _, m in feedback if isinstance(m, dict)), default=0) < 85):
+            if version == 2 and (
+                not best_previous(feedback)
+                or max((sum(m["rubric"]) for _, m in feedback if isinstance(m, dict)), default=0) < 85
+            ):
                 break
         except Unsuitable:
             raise
@@ -221,6 +233,7 @@ def init_worker(prep_gate, render_gate):
 
 def make_job(job, prior, meta):
     from mobo_editor import EditorBusy
+
     row, root, n = job["row"], job["root"], job["number"]
     try:
         if (root / "source.json").is_file():
@@ -242,7 +255,7 @@ def make_job(job, prior, meta):
 
 def work(rt, cos, d, meta, deadline):
     from mobo_editor import selection
-    from production import jobs, choose, reach, backoff
+    from production import backoff, choose, jobs, reach
 
     history = past()
     queue = d / "queue.json"
@@ -264,8 +277,12 @@ def work(rt, cos, d, meta, deadline):
     next_check = pause = outages = 0
     note("pipeline", workers, "workers", len(tasks), "available", capacity)
     # render and splice use relative paths and chdir. They must never share a process.
-    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=init_worker,
-            initargs=(ctx.BoundedSemaphore(3), ctx.BoundedSemaphore(2))) as executor:
+    with ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=ctx,
+        initializer=init_worker,
+        initargs=(ctx.BoundedSemaphore(3), ctx.BoundedSemaphore(2)),
+    ) as executor:
         while (tasks or running) and len(accepted) < target:
             clock = time.time()
             if clock >= next_check:
@@ -285,7 +302,9 @@ def work(rt, cos, d, meta, deadline):
                         occupied.add(n)
                         counts[row["lang"]] += 1
                         note("dispatch", n, row["sid"], row["lang"], job["retry"])
-                        running[executor.submit(make_job, job, history[row["sid"]], meta)] = job
+                        running[
+                            executor.submit(make_job, job, history[row["sid"]], dict(meta, deadline=deadline))
+                        ] = job
             if not running:
                 if clock >= deadline or not tasks:
                     break
@@ -299,8 +318,10 @@ def work(rt, cos, d, meta, deadline):
                 state, result = future.result()
                 if state == "ok":
                     p = d / ("slot-%02d.json" % n)
-                    require(not p.exists() and result["number"] == n and result["row"]["sid"] == sid,
-                            "number reserved")
+                    require(
+                        not p.exists() and result["number"] == n and result["row"]["sid"] == sid,
+                        "number reserved",
+                    )
                     require(all(x["qa"]["sha"] != result["qa"]["sha"] for x in accepted), "duplicate file")
                     require(verdict(result["qa"], result["mark"]), "failed review")
                     save(p, result)
@@ -324,21 +345,40 @@ def work(rt, cos, d, meta, deadline):
                 else:
                     outages = 0
                 note("replace", sid, result)
-                save(d / "rejects" / (sid + ".json"), dict(
-                    sid=sid, reason=result, time=now().isoformat(),
-                    reviews=[load(f) for f in sorted(root.glob("v*/score.json"))],
-                    feedback=load(root / "feedback.json", [])))
+                save(
+                    d / "rejects" / (sid + ".json"),
+                    dict(
+                        sid=sid,
+                        reason=result,
+                        time=now().isoformat(),
+                        reviews=[load(f) for f in sorted(root.glob("v*/score.json"))],
+                        feedback=load(root / "feedback.json", []),
+                    ),
+                )
                 drop_temp(root)
             if done:
                 export(d)
     return reconcile_day(rt, cos, d, True)
 
 
+def operational_day(clock):
+    # A systemd retry after midnight must finish the same production ledger.
+    today = clock.strftime("%Y%m%d")
+    prior = (clock.date() - dt.timedelta(days=1)).strftime("%Y%m%d")
+    if (clock.hour, clock.minute) < (8, 25) and not (ROOT / "days" / today / "meta.json").exists():
+        if (ROOT / "days" / prior / "meta.json").is_file():
+            return prior
+    return today
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["run", "check", "status", "preview", "report"])
-    ap.add_argument("--date", default=now().strftime("%Y%m%d"))
+    ap.add_argument("--date")
     opt = ap.parse_args()
+    clock = now()
+    active = operational_day(clock)
+    opt.date = opt.date or (active if opt.action == "run" else clock.strftime("%Y%m%d"))
     stamp = dt.datetime.strptime(opt.date, "%Y%m%d")
     require(stamp.strftime("%Y%m%d") == opt.date, "invalid date")
     d = ROOT / "days" / opt.date
@@ -358,6 +398,7 @@ def main():
     require(__debug__, "optimized mode disables checks")
     os.umask(0o077)
     import fcntl
+
     lock = (ROOT / "owner.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     rt = setup()
@@ -371,7 +412,7 @@ def main():
         require((d / "meta.json").is_file(), "missing batch")
         note(reconcile_day(rt, cos, d, True))
         return
-    require(opt.date == now().strftime("%Y%m%d"), "active date only")
+    require(opt.date == active, "active date only")
     valid_owner(rt)
     # Other days have no new assignments. Reconcile the original receipts only.
     for pastday in sorted((ROOT / "days").glob("20??????"))[-3:]:
@@ -392,7 +433,7 @@ def main():
             export(pastday, cos)
     meta = frozen_day(rt, d)
     deadline = dt.datetime.combine(
-        now().date() + dt.timedelta(days=1), dt.time(7, 10), tzinfo=now().tzinfo
+        stamp.date() + dt.timedelta(days=1), dt.time(7, 10), tzinfo=now().tzinfo
     ).timestamp()
     state = reconcile_day(rt, cos, d)
     if state["reviewed"] < meta["target"]:

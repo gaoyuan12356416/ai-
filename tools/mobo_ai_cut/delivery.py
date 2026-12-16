@@ -1,0 +1,185 @@
+"""Read back native task + platform receipts. No submit, retry or template mutation."""
+
+import argparse
+import json
+import os
+from collections import Counter
+from datetime import datetime, timedelta
+
+from common import ROOT, TARGET, load, now, require, save
+from cut_report import slots
+from publish import FB, FDB, POSTS, XDB, X, rows
+
+
+def validate_x(tasks, ledger):
+    proof = {(str(l["q"]), str(l["l"]), str(l["p"]), str(l["m"])) for l in ledger}
+    return {
+        (str(t["m"]), str(t["p"]))
+        for t in tasks
+        if t["p"]
+        and t["q"]
+        and t["l"]
+        and not t["u"]
+        and t["s"] == "published"
+        and (str(t["q"]), str(t["l"]), str(t["p"]), str(t["m"])) in proof
+    }
+
+
+def x_posts(ids):
+    marks = ",".join("?" for _ in ids)
+    tasks = rows(
+        XDB,
+        f"""select execution_queue_id q, execution_log_id l, material_id m,
+          publish_id p, unknown_outcome u, status s from x_auto_task
+          where template_id=? and material_id in ({marks})""",
+        (X, *ids),
+    )
+    log_ids = list({t["l"] for t in tasks if t["l"] and t["s"] == "published"})
+    ledger = []
+    for i in range(0, len(log_ids), 400):
+        chunk = log_ids[i : i + 400]
+        ledger.extend(
+            rows(
+                POSTS,
+                """select l.id l, l.queue_id q, l.x_post_id p, q.material_id m
+             from x_post_publish_log l join x_post_queue q on q.id=l.queue_id
+             where l.status='published' and l.unknown_outcome=0 and l.id in ("""
+                + ",".join("?" for _ in chunk)
+                + ")",
+                chunk,
+            )
+        )
+    return validate_x(tasks, ledger), sum(bool(t["u"]) for t in tasks)
+
+
+def fb_posts(ids):
+    marks = ",".join("?" for _ in ids)
+    tasks = rows(
+        FDB,
+        f"""select t.id, t.material_id m, t.graph_post_id p, t.status s,
+              t.unknown_outcome u, l.status proof, l.unknown_outcome unresolved, l.graph_post_id post
+           from fb_auto_task t left join fb_auto_publish_ledger l on t.id=l.task_id
+             and t.material_id=l.material_id and t.page_id=l.page_id
+           where t.template_id=? and t.material_id in ({marks})""",
+        (FB, *ids),
+    )
+    return (
+        {
+            (str(t["m"]), str(t["p"]))
+            for t in tasks
+            if t["s"] == t["proof"] == "published"
+            and t["p"]
+            and str(t["p"]) == str(t["post"])
+            and not t["u"]
+            and not t["unresolved"]
+        },
+        len({t["id"] for t in tasks if t["u"] or t["unresolved"]}),
+    )
+
+
+def coverage(ids):
+    summary = {}
+    confirmed = {}
+    for key, fn in (("x", x_posts), ("fb", fb_posts)):
+        try:
+            posts, unknown = fn(tuple(sorted(ids))) if ids else (set(), 0)
+            found = {m for m, p in posts}
+            require(found <= ids, "unexpected receipt")
+            confirmed[key] = found
+            summary[key] = dict(materials=len(found), posts=len({p for _, p in posts}), unknown=unknown)
+        except Exception as exc:
+            summary[key] = dict(unavailable=type(exc).__name__)
+    if len(confirmed) == 2:
+        x, fb = confirmed["x"], confirmed["fb"]
+        summary.update(
+            any_platform=len(x | fb),
+            both_platforms=len(x & fb),
+            unconfirmed=sorted(ids - (x | fb)),
+            confirmed_both=sorted(x & fb),
+        )
+    return summary
+
+
+def snapshot(d):
+    meta = load(d / "meta.json")
+    seq = slots(d)
+    verified = [s for s in seq if s["state"] == "verified"]
+    ids = {str(s["material"]) for s in verified if s.get("receipt")}
+    require(len(verified) == len(ids) and all(m.isdigit() for m in ids), "receipt binding")
+    if meta.get("prior_today"):
+        prior = load(ROOT / "prior.json")
+        require(prior["date"] == d.name, "wrong day")
+        ids.update(str(s["id"]) for s in prior["items"])
+    require(len(ids) == len(verified) + meta.get("prior_today", 0) <= TARGET, "day mismatch")
+    report = coverage(ids)
+    counts = Counter()
+    for p in (d / "scratch").glob("*/lease.json"):
+        folder = p.parent
+        if not p.exists():
+            continue
+        lease = load(p, {})
+        if not lease or lease.get("sid") in {s["row"]["sid"] for s in seq}:
+            continue
+        if lease.get("after", 0) > now().timestamp():
+            step = "backoff"
+        elif not (folder / "source.json").exists():
+            step = "source"
+        else:
+            versions = sorted(folder.glob("v[123]"))
+            latest = versions[-1] if versions else folder
+            step = (
+                "revise"
+                if (latest / "score.json").exists()
+                else "review"
+                if (latest / "qa01/record.json").exists()
+                else "render"
+                if (latest / "plan.json").exists()
+                else "edit"
+            )
+        counts[step] += 1
+    summary = dict(
+        day=d.name,
+        as_of=now().isoformat(timespec="seconds"),
+        target=TARGET,
+        verified=len(ids),
+        remaining=TARGET - len(ids),
+        intake=dict(Counter(s["state"] for s in seq)),
+        scores=dict(Counter(sum(s["mark"]["rubric"]) for s in verified)),
+        pending_work=dict(counts),
+        rejected=len(list((d / "rejects").glob("*.json"))),
+        delivery=report,
+        complete=report.get("any_platform") == TARGET,
+    )
+    return summary
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--date")
+    parser.add_argument("--record", action="store_true")
+    args = parser.parse_args()
+    days = [(now().date() - timedelta(days=i)).strftime("%Y%m%d") for i in (1, 0)]
+    if args.date:
+        days = [datetime.strptime(args.date, "%Y%m%d").strftime("%Y%m%d")]
+    failed = False
+    for day in days:
+        d = ROOT / "days" / day
+        if not (d / "meta.json").is_file():
+            continue
+        try:
+            report = snapshot(d)
+            if args.record:
+                save(d / "delivery.json", report)
+            print(json.dumps(report, ensure_ascii=False))
+            if "any_platform" not in report["delivery"]:
+                failed = True
+        except Exception as exc:
+            print(day, "delivery unavailable", type(exc).__name__)
+            failed = True
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
