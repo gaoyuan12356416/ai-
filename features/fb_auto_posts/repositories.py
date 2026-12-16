@@ -137,6 +137,24 @@ def _description(value: Any) -> str:
     return text[:4096].rstrip()
 
 
+def with_measured_durations(repo, rows, hit):
+    """Existing rows are already scoped by source, product and language."""
+    from features.material_duration import cached_rows, missing, probe_once
+    rows = cached_rows(rows)
+    selected = set(map(str, hit.get('material_ids') or ()))
+    if not selected:
+        return rows
+    from .manual_batch import prepare_source_url
+    for i, row in enumerate(rows):
+        mid = str(row.get('material_id') or '')
+        if mid in selected and missing(row.get('video_duration')):
+            n = probe_once(mid, row.get('media_url'),
+                           lambda u: repo.duration_probe(prepare_source_url(u)))
+            if n:
+                rows[i] = dict(row, video_duration=n)
+    return rows
+
+
 def _probe_exact_material_duration(source_url: str) -> Decimal:
     """Bounded read-only metadata probe; the caller first validates the owned COS URL."""
     try:
@@ -480,9 +498,14 @@ class MaterialRepository:
         """, (content_id, str(config["app_id"]), content_id))
         if blocked:
             raise RepositoryError("fb_auto_material_blacklisted", "指定素材对应短剧在Facebook发布黑名单中，未创建运行", 409)
+        from features.material_duration import lookup, remember, missing
+        if missing(row.get('video_duration')):
+            duration = Decimal(str(lookup(material_id, row.get('media_url')) or 0))
         if duration <= 0:
             try:
                 duration = Decimal(str(self.duration_probe(source_url)))
+                if duration.is_finite() and duration > 0:
+                    remember(material_id, row.get('media_url'), duration)
             except RepositoryError:
                 raise
             except (OSError, subprocess.TimeoutExpired):
@@ -571,7 +594,7 @@ class MaterialRepository:
                    LOWER(TRIM(s.language)) language,s.video_duration,s.product
               FROM `{self.mysql.schema}`.ads_custom_source s FORCE INDEX(PRIMARY)
              WHERE s.data_source=%s AND s.product IN ({product_params}) AND s.type=2 AND s.is_delete=0
-               AND {source_language_sql} AND s.video_duration>0
+               AND {source_language_sql}
                AND EXISTS (SELECT 1 FROM `{self.mysql.schema}`.ads_drama_info d FORCE INDEX(ac)
                             WHERE d.content_id=s.data_source_id AND d.app_id=%s
                               AND d.release_status=1 AND d.deploy_time>%s AND d.deploy_time<=%s{type_sql})
@@ -581,7 +604,8 @@ class MaterialRepository:
                                 JOIN `{self.mysql.blacklist_schema}`.ads_facebook_post_blacklist b
                                   ON b.is_delete=0 AND b.type=0 AND b.content_id=db.series_code
                                 WHERE db.content_id=s.data_source_id AND db.app_id=%s)
-               AND s.video_duration>=%s AND s.video_duration<=%s
+               AND ((s.video_duration>=%s AND s.video_duration<=%s AND s.video_duration>0)
+                    OR s.video_duration IS NULL OR s.video_duration=0)
                AND s.id>%s
              ORDER BY s.id LIMIT %s
         """
@@ -631,6 +655,9 @@ class MaterialRepository:
                 rows = [row for row in rows if str(row.get("material_id")) in hit["material_ids"]]
             if expected_content_ids is not None:
                 rows = [row for row in rows if str(row.get("content_id") or "").strip() in expected_content_ids]
+            rows = [r for r in with_measured_durations(self, rows, hit)
+                    if Decimal(str(material_rule["duration_min_seconds"])) <= _decimal(r.get("video_duration"))
+                    <= Decimal(str(material_rule["duration_max_seconds"]))]
             content_ids = tuple(dict.fromkeys(str(row.get("content_id") or "").strip() for row in rows if str(row.get("content_id") or "").strip()))
             metadata: Dict[str, Mapping[str, Any]] = {}
             descriptions: Dict[str, str] = {}
@@ -837,7 +864,7 @@ class MaterialRepository:
                       FROM `{self.mysql.schema}`.ads_custom_source s FORCE INDEX(idx_source_type_source_id)
                      WHERE s.data_source=%s AND s.data_source_id IN ({ids_sql})
                        AND s.product IN ({product_params}) AND s.type=2 AND s.is_delete=0
-                       AND {source_language_sql} AND s.video_duration>0
+                       AND {source_language_sql}
                        AND EXISTS (SELECT 1 FROM `{self.mysql.schema}`.ads_drama_info d FORCE INDEX(ac)
                                     WHERE d.content_id=s.data_source_id AND d.app_id=%s
                                       AND d.release_status=1 AND d.deploy_time>%s AND d.deploy_time<=%s{type_sql})
@@ -847,7 +874,8 @@ class MaterialRepository:
                                        JOIN `{self.mysql.blacklist_schema}`.ads_facebook_post_blacklist b
                                          ON b.is_delete=0 AND b.type=0 AND b.content_id=db.series_code
                                        WHERE db.content_id=s.data_source_id AND db.app_id=%s)
-                       AND s.video_duration>=%s AND s.video_duration<=%s
+                       AND ((s.video_duration>=%s AND s.video_duration<=%s AND s.video_duration>0)
+                    OR s.video_duration IS NULL OR s.video_duration=0)
                      ORDER BY s.id
                 """
                 end_epoch = selection_end_epoch

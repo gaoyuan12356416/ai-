@@ -158,11 +158,14 @@ def candidate_snapshot(repo, config):
             FROM `{repo.mysql.schema}`.ads_custom_source s FORCE INDEX({source_index})
             JOIN `ads_ai`.cdreader_koc_drama d ON d.story_id=s.data_source_id AND d.institution_user_id=%s AND d.project_type=2 AND d.is_show=1
            WHERE s.data_source=%s{product_sql}{target_sql} AND s.type=2 AND s.is_delete=0
-             AND {source_language_sql} AND s.video_duration>=%s AND s.video_duration<=%s
+             AND {source_language_sql} AND ((s.video_duration>=%s AND s.video_duration<=%s)
+                  OR s.video_duration IS NULL OR s.video_duration=0)
              AND s.id>%s
            ORDER BY s.id LIMIT %s
         """,(institution,int(config["material_data_source"]),*product_params,*target_params,*language_params,rule["duration_min_seconds"],rule["duration_max_seconds"],cursor,page_size))
         page_count+=1
+        from .repositories import with_measured_durations
+        rows = with_measured_durations(repo, rows, hit)
         for row in rows:
             mid=str(row.get("material_id") or "")
             if not mid.isdigit() or int(mid)<=cursor:
@@ -174,7 +177,7 @@ def candidate_snapshot(repo, config):
                 continue
             url=_https(row.get("media_url"))
             duration=Decimal(str(row.get("video_duration") or 0))
-            if not url or not duration.is_finite() or not Decimal(str(rule["duration_min_seconds"]))<=duration<=Decimal(str(rule["duration_max_seconds"])):
+            if not url or not duration.is_finite() or duration<=0 or not Decimal(str(rule["duration_min_seconds"]))<=duration<=Decimal(str(rule["duration_max_seconds"])):
                 continue
             cid = str(row['content_id'])
             if profile_columns and cid not in provider_labels:
