@@ -109,11 +109,11 @@ class Fixture:
                        task_id='test-task' if commit else '', has_task=commit,
                        drama_metrics=dict(roas=56.3, spend=100),material_metrics=dict(x_views=3307))
                   for cid in data['channel_ids']]
-            result=dict(template_id=3, template_name='英语 · 晚间追剧', version=2, rows=rows,
-                        mode=data['mode'],total=len(rows), skipped=0,preview_hash='example-hash')
             t=next(x for x in self.templates if x['id']==int(path.split('/')[2]))
+            result=dict(template_id=t['id'], template_name=t['name'], version=t['version'], rows=rows,
+                        mode=data['mode'],total=len(rows), skipped=0,preview_hash='example-hash')
             if data['mode']=='template' and t['config']['model']=='pool':
-                result.update(template_id=t['id'],template_name=t['name'],mode='profile_pool')
+                result.update(mode='profile_pool')
             if commit:
                 result.update(id=10, created_at=TIMESTAMP, status='review', published=0, failed=0)
                 self.runs.append(result)
@@ -138,7 +138,7 @@ class Fixture:
 def check(page, fixture, out):
     page.set_default_timeout(6000)
     def click(a):
-        if a in ('copy','records','serial','material','drama'):
+        if a in ('copy','records','serial','material','drama','execute'):
             page.locator('#list .more summary:visible').first.click()
         page.locator(f'[data-action="{a}"]:visible').first.click()
 
@@ -159,6 +159,8 @@ def check(page, fixture, out):
     page.goto('http://localhost:38889/youtube-shorts.html')
     cards=at('list').locator('[data-template]')
     expect(cards).to_have_count(3)
+    expect(cards.first.get_by_role('button',name='手动发布',exact=True)).to_be_visible()
+    expect(cards.first.locator('.more [data-action=execute]')).to_be_hidden()
     expect(cards.first).to_contain_text('Pocket Drama')
     expect(at('totals').locator('[data-action=issues] strong')).to_have_text('3')
     expect(at('totals').locator('[data-action=active-plans] strong')).to_contain_text('7 条')
@@ -551,6 +553,68 @@ def check(page, fixture, out):
     assert not fixture.external, fixture.external
 
 
+def check_manual(page,fixture,out):
+    """The primary action posts exactly one batch. A fresh preview stays behind More."""
+    at=page.locator
+    t=fixture.templates[0]
+    t.update(name='素材池发布',version=6,enabled=False,inventory_available=1,inventory_total=1,
+             config=dict(CONFIG,model='pool',channel_ids=['1']))
+    page.set_viewport_size(dict(width=1536,height=990))
+    page.reload()
+    row=at('#list [data-template="3"]')
+    publish=row.get_by_role('button',name='手动发布',exact=True)
+    expect(publish).to_be_visible()
+    if out:
+        page.screenshot(path=out/'manual-list.png')
+    close=at('#dialog [data-action=close]')
+    for entry in (t,fixture.templates[1]):
+        tid=entry['id']
+        original=(entry['version'],entry['enabled'],entry['config']['schedule'].copy())
+        n=len(fixture.writes)
+        at(f'#list [data-template="{tid}"] [data-action=publish-now]').dblclick()
+        expect(close).to_be_disabled()
+        page.keyboard.press('Escape')
+        expect(at('#dialog')).to_be_visible()
+        expect(at('#confirm')).to_be_hidden()
+        expect(at('#execute-form')).to_have_count(0)
+        expect(at('#dialog-title')).to_contain_text('批次 #',timeout=12000)
+        expect(at('#dialog-body')).to_contain_text('已创建 1 条任务 · 跳过 0 条')
+        expect(at('#dialog-body')).to_contain_text('W9F3')
+        expect(at('#dialog-body')).not_to_contain_text('DEMO')
+        req=dict(mode='template',channel_ids=entry['config']['channel_ids'],version=entry['version'],publish_at='')
+        check,send=fixture.writes[n:]
+        assert check==('POST',BASE+f'/templates/{tid}/preview',req)
+        assert send[:2]==('POST',BASE+f'/templates/{tid}/run')
+        assert send[2]['operation_id'] and send[2]==dict(req,operation_id=send[2]['operation_id'],preview_hash='example-hash')
+        assert original==(entry['version'],entry['enabled'],entry['config']['schedule'])
+        close.click()
+    assert len(fixture.runs)==2 and fixture.runs[0]['mode']=='profile_pool'
+    assert len({d['operation_id'] for _,url,d in fixture.writes if url.endswith('/run')})==2
+    # No match must have no side effects and still explain the skipped channel.
+    preview=BASE+'/templates/3/preview'
+    run=BASE+'/templates/3/run'
+    n=len(fixture.writes)
+    page.route('**'+preview,lambda route:route.fulfill(json=dict(template_id=3,mode='profile_pool',
+               preview_hash='empty',rows=[dict(status='skipped',channel_name='Pocket Drama',reason='素材池为空')])),times=1)
+    publish.click()
+    expect(at('#dialog')).to_contain_text('未创建发布任务')
+    expect(at('#dialog')).to_contain_text('素材池为空')
+    assert len(fixture.writes)==n
+    close.click()
+    # A changed selection must not be reselected and committed behind the user's back.
+    page.route('**'+run,lambda route:route.fulfill(status=409,json=dict(error='preview_changed',message='候选变化')),times=1)
+    publish.click()
+    expect(at('#dialog')).to_contain_text('本次未创建任务')
+    close.click()
+    page.route('**'+run,lambda route:route.abort(),times=1)
+    publish.click()
+    expect(at('#dialog')).to_contain_text('避免重复发布')
+    at('#dialog [data-action=records]').click()
+    expect(at('#run-filter')).to_have_value('3')
+    assert [url for _,url,_ in fixture.writes[n:]]==[preview,preview]
+    assert len(fixture.runs)==2 and not fixture.external
+
+
 if __name__=='__main__':
     out=Path(sys.argv[1]) if len(sys.argv)>1 else None
     if out:
@@ -564,6 +628,10 @@ if __name__=='__main__':
         page.route('**/*', fixture.route)
         try:
             check(page,fixture,out)
+            page.unroute('**/*')
+            fixture=Fixture()
+            page.route('**/*',fixture.route)
+            check_manual(page,fixture,out)
             assert not errors, errors
         except Exception:
             print('Page errors:',errors, 'last requests:',fixture.log[-2:])

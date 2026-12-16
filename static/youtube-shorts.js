@@ -58,7 +58,7 @@
         {credentials:'same-origin',cache:'no-store',signal:controller.signal,
         ...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});
       const result=await response.json();
-      if (!response.ok) throw Object.assign(new Error(result.message||(response.status===401?'请先登录后台':response.status===403?'没有发布权限':'请求未完成，请刷新记录核对')), {code:result.error,known:true});
+      if (!response.ok) throw Object.assign(new Error(result.message||(response.status===401?'请先登录后台':response.status===403?'没有发布权限':'请求未完成，请刷新记录核对')), {code:result.error,known:true,httpStatus:response.status});
       return result;
     } catch(err) {
       if (err.known) throw err;
@@ -215,7 +215,7 @@
   }
   function templateRow(t){
     const c=t.config,k=t.id,pool=c.model==='pool';
-    const more=[['drama','指定爆款剧'],['material','指定素材'],['serial','短剧连载'],['copy','复制模板'],['records','运行记录']];
+    const more=[['execute','发布预演','eye'],['drama','指定爆款剧'],['material','指定素材'],['serial','短剧连载'],['copy','复制模板'],['records','运行记录','history']];
     const next=t.enabled?(t.next_plan_at?stamp(t.next_plan_at):'待刷新'):'—';
     return `<tbody class="template-row" data-template="${escape(k)}">
       <tr class="entry">
@@ -231,10 +231,11 @@
         <td data-name="下次计划" class="next-plan">${next}</td>
         <td data-name="最近运行" data-recent>${lastRun(t)}</td>
         <td data-name="操作"><div class="main-ops">
-          ${action('execute','预演',k,'eye','primary')}${button('edit','编辑',k,'')}
+          <button type="button" class="primary" data-action="publish-now" data-key="${escape(k)}"
+            title="立即按当前模板发布一批，每个频道最多 1 条，自动排期不变">${icon('play')}手动发布</button>${button('edit','编辑',k,'')}
           ${button('toggle',t.enabled?'停用':'启用',k,t.enabled?'pause':'enable')}
           <details class="more"><summary>更多${icon('down')}</summary>
-            <div>${more.map(([a,l])=>action(a,l,k,a==='records'?'history':a,'text')).join('')}</div>
+            <div>${more.map(([a,l,s])=>action(a,l,k,s||a,'text')).join('')}</div>
           </details>
         </div></td>
       </tr>
@@ -647,7 +648,7 @@
         const result=await api('/templates'+(edit?'/'+t.id:''),data);
         dirty=false;leave();id('search').value=id('enabled').value='';
         templates=[result.template,...templates.filter(x=>x.id!==result.template.id)];renderList();
-        toast(cfg.model==='pool'?'模板已保存，点击「添加素材」可分批补充库存。':edit?'已保存新版本':'草稿已保存，可以开始预演');
+        toast(cfg.model==='pool'?'模板已保存，点击「添加素材」可分批补充库存。':edit?'已保存新版本':'草稿已保存，可在「更多」中选择「发布预演」。');
       }catch(err){report(err);}finally{locked=form.inert=submit.disabled=false;}
     };
     summary();window.scrollTo(0,0);
@@ -686,7 +687,7 @@
     modal(`批次 #${batch.id} · ${batch.template_name}`,`<div class="row apart"><div class="row">${tag(batch.status)}
       <strong>${escape(runModes[batch.mode])} · v${escape(batch.version)}</strong><small>${stamp(batch.created_at)} 创建（北京时间）</small></div>
       ${button('detail','刷新批次',batch.id,'')}</div>
-      <section class="results" data-run="${escape(batch.id)}"><h3>共 ${batch.total} 条 · 已发布 ${batch.published} · 跳过 ${batch.skipped} · 失败 ${batch.failed}</h3>${rowsHtml(batch)}</section>
+      <section class="results" data-run="${escape(batch.id)}"><h3>已创建 ${batch.total-batch.skipped} 条任务 · 跳过 ${batch.skipped} 条 · 已发布 ${batch.published} 条 · 失败 ${batch.failed} 条</h3>${rowsHtml(batch)}</section>
       <p class="hint">「待核对」需先通过任务核实 YouTube 回执。仅未进入发布流程的失败项可以在这里重试。</p>`);
     body.querySelector('[data-run]').rows=batch.rows;
   }
@@ -702,6 +703,48 @@
       response=await api('/requests/'+encodeURIComponent(response.request_id));
     }
     return response;
+  }
+  async function submitBatch(t,data){
+    const batch=await request(`/templates/${t.id}/run`,data);
+    displayRun(batch);
+    loadTemplates().catch(()=>message('批次已创建，模板列表刷新失败，请刷新列表。',true));
+    refreshRuns();
+  }
+  async function publishNow(t){
+    const c=t.config,pool=c.model==='pool',title=`手动发布 · ${t.name}`;
+    const data={version:t.version,mode:'template',channel_ids:c.channel_ids,publish_at:''};
+    if(!data.channel_ids.length)throw new Error('请先为模板选择频道。');
+    const close=dialog.querySelector('[data-action=close]');
+    let submitting=false;
+    locked=close.disabled=true;
+    try{
+      modal(title,`<div class="manual-publish">
+        <h3>${publishTypes[publishType(c)]} · ${c.channel_ids.length} 个频道 · v${escape(t.version)}</h3>
+        <p>本次每个频道最多发布 1 条。${t.enabled?'原定时排期不变。':'自动排期保持停用。'}${c.cover_mode==='review'?'封面需人工审核。':''}</p></div>`);
+      status(pool?'正在从本模板素材池按频道画像选材…':'正在按模板规则匹配素材…',true);
+      // Both entry points must use the server's selection proof. Never silently reselect on conflict.
+      const result=await request(`/templates/${t.id}/preview`,data);
+      if(String(result.template_id)!==String(t.id)||result.mode!==(pool?'profile_pool':'template')||!result.preview_hash)
+        throw new Error('模板选材结果无法核对，请刷新列表。');
+      const count=result.rows.filter(r=>r.status==='pending').length;
+      if(!count){
+        modal(title,`<div class="manual-publish"><div class="row apart"><h3>没有匹配素材，未创建发布任务</h3>
+          ${pool?button('stock','添加素材',t.id,''):''}</div>
+          ${table(['频道','跳过原因'],result.rows.map(r=>[escape(r.channel_name||r.channel_id),escape(r.reason)]),'没有可参与的频道。','skip-reasons')}</div>`);
+        return;
+      }
+      const payload={...data,operation_id:crypto.randomUUID(),preview_hash:result.preview_hash};
+      status(`已匹配 ${count} 条，正在核对并提交本次发布任务…`,true);
+      submitting=true;
+      await submitBatch(t,payload);
+    }catch(err){
+      const unknown=submitting&&(!err.known||err.httpStatus>=500||[401,403,404].includes(err.httpStatus));
+      const reason=unknown?'提交结果待核对，请先查看运行记录，避免重复发布。':
+        ['preview_changed','reservation_conflict'].includes(err.code)?'选中的素材或排期已变化，本次未创建任务。请刷新列表核对。':err.message;
+      modal(title,`<div class="manual-publish"><h3>${unknown?'暂时无法确认提交结果':'未创建发布任务'}</h3>
+        <p>${escape(reason)}</p>${unknown?button('records','查看运行记录',t.id,''):''}</div>`);
+      if(unknown)refreshRuns();
+    }finally{locked=close.disabled=false;}
   }
   function openExecution(t,mode='template') {
     const c=t.config,profilePool=c.model==='pool',choices={...modes};
@@ -787,8 +830,7 @@
           locked=fields.disabled=submit.disabled=true;
           status('正在复核预演结果并提交任务，请勿重复操作…',true);
           try{
-            const batch=await request(`/templates/${t.id}/run`,data);
-            displayRun(batch);loadTemplates().catch(report);refreshRuns();
+            await submitBatch(t,data);
           }catch(err){
             if(err.known)reset();
             report(err);
@@ -982,7 +1024,7 @@
         templates=templates.map(row=>row===t?result.template:row);renderList();toast('模板已'+text);
         break;
       }
-      case 'records':await showTab('runs',k);break;
+      case 'records':if(dialog.open)dialog.close();await showTab('runs',k);break;
       case 'refresh-runs':await showTab('runs');break;
       case 'detail':await runDetail(k);break;
       case 'release':
@@ -1009,6 +1051,7 @@
         pool.click();pool.focus();break;
       }
       case 'stock':await inventory(t);break;
+      case 'publish-now':await publishNow(t);break;
       case 'execute':openExecution(t);break;
       case 'pool':
       case 'drama':

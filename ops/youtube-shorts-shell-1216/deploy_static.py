@@ -1,4 +1,4 @@
-"""Pin the inventory dialog update to the live Shorts page and shared asset versions."""
+"""Pin the one-click manual publishing UI to the live inventory dialog release."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -9,7 +9,7 @@ TOOL = ROOT/'ops/youtube-shorts-1216/deploy_static.py'
 spec = importlib.util.spec_from_file_location('static_installer', TOOL)
 ui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ui)
-ui.BASE = '5564a9726e0a5eb59b316d1bc6aa9da0f1796e23'
+ui.BASE = 'b5eb4939c34920ac0acf7e7b387f1b86a7de3949'
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

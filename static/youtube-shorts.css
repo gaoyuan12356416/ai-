@@ -179,7 +179,7 @@ html{scroll-padding-top:var(--bar-end,100px)}
 .shorts .template-table thead th:nth-child(4){width:12%}
 .shorts .template-table thead th:nth-child(5){width:12%}
 .shorts .template-table thead th:nth-child(6){width:11%}
-.shorts .template-table thead th:last-child{width:278px}
+.shorts .template-table thead th:last-child{width:310px}
 .shorts .template-table tbody+tbody .entry>*{border-top:1px solid #e9eef6}
 .shorts .template-table tbody:hover{background:#f9fbff}
 .shorts .template-table small{display:block;font-weight:400;line-height:1.5;margin-top:4px}
@@ -231,6 +231,11 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts #editor .publish-choice{padding:10px 12px}
 }
 .shorts #dialog:has(#add-stock){width:min(850px,96vw)}
+.shorts #dialog:has(.manual-publish){width:min(580px,96vw)}
+.shorts .manual-publish p{font-size:13px;color:var(--muted);margin-top:6px}
+.shorts .manual-publish :is(.scroll,p+button){margin-top:14px}
+.shorts .manual-publish .skip-reasons table{min-width:0}
+.shorts .skip-reasons th:first-child{width:34%}
 .shorts .pool-overview{margin:0 0 16px}
 .shorts .pool-overview strong{display:flex;align-items:center;gap:7px;color:#244580;font-size:14px}
 .shorts .pool-overview [data-action=edit-pool]{margin-top:10px}
@@ -307,15 +312,15 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts .template-table thead th:nth-child(3){width:12%}
   .shorts .template-table thead th:nth-child(4){width:11%}
   .shorts .template-table thead th:nth-child(5){width:11%}
-  .shorts .template-table thead th:last-child{width:245px}
+  .shorts .template-table thead th:last-child{width:270px}
   .shorts .main-ops>button{padding-inline:8px}
   .shorts .main-ops>button .s-icon{display:none}
   .shorts .template-table .main-ops{gap:6px}
   .shorts #totals .measure{padding:14px 16px}
 }
 @media(max-width:1480px){
-  .shorts .template-table thead th:last-child{width:134px}
-  .shorts .template-table .main-ops{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .shorts .template-table thead th:last-child{width:152px}
+  .shorts .template-table .main-ops{display:grid;grid-template-columns:1.2fr 1fr}
   .shorts .main-ops summary{justify-content:center}
   .shorts .template-table :is(td,th){padding-inline:7px}
   .shorts .measure i{width:32px;height:32px;grid-row:1/3}
@@ -369,6 +374,7 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts .library .shelf{padding:14px 18px}
 }
 @media(min-width:761px) and (max-width:1120px){
+  .shorts .main-ops>button{padding-inline:6px}
   .shorts .topbar{gap:8px}
   .shorts .topbar p{display:none}
   .shorts .topbar .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;max-width:100%}
@@ -393,7 +399,7 @@ html{scroll-padding-top:var(--bar-end,100px)}
   .shorts .template-table .entry{grid-template-columns:repeat(2,minmax(0,1fr))}
   .shorts .entry th{grid-column:1/2}
   .shorts .entry td:last-child{grid-column:1/-1}
-  .shorts .template-table .main-ops{display:grid;grid-template-columns:repeat(4,1fr)}
+  .shorts .template-table .main-ops{display:grid;grid-template-columns:1.4fr repeat(3,1fr)}
   .shorts .template-name{font-size:15px}
   .shorts .grid{grid-template-columns:minmax(0,1fr)}
   .shorts #totals{grid-template-columns:1fr 1fr;gap:8px}
