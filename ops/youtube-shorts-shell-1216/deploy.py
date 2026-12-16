@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = 'f6395b8f1bd46e6f9f31411eb647296c1e9879a0'
 NAV_BEFORE = '706daaedb4e58bb16d13f26fea4afcdb24931e1753f7fc0e18dd29b2ba5561be'
 NAV = 'static/navigation.json'
+CHANNELS = 'static/youtube-channels.html'
+# The independent global pool release 2801a8e9 updated just two asset URLs.
+CHANNELS_BEFORE = '1dcde6bc75d2cd42a87853f3ae4917da47050904b884ea8ed7b66c172d9ddf28'
 WORKER_SCRIPT = 'scripts/youtube_auto_publish_worker.py'
 PAGES = ['static/'+name+'.html' for name in ('index','youtube-publish','youtube-channels')]
 spec = importlib.util.spec_from_file_location('pool', ROOT/'ops/youtube-shorts-pool-1216/deploy.py')
@@ -47,8 +50,26 @@ def navigation():
             for target in targets]
 
 
+def channels():
+    targets = [owner.MAIN/CHANNELS, owner.WEB/'youtube-channels.html']
+    for target in targets:
+        require(ui.digest(ui.read(target))==CHANNELS_BEFORE, 'Reconcile channel page changes first')
+    before = ui.git('show', BASE+':'+CHANNELS)
+    after = ui.read(ROOT/CHANNELS)
+    require(after==ui.git('show', 'HEAD:'+CHANNELS), 'Unreviewed channel page')
+    old = b'/quick-nav.js?v=yt-shorts-1'
+    new = b'/quick-nav.js?v='+pool.sha(ROOT/'static/quick-nav.js')[:12].encode()
+    live = ui.read(targets[0])
+    require(before.replace(old,new)==after and live.count(old)==1, 'Only bump shared navigation')
+    staged = ROOT/'static/merged-channels.html'
+    require(not staged.is_symlink(), 'Invalid staging path')
+    staged.write_bytes(live.replace(old,new))
+    return [dict(source=staged.relative_to(ROOT).as_posix(), target=str(target),
+                 before=CHANNELS_BEFORE, after=pool.sha(staged)) for target in targets]
+
+
 def entries():
-    return pool.shorts.entries() + navigation()
+    return pool.shorts.entries() + navigation() + channels()
 
 
 def prepare(action, commit):
@@ -59,7 +80,7 @@ def prepare(action, commit):
     for page in PAGES + ['static/youtube-shorts.html']:
         require(tag in ui.read(ROOT/page).decode(), 'Stale navigation version in '+page)
     pool.shorts.FILES = ['app.py', pool.PACKAGE+'pool_planner.py', WORKER_SCRIPT,
-                          'static/quick-nav.js', *PAGES, *pool.shorts.FILES]
+                          'static/quick-nav.js', *(p for p in PAGES if p!=CHANNELS), *pool.shorts.FILES]
     owner.verified_entries = entries
 
 
