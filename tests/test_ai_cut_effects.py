@@ -1,0 +1,119 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from features.social_material_effects import ai_report as reports, ai_source as sources
+
+ADMIN = dict(role='admin')
+OWNER = dict(role='user',user_id='me',tenant_key='1',
+             permissions={'x_material_effects':True,'moboreels_report':True})
+
+
+def post(mid='1',idx=1,batch='20261215_A',platform='x',day='2026-12-15',**extra):
+    return dict(dict(day=day,idx=idx,platform=platform,account='3',mid=mid,story='17',lang='en',
+                     title='Test',batch=batch,number=1,tenant='1',owner='me',known=True,shared=False,
+                     clicks={'2026-12-15':3,'2026-12-16':9},samples={'0':[400,4,0],'1':[250,3,0]},
+                     income={'2026-12-15':[2,1,'1.20','0.10','0.005'],
+                             '2026-12-16':[1,0,'2','0','1.00']}),**extra)
+
+
+def payload(*rows):
+    return dict(posts=list(rows),created='2026-12-16T16:00:00+08:00',start='2026-12-10',end='2026-12-16',
+                orders=reports.dates(reports.date(2026,12,10),reports.date(2026,12,16)),
+                ads=reports.dates(reports.date(2026,12,10),reports.date(2026,12,15)),
+                coverage='2026-12-11',shared=[],metrics={},financial=None,sync=None,
+                degraded=False,conflicts=0,editions={'1':'20261215_A','3':'20261216_D'})
+
+
+class Comparisons(unittest.TestCase):
+    def setUp(self):
+        self.data = payload(post(),post('1',2,platform='fb',samples={},income={},clicks={}),
+                            post('2',3,'',owner='other'),post('3',4,'20261216_D',day='2026-12-16'))
+
+    def report(self,actor=ADMIN,**kw):
+        return reports.report(self.data,{k:[v] for k,v in kw.items()},actor)
+
+    def test_dedup_and_maturity(self):
+        s=self.report()['summary']['ai']
+        self.assertEqual((s['posts'],s['materials'],s['accounts']),(3,2,2))
+        self.assertEqual((s['coverage']['views'],s['views_per_post']),(2,400))
+        self.assertEqual((s['orders'],s['net'],s['revenue'],s['coverage']['revenue']),(4,'5.10','1.105',2))
+        self.assertEqual((s['revenue_per_post'],s['revenue_per_material']),(0.5525,1.105))
+        self.assertEqual(s['clicks'],21)
+        self.assertEqual(self.report(start='2026-12-16')['summary']['ai']['revenue'],None)
+        s=self.report(age='1')
+        self.assertEqual(s['pending'],1)
+        self.assertEqual(s['summary']['ai']['views'],250)
+        self.assertEqual(s['summary']['ai']['clicks'],3)
+        self.assertEqual(s['summary']['ai']['orders'],2)
+        self.assertEqual(s['summary']['ai']['revenue'],'1.105')
+        self.assertEqual(self.report(age='3')['items'],[])
+
+    def test_permissions(self):
+        for user in (dict(OWNER,permissions={'x_material_effects':True}),dict(OWNER,permissions={}),
+                     dict(OWNER,tenant_key='')):
+            with self.assertRaises(PermissionError): self.report(user)
+        self.assertFalse(self.report(OWNER)['summary']['other']['posts'])
+        self.assertFalse(self.report(dict(OWNER,tenant_key='2'))['items'])
+        self.assertIsNone(self.report(OWNER,batch='20261215_A')['batch_size'])
+
+    def test_null_not_zero(self):
+        group=self.report(platform='fb')['summary']['ai']
+        self.assertIsNone(group['views'])
+        self.assertEqual(group['clicks'],0)
+        self.assertEqual(group['revenue'],'0')
+        self.assertIsNone(self.report(platform='fb')['summary']['other']['revenue'])
+        self.data['orders']=[]
+        self.assertIsNone(self.report()['summary']['ai']['orders'])
+
+    def test_matched_and_edition(self):
+        result=self.report(match='matched')
+        self.assertEqual(result['unpaired'],2)
+        self.assertEqual(result['summary']['ai']['posts'],1)
+        self.data['posts'][2]['story']='99'
+        self.assertFalse(self.report(match='story')['items'])
+        self.assertEqual(self.report(batch='20261215_A')['summary']['other']['posts'],1)
+        self.assertEqual(self.report(batch='20261216_D')['released'],1)
+        for g in ('material','batch','lang','platform','story','day'):
+            self.assertEqual(sum(r['posts'] for r in self.report(group=g)['items']),4)
+
+    def test_duplicate_promotion_does_not_multiply(self):
+        links=[dict(koc_code='code',story_id='17',star_user_id='star')]*2
+        rows=[post(idx=0),post('9',1,'',lang='ja')]
+        f={'facts':[['2026-12-15','code','17','star',True,1,0,'8','0','0.6']]}
+        self.data=payload(*rows)
+        self.data['shared']=sources.allocate(links,rows,f)
+        result=self.report()
+        self.assertEqual(result['shared_amount'],'8.6')
+        self.assertIsNone(self.report(lang='en')['summary']['ai']['revenue'])
+        self.assertIsNone(result['summary']['other']['revenue'])
+        self.assertIsNone(self.report(OWNER)['shared_amount'])
+        self.assertIsNone(self.report(start='2026-12-16')['shared_amount'])
+
+    def test_bounds(self):
+        for args in (dict(start='2026-12-09'),dict(end='2026-12-17'),dict(age='2'),dict(group='owner'),
+                     dict(match='guess'),dict(batch='other'),dict(platform='bad')):
+            with self.assertRaises(ValueError): self.report(**args)
+        self.assertEqual(sources.day_of('2026-12-15T16:00:01Z'),'2026-12-16')
+
+    def test_receipts_bind_account_material_link_and_deduplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/'q.db'
+            db=sqlite3.connect(f)
+            db.executescript("""
+              create table x_post_queue(id,material_id,content_id,material_language,drama_name,material_name);
+              create table x_post_publish_log(queue_id,account_id,x_post_id,published_at,short_url,post_text,status,unknown_outcome);
+              insert into x_post_queue values(2,45,17,'en','title','filename');
+              insert into x_post_publish_log values(2,'5','456','2026-12-15T16:00:01Z','','https://example.com/xyz','published',0);
+              insert into x_post_publish_log select * from x_post_publish_log;
+              insert into x_post_publish_log values(2,'5','789','2026-12-15T16:00:01Z','https://example.com/xyz','','published',1);
+            """)
+            db.close()
+            link=dict(platform='x',task_id='x-queue:2',account_id='5',material_id='45',
+                      story_id='17',short_url='https://example.com/xyz',purpose='post')
+            def run(ls):
+                return sources.confirmed(ls,'2026-12-16','2026-12-16',[('x',f)])
+            self.assertEqual(len(run([link])[0]),1)
+            self.assertEqual(run([link,link]),([],1))
+            for k in ('account_id','material_id','story_id','purpose','short_url'):
+                self.assertEqual(run([dict(link, **{k:'999'})]),([],0))

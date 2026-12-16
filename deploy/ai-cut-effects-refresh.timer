@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh MoboReels AI cut social outcomes every ten minutes
+
+[Timer]
+OnCalendar=*-*-* *:04,14,24,34,44,54:00
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

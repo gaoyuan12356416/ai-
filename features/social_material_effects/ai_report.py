@@ -1,0 +1,195 @@
+"""Aggregate selected publication cohorts. No request can refresh upstream sources."""
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from functools import lru_cache
+import json
+from pathlib import Path
+
+SNAPSHOT = Path('/mnt/data-disk/ai-cut-effects/report.json')
+BJ = timezone(timedelta(hours=8))
+
+
+@lru_cache(maxsize=2)
+def load_snapshot(path, ino, size, mtime):
+    data = json.loads(path.read_bytes())
+    if data.get('version') != 1:
+        raise RuntimeError('unrecognized reporting snapshot')
+    return data
+
+
+def authorize(actor):
+    if actor.get('role') != 'admin':
+        permissions = actor.get('permissions') or {}
+        if (not actor.get('user_id') or not actor.get('tenant_key')
+                or not permissions.get('x_material_effects') or not permissions.get('moboreels_report')):
+            raise PermissionError(403)
+
+
+def dates(start, end):
+    return [(start+timedelta(days=i)).isoformat() for i in range((end-start).days+1)]
+
+
+def money(value):
+    return format(value, 'f') if value is not None else None
+
+
+def div(num, den):
+    return round(float(num)/den, 6) if num is not None and den else None
+
+
+def project(row, length, last_order, last_ad, last_joint, click_start):
+    view, likes, comments = row.get('samples',{}).get(str(length), (None,)*3)
+    start = row['day']
+    cutoff = str(date.fromisoformat(start)+timedelta(days=length-1)) if length else '9999-12-31'
+    clicks = row.get('clicks')
+    data = dict(views=view,likes=likes,comments=comments,
+                clicks=sum(n for d,n in clicks.items() if start<=d<=cutoff)
+                if clicks is not None and start>=click_start else None)
+    order_ok = row['known'] and (cutoff if length else start)<=last_order
+    ad_ok = row['known'] and (cutoff if length else start)<=last_ad
+    total_ok = row['known'] and (cutoff if length else start)<=last_joint
+    orders = refunds = 0
+    net = ads = revenue = Decimal(0)
+    for day, (sales, returns, gross, refund, ad) in row['income'].items():
+        if not start<=day<=cutoff:
+            continue
+        principal = Decimal(gross)-Decimal(refund)
+        if day<=last_order:
+            orders += sales
+            refunds += returns
+            net += principal
+        if day<=last_ad:
+            ads += Decimal(ad)
+        if day<=last_joint:
+            revenue += principal+Decimal(ad)
+    data.update(orders=orders if order_ok else None, refunds=refunds if order_ok else None,
+                net=net if order_ok else None, ads=ads if ad_ok else None,
+                revenue=revenue if total_ok else None)
+    return data
+
+
+def summarize(items):
+    accounts = {(p['platform'],p['account']) for p,v in items}
+    result = dict(posts=len(items), materials=len({p['mid'] for p,v in items}),accounts=len(accounts),
+                  shared=sum(p['shared'] for p,v in items), coverage={})
+    totals = {}
+    for name in ('views','likes','comments','clicks','orders','refunds','net','ads','revenue'):
+        known = [vals[name] for p,vals in items if vals[name] is not None]
+        result['coverage'][name] = len(known)
+        value = totals[name] = sum(known) if known else None
+        result[name] = money(value) if name in ('net','ads','revenue') else value
+    covered = [(p,vals) for p,vals in items if vals['revenue'] is not None]
+    result['earning_materials'] = len({p['mid'] for p,v in covered})
+    result['views_per_post'] = div(totals['views'],result['coverage']['views'])
+    result['revenue_per_post'] = div(totals['revenue'],len(covered))
+    result['revenue_per_material'] = div(totals['revenue'],result['earning_materials'])
+    return result
+
+
+def latest_contiguous(start, end, available):
+    latest = ''
+    for day in dates(start,end):
+        if day not in available:
+            break
+        latest = day
+    return latest
+
+
+def query(params, actor, path=SNAPSHOT, now=None):
+    authorize(actor)
+    st = path.stat()
+    data = load_snapshot(path, st.st_ino, st.st_size, st.st_mtime_ns)
+    return report(data, params, actor, now)
+
+
+def report(data, params, actor, now=None):
+    authorize(actor)
+    admin = actor.get('role') == 'admin'
+    def get(key, default=''):
+        raw = params.get(key, [default])
+        if len(raw)!=1 or len(raw[0])>64:
+            raise ValueError('invalid filter')
+        return raw[0]
+    asof = date.fromisoformat(data['end'])
+    start = date.fromisoformat(get('start',str(asof-timedelta(days=6))))
+    end = date.fromisoformat(get('end',data['end']))
+    scope, channel = get('match','period'), get('platform','all')
+    dimension, age = get('group','material'), int(get('age','0'))
+    language, batch = get('lang'),get('batch')
+    if (not date.fromisoformat(data['start'])<=start<=end<=asof
+            or scope not in ('period','matched','story') or channel not in ('all','x','fb')
+            or dimension not in ('material','day','platform','lang','batch','story')
+            or age not in (0,1,3,7)):
+        raise ValueError('invalid selection')
+    visible = [r for r in data['posts'] if admin or
+               (r['owner']==actor['user_id'] and r['tenant']==actor['tenant_key'])]
+    batches = set(data['editions'].values()) if admin else {p['batch'] for p in visible if p['batch']}
+    if batch and batch not in batches:
+        raise ValueError('invalid edition')
+    langs = sorted({p['lang'] for p in visible})
+    if language and language not in langs:
+        raise ValueError('invalid language')
+    first, last = str(start), str(end)
+    order_day = latest_contiguous(start,asof,set(data['orders']))
+    ad_day = latest_contiguous(start,asof,set(data['ads']))
+    joint = min(order_day,ad_day,str(asof-timedelta(days=1)))
+    base = [p for p in visible if first<=p['day']<=last and (channel=='all' or p['platform']==channel)
+            and (not language or p['lang']==language) and (not batch or p['batch'] in ('',batch))]
+    released = {p['mid'] for p in base if p['batch']}
+    batch_size = sum(v==batch for v in data['editions'].values()) if admin and batch else None
+    pool = [p for p in base if not age or
+            str(date.fromisoformat(p['day'])+timedelta(days=age-1))<=joint]
+    def key(row):
+        return (row['day'],row['platform'],row['lang'],row['story'] if scope=='story' else '')
+    if scope!='period':
+        common = ({key(p) for p in pool if p['batch']} & {key(p) for p in pool if not p['batch']})
+        common = {k for k in common if k[2] != 'unknown'}
+        chosen = [p for p in pool if key(p) in common]
+    else:
+        chosen = pool
+    by_type = {'ai': [], 'other': []}
+    buckets = defaultdict(list)
+    selected_days = {}
+    for p in chosen:
+        kind = 'ai' if p['batch'] else 'other'
+        entry = (p,project(p,age,order_day,ad_day,joint,data['coverage']))
+        by_type[kind].append(entry)
+        idx = p['mid'] if dimension=='material' else p[dimension]
+        buckets[kind,idx].append(entry)
+        selected_days[p['idx']] = p['day']
+    summary = {kind:summarize(group) for kind,group in by_type.items()}
+    items = []
+    for (kind,idx), group in sorted(buckets.items()):
+        attr = dict(kind=kind,key=idx)
+        sample = group[0][0]
+        if dimension in ('material','story'):
+            attr.update(story=sample['story'],title=sample['title'],lang=sample['lang'])
+        if dimension=='material':
+            attr.update(batch=sample['batch'],number=sample['number'])
+        attr['platforms'] = sorted({p['platform'] for p,v in group})
+        attr.update(summarize(group))
+        items.append(attr)
+    shared_amount = Decimal(0)
+    shared_count = 0
+    if admin:
+        for day, indices, values in data['shared']:
+            if day and day<=joint and any(i in selected_days and selected_days[i]<=day and
+                    (not age or (date.fromisoformat(day)-date.fromisoformat(selected_days[i])).days<age)
+                    for i in indices):
+                shared_amount += Decimal(values[2])-Decimal(values[3])+Decimal(values[4])
+                shared_count += 1
+    clock = now or datetime.now(BJ)
+    return dict(ok=True,summary=summary,items=items,group=dimension,age=age,match=scope,
+                start=first,end=last,platform=channel,batch=batch,lang=language,
+                released=len(released),batch_size=batch_size,
+                minimum=data['start'],maximum=data['end'],languages=langs,batches=sorted(batches,reverse=True),
+                created=data['created'],metrics=data['metrics'],financial=data['financial'],
+                sync=data['sync'],scope='institution' if admin else 'self',
+                stale=(clock-datetime.fromisoformat(data['created'])).total_seconds()>1500,
+                delayed=data['degraded'] or not data['financial'] or
+                    (clock-datetime.fromisoformat(data['financial'])).total_seconds()>5400,
+                pending=len(base)-len(pool),unpaired=len(pool)-len(chosen),
+                orders_through=order_day or None,ads_through=ad_day or None,joint_through=joint or None,
+                shared_amount=money(shared_amount) if shared_count else None, shared_days=shared_count,
+                ambiguous=data['conflicts'] if admin else None)

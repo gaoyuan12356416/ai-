@@ -2,7 +2,6 @@
 from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from pathlib import Path
 import json
 import os
@@ -54,7 +53,7 @@ def day_of(value):
     return stamp.astimezone(BJ).date().isoformat()
 
 
-def registry(start):
+def registry():
     # Backfilled A and subsequent daily batches use the same immutable formal IDs.
     with reader(DISK / 'social-material-duration/measurements.sqlite3') as db:
         recorded = {r[0]: (r[1], r[2]) for r in db.execute(
@@ -206,7 +205,7 @@ def allocate(links, posts, finance):
         mapping[link.get('koc_code'),link['story_id'],
                 link.get('provider_star_user_id') or link.get('star_user_id')].append(i)
     financial, shared, incomplete = defaultdict(dict), [], set()
-    for n, (day,code,story,star,matched,*values) in enumerate(finance['facts']):
+    for day,code,story,star,matched,*values in finance['facts']:
         candidates = mapping.get((code,story,star),())
         if not matched or not day:
             incomplete.update(candidates)
@@ -240,7 +239,7 @@ def collect(directory):
     today = datetime.now(BJ).date()
     start, end = str(today-timedelta(days=30)), str(today)
     directory.mkdir(exist_ok=True, parents=True)
-    editions = registry(start)
+    editions = registry()
     with reader(settings.data_dir/'short-links.sqlite3') as db:
         links = [r for row in db.execute('select record_json from links') for r in [json.loads(row[0])]
                  if r['institution_user_id'] == settings.institution_user_id and r.get('project_type') == 2

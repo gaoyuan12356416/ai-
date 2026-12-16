@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  if (new URLSearchParams(location.search).get('view') === 'ai_cuts') return;
   const $ = id => document.getElementById(id);
   const state = { page: 1, sort: 'data_date', direction: 'desc', auth: {}, request: 0, items: [], appliedQuery: '' };
   const groupInputs = Array.from($('groups').querySelectorAll('input'));
@@ -248,6 +249,11 @@
       UiTopbar.render({ ...controls, auth: state.auth });
       void QuickNav.render({ container: '#quickNav', auth: state.auth, activeKey: 'xMaterialEffects' })
         .catch(() => { $('quickNav').textContent = '导航加载失败，请刷新重试。'; });
+      const user = state.auth.user;
+      const shortcut = $('aiCutTab');
+      if (shortcut && user && (user.is_admin || (user.permissions?.moboreels_report && user.permissions?.x_material_effects))) {
+        shortcut.hidden = false;
+      }
       await load();
     } catch (error) {
       $('notice').textContent = error.message;

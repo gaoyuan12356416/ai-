@@ -615,6 +615,7 @@
     socialAnalytics: "/social-analytics.html",
     socialkitAnalytics: "/socialkit-analytics.html",
     xMaterialEffects: "/x-material-effects.html",
+    aiCutEffects: "/x-material-effects.html?view=ai_cuts",
     adControl: "/ad-control.html",
     adControlRules: "/ad-control-rules.html",
     adControlPools: "/ad-control-account-pools.html",
@@ -744,6 +745,17 @@
         reports.items.push(item);
       }
       group.items = [];
+    }
+    // Two views of the same report, with Mobo financial permission required on the AI tab.
+    const effects = reports.items.find(item => item.key === "xMaterialEffects");
+    if (effects) {
+      reports.items = reports.items.filter(item => item.key !== "aiCutEffects" && item.view !== "aiCutEffects");
+      reports.items.push({
+        ...effects, key: "aiCutEffects", view: "aiCutEffects", label: "AI 素材社媒效果",
+        description: "同期比较 MoboReels 的 AI 剪辑和其他素材", order: Number(effects.order || 40) + 1,
+        href: INTERNAL_VIEW_HREFS.aiCutEffects,
+        requiredModules: [...new Set([...(effects.requiredModules || []), "moboreels_report"])],
+      });
     }
     return reports;
   }

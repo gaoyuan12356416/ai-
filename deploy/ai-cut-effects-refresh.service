@@ -1,0 +1,16 @@
+[Unit]
+Description=MoboReels AI cut publication and revenue comparison snapshot
+RequiresMountsFor=/mnt/data-disk
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/social-material-effects/current
+ExecStart=/usr/bin/python3 -B features/social_material_effects/ai_source.py
+TimeoutStartSec=5min
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/ai-cut-effects

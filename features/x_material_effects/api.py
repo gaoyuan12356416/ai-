@@ -22,6 +22,9 @@ def user(cookie):
     return actor
 
 def query(params,actor,root=None):
+    if params.get('view') == ['ai_cuts']:
+        from features.social_material_effects.ai_report import query as compare
+        return compare(params,actor)
     if root is None or any((Path(root)/(c+'.sqlite3')).exists() for c in ('x','facebook')):
         from features.social_material_effects.report import query as channel_report
         return channel_report(params,actor,root)
