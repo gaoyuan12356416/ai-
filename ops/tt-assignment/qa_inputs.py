@@ -14,20 +14,23 @@ from features.x_tag_revenue.core import language
 def candidates(lang,aud,themes,channels):
     lanes = [v for v in channels if lang and v["language"]==lang]
     if not lanes:
-        return ["no_language",[]]
+        return ["no_language",[],[]]
     scores = {}
     for v in lanes:
         shares=v["branches"].get(aud,{})
         points=sum(value for key,value in shares.items() if key in themes)
+        paid = sum(n for t,n in v.get("paid",{}).get(aud,{}).items() if t in themes)
+        cents=max(0,v["cents"])
+        points=max(points*(cents+50)/(cents+500),paid)
         if points:
             scores[v["asset_id"]]=points
+    empties=sorted(v["asset_id"] for v in lanes if not v["branches"] and not v.get("paid"))
     if scores:
-        return ["profile",sorted(k for k,v in scores.items() if v==max(scores.values()))]
-    empties=sorted(v["asset_id"] for v in lanes if len(v["branches"])==0)
+        return ["profile",sorted(k for k,v in scores.items() if v+1e-8>=.85*max(scores.values())),empties]
     if empties:
-        return ["empty_profile",empties]
+        return ["empty_profile",empties,[]]
     lowest=min(v["cents"] for v in lanes)
-    return ["lowest_income",sorted(v["asset_id"] for v in lanes if v["cents"]==lowest)]
+    return ["lowest_income",sorted(v["asset_id"] for v in lanes if v["cents"]==lowest),[]]
 
 
 def main():

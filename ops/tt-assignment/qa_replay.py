@@ -51,7 +51,7 @@ async def run(args):
     async def one(index,scheduled,ids):
         try:
             external=run_id+"-"+str(index)
-            status,res=await asyncio.wait_for(http("POST",ROUTE,dict(external_task_id=external,drama_ids=ids)),50)
+            status,res=await asyncio.wait_for(http("POST",ROUTE,dict(external_task_id=external,drama_ids=ids,include_details=True)),50)
             timings.append(time.monotonic()-scheduled)
             statuses[status]+=1
             if status!=200:
@@ -59,18 +59,22 @@ async def run(args):
             rows=res["results"]; task=res["task_id"]
             if not task.startswith("tt_") or task in hashes or [r["drama_id"] for r in rows]!=ids:
                 raise ValueError("receipt_or_order")
-            assigned=Counter()
             for row in rows:
-                stage,pool=oracle[row["drama_id"]]
+                stage,pool,trial_pool=oracle[row["drama_id"]]
+                observed=row["stage"]
+                if observed=="trial" and trial_pool:
+                    stage,pool="trial",trial_pool
+                elif observed!=stage and not (observed=="unknown_language" and stage=="no_language"):
+                    raise ValueError("wrong_stage")
                 value=row["asset_id"]
                 if pool:
-                    if value not in pool or assigned[value]!=min(assigned[k] for k in pool):
+                    if value not in pool:
                         raise ValueError("incorrect_"+stage+"_"+row["drama_id"])
-                    assigned[value]+=1
                 elif value is not None:
                     raise ValueError("unexpected_asset")
                 stages[stage]+=1
-            msg=json.dumps([external,task,rows],sort_keys=True,separators=(",",":")).encode()
+            minimal=[dict(drama_id=r["drama_id"],asset_id=r["asset_id"]) for r in rows]
+            msg=json.dumps([external,task,minimal],sort_keys=True,separators=(",",":")).encode()
             hashes[task]=hashlib.sha256(msg).hexdigest()
         except Exception as exc:
             errors[str(exc)[:90] if isinstance(exc,ValueError) else type(exc).__name__]+=1

@@ -1,39 +1,95 @@
-"""One decision per input position, using a single verified account generation."""
+"""Select from verified channels only. Persist load separately from measured income."""
+
 from collections import Counter, defaultdict
 import random
 
+# Only requests with both real matches and unprofiled alternatives use this quota.
+TRIAL_INTERVAL = 10
+NEAR_BEST_PERCENT = 85
 
-def choose(ids, facts, channels):
+
+class Usage:
+    def __init__(self):
+        self.loads = Counter()
+        self.turns = Counter()
+        self.focus = {}
+
+
+def affinity(ch, audience, themes):
+    """Discount small samples continuously. A valid match never becomes zero."""
+    organic = ch["branches"].get(audience, {})
+    paid = ch.get("paid", {}).get(audience, {})
+    points = sum(organic.get(t, 0) for t in themes)
+    cents = max(0, ch["cents"])
+    # Five dollars of cumulative income is the midpoint, not an admission gate.
+    points = points * (cents + 50) / (cents + 500)
+    ad_points = sum(paid.get(t, 0) for t in themes)
+    return max(points, ad_points)
+
+
+def profiled(ch):
+    return bool(ch["branches"] or ch.get("paid"))
+
+
+def choose(ids, facts, channels, usage=None, *, single_asset=False):
+    """One result per input position. A shared queue consumes only one allocation."""
+    usage = usage if usage is not None else Usage()
     lanes = defaultdict(list)
     for channel in channels:
         lanes[channel["language"]].append(channel)
-    assigned = Counter()
     results, audit = [], []
-    for cid in ids:
-        lang, audience, themes = facts[cid]
-        stage, eligible = "no_language", []
+    groups = [ids] if single_asset else ([cid] for cid in ids)
+    for group in groups:
+        requested = [facts[cid] for cid in dict.fromkeys(group)]
+        lang, audience, _ = requested[0]
         same = lanes.get(lang, []) if lang else []
+        stage, eligible = "no_language", []
+        if any(v[0] != lang for v in requested):
+            stage, same = "mixed_languages", []
         if same:
+            empty = [c for c in same if not profiled(c)]
             scores = []
+            interests = [(a, set(t)) for _, a, t in requested]
             for ch in same:
-                branch = ch["branches"].get(audience, {})
-                score = sum(branch.get(theme, 0) for theme in set(themes))
+                # A shared identity has to fit every title, including the weakest match.
+                score = min(affinity(ch, a, ts) for a, ts in interests)
                 if score > 0:
                     scores.append((score, ch))
-            if scores:
-                highest = max(score for score, _ in scores)
-                stage, eligible = "profile", [ch for score, ch in scores if score == highest]
+            trial = False
+            if scores and empty:
+                usage.turns[lang] += 1
+                trial = usage.turns[lang] % TRIAL_INTERVAL == 0
+            if scores and not trial:
+                best = max(s for s, _ in scores)
+                stage = "profile"
+                eligible = [c for s, c in scores if s * 100 >= best * NEAR_BEST_PERCENT]
+            elif empty:
+                stage, eligible = ("trial" if trial else "empty_profile"), empty
+            elif single_asset and len(requested) > 1:
+                stage = "no_common_profile"
             else:
-                eligible = [ch for ch in same if not ch["branches"]]
-                stage = "empty_profile"
-                if not eligible:
-                    lowest = min(ch["cents"] for ch in same)
-                    stage, eligible = "lowest_income", [ch for ch in same if ch["cents"] == lowest]
+                lowest = min(ch["cents"] for ch in same)
+                stage = "lowest_income"
+                eligible = [ch for ch in same if ch["cents"] == lowest]
         asset = None
         if eligible:
-            load = min(assigned[ch["asset_id"]] for ch in eligible)
-            asset = random.choice([ch["asset_id"] for ch in eligible if assigned[ch["asset_id"]] == load])
-            assigned[asset] += 1
-        results.append(dict(drama_id=cid, asset_id=asset))
-        audit.append(stage)
+            focus = audience if all(a == audience for _, a, _ in requested) else ""
+
+            def priority(ch):
+                key = (lang, ch["asset_id"])
+                # Prefer the same audience within a day, but never starve a new account.
+                previous = usage.focus.get(key)
+                mismatch = int(bool(focus and previous and previous != focus))
+                untested = stage in ("trial", "empty_profile") and not ch.get("paid_ads")
+                return usage.loads[key] + mismatch, usage.loads[key], not untested
+
+            best = min(map(priority, eligible))
+            asset = random.choice([c["asset_id"] for c in eligible if priority(c) == best])
+            key = (lang, asset)
+            usage.loads[key] += 1
+            if focus and stage in ("trial", "empty_profile"):
+                usage.focus.setdefault(key, focus)
+        for cid in group:
+            results.append(dict(drama_id=cid, asset_id=asset))
+            audit.append(stage)
     return results, audit

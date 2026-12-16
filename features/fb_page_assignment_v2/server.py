@@ -170,7 +170,9 @@ class Endpoint:
                     break
                 headers = dict(item.headers)
                 if not hmac.compare_digest(headers.get(b"authorization", b""), self.token):
-                    if not tt_call:
+                    if tt_call:
+                        log("tt_http_response",request_id=request_id,status=401)
+                    else:
                         self.service.notify("auth", code="unauthorized", event_id=request_id)
                     await reply(http, writer, 401, {"error":"unauthorized"}, request_id, True)
                     break
@@ -192,6 +194,8 @@ class Endpoint:
                         return
                 if tt_call:
                     status, body = await self.tt.submit(raw, request_id, started + SERVER_BUDGET)
+                    log("tt_http_response",request_id=request_id,status=status,task_id=body.get("task_id"),
+                        elapsed_ms=round((time.monotonic()-started)*1000,1))
                     await reply(http, writer, status, body, request_id, True)
                     break
                 trace = RequestTrace()

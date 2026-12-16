@@ -1,0 +1,225 @@
+import asyncio
+from collections import Counter
+from contextlib import closing
+import gzip
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+
+from features.tt_assignment.selection import Usage, choose
+from features.tt_assignment.service import Service, Generation
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops/tt-assignment"))
+import bindings
+import paid
+
+
+def channel(key, lang="en", points=0, cents=10000):
+    return dict(
+        asset_id=key,
+        channel="channel-" + key,
+        language=lang,
+        cents=cents,
+        branches={"female": {"revenge": points}} if points else {},
+    )
+
+
+FACTS = {
+    "a": ["en", "female", ["revenge"]],
+    "b": ["en", "female", ["revenge", "thriller"]],
+    "c": ["es", "female", ["revenge"]],
+    "d": ["en", "male", ["horror"]],
+    "e": ["", "", []],
+}
+
+
+class Ranking(unittest.TestCase):
+    def test_low_evidence_does_not_dominate(self):
+        ch = [channel("1", points=10000, cents=8), channel("2", points=5000)]
+        self.assertEqual(choose(["a"], FACTS, ch)[0][0]["asset_id"], "2")
+        self.assertEqual(choose(["a"], FACTS, ch[:1])[0][0]["asset_id"], "1")
+
+    def test_cross_request_near_best_and_trial(self):
+        ch = [
+            channel("1", points=6000),
+            channel("2", points=5500),
+            channel("3", points=2000),
+            channel("4"),
+            channel("5"),
+            channel("6", "es"),
+        ]
+        usage = Usage()
+        selected = Counter()
+        for i in range(100):
+            r, s = choose(["a"], FACTS, ch, usage)
+            self.assertEqual(s, ["trial" if i % 10 == 9 else "profile"])
+            selected[r[0]["asset_id"]] += 1
+        self.assertEqual(selected, {"1": 45, "2": 45, "4": 5, "5": 5})
+        ch.append(channel("7"))
+        self.assertEqual(choose(["d"], FACTS, ch, usage)[0][0]["asset_id"], "7")
+
+    def test_multi_queue_and_fallback(self):
+        ch = [channel("1", points=6000), channel("2"), channel("3", "es")]
+        usage = Usage()
+
+        def pick(ids):
+            return choose(ids, FACTS, ch, usage, single_asset=True)
+
+        self.assertEqual(pick(["a", "b", "a"])[1], ["profile"] * 3)
+        self.assertEqual(sum(usage.loads.values()), 1)
+        self.assertEqual([r["asset_id"] for r in pick(["a", "c"])[0]], [None, None])
+        self.assertEqual([r["asset_id"] for r in pick(["a", "d"])[0]], ["2", "2"])
+        ch.pop(1)
+        self.assertEqual(pick(["a", "d"])[1], ["no_common_profile"] * 2)
+
+    def test_paid_match_independent_of_organic(self):
+        c = channel("1", "es")
+        c["paid"] = {"female": {"revenge": 5000}}
+        self.assertEqual(choose(["c"], FACTS, [c, channel("2", "es")])[1], ["profile"])
+
+
+class Assets(unittest.TestCase):
+    def test_members(self):
+        status = [dict(channel_id=k, username="@user" + k, backend_authorized=k != "b") for k in "abc"]
+        ok, issues = bindings.eligible_members(set("abcd"), {"a": ("en", 0)}, status)
+        self.assertEqual(ok, {"c": "userc"})
+        self.assertEqual(issues, {"a": "disabled", "b": "backend_unavailable", "d": "backend_unavailable"})
+
+    def test_missing_name_requires_live_and_recent_proof(self):
+        act = {("bc", "1"): "label"}
+        item = dict(
+            display_name="Label",
+            identity_authorized_bc_id="bc",
+            username="@Alice",
+            available_status="AVAILABLE",
+        )
+        ids = [item]
+
+        def check(labels, previous, now=1000, live=None):
+            return bindings.reconcile(
+                "bc", act, {"1": {}} if live is None else live, labels, ids, previous, now
+            )[0]
+
+        prior = {"1": check({"1": {"label"}}, {})["alice"]}
+        self.assertFalse(check({}, {}))
+        cached = check({}, prior, 2000)["alice"]
+        self.assertTrue(cached["cached_name"])
+        self.assertEqual(cached["verified"], 1000)
+        self.assertFalse(check({}, prior, 1000 + bindings.NAME_GRACE + 1))
+        self.assertFalse(check({}, prior, live={}))
+        self.assertFalse(check({}, prior, live={"1": {"ad_creation_eligible": False}}))
+        self.assertFalse(check({"1": {"label", "renamed"}}, prior))
+        self.assertFalse(check({"1": {"label"}, "2": {"label"}}, prior, live={"1": {}, "2": {}}))
+        self.assertFalse(check({}, prior, live={"1": {"tt_asset_handle": "changed"}}))
+        item["available_status"] = "UNAVAILABLE"
+        self.assertFalse(check({}, prior))
+        item["available_status"] = "AVAILABLE"
+        ids.append(dict(item, username="another"))
+        self.assertFalse(check({}, prior))
+        ids.pop()
+        act.clear()
+        self.assertFalse(check({"1": {"label"}}, prior))
+
+
+class Paid(unittest.TestCase):
+    def test_exact_joins(self):
+        class Reader:
+            def query(self, qs, timeout):
+                self.asserts = qs
+                if "template_queue" in qs[0]:
+                    return [
+                        dict(q=i, name="L", src=src, created=ts)
+                        for i, src, ts in [(1, "1", 100), (2, "1,2", 101), (3, "1", 10), (4, "3", 200)]
+                    ]
+                if "ads_source" in qs[0]:
+                    return [
+                        dict(id=1, cid="A", lang="en"),
+                        dict(id=2, cid="B", lang="en"),
+                        dict(id=3, cid="C", lang="es"),
+                    ]
+                if "auto_created" in qs[0]:
+                    assert "IN (1)" in qs[0]
+                    return [dict(q=1, aid=10, acc="7", campaign="8", source="1")]
+                return [dict(aid=10, acc=acc, campaign="8", spend=10.1, pay=4.5) for acc in ("7", "9")]
+
+        facts = paid.source_rows(Reader(), {"l": ("123", "en", 50)})
+        self.assertEqual(facts, {("123", "A", "en"): {"spend": 1010, "value": 450, "ads": 1}})
+        profiles = paid.profiles(facts, {("A", "en"): dict(audience="female", themes=["rev", "love"])})
+        self.assertGreater(profiles["123"]["paid"]["female"]["rev"], 0)
+        facts["123", "A", "en"]["value"] = 0
+        self.assertFalse(paid.profiles(facts, {})["123"]["paid"])
+
+    def test_stale_or_rebound_paid_not_reused(self):
+        now = 100000
+
+        def cached(proof, at):
+            ch = dict(channel("1"), proof=proof, since=1)
+            prior = dict(ch, proof="ok", paid={"male": {"test": 200}})
+            paid.enrich(None, [ch], {"1": "label"}, dict(channels=[prior], paid_at=at), now)
+            return ch.get("paid")
+
+        self.assertTrue(cached("ok", now - 1))
+        self.assertFalse(cached("changed", now - 1))
+        self.assertFalse(cached("ok", now - paid.MAX_AGE - 1))
+
+
+class Receipts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.path = self.root / "accounts.gz"
+        self.snapshot = dict(
+            format=1,
+            portrait="qa",
+            warm=FACTS,
+            aliases={},
+            themes={},
+            directions=[],
+            channels=[channel("1", points=9000), channel("2"), channel("3")],
+        )
+        self.path.write_bytes(self.pack())
+        self.app = Service(self.root, self.path)
+        self.addCleanup(self.app.close)
+
+    def pack(self):
+        return gzip.compress(json.dumps(self.snapshot).encode())
+
+    async def submit(self, i=0, ids=None, **kwargs):
+        b = dict(external_task_id="x" + str(i), drama_ids=ids or ["a"], **kwargs)
+        return await self.app.submit(json.dumps(b).encode(), "request", time.monotonic() + 12)
+
+    async def test_atomic_concurrency_replay_restart(self):
+        calls = await asyncio.gather(*(self.submit(reuse_result=True) for i in range(12)))
+        self.assertEqual({c for c, r in calls}, {200})
+        self.assertEqual(len({r["task_id"] for c, r in calls}), 1)
+        self.assertEqual(set(calls[0][1]), {"task_id", "results"})
+        self.assertEqual(set(calls[0][1]["results"][0]), {"drama_id", "asset_id"})
+        calls = await asyncio.gather(*(self.submit(i, include_details=True) for i in range(1, 40)))
+        self.assertEqual(Counter(r["results"][0]["stage"] for c, r in calls), {"trial": 4, "profile": 35})
+        with closing(sqlite3.connect(self.app.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone()[0], 40)
+        other = Service(self.root, self.path)
+        self.addCleanup(other.close)
+        self.app = other
+        self.assertEqual((await self.submit(reuse_result=True))[0], 200)
+        self.snapshot["channels"].pop(0)
+        other.current = Generation(self.pack())
+        self.assertEqual((await self.submit(reuse_result=True))[0], 409)
+
+    async def test_default_and_validation(self):
+        self.assertNotEqual((await self.submit())[1]["task_id"], (await self.submit())[1]["task_id"])
+        self.assertEqual((await self.submit(reuse_result="true"))[0], 400)
+        self.assertEqual((await self.submit(ids=["a"] * 101))[0], 400)
+        rows = (await self.submit(ids=["a", "d", "e"], include_details=True))[1]["results"]
+        self.assertEqual([r["stage"] for r in rows], ["profile", "empty_profile", "unknown_language"])
+        self.assertIsNone(rows[-1]["asset_id"])
+        self.assertEqual(
+            (await self.submit(ids=["a", "c"], single_asset=True))[1]["results"][0]["asset_id"], None
+        )
+        self.app.current = None
+        self.assertEqual((await self.submit())[0], 503)
