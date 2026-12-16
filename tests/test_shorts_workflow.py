@@ -3,6 +3,7 @@ import io
 import hashlib
 import os
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -126,6 +127,45 @@ class Shorts(unittest.TestCase):
         self.assertEqual(db.runs(self.w,self.actor,batch['id'])['rows'][0]['status'],'queued')
         with self.assertRaises(WorkflowError):
             route(self.w,self.actor,'POST','/runs/1/retry',dict(task_id=rec['task_id']))
+    def test_preclaim_rejection_is_visible_without_releasing_or_retrying(self):
+        db.inventory(self.w,self.actor,1,dict(material_ids=['101']))
+        batch = self.run_batch()
+        self.one()
+        with self.w.db() as c:
+            ledger = dict(c.execute('SELECT * FROM drama_youtube_publish').fetchone())
+        path = self.root/'dispatch.db'
+        os.environ.update(PIPELINE_YOUTUBE_DISPATCH_ENABLED='1',PIPELINE_DISPATCH_DB_PATH=str(path))
+        def detail():
+            return db.runs(self.w,self.actor,batch['id'])['rows'][0]
+        self.assertEqual(detail()['status'],'queued')
+        self.assertFalse(path.exists())
+        with sqlite3.connect(path) as d:
+            d.execute("""CREATE TABLE pipeline_job(source_key,stage,channel,family,status,external_intent,
+                       canonical_receipt,error_code, UNIQUE(source_key,stage))""")
+            d.execute("""INSERT INTO pipeline_job VALUES(?,'publish','youtube','publish','failed',
+                       0,'','youtube_approved_cover_invalid')""",('youtube:publish:'+str(ledger['id']),))
+        self.addCleanup(d.close)
+        job = detail()
+        self.assertEqual(job['status'],'failed')
+        self.assertIn('封面校验',job['reason'])
+        self.assertFalse(job['can_retry'] or job['can_release'])
+        self.assertNotIn('_dispatch_key',job)
+        self.assertEqual(db.runs(self.w,self.actor)['items'][0]['failed'],1)
+        self.assertEqual(db.inventory(self.w,self.actor,1)['items'][0]['status'],'failed')
+        self.assertEqual(db.listing(self.w,self.actor)['items'][0]['inventory_available'],0)
+        with self.w.db() as c:
+            self.assertEqual(dict(c.execute('SELECT * FROM drama_youtube_publish').fetchone()),ledger)
+        for change in ("external_intent=1","external_intent=0,canonical_receipt='receipt'",
+                       "canonical_receipt='',status='running'","status='failed',channel='x'"):
+            with d:
+                d.execute('UPDATE pipeline_job SET '+change)
+            self.assertEqual(detail()['status'],'queued')
+        with d:
+            d.execute("UPDATE pipeline_job SET channel='youtube'")
+        with self.w.db(True) as c:
+            c.execute("UPDATE drama_youtube_publish SET unknown_outcome=1")
+        self.assertEqual(detail()['status'],'unknown')
+
     def test_canonical(self):
         import features
         import features.pipeline_dispatch as dispatch

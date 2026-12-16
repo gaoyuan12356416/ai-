@@ -1,7 +1,10 @@
 """Durable Shorts plans. The normal YouTube ledger owns all platform writes."""
+from contextlib import closing
 from datetime import timedelta
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import secrets
 import sqlite3
@@ -289,6 +292,46 @@ STATUS = """CASE WHEN l.video_state='published' AND l.public_status='succeeded' 
  WHEN l.id IS NOT NULL THEN 'queued' WHEN p.state='review' THEN 'review'
  WHEN p.id IS NOT NULL THEN 'preparing' WHEN j.state='waiting' THEN 'reserved' ELSE j.state END"""
 
+# A rejection before reserve() commits leaves the business record queued.
+# Limit the lookup to never-started, actor-visible Shorts in this response.
+UNCLAIMED = """CASE WHEN l.production_template='shorts_180_v1' AND l.status='queued'
+ AND l.video_state='queued' AND l.pipeline_dispatch_key='' AND l.lease_owner=''
+ AND l.video_id='' AND l.video_attempt_count=0 AND l.resumable_session_uri=''
+ AND NOT l.unknown_outcome THEN 'youtube:publish:'||l.id END AS _dispatch_key"""
+
+
+def _show_rejections(items):
+    candidates = {}
+    for item in items:
+        key = item.pop('_dispatch_key')
+        if key and item['status']=='queued':
+            candidates[key] = item
+    if not candidates or os.getenv('PIPELINE_YOUTUBE_DISPATCH_ENABLED')!='1':
+        return
+    path = Path(os.getenv('PIPELINE_DISPATCH_DB_PATH','/mnt/data-disk/pipeline-dispatch/dispatch.sqlite3'))
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.2)) as dispatch:
+            dispatch.execute('PRAGMA query_only=ON')
+            keys = list(candidates)
+            for i in range(0,len(keys),400):
+                part = keys[i:i+400]
+                placeholders = ','.join('?' for _ in part)
+                rows = dispatch.execute(f"""SELECT source_key,error_code FROM pipeline_job
+                    WHERE source_key IN ({placeholders}) AND stage='publish' AND channel='youtube'
+                    AND family='publish' AND status='failed' AND external_intent=0
+                    AND COALESCE(length(canonical_receipt),0)=0""", part)
+                for key, code in rows:
+                    item = candidates[key]
+                    item['status'] = 'failed'
+                    if 'message' in item:
+                        item['message'] = {
+                            'youtube_approved_cover_invalid':'封面校验未通过，视频未上传。',
+                            'youtube_shorts_code_mismatch':'追剧码与发布文案不匹配，视频未上传。',
+                        }.get(code,'发布前检查失败，视频未上传。请核对原任务。')
+    except (OSError,sqlite3.Error):
+        # The dispatcher is optional. Never infer a failure from a missing read.
+        return
+
 
 def inventory(w,actor,tid,data=None):
     with w.db(data is not None) as c:
@@ -296,12 +339,14 @@ def inventory(w,actor,tid,data=None):
         changes = _change_inventory(c,tid,data) if data is not None else dict(added=0,removed=0)
         rows = c.execute("""SELECT i.material_id,CASE WHEN i.material_id IN (SELECT material_id FROM youtube_shorts_prior) THEN 'published'
             WHEN j.task_id IS NULL THEN 'available'
-            ELSE """+STATUS+""" END status,COALESCE(j.channel_name,'') channel_name
+            ELSE """+STATUS+""" END status,COALESCE(j.channel_name,'') channel_name,"""+UNCLAIMED+"""
             FROM youtube_shorts_inventory i LEFT JOIN youtube_shorts_job j ON i.material_id=j.material_id AND j.state<>'cancelled'
             LEFT JOIN youtube_auto_preparation p ON p.id=j.task_id
             LEFT JOIN drama_youtube_publish l ON l.preparation_id=j.task_id AND l.workflow='reviewed_thumbnail'
             WHERE i.template_id=? ORDER BY i.rowid""",(tid,))
-        return {'items':[dict(r) for r in rows], **changes}
+        items = [dict(r) for r in rows]
+    _show_rejections(items)
+    return {'items':items, **changes}
 
 
 def runs(w,actor,rid=None):
@@ -310,7 +355,7 @@ def runs(w,actor,rid=None):
         rows = c.execute("""SELECT id,template_id,template_name,version,mode,created_at,skipped FROM youtube_shorts_run
             WHERE tenant=? AND (?='' OR owner=?) AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 100""",
             (tenant,owner,owner,rid,rid)).fetchall()
-        items = []
+        groups = []
         for row in rows:
             v = dict(row)
             skipped = json.loads(v.pop('skipped'))
@@ -320,7 +365,11 @@ def runs(w,actor,rid=None):
                 (j.state IN ('failed','waiting') AND p.id IS NULL AND l.id IS NULL) AS can_release,
                 COALESCE(NULLIF(l.error_message,''),json_extract(p.body,'$.error.message')) AS message,
                 json_extract(p.body,'$.title') AS title,json_extract(p.body,'$.description') AS description,""" if rid else ''
-            jobs = [dict(j) for j in c.execute("SELECT "+fields+STATUS+" AS status "+JOIN+" WHERE j.run_id=? ORDER BY j.rowid",(v['id'],))]
+            jobs = [dict(j) for j in c.execute("SELECT "+fields+UNCLAIMED+","+STATUS+" AS status "+JOIN+" WHERE j.run_id=? ORDER BY j.rowid",(v['id'],))]
+            groups.append((v,skipped,jobs))
+        _show_rejections(job for _,_,jobs in groups for job in jobs)
+        items = []
+        for v,skipped,jobs in groups:
             if rid:
                 for job in jobs:
                     meta = json.loads(job.pop('candidate'))

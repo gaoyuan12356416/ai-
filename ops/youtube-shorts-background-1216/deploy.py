@@ -9,12 +9,12 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = '2f9e8b129cda8a37763c42add87d1033e7416371'
+BASE = '687aa6a611fc0916866b595bb4fa561ccd0a3b68'
 spec = importlib.util.spec_from_file_location('pool', ROOT/'ops/youtube-shorts-pool-1216/deploy.py')
 pool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pool)
 pool.BASE = pool.shorts.guide.BASE = pool.ui.BASE = BASE
-pool.MODULES = [pool.PACKAGE+'shorts_routes.py']
+pool.MODULES = [pool.PACKAGE+'shorts_store.py']
 pool.TOOLS.append(Path(__file__).resolve().relative_to(ROOT).as_posix())
 owner, require = pool.owner, pool.require
 
