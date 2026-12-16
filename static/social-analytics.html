@@ -4,8 +4,10 @@
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>社媒效果分析 · 数据报表</title>
   <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
-  <link rel="stylesheet" href="/ui-topbar.css?v=20260903-1">
+  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8">
   <link rel="stylesheet" href="/social-analytics.css?v=20261201-gantt-income1">
+  <link rel="stylesheet" href="/tt-landing-report.css?v=20261215-versions">
+  <link rel="stylesheet" href="/yt-landing-report.css?v=eba0ebb982af">
 </head>
 <body>
 <div class="app">
@@ -20,7 +22,7 @@
       <div class="toolbar"><div class="user-card" id="userCard"></div><button type="button" class="btn btn-secondary" id="authButton">登录</button><button type="button" class="btn btn-secondary" id="refreshPage">刷新数据</button><button type="button" class="btn btn-primary" id="fetch-report-data" disabled>手动抓取数据</button></div>
     </header>
 
-    <div class="scope-strip"><span id="scope-label">正在核验数据权限</span><span>UTC 自然日 · 金额 USD</span></div>
+    <div class="scope-strip"><a href="#yt-landing" id="yt-jump" hidden>查看 YouTube 中间页</a><span id="scope-label">正在核验数据权限</span><span>UTC 自然日 · 金额 USD</span></div>
     <div id="fetch-report-status" class="analytics-message" role="status" aria-live="polite" hidden></div>
     <div id="page-message" class="analytics-message" role="status" aria-live="polite">正在加载报表…</div>
     <form id="report-filters" class="analytics-panel filter-panel" aria-label="报表筛选">
@@ -46,6 +48,66 @@
       <div id="quality-message" class="analytics-message warning" role="status" hidden></div>
       <div id="platform-quality" class="platform-quality" aria-label="各渠道数据完整性"></div>
       <div id="kpi-grid" class="kpi-grid" aria-label="核心指标"></div>
+      <section id="tt-landing" class="analytics-panel" aria-labelledby="tt-landing-title" hidden>
+        <div class="chart-heading"><div><h2 id="tt-landing-title">TikTok 中间页漏斗</h2><p id="tt-period"></p></div>
+          <a href="/tt" target="_blank" rel="noopener">打开中间页 ↗</a></div>
+        <div class="tt-inner">
+          <div id="tt-state" role="status" aria-live="polite"></div>
+          <div id="tt-result" hidden>
+            <div id="tt-kpis"></div>
+            <form id="tt-controls">
+              <label>细分维度 <select id="tt-group"><option value="day">日期（UTC）</option></select></label>
+              <label>指标 <select id="tt-view"><option value="lookup">访问与查找</option><option value="actions">页面互动与出站</option><option value="outcomes">激活与收入</option></select></label>
+              <label>查找 <input id="tt-term" type="search" maxlength="100" placeholder="追剧码、剧名、素材或任务 ID"></label>
+              <button class="btn btn-secondary" type="submit">查询</button>
+              <button class="btn btn-secondary" id="tt-export" type="button">导出中间页 CSV</button>
+            </form>
+            <div id="tt-cuts" aria-label="当前细分条件"></div>
+            <div class="tt-scroll" tabindex="0" role="region" aria-label="中间页细分指标，可横向滚动">
+              <table><thead id="tt-head"></thead><tbody id="tt-body"></tbody></table>
+            </div>
+            <div id="tt-pager"><span id="tt-page"></span><button type="button" id="tt-prev">上一页</button><button type="button" id="tt-next">下一页</button></div>
+            <details id="tt-notes"><summary>统计口径与覆盖时间</summary><p id="tt-coverage"></p>
+              <p>PV 统计两个入口成功返回的 GET 请求。日 UV 按 UTC 当天的 IP 与浏览器标识匿名去重，跨日相加。流量类型可筛出已识别的机器人或工具。</p>
+              <p>手动搜索和推荐查找分别统计解析接口请求。搜索命中率以手动搜索成功数除以手动搜索数。页面互动由浏览器回传。结果访客点击率按日去重，统计看过结果的访客中点击继续观看的比例。出站动作包括搜索结果的继续观看和推荐剧跳转。</p>
+              <p>按 UTC 出站日归因。只计能用出站标识匹配的激活，同一次安装只计一次。出站激活率按已激活的出站访问数除以可核对的出站访问数计算。一次访问多次点击只计一次，分组之间的访问数可能重叠。</p>
+              <p>收入按激活后已回传的内购与广告收入累计，单位为美元。当天内购为暂估值，广告收入结算后补入。跨日收入归回出站日，因此可能与按收入发生日统计的渠道总额不同。回传缺少标识或归属有冲突时不分摊。</p>
+              <p>追剧码与已确认发布回执、剧目和归因路由唯一匹配时，才归属到具体帖子。推荐剧和仅带 Content ID 的查找可按剧目查看。破折号表示尚未采集、无适用分母或无法按该维度归属。</p>
+              <p>入口账号标记取自主页链接的 af_adset_id，页面互动沿用当次入口标记。TT 账号取自发布回执。历史查找请求没有随请求记录入口标记。</p>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section id="yt-landing" class="analytics-panel" aria-labelledby="yt-landing-title" hidden>
+        <div class="chart-heading"><div><h2 id="yt-landing-title">YouTube 中间页漏斗</h2><p id="yt-period"></p></div>
+          <a href="/yt" target="_blank" rel="noopener">打开中间页 ↗</a></div>
+        <div class="yt-inner">
+          <div id="yt-state" role="status" aria-live="polite"></div>
+          <div id="yt-result" hidden>
+            <div id="yt-kpis"></div>
+            <form id="yt-controls">
+              <label>细分维度 <select id="yt-group"><option value="day">日期（UTC）</option></select></label>
+              <label>指标 <select id="yt-view"><option value="lookup">访问与查找</option><option value="actions">页面互动与出站</option><option value="outcomes">激活与收入</option></select></label>
+              <label>查找 <input id="yt-term" type="search" maxlength="100" placeholder="追剧码、剧名、素材或任务 ID"></label>
+              <button class="btn btn-secondary" type="submit">查询</button>
+              <button class="btn btn-secondary" id="yt-export" type="button">导出中间页 CSV</button>
+            </form>
+            <div id="yt-cuts" aria-label="当前细分条件"></div>
+            <div class="yt-scroll" tabindex="0" role="region" aria-label="中间页细分指标，可横向滚动">
+              <table><thead id="yt-head"></thead><tbody id="yt-body"></tbody></table>
+            </div>
+            <div id="yt-pager"><span id="yt-page"></span><button type="button" id="yt-prev">上一页</button><button type="button" id="yt-next">下一页</button></div>
+            <details id="yt-notes"><summary>统计口径与覆盖时间</summary><p id="yt-coverage"></p>
+              <p>PV 统计两个入口成功返回的 GET 请求。日 UV 按 UTC 当天的 IP 与浏览器标识匿名去重，跨日相加。流量类型可筛出已识别的机器人或工具。</p>
+              <p>手动搜索和推荐查找分别统计解析接口请求。搜索命中率以手动搜索成功数除以手动搜索数。页面互动由浏览器回传。结果访客点击率按日去重，统计看过结果的访客中点击继续观看的比例。出站动作包括搜索结果的继续观看和推荐剧跳转。</p>
+              <p>按 UTC 出站日归因。只计能用出站标识匹配的激活，同一次安装只计一次。出站激活率按已激活的出站访问数除以可核对的出站访问数计算。一次访问多次点击只计一次，分组之间的访问数可能重叠。</p>
+              <p>收入按激活后已回传的内购与广告收入累计，单位为美元。当天内购为暂估值，广告收入结算后补入。跨日收入归回出站日，因此可能与按收入发生日统计的渠道总额不同。回传缺少标识或归属有冲突时不分摊。</p>
+              <p>追剧码与已确认发布回执、剧目和归因路由唯一匹配时，才归属到具体视频。推荐剧和仅带 Content ID 的查找可按剧目查看。破折号表示尚未采集、无适用分母或无法按该维度归属。</p>
+              <p>入口账号标记取自主页链接的 af_adset_id，页面互动沿用当次入口标记。YouTube 频道取自发布回执。只核对 2284 站点带有 YouTube 中间页出站标识的安装和收入，普通视频外链不计入。</p>
+            </details>
+          </div>
+        </div>
+      </section>
       <section id="template-gantt" class="analytics-panel template-gantt" aria-labelledby="template-gantt-heading" hidden>
         <div class="chart-heading"><div><h2 id="template-gantt-heading">发布模板甘特图</h2><p id="template-gantt-caption"></p></div><label class="gantt-zero-toggle"><input type="checkbox" id="gantt-hide-zero"> 仅看有发布的模板</label></div>
         <div class="gantt-legend"><span><i class="enabled"></i>开启</span><span><i class="disabled"></i>关闭 / 已删除</span><span><i class="unknown"></i>历史状态未知</span><span>每日：发布数 / 收入 / 每帖收入（USD）</span></div>
@@ -93,8 +155,8 @@
     <footer class="page-footer">AI自动后台 · 数据报表</footer>
   </main>
 </div>
-<script src="/quick-nav.js?v=43969bd46e10"></script>
+<script src="/quick-nav.js?v=3e6e44f6a699"></script>
 <script src="/ui-topbar.js?v=20260903-1"></script>
-<script src="/report-refresh.js?v=20261125-1"></script><script src="/social-analytics.js?v=20261201-gantt-income1"></script>
+<script src="/report-refresh.js?v=20261125-1"></script><script src="/tt-landing-report.js?v=20261215-versions"></script><script src="/yt-landing-report.js?v=a18f09b7454c"></script><script src="/social-analytics.js?v=68c47c6559cf"></script>
 </body>
 </html>

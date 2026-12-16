@@ -5,6 +5,15 @@
   const dimensions = {date:'日期',platform:'渠道',owner:'人员',drama:'剧目',channel:'账号/频道/主页',publish_template:'细分发布模板',link_type:'链接类型',language:'语言'};
   const defaultGroups = ['date','platform'];
   const filterKeys = ['platform','owner','drama','channel','link_type','language','publish_template'];
+  // These are the report's fixed channels, including those with no campaigns.
+  const platformOptions = [
+    {value:'facebook',label:'Facebook'}, {value:'tiktok',label:'TikTok'},
+    {value:'x',label:'X'}, {value:'youtube',label:'YouTube'}
+  ];
+  const optionPageSize = 50;
+  const smallFilters = ['owner','link_type','language','publish_template'];
+  // A filter can have checked values outside the currently visible search results.
+  const selections = Object.fromEntries(filterKeys.map(key => [key,new Set()]));
   const metrics = {
     clicks:{label:'落地页点击',hint:'链接带来的点击次数',color:'#4d7ddd'},
     views:{label:'落地页访问',hint:'落地页访问次数',color:'#829acc'},
@@ -32,27 +41,20 @@
   const stamp = value => { const date = new Date(value); return value && Number.isFinite(date.getTime()) ? date.toISOString().replace('T',' ').slice(0,19) + ' UTC' : '未提供'; };
   let auth, options = {}, report = null, applied = null, allowed = false, dirty = false, busy = false;
   let epoch = 0, serial = 0, exportSerial = 0, exporting = false;
-  let reportController, exportController, optionsRequest;
+  let reportController, exportController;
+  const optionRequests = new Map();
   let entryApplied = false, entryFiltersEdited = false;
   let platformMetadata = {}, metricApplicability = {};
   const refreshControls = window.bindReportRefresh?.({api:API, allowed:() => allowed, denied, reload:async () => {
     if (busy) return null;
     const generation = epoch;
-    const fresh = await request(API + '/options');
+    await Promise.allSettled(optionRequests.values());
     if (generation !== epoch || !allowed) return null;
-    const selected = new URLSearchParams();
-    for (const input of document.querySelectorAll('#dimension-filters input:checked')) selected.append(input.name,input.value);
-    options = fresh.options;
-    renderFilterOptions();
-    document.querySelectorAll('#dimension-filters .multi-filter').forEach(group => {
-      const values = selected.getAll(group.dataset.dimension);
-      if (!values.length) return;
-      fillFilterOptions(group);
-      const inputs = [...group.querySelectorAll('input[type=checkbox]')];
-      for (const input of inputs) input.checked = values.includes(input.value);
-      const count = inputs.filter(input => input.checked).length;
-      group.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
-    });
+    const loaded = filterKeys.filter(key => key !== 'platform' && options[key]);
+    if (loaded.length) {
+      if (!await loadOptions(loaded)) return null;
+      renderFilterOptions(selectedFilters());
+    }
     return await loadReport(dirty || !applied ? readQuery() : new URLSearchParams(applied));
   }}) || (() => {});
 
@@ -85,7 +87,19 @@
     const node = $('#page-message'); node.textContent = text; node.className = 'analytics-message' + (kind ? ' ' + kind : ''); node.hidden = !text;
   }
   function scopeLabel(scope) { $('#scope-label').textContent = scope === 'tenant' ? '数据范围：本租户全部人员（管理员）' : '数据范围：仅本人归属数据'; }
+  function enableFilters(scope) {
+    if (allowed) return;
+    allowed = true;
+    $('#filter-fields').disabled = false;
+    if (scope) scopeLabel(scope);
+    // A summary can already be open while its fieldset is waiting for permission.
+    for (const detail of document.querySelectorAll('#dimension-filters details[open]')) void openFilter(detail);
+  }
+  let shownQuery = "", retained = false;
   function clearReport() {
+    shownQuery = ""; retained = false;
+    window.TTLandingReport?.clear();
+    window.YTLandingReport?.clear();
     report = null;
     $('#report-content').classList.add('hidden');
     for (const id of ['kpi-grid','trend-chart','conversion-chart','ranking-chart','report-head','report-body','report-period','report-updated','page-summary','page-number','quality-message','platform-quality','ranking-caption','table-description','trend-caption']) $('#' + id).replaceChildren();
@@ -96,19 +110,20 @@
     ++epoch; ++serial; ++exportSerial;
     reportController?.abort(); exportController?.abort();
     allowed = false; busy = false; exporting = false; applied = null; options = {};
+    for (const values of Object.values(selections)) values.clear();
     clearReport(); $('#dimension-filters').replaceChildren(); $('#filter-fields').disabled = true;
     $('#date-fields')?.setAttribute('disabled','');
     $('#scope-label').textContent = '数据权限不可用';
     message(error.message || (error.status === 401 ? '登录已失效，请重新使用飞书登录。' : '暂无数据报表权限，请联系管理员。'),'error');
     if (error.status === 401) { auth = {...auth,authenticated:false}; UiTopbar.render({auth,userCard:'#userCard',authButton:'#authButton'}); }
   }
-  async function request(path,{signal,raw = false,...init} = {}) {
+  async function request(path,{signal,raw = false,headers = {},...init} = {}) {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) abort(); else signal?.addEventListener('abort',abort,{once:true});
     const timeout = setTimeout(abort,60000);
     try {
-      const response = await fetch(path,{credentials:'same-origin',cache:'no-store',...init,signal:controller.signal,headers:{Accept:raw ? 'text/csv' : 'application/json',...(init.body ? {'Content-Type':'application/json'} : {})}});
+      const response = await fetch(path,{credentials:'same-origin',cache:'no-store',...init,signal:controller.signal,headers:{Accept:raw ? 'text/csv' : 'application/json',...(init.body ? {'Content-Type':'application/json'} : {}),...headers}});
       if (!response.ok) {
         let payload; try { payload = await response.json(); } catch (_) { payload = {}; }
         const error = new Error(payload.message || (response.status === 401 ? '登录已失效，请重新使用飞书登录。' : response.status === 403 ? '暂无数据报表权限，请联系管理员。' : '数据读取失败，请稍后重试（' + response.status + '）。'));
@@ -126,7 +141,7 @@
   }
   function updateControls() {
     refreshControls();
-    const usable = allowed && !!report && !busy && !dirty;
+    const usable = allowed && !!report && !busy && !dirty && !retained;
     $('#export-report').disabled = !usable || exporting;
     $('#export-report').innerHTML = exporting ? '正在导出…' : '<span aria-hidden="true">↓</span> 导出全部分组 CSV';
     $('#previous-page').disabled = !usable || Number(report?.pagination?.page) <= 1;
@@ -160,42 +175,81 @@
     const start = new Date(end); start.setUTCDate(start.getUTCDate()-days+1);
     $('#date-start').value = utcDate(start); $('#date-end').value = utcDate(end);
   }
-  function renderFilterOptions() {
-    $('#dimension-filters').innerHTML = filterKeys.map(key => `<details class="multi-filter" data-dimension="${key}"><summary><span>${dimensions[key]}</span><strong data-count>全部</strong></summary><div class="filter-popover"><input type="search" class="option-search" aria-label="搜索${dimensions[key]}选项" placeholder="搜索${dimensions[key]}"><div class="filter-option-list"></div><button type="button" class="filter-clear">清除选择</button></div></details>`).join('');
+  function selectedFilters(query = new URLSearchParams()) {
+    for (const key of filterKeys) for (const value of selections[key]) query.append(key,value);
+    return query;
   }
-  async function loadOptions() {
-    if (filterKeys.every(key => Array.isArray(options[key]))) return true;
-    if (optionsRequest) return optionsRequest;
-    const generation = epoch;
-    optionsRequest = request(API + '/options').then(result => {
+  function updateFilterCount(detail) {
+    const count = selections[detail.dataset.dimension].size;
+    detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
+  }
+  function renderFilterOptions(query = new URLSearchParams()) {
+    $('#dimension-filters').innerHTML = filterKeys.map(key => `<details class="multi-filter" data-dimension="${key}"><summary><span>${dimensions[key]}</span><strong data-count>全部</strong></summary><div class="filter-popover"><input type="search" class="option-search" aria-label="搜索${dimensions[key]}选项" placeholder="${key === 'drama' ? '输入剧名或剧目 ID' : '搜索' + dimensions[key]}"><div class="filter-option-list"></div><button type="button" class="filter-clear">清除选择</button></div></details>`).join('');
+    for (const detail of document.querySelectorAll('#dimension-filters .multi-filter')) {
+      const key = detail.dataset.dimension, values = new Set(query.getAll(key));
+      selections[key].clear();
+      if (values.size) {
+        // Legacy YouTube URLs used unprefixed account IDs.
+        const legacy = key === 'channel' && query.getAll('platform').length === 1 && query.get('platform') === 'youtube';
+        for (const {value} of options[key]) {
+          if (values.has(value) || (legacy && value.startsWith('youtube:') && values.has(value.slice(8)))) selections[key].add(value);
+        }
+        updateFilterCount(detail);
+      }
+      if (key === 'platform') fillFilterOptions(detail);
+    }
+  }
+  function loadOptions(keys) {
+    const fields = keys.join(','), generation = epoch;
+    if (optionRequests.has(fields)) return optionRequests.get(fields);
+    const pending = request(API + '/options',{headers:{'X-Social-Options':fields}}).then(result => {
       if (generation !== epoch) return false;
-      if (!result.options || filterKeys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选项加载失败，请重新展开重试。');
-      options = result.options; platformMetadata = result.platform_metadata || {}; metricApplicability = result.metric_applicability || {};
+      if (!result.options || keys.some(key => !Array.isArray(result.options[key]))) throw new Error('筛选项加载失败，请重新展开重试。');
+      Object.assign(options,result.options);
+      platformMetadata = result.platform_metadata || {}; metricApplicability = result.metric_applicability || {};
+      // Both endpoints enforce the report ACL. Do not wait for slow totals to allow edits.
+      enableFilters(result.scope);
       return true;
-    }).finally(() => { if (generation === epoch) optionsRequest = null; });
-    return optionsRequest;
+    }).finally(() => { if (generation === epoch) optionRequests.delete(fields); });
+    optionRequests.set(fields,pending);
+    return pending;
   }
   async function openFilter(detail) {
-    const list = detail.querySelector('.filter-option-list'), generation = epoch;
+    const key = detail.dataset.dimension, list = detail.querySelector('.filter-option-list'), generation = epoch;
+    const search = detail.querySelector('.option-search');
+    if (options[key] || (key === 'drama' && !search.value.trim())) {
+      fillFilterOptions(detail);
+      return;
+    }
+    if (list.getAttribute('aria-busy') === 'true') return;
+    list.setAttribute('aria-busy','true');
+    list.textContent = '正在加载筛选项…';
     try {
-      if (!options[detail.dataset.dimension]) list.textContent = '正在加载筛选项…';
-      if (await loadOptions() && detail.isConnected) {
-        fillFilterOptions(detail);
-        const search = detail.querySelector('.option-search');
-        if (search.value) search.dispatchEvent(new Event('input', {bubbles:true}));
-      }
+      if (await loadOptions(smallFilters.includes(key) ? smallFilters : [key]) && detail.isConnected && detail.open) fillFilterOptions(detail);
     } catch (error) {
       if (generation !== epoch) return;
       if (error.status === 401 || error.status === 403) denied(error);
       else list.textContent = '筛选项加载失败，请重新展开重试。';
-    }
+    } finally { list.removeAttribute('aria-busy'); }
   }
-  function fillFilterOptions(detail) {
+  function fillFilterOptions(detail, limit = optionPageSize) {
     const list = detail.querySelector('.filter-option-list');
-    if (list.childElementCount || !options[detail.dataset.dimension]) return;
-    const key = detail.dataset.dimension, items = options[key] || [];
-    list.innerHTML = items.map(item => `<label class="filter-option"><input type="checkbox" name="${key}" value="${esc(item.value)}"><span>${esc(item.label || item.value)}</span></label>`).join('') +
-      `<div class="filter-empty" ${items.length ? 'hidden' : ''}>暂无可选项</div>`;
+    const key = detail.dataset.dimension, selected = selections[key], items = options[key] || [];
+    const term = detail.querySelector('.option-search').value.trim().toLowerCase();
+    const searchFirst = key === 'drama' && !term;
+    let matches = items;
+    if (term) matches = items.filter(item => (item.label + ' ' + item.value).toLowerCase().includes(term));
+    else if (searchFirst) matches = items.filter(item => selected.has(item.value));
+    else if (selected.size && items.length > optionPageSize) {
+      matches = items.filter(item => selected.has(item.value)).concat(items.filter(item => !selected.has(item.value)));
+    }
+    const hint = searchFirst ? '输入剧名或剧目 ID 搜索，可多选' : matches.length ? '' : term ? '没有匹配选项' : '暂无可选项';
+    const more = matches.length > limit ? `<button type="button" class="btn btn-secondary" data-more="${limit + optionPageSize}">显示更多（剩余 ${matches.length - limit} 项）</button>` : '';
+    list.innerHTML = (hint ? `<div class="filter-empty">${hint}</div>` : '') + matches.slice(0,limit).map(item => {
+      const id = key === 'drama' && item.label && item.label !== item.value ? ` <small>· ${esc(item.value)}</small>` : '';
+      return `<label class="filter-option"><input type="checkbox" name="${key}" value="${esc(item.value)}" ${selected.has(item.value) ? 'checked' : ''}><span>${esc(item.label || item.value)}${id}</span></label>`;
+    }).join('') + more;
+    if (limit === optionPageSize) list.scrollTop = 0;
   }
   function renderGroupOptions() {
     $('#group-choices').innerHTML = Object.entries(dimensions).map(([key,label]) => `<label class="group-choice"><input type="checkbox" name="group" value="${key}" ${defaultGroups.includes(key) ? 'checked' : ''}><span>${label}</span></label>`).join('');
@@ -214,26 +268,12 @@
   function applyEntryQuery() {
     const query = new URLSearchParams(location.search);
     if (!query.size) return;
-    for (const key of filterKeys) {
-      const values = query.getAll(key);
-      if (!values.length) continue;
-      fillFilterOptions($('#dimension-filters [data-dimension="' + key + '"]'));
-      document.querySelectorAll(`input[name="${key}"]`).forEach(input => {
-        // Saved YouTube report URLs used unprefixed account IDs.
-        input.checked = values.includes(input.value) || (key === 'channel' && query.getAll('platform').length === 1
-          && query.get('platform') === 'youtube' && input.value.startsWith('youtube:') && values.includes(input.value.slice(8)));
-      });
-    }
     const groups = (query.get('group_by') || '').split(',');
     if (groups.length && groups.length <= 3 && new Set(groups).size === groups.length && groups.every(key => Object.hasOwn(dimensions,key))) {
       document.querySelectorAll('[name="group"]').forEach(input => { input.checked = groups.includes(input.value); });
     }
     if (['20','50','100'].includes(query.get('page_size'))) $('#page-size').value = query.get('page_size');
     if (chartMetricKeys.includes(query.get('ranking_metric'))) $('#ranking-metric').value = query.get('ranking_metric');
-    document.querySelectorAll('.multi-filter').forEach(detail => {
-      const count = detail.querySelectorAll('input[type=checkbox]:checked').length;
-      detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部';
-    });
     updateGroupLimit();
   }
   function entryQuery() {
@@ -248,7 +288,7 @@
     if (!start || !end || start > end) throw new Error('请选择有效的日期范围，开始日期不能晚于结束日期。');
     const groups = selectedGroups(); if (!groups.length || groups.length > 3) throw new Error('请选择 1 至 3 个分组维度。');
     const query = new URLSearchParams({start,end,group_by:groups.join(','),sort:'clicks',direction:'desc',page:'1',page_size:$('#page-size').value,ranking_metric:$('#ranking-metric').value || 'clicks'});
-    for (const key of filterKeys) document.querySelectorAll(`input[name="${key}"]:checked`).forEach(input => query.append(key,input.value));
+    selectedFilters(query);
     const search = $('#report-search').value.trim(); if (search) query.set('search',search);
     return query;
   }
@@ -257,28 +297,40 @@
     if (![value.pagination.page,value.pagination.pages,value.pagination.total,value.pagination.page_size].every(finite)) throw new Error('分页数据无效，请刷新后重试。');
     return value;
   }
-  async function loadReport(query, initial = false) {
+  async function loadReport(query, initial = false, keepDraft = false) {
     if (!allowed && !initial) return;
     if (busy && applied?.toString() === query.toString()) return false;
     const current = ++serial, generation = epoch;
     reportController?.abort(); exportController?.abort(); ++exportSerial; exporting = false;
-    reportController = new AbortController(); busy = true; dirty = false; applied = new URLSearchParams(query);
-    $('#filter-hint').textContent = '按 UTC 自然日统计；筛选后点击「应用筛选」生效。'; $('#filter-hint').className = '';
+    reportController = new AbortController(); busy = true; dirty = keepDraft; applied = new URLSearchParams(query);
+    if (!keepDraft) { $('#filter-hint').textContent = '按 UTC 自然日统计，筛选后点击「应用筛选」生效。'; $('#filter-hint').className = ''; }
     document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; });
-    clearReport(); message('正在查询报表，请稍候…');
+    const keep = !!report && allowed && shownQuery === query.toString() && !initial;
+    if (keep) {
+      updateControls();
+      message("正在更新，当前显示上次成功结果…");
+    } else {
+      clearReport(); message("正在查询报表，请稍候…");
+    }
     try {
       const result = await request(API + '/report?' + query,{signal:reportController.signal});
       if (current !== serial || generation !== epoch) return;
       report = validateReport(result); busy = false;
-      allowed = true; $('#filter-fields').disabled = false;
+      retained = false; shownQuery = query.toString();
+      enableFilters(report.meta.scope);
       renderReport(); message('');
+      window.TTLandingReport?.load(applied, denied);
+    window.YTLandingReport?.load(applied, denied);
       history.replaceState(null,'',location.pathname + '?' + applied.toString() + location.hash);
       return report.meta.warehouse_version || false;
     } catch (error) {
       if (current !== serial || generation !== epoch) return;
       busy = false;
       if (error.status === 401 || error.status === 403) denied(error);
-      else { clearReport(); message(error.message || '数据读取失败，请重试。','error'); }
+      else if (keep && report) {
+        retained = true;
+        message("更新失败，保留相同筛选下的上次结果。导出已暂停，请点击刷新重试。", "error");
+      } else { clearReport(); message(error.message || "数据读取失败，请重试。","error"); }
       return false;
     } finally { if (current === serial && generation === epoch) { busy = false; updateControls(); } }
   }
@@ -464,7 +516,7 @@
     renderQuality(); renderKpis(); renderGantt(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
   }
   async function exportCsv() {
-    if (!report || !allowed || busy || dirty || exporting) return;
+    if (!report || !allowed || busy || dirty || exporting || retained) return;
     const current = ++exportSerial,generation = epoch,reportSerial = serial,query = new URLSearchParams(applied);
     exporting = true; exportController = new AbortController(); updateControls();
     try {
@@ -482,7 +534,8 @@
   async function initialize() {
     const generation = ++epoch; ++serial; ++exportSerial;
     reportController?.abort(); exportController?.abort(); allowed = false; busy = false; exporting = false; dirty = false; entryFiltersEdited = false;
-    clearReport(); options = {}; optionsRequest = null; $('#dimension-filters').replaceChildren();
+    clearReport(); options = {platform:platformOptions}; optionRequests.clear(); $('#dimension-filters').replaceChildren();
+    for (const values of Object.values(selections)) values.clear();
     $('#date-fields')?.setAttribute('disabled',''); $('#filter-fields').disabled = true; message('正在核验报表权限…');
     try {
       auth = await request('/api/ui/topbar'); if (generation !== epoch) return;
@@ -492,13 +545,21 @@
       if (!auth.authenticated) { denied({status:401,message:'请先使用飞书登录后台，再查看数据报表。'}); return; }
       initialDateAndSearch();
       $('#date-fields')?.removeAttribute('disabled');
-      renderFilterOptions(); renderGroupOptions(); updateGroupLimit();
+      renderGroupOptions(); updateGroupLimit();
       $('#page-size').value = '50'; $('#ranking-metric').value = 'clicks';
       const entry = new URLSearchParams(location.search);
-      if (!entryApplied && filterKeys.some(key => entry.has(key))) {
-        if (!await loadOptions() || generation !== epoch) return;
-      }
       const restore = !entryApplied;
+      const requested = restore ? filterKeys.filter(key => key !== 'platform' && entry.has(key)) : [];
+      if (requested.length) {
+        if (!await loadOptions([...new Set([...smallFilters,...requested])]) || generation !== epoch) return;
+      } else {
+        // Prefetch only the small lists in parallel with the report. A transient
+        // failure can be retried on open; permission loss always closes the page.
+        void loadOptions(smallFilters).catch(error => {
+          if (generation === epoch && (error.status === 401 || error.status === 403)) denied(error);
+        });
+      }
+      renderFilterOptions(restore ? entry : undefined);
       if (restore) applyEntryQuery();
       entryApplied = true;
       await loadReport(restore ? entryQuery() : readQuery(), true);
@@ -508,23 +569,45 @@
   $('#trend-metric').innerHTML = metricOptions; $('#ranking-metric').innerHTML = metricOptions;
   $('#report-filters').addEventListener('submit',event => { event.preventDefault(); if (!allowed) return; try { void loadReport(readQuery()); } catch (error) { message(error.message,'error'); } });
   $('#report-filters').addEventListener('change',event => {
+    if (event.target.classList.contains('option-search')) return;
     if (event.target.name === 'group') updateGroupLimit();
-    const detail = event.target.closest('.multi-filter'); if (detail) { const count = detail.querySelectorAll('input[type=checkbox]:checked').length; detail.querySelector('[data-count]').textContent = count ? '已选 ' + count : '全部'; }
+    const detail = event.target.closest('.multi-filter');
+    if (detail) {
+      const input = event.target, selected = selections[detail.dataset.dimension];
+      if (input.checked) selected.add(input.value); else selected.delete(input.value);
+      updateFilterCount(detail);
+    }
     markDirty();
   });
   $('#report-search').addEventListener('input',markDirty);
   $('#dimension-filters').addEventListener('toggle',event => {
-    if (allowed && event.target.matches('details[open]')) void openFilter(event.target);
+    const detail = event.target;
+    if (!allowed || !detail.matches('details[open]')) return;
+    if (detail.dataset.dimension === 'drama') detail.querySelector('.option-search').focus({preventScroll:true});
+    void openFilter(detail);
   },true);
   $('#dimension-filters').addEventListener('input',event => {
     if (!event.target.classList.contains('option-search')) return;
-    const query = event.target.value.trim().toLowerCase(),detail = event.target.closest('.multi-filter'); let visible = 0;
-    if (!options[detail.dataset.dimension]) return;
-    fillFilterOptions(detail);
-    detail.querySelectorAll('.filter-option').forEach(node => { const match = (node.textContent + ' ' + node.querySelector('input').value).toLowerCase().includes(query); node.hidden = !match; if (match) visible++; });
-    const empty = detail.querySelector('.filter-empty'); empty.hidden = !!visible; empty.textContent = query ? '没有匹配选项' : '暂无可选项';
+    void openFilter(event.target.closest('.multi-filter'));
   });
-  $('#dimension-filters').addEventListener('click',event => { const button = event.target.closest('.filter-clear'); if (!button) return; const detail = button.closest('.multi-filter'); detail.querySelectorAll('input[type=checkbox]').forEach(input => { input.checked = false; }); detail.querySelector('[data-count]').textContent = '全部'; markDirty(); });
+  $('#dimension-filters').addEventListener('keydown',event => {
+    if (event.key === 'Enter' && !event.isComposing && event.target.classList.contains('option-search')) event.preventDefault();
+  });
+  $('#dimension-filters').addEventListener('click',event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const detail = button.closest('.multi-filter');
+    if (button.dataset.more) {
+      fillFilterOptions(detail,Number(button.dataset.more));
+      return;
+    }
+    if (!button.classList.contains('filter-clear')) return;
+    selections[detail.dataset.dimension].clear();
+    detail.querySelector('.option-search').value = '';
+    updateFilterCount(detail);
+    fillFilterOptions(detail);
+    markDirty();
+  });
   document.querySelectorAll('[data-days]').forEach(button => button.addEventListener('click',() => { dateRange(Number(button.dataset.days)); markDirty(); }));
   document.querySelectorAll('[data-range]').forEach(button => button.addEventListener('click',() => { dateRange(1,button.dataset.range === 'today' ? 0 : 1); markDirty(); }));
   $('#reset-filters').addEventListener('click',() => { dateRange(7); $('#report-search').value = ''; renderFilterOptions(); renderGroupOptions(); updateGroupLimit(); markDirty(); });
@@ -536,9 +619,9 @@
   $('#export-report').addEventListener('click',exportCsv);
   $('#report-content').addEventListener('change',event => { if (event.target.id === 'gantt-hide-zero') renderGantt(); });
   $('#report-content').addEventListener('click',event => { const cell = event.target.closest('[data-gantt-detail]'); if (cell) $('#template-gantt-detail').textContent = cell.dataset.ganttDetail; });
-  $('#refreshPage').addEventListener('click',() => { if (allowed && applied && !dirty) void loadReport(new URLSearchParams(applied)); else void initialize(); });
+  $('#refreshPage').addEventListener('click',() => { if (allowed && applied) void loadReport(new URLSearchParams(applied), false, dirty); else void initialize(); });
   $('#authButton').addEventListener('click',() => { const currentAuth = auth; if (currentAuth?.authenticated) denied({status:401,message:'正在退出登录…'}); void UiTopbar.handleAuthAction({auth:currentAuth,api:request}); });
-  document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!node.contains(event.target)) node.open = false; }); });
+  document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!event.composedPath().includes(node)) node.open = false; }); });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; }); });
   window.addEventListener('pagehide',() => { ++epoch; ++serial; ++exportSerial; reportController?.abort(); exportController?.abort(); });
   void initialize();
