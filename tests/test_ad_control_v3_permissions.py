@@ -88,9 +88,9 @@ class AdControlV3PermissionTests(unittest.TestCase):
         self.assertEqual("ad_control_v3", routes.MODULE_KEY)
 
     def test_user_management_merges_backend_modules(self):
-        source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        source = (ROOT / "static" / "admin-users.js").read_text(encoding="utf-8")
         self.assertIn("function mergeBackendPermissionModules(modules)", source)
-        self.assertIn("modules = mergeBackendPermissionModules(modules);", source)
+        self.assertIn("modules = mergeBackendPermissionModules(links);", source)
 
 
 if __name__ == "__main__":

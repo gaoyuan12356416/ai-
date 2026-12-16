@@ -95195,7 +95195,15 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
 
 
 
-            json_response(self, 200, {"items": list_admin_users()})
+            from features.admin_access import list_presets
+            from features.retired_modules import RETIRED_MODULES
+
+            json_response(self, 200, {
+                "items": list_admin_users(),
+                "modules": MODULE_PERMISSIONS,
+                "retired": sorted(RETIRED_MODULES),
+                "presets": list_presets(get_job_db_connection),
+            }, no_store=True)
 
 
 
@@ -100153,6 +100161,28 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
                     {"error": payload["error"]},
                 )
                 json_response(self, status, payload, no_store=True)
+            return
+
+        if parsed.path == "/api/admin/users/access":
+            if not self._require_cookie_admin() or not self._require_same_origin_json():
+                return
+            from features import admin_access
+            from features.retired_modules import RETIRED_MODULES
+
+            try:
+                payload = self._read_json()
+                actor = self._session()
+                with JOB_DB_LOCK:
+                    result = admin_access.apply(get_job_db_connection, actor, payload,
+                                                normalize_user_permissions, MODULE_PERMISSIONS, RETIRED_MODULES)
+                json_response(self, 200, result, no_store=True)
+            except admin_access.AccessError as exc:
+                json_response(self, exc.status, {"error": "access_update_failed", "message": str(exc)}, no_store=True)
+            except ValueError:
+                json_response(self, 400, {"error": "invalid_json"}, no_store=True)
+            except sqlite3.Error:
+                logging.exception("Admin access transaction failed")
+                json_response(self, 503, {"error": "access_unavailable", "message": "保存失败，请刷新后重试。"}, no_store=True)
             return
 
         if parsed.path == "/api/admin/users/role":
