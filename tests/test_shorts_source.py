@@ -1,9 +1,11 @@
 """Offline SQL projections and video metadata for the Shorts selector."""
 import json
 import sqlite3
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from features.youtube_auto_publish import shorts_source as src
@@ -83,6 +85,96 @@ class Selection(unittest.TestCase):
                                       children=[dict(key='love',share_bp=5000,matchable=True)])])
         self.assertEqual(self.ids(profile=profile),['3','1','2'])
         self.assertEqual(self.ids(dict(model='rules'),profile=profile),['1','2','3'])
+
+    def test_pool_never_expands_to_the_catalogue(self):
+        cfg = dict(model='pool')
+        self.assertEqual(self.ids(cfg), [])
+        self.assertEqual(self.ids(cfg, mode='template', material_ids=[]), [])
+        self.assertEqual(self.ids(cfg, mode='profile_pool', material_ids=[]), [])
+        with self.assertRaises(src.WorkflowError):
+            self.ids(cfg, mode='profile_pool', material_ids=list(range(1,501))+['bad'])
+        self.assertFalse(self.queries)
+        self.ads.assert_not_called()
+        self.assertEqual(self.ids(cfg, mode='template', material_ids=['2']), ['2'])
+        self.assertEqual(self.ids(cfg, mode='profile_pool', material_ids=['9']), [])
+        self.assertEqual(self.ids(cfg, mode='pool', material_ids=['3','2']), ['3','2'])
+        self.assertEqual(self.ids(cfg, mode='material', material_id='1'), ['1'])
+        self.assertEqual(self.ids(cfg, mode='serial', content_id='example101',material_ids=['2','1']), ['2','1'])
+
+    def test_pool_profiles_rank_globally_then_apply_rules_and_reuse_reads(self):
+        cfg = dict(model='pool')
+        mids = ['2','1',*map(str,range(4,502)),'3','2']
+        opts = dict(mode='profile_pool',material_ids=mids)
+        self.source.cache['tags'] = {}
+        def profile(theme):
+            return dict(audiences=[dict(key='f',matchable=True,children=[
+                dict(key=theme,channel_share_bp=6000,matchable=True)])])
+        tags = {('example101','en'):dict(audience='f',themes=['action']),
+                ('example102','en'):dict(audience='f',themes=['love'])}
+        with patch.object(src,'classifications',return_value=tags) as classify:
+            self.assertEqual(self.ids(cfg,profile('love'),**opts), ['3','1','2'])
+            reads = len(self.queries)
+            self.assertEqual(self.ids(cfg,profile('action'),**opts), ['1','2','3'])
+            self.assertEqual(self.ids(cfg,**opts), ['1','2','3'])
+            asc = dict(cfg,material_rule=dict(sort_direction='asc'))
+            self.assertEqual(self.ids(asc,**opts), ['2','1','3'])
+            self.assertEqual(self.ids(cfg,profile('love'),material_ids=['1','9']), ['1'])
+            self.assertEqual(len(self.queries), reads)
+            self.ads.assert_called_once()
+            classify.assert_called_once()
+            self.assertCountEqual(classify.call_args.args[0], list(tags))
+        media = [sql for sql in self.queries if 'ads_custom_source' in sql]
+        self.assertEqual(len(media), 2)
+        self.assertTrue(all('FORCE INDEX(PRIMARY)' in sql for sql in media))
+        self.assertIn('s.id IN (3)', media[-1])
+
+    def test_pool_enriches_only_requested_pages_and_bounds_each_lookup(self):
+        self.catalog = [dict(self.catalog[0],content_id=f'example{i:04}') for i in range(501)]
+        self.items = [dict(self.items[0],material_id=str(i),content_id=r['content_id'])
+                      for i,r in enumerate(self.catalog,1)]
+        cfg = dict(model='pool')
+        opts = dict(mode='profile_pool',material_ids=list(range(1,502)))
+        with patch.object(self.source,'metadata',wraps=self.source.metadata) as resolve:
+            stream = self.source.candidates(cfg,'en',opts)
+            self.assertEqual(next(stream)['material_id'],'1')
+            resolve.assert_called_once()
+            self.assertEqual(len(resolve.call_args.args[0]),20)
+            self.assertEqual(len(list(stream)),500)
+            self.assertEqual(resolve.call_count,26)
+            self.assertEqual(len(self.ids(cfg,**opts)),501)
+            self.assertEqual(resolve.call_count,26)
+        for table,column in [('ads_custom_source','s.id'),('ads_drama_info','i.content_id')]:
+            batches = [sql.split(column+' IN (')[1].split(')')[0].split(',')
+                       for sql in self.queries if table in sql]
+            self.assertEqual(list(map(len,batches)), [500,1])
+
+    def test_pool_still_requires_language_url_blacklist_metrics_and_cover(self):
+        self.banned = [dict(type=1,id='example102')]
+        self.items.append(dict(self.items[0],material_id='4',language='es'))
+        self.items.append(dict(self.items[0],material_id='5',source_url='https://example.org/5'))
+        cfg = dict(model='pool')
+        opts = dict(mode='profile_pool',material_ids=['3','2','4','5','1'])
+        self.assertEqual(self.ids(cfg,**opts), ['1','2'])
+        self.assertEqual(self.ids(dict(cfg,drama_rule=dict(resource_type_v2=['9'])),**opts), [])
+        self.assertEqual(self.ids(dict(cfg,material_rule=dict(roas_min=35)),**opts), ['1'])
+        self.assertEqual(self.ids(dict(cfg,cover_mode='review'),**opts), [])
+
+    def test_pool_label_timeout_preserves_cached_and_later_matches(self):
+        profile = dict(audiences=[dict(key='f',matchable=True,children=[
+            dict(key='love',share_bp=8000,matchable=True)],share_bp=5000)])
+        tag = dict(audience='f',themes=['love'])
+        self.source.cache['tags'] = {('cached','en'):tag}
+        rows = ['cached',*map(str,range(21))]
+        taxonomy = SimpleNamespace(classification_index=lambda source,unused,ids:{(ids[0],'en'):tag})
+        modules = {'features.x_tag_revenue.taxonomy':taxonomy,
+                   'features.x_tag_revenue.core':SimpleNamespace(language=str)}
+        error = src.WorkflowError('timeout','timeout',503)
+        with patch.dict(sys.modules,modules), patch.object(src,'classifications',side_effect=TimeoutError), \
+             patch.object(self.source,'_rows',side_effect=[error,[]]) as read:
+            score = self.source._score_profile('en',rows,profile,inventory=True)
+            self.assertEqual((score['cached'],score['0'],score['20']), (4000,0,4000))
+            self.assertEqual(self.source._score_profile('en',rows,profile,inventory=True),score)
+            self.assertEqual(read.call_count,2)
 
     @patch.object(src.subprocess,'run')
     def test_portrait(self, run):

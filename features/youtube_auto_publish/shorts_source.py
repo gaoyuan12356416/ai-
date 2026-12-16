@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from . import shorts_metrics as metrics
 from .drama import DramaMetadataResolver
-from .pool_profiles import language as normalize
+from .pool_profiles import classifications, language as normalize
 from .templates import WorkflowError
 
 COS = 'advertising-1306474899.cos.ap-hongkong.myqcloud.com'
@@ -27,6 +27,8 @@ SORTS = ('roas','spend') + tuple('x_'+m for m in metrics.SOCIAL)
 ID = re.compile(r'[1-9][0-9]{0,18}')
 CONTENT = re.compile(r'[A-Za-z0-9_-]{1,128}')
 DEFAULT_AD = {'roas':None,'spend':0}
+POOL_BATCH = 500
+LABEL_ERRORS = (ImportError, WorkflowError, RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError)
 LANGS = {'zh-cn':('zh','cn','zh-hans'), 'zh-tw':('tw','zh-hant','zh-hk'), 'ja':('jp',),
          'ko':('kr',), 'fil':('tl',), 'pt':('br','pt-br','pt-pt'), 'id':('in',),'vi':('vn',)}
 
@@ -52,7 +54,7 @@ def validate_config(config):
         invalid('请填写选材规则')
     cfg = dict(config)
     cfg.setdefault('model','income')
-    if cfg['model'] not in ('income','rules'):
+    if cfg['model'] not in ('income','rules','pool'):
         invalid('选材方式无效')
     for key,default,low,high in (('metric_window_days',7,1,30),('material_window_days',30,0,3650)):
         value = cfg.setdefault(key,default)
@@ -93,8 +95,9 @@ def validate_config(config):
     return cfg
 
 
-def _ids(values, pattern, limit):
-    if not isinstance(values,(list,tuple)) or len(values)>limit or any(not pattern.fullmatch(str(v)) for v in values):
+def _ids(values, pattern, limit=None):
+    if (not isinstance(values,(list,tuple)) or (limit is not None and len(values)>limit)
+            or any(not pattern.fullmatch(str(v)) for v in values)):
         invalid('素材、剧目或资源 ID 无效或数量过多')
     return list(dict.fromkeys(map(str,values)))
 
@@ -184,18 +187,24 @@ class ShortSource:
                 raise WorkflowError('shorts_catalog_unavailable','选材数据读取失败，请稍后重试',503) from None
         return self.cache[sql]
 
-    def _describe(self, candidate, review=False):
-        # Use the same localized metadata and ambiguity check as the publishing worker.
-        key = ('story',candidate['content_id'],candidate['language'])
-        if key not in self.cache:
-            data = dict(content_id=candidate['content_id'],language=candidate['language'],app_id='1479')
-            self.metadata([data])
-            self.cache[key] = data
-        row = self.cache[key]
-        if row['drama_status'] != 'matched' or (review and row.get('drama_cover_status')!='available'):
-            return False
-        candidate.update(drama_name=row['macro_name'], description=row['macro_desc'])
-        return True
+    def _described(self, ordered, review, size):
+        # Only enrich the front of the ranked list. Stop requesting additional
+        # pages as soon as the caller reserves an eligible candidate.
+        for offset in range(0, len(ordered), size):
+            page = ordered[offset:offset+size]
+            pending = {}
+            for _, m in page:
+                key = ('story', m['content_id'], m['language'])
+                if key not in self.cache:
+                    pending[key] = dict(content_id=m['content_id'],language=m['language'],app_id='1479')
+            if pending:
+                self.metadata(list(pending.values()))
+                self.cache.update(pending)
+            for _, m in page:
+                row = self.cache['story', m['content_id'], m['language']]
+                if row['drama_status'] == 'matched' and (not review or row.get('drama_cover_status') == 'available'):
+                    m.update(drama_name=row['macro_name'], description=row['macro_desc'])
+                    yield m
 
     def _effects(self, cfg, lang, stamp):
         today = datetime.fromtimestamp(stamp,metrics.BJ).date()
@@ -265,11 +274,43 @@ class ShortSource:
                 unique[cid] = row
         return {cid:row for cid,row in unique.items() if cid not in conflicts}
 
-    def _score_profile(self, lang, rows, profile):
-        weights = {(a['key'],t['key']): t.get('channel_share_bp') or a['share_bp']*t['share_bp']/10000
+    def _fill_tags(self, tags, missing, lang, inventory):
+        if inventory:
+            # The pool reader uses the current label snapshot and splits slow indexed reads.
+            # Request only the current language's eligible dramas, not the full catalogue.
+            try:
+                tags.update(classifications([(cid,lang) for cid in missing]))
+            except LABEL_ERRORS:
+                pass  # The existing indexed projection below can still return partial coverage.
+            missing = [cid for cid in missing if (cid,lang) not in tags]
+            if not missing:
+                return
+        try:
+            from features.x_tag_revenue.taxonomy import classification_index
+            from features.x_tag_revenue.core import language as tag_language
+        except ImportError:
+            return
+        size = 20 if inventory else 100
+        for offset in range(0,len(missing),size):
+            batch = missing[offset:offset+size]
+            try:
+                source = self._rows("""SELECT DISTINCT HEX(JSON_OBJECT('content_id',content_id,'app_id',app_id,
+                    'language',language,'series_code',series_code,'labels',labels))
+                    FROM kunlunads_dev.ads_drama_resource FORCE INDEX(content_id)
+                    WHERE app_id=1479 AND content_id IN ("""+_literals(batch)+')')
+                index = classification_index(source,[],batch)
+            except LABEL_ERRORS:
+                if not inventory:
+                    break
+                index = {}  # Keep the other pool batches and cached labels available.
+            for cid in batch:
+                tags[cid,lang] = index.get((cid,tag_language(lang)),{})
+
+    def _score_profile(self, lang, rows, profile, *, inventory=False):
+        weights = {(a['key'],t['key']): t.get('channel_share_bp') or a.get('share_bp',0)*t.get('share_bp',0)/10000
                    for a in (profile or {}).get('audiences',[]) if a.get('matchable')
                    for t in a.get('children',[]) if t.get('matchable')}
-        if not weights:
+        if not weights or not rows:
             return {}
         if 'tags' not in self.cache:
             try:
@@ -282,20 +323,7 @@ class ShortSource:
         # For new dramas use the same taxonomy as the YouTube pool, even without a prior publication.
         missing = [cid for cid in rows if (cid,lang) not in tags]
         if missing:
-            try:
-                from features.x_tag_revenue.taxonomy import classification_index
-                from features.x_tag_revenue.core import language as tag_language
-                for offset in range(0,len(missing),100):
-                    batch = missing[offset:offset+100]
-                    source = self._rows("""SELECT DISTINCT HEX(JSON_OBJECT('content_id',content_id,'app_id',app_id,
-                        'language',language,'series_code',series_code,'labels',labels))
-                        FROM kunlunads_dev.ads_drama_resource FORCE INDEX(content_id)
-                        WHERE app_id=1479 AND content_id IN ("""+_literals(batch)+')')
-                    index = classification_index(source,[],batch)
-                    for cid in batch:
-                        tags[cid,lang] = index.get((cid,tag_language(lang)),{})
-            except (ImportError,WorkflowError,ValueError,OSError):
-                pass  # Missing optional classifications preserve the order chosen by the template.
+            self._fill_tags(tags, missing, lang, inventory)
         return {cid:sum(weights.get((tag.get('audience'),t),0) for t in tag.get('themes',()))
                 for cid in rows for tag in [tags.get((cid,lang),{})]}
 
@@ -306,12 +334,40 @@ class ShortSource:
         idx = 'PRIMARY' if ids else 'idx_source_type_source_id'
         if ids:
             where += ' AND s.id IN ('+','.join(ids)+')'
+        if cids:
+            where += ' AND s.data_source_id IN ('+_literals(cids)+')'
+        elif not ids:
+            return []
         return self._rows(f"""SELECT HEX(JSON_OBJECT('material_id',CAST(s.id AS CHAR),'content_id',s.data_source_id,
             'language',s.language,'material_name',s.name,'product',s.product,'source_url',s.url,
             'source_duration_seconds',s.video_duration)) FROM kunlunads_dev.ads_custom_source s FORCE INDEX({idx})
-            WHERE s.type=2 AND s.data_source=6 AND s.is_delete=0 AND s.data_source_id IN ({_literals(cids)})
+            WHERE s.type=2 AND s.data_source=6 AND s.is_delete=0
             AND s.product IN ('Dramawave','Drama-社媒专用素材') AND s.video_duration>0
             AND s.video_duration BETWEEN {r.get('duration_min_seconds',0)} AND {r.get('duration_max_seconds',3600)}{where}""")
+
+    def _inventory(self, cfg, stamp, lang, ids):
+        # A scheduling pass may see smaller subsets after each reservation.
+        # Cache hits AND misses, but only return IDs in this call's inventory.
+        rule = cfg['material_rule']
+        key = ('pool-media', stamp, cfg['material_window_days'],
+               rule.get('duration_min_seconds'), rule.get('duration_max_seconds'))
+        media = self.cache.setdefault(key, {})
+        missing = [mid for mid in ids if mid not in media]
+        for start in range(0, len(missing), POOL_BATCH):
+            batch = missing[start:start+POOL_BATCH]
+            indexed = {str(m['material_id']):m for m in self._materials(cfg,stamp,[],batch)}
+            media.update((mid, indexed.get(mid)) for mid in batch)
+        items = [media[mid] for mid in ids if media[mid] and normalize(media[mid]['language'])==lang
+                 and CONTENT.fullmatch(media[mid]['content_id'] or '')]
+        cids = {m['content_id'] for m in items}
+        window = cfg['drama_launch_window_days']
+        stories = self.cache.setdefault(('pool-catalog',stamp,window,lang), {})
+        missing = sorted(cids - stories.keys())
+        for start in range(0,len(missing),POOL_BATCH):
+            batch = missing[start:start+POOL_BATCH]
+            rows = self._catalog(window,lang,stamp,batch,[],[])
+            stories.update((cid,rows.get(cid)) for cid in batch)
+        return {cid:stories[cid] for cid in cids if stories[cid]}, items
 
     def candidates(self, config, language, options, profile=None, now=None):
         cfg = validate_config(config)
@@ -320,8 +376,13 @@ class ShortSource:
             invalid('频道缺少有效语种')
         stamp = int(now.timestamp() if isinstance(now,datetime) else now or self.started)
         mode = options.get('mode','template')
+        inventory = mode=='profile_pool' or (cfg['model']=='pool' and mode=='template')
         ids,content,resource = [],[],[]
-        if mode=='drama':
+        if inventory:
+            ids = _ids(options.get('material_ids',[]),ID)
+            if not ids:
+                return
+        elif mode=='drama':
             content = _ids(options.get('content_ids',[]),CONTENT,1000)
             resource = _ids(options.get('resource_ids',[]),CONTENT,1000)
             if not content and not resource:
@@ -342,7 +403,10 @@ class ShortSource:
                 content = _ids([options.get('content_id')],CONTENT,1)
         elif mode!='template':
             invalid('选材方式无效')
-        catalog = self._catalog(cfg['drama_launch_window_days'],lang,stamp,content,resource,ids)
+        if inventory:
+            catalog, items = self._inventory(cfg,stamp,lang,ids)
+        else:
+            catalog = self._catalog(cfg['drama_launch_window_days'],lang,stamp,content,resource,ids)
         if not catalog:
             return
         (ad_d,soc_d),(ad_m,soc_m) = self._effects(cfg,lang,stamp)
@@ -354,7 +418,8 @@ class ShortSource:
             grade = _grade(drule,ad_d.get(cid,DEFAULT_AD),soc_d.get(cid,{}))
             if grade is not None:
                 grades[cid] = (*grade,-int(row['deploy_time']),cid)
-        score = self._score_profile(lang,grades,profile) if cfg['model']=='income' and mode!='pool' else {}
+        match = inventory or (cfg['model'] in ('income','pool') and mode!='pool')
+        score = self._score_profile(lang,grades,profile,inventory=inventory) if match else {}
         ranked = sorted(grades,key=lambda cid:(-score.get(cid,0),*grades[cid]))
         order = {cid:i for i,cid in enumerate(ranked)}
         specified = {mid:i for i,mid in enumerate(ids)}
@@ -362,9 +427,10 @@ class ShortSource:
         for offset in range(0,len(ranked),size or 1):
             batch = ranked[offset:offset+size]
             found = []
-            for m in self._materials(cfg,stamp,batch,ids):
+            allowed = set(batch)
+            for m in (items if inventory else self._materials(cfg,stamp,batch,ids)):
                 cid,mid = m['content_id'],str(m['material_id'])
-                if cid not in batch or normalize(m['language'])!=lang or (ids and mid not in specified):
+                if cid not in allowed or normalize(m['language'])!=lang or (ids and mid not in specified):
                     continue
                 url = _source_url(m['source_url'] or '')
                 if not url or not ID.fullmatch(mid):
@@ -373,12 +439,13 @@ class ShortSource:
                 grade = _grade(mrule,ad,social)
                 if grade is None:
                     continue
-                key = (specified[mid],) if ids else (order[cid],*grade,-int(mid))
+                key = (specified[mid],) if ids and not inventory else (order[cid],*grade,-int(mid))
                 found.append((key,dict(m,source_url=url,material_id=mid,
                     drama_name=catalog[cid]['drama_name'],series_code=catalog[cid]['series_code'],
                     deploy_time=int(catalog[cid]['deploy_time']),profile_score=score.get(cid,0),
                     drama_metrics={**ad_d.get(cid,DEFAULT_AD),**soc_d.get(cid,{})},material_metrics={**ad,**social})))
-            for _,candidate in sorted(found,key=lambda pair:pair[0]):
-                if self._describe(candidate,cfg.get('cover_mode')=='review'):
-                    candidate['language'] = lang
-                    yield candidate
+            found.sort(key=lambda pair:pair[0])
+            page = DramaMetadataResolver.CONTENT_IDS_PER_QUERY if inventory else 1
+            for candidate in self._described(found, cfg.get('cover_mode')=='review', page):
+                candidate['language'] = lang
+                yield candidate
