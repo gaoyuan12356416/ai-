@@ -39,6 +39,14 @@
     if(row.legacy_inflight_count)facts.push("在途 "+row.legacy_inflight_count+" 项");
     return facts.join(" · ") || (legacyState(row)==="yes"?"有旧排期或在途":"无旧排期和在途");
   }
+  function publishingPorts(ports){
+    if(!Array.isArray(ports))return '<span class="secondary">读取失败</span>';
+    if(!ports.length)return '<span class="secondary">无活跃端口</span>';
+    return '<div class="port-list">'+ports.map(port=>{
+      const label=port.name || "模板 #"+port.id;
+      return badge(port.source==="auto_template"?"旧版 · "+label:label,"positive");
+    }).join("")+'</div>';
+  }
   const needsFirst = window.TTFirstUse.needed;
   function readiness(row){return row.eligible?"ready":needsFirst(row)?"first":"restricted";}
   function channelName(row){
@@ -141,6 +149,7 @@
       <td class="progress"><span class="metric-label">今日已发 / 应发</span><strong>${h(row.today_published??"—")} / ${h(row.today_expected??"—")}</strong><small class="secondary">最近 ${h(time(row.last_published_at))}</small></td>
       <td class="income"><span class="mobile-only">28 天收入</span><strong>${h(money(row.revenue_28d))}</strong><small class="secondary">累计 ${h(money(row.revenue_total))}</small></td>
       ${profileCells(row)}
+      <td class="publishing-ports"><span class="mobile-only">活跃发布端口</span>${publishingPorts(row.publishing_ports)}</td>
       <td class="wide-only handoff-cell">${legacyLabel(row).split(" · ").map(part=>`<span>${h(part)}</span>`).join("")}</td>
       <td class="readiness">${badge(state==="ready"?"可发布":state==="first"?"待选观看范围":"账号受限",state==="ready"?"positive":"warning")}
       ${row.authorization_status==="pending"?badge("待后台授权","warning"):row.authorization_status==="reauth_required"?badge("后台授权需更新","warning"):row.authorization_status==="unknown"?badge("授权状态待刷新"):""}
@@ -149,11 +158,11 @@
       ${state==="restricted"?`<small class="secondary">${h(row.reason||"请查看账号授权状态")}</small>`:""}
       <button type="button" class="row-link" data-detail="${account}" aria-label="${h("频道详情 "+name(row))}">频道详情</button>
       <button type="button" class="row-link channel-delete" data-delete="${account}" aria-label="${h("删除频道 "+name(row))}">删除</button></td></tr>`;
-    }).join("") || empty(9,items.length?"当前条件下没有频道":"暂无可见频道");
+    }).join("") || empty(10,items.length?"当前条件下没有频道":"暂无可见频道");
     selectionState();
   }
   const profileKeys=["revenue_28d","revenue_total","audience","themes","has_profile","audience_mix","theme_mix"];
-  const planKeys=["today_expected","today_published","last_published_at","legacy_scheduled","legacy_template_count","legacy_inflight_count","legacy_conflict"];
+  const planKeys=["today_expected","today_published","last_published_at","publishing_ports","legacy_scheduled","legacy_template_count","legacy_inflight_count","legacy_conflict"];
   function mergeChannel(row,prior,section){
     if(!prior || !section)return row;
     const keys=section==="profile"?planKeys:profileKeys;
@@ -544,7 +553,7 @@
       if(!items.length){
         id("list-meta").textContent="等待取得频道清单";
         id("channel-summary").textContent="";
-        id("channels").innerHTML=empty(9,"重试后将在这里显示频道。");
+        id("channels").innerHTML=empty(10,"重试后将在这里显示频道。");
       }
     }
   });

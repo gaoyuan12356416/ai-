@@ -493,7 +493,15 @@ def _followers(account, sample, homepage):
     return public_count
 
 
-def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True, section=None, include_removed=False):
+def _publishing_ports(stats, enabled):
+    # The channel participation switch only controls the new publisher.
+    templates = stats["new_templates"] if enabled else []
+    ports = templates + stats["old_templates"]
+    return list({(port["source"], port["id"]): port for port in ports}.values())
+
+
+def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True, section=None,
+                 include_removed=False, include_ports=False):
     from . import homepage_bios
     from .profiles import account_followers, profiles_for_accounts
 
@@ -634,6 +642,8 @@ def channel_data(actor, *, detail=None, path=None, facts=None, with_handoff=True
                     **{k: st[k] for k in ("old_templates", "new_templates", "inflight")},
                 ),
             }
+        if include_ports:
+            channel["publishing_ports"] = _publishing_ports(st, enabled) if stats_available else None
         effective = dict(
             policy,
             configured=configured,

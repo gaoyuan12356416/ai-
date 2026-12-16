@@ -23,6 +23,11 @@ def run(screens=None):
             enabled=True,
             today_published=3,
             today_expected=5,
+            publishing_ports=[
+                dict(id=1, source="promotion", name="测试 <New> & " + "Drama" * 8),
+                dict(id=2, source="auto_template", name="旧模板"),
+                dict(id="daily", source="material_pool", name="素材池频道排期"),
+            ],
             revenue_28d=125.50,
             revenue_total=525.50,
             followers=100,
@@ -43,6 +48,7 @@ def run(screens=None):
             reason="请在频道详情中设置观看范围",
             today_published=0,
             today_expected=2,
+            publishing_ports=[],
             revenue_28d=None,
             revenue_total=None,
             followers=200,
@@ -92,6 +98,7 @@ def run(screens=None):
     creator_fails = True
     save_fails = True
     channel_directory_unavailable = True
+    handoff_failed = False
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="America/Los_Angeles")
@@ -155,6 +162,9 @@ def run(screens=None):
                         route.fulfill(status=503, json={"message": "频道服务暂时不可用"})
                         return
                     data = dict(items=channels, meta=dict(end="2026-11-24"))
+                    if handoff_failed:
+                        data["items"] = [dict(row, publishing_ports=None) for row in channels]
+                        data["meta"]["module_errors"] = {"handoff": "排期暂不可用"}
                 elif endpoint == "/channels/auth-status":
                     data = {"items": []}
                 elif endpoint == "/channels/refresh":
@@ -349,14 +359,35 @@ def run(screens=None):
         page.goto(BASE + "/tt-promotion-channels.html")
         expect(page.locator("#workspace")).to_be_visible()
         expect(page.locator("#list-meta")).to_contain_text("等待取得频道清单")
+        expect(page.locator("#channels .empty")).to_have_attribute("colspan", "10")
         page.locator("#list-identity-error button").click()
         expect(page.locator("#channels tr")).to_have_count(2)
+        expect(page.get_by_role("columnheader", name="活跃发布端口")).to_be_visible()
+        ports = page.locator("#channels tr").filter(has_text="剧场甲").locator(".publishing-ports")
+        expect(ports.locator(".pill")).to_have_text(
+            [channels[0]["publishing_ports"][0]["name"], "旧版 · 旧模板", "素材池频道排期"]
+        )
+        expect(page.locator("#channels tr").filter(has_text="剧场乙")).to_contain_text("无活跃端口")
+        assert not any(path.startswith("/channels/10") for _, path, _ in requests)
+        handoff_failed = True
+        page.locator("#refreshPage").click()
+        expect(ports).to_contain_text("读取失败")
+        handoff_failed = False
+        page.locator("#list-handoff-error button").click()
+        expect(ports.locator(".pill")).to_have_count(3)
+        if screens:
+            page.screenshot(path=str(screens / "channel-ports.png"))
         expect(page.get_by_role("columnheader", name="主页简介")).to_be_visible()
         original = page.locator("#channels tr").filter(has_text="剧场甲").locator(".bio-original")
         assert original.inner_text() == "🎬 <Watch>\n下一集\nhttps://example.com/tt?a=1&b=2"
         expect(original.get_by_role("link")).to_have_attribute("href", channels[0]["homepage_bio"]["link"])
         expect(page.locator(".bio-original").get_by_role("link", name="https://example.com/link-only")).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
+        expect(ports.locator(".mobile-only")).to_be_visible()
+        assert ports.evaluate("el => el.scrollWidth <= el.clientWidth")
+        if screens:
+            ports.scroll_into_view_if_needed()
+            page.screenshot(path=str(screens / "channel-ports-mobile.png"))
         expect(page.locator(".homepage-bio .mobile-only").first).to_be_visible()
         expect(original.get_by_role("link")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

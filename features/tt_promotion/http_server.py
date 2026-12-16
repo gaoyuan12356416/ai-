@@ -76,7 +76,10 @@ def dispatch(method, path, payload, actor, nav):
     if not any(permitted(actor, page, nav) for page in pages):
         raise ChannelError(403, "没有此功能的访问权限")
     if method == "GET" and path == "/channels":
-        return channels.channel_data(actor, section=payload.get("section"))
+        # The shared auto-publish picker doesn't grant access to channel detail.
+        return channels.channel_data(
+            actor, section=payload.get("section"), include_ports=permitted(actor, CHANNEL_PAGE, nav)
+        )
     if path == "/channels/refresh":
         from . import channel_refresh
         if method == "POST":

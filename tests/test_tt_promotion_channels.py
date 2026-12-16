@@ -260,6 +260,34 @@ class ChannelTests(unittest.TestCase):
             self.assertTrue(http_server.permitted(actor, allow, nav))
             self.assertFalse(http_server.permitted(actor, deny, nav))
 
+    def test_port_list_uses_channel_access_and_current_schedules_only(self):
+        nav = json.loads((Path(__file__).resolve().parents[1] / "static/navigation.json").read_text(encoding="utf8"))
+        operator = dict(self.actor, permissions={"tt_promotion_channels": True})
+        picker = dict(self.actor, permissions={"tt_promotion_auto": True})
+        facts = {"items": self.source["items"] + [{"account_id": "11"}]}
+        stats = defaultdict(channels._stats)
+        new = dict(source="promotion", id=1, name="新模板")
+        old = dict(source="auto_template", id=1, name="旧模板")
+        pool = dict(source="material_pool", id="daily", name="素材池频道排期")
+        stats["10"].update(new_templates=[new, new], old_templates=[old, pool])
+        stats["11"]["inflight"].append({"id": 7, "source": "direct_test"})
+        with patch.object(channels, "promotion_db", return_value=self.path), patch.object(
+            channels, "public_accounts", return_value=facts
+        ), patch.object(channels, "handoff", return_value=stats) as plans:
+            def rows(actor):
+                result = http_server.dispatch("GET", "/channels", {"section": "handoff"}, actor, nav)
+                return {row["account_id"]: row for row in result["items"]}
+
+            listing = rows(operator)
+            self.assertEqual(plans.call_count, 1)
+            self.assertEqual(listing["10"]["publishing_ports"], [new, old, pool])
+            self.assertEqual(listing["11"]["publishing_ports"], [])
+            self.assertNotIn("publishing_ports", rows(picker)["10"])
+            channels.save_settings(operator, {"account_ids": ["10"], "settings": {"enabled": False}}, facts, self.path)
+            self.assertEqual(rows(operator)["10"]["publishing_ports"], [old, pool])
+            plans.side_effect = sqlite3.OperationalError("read failed")
+            self.assertIsNone(rows(operator)["10"]["publishing_ports"])
+
     def test_profile_failure_keeps_account_policy_progress_and_pending_legacy_job(self):
         stats = defaultdict(channels._stats)
         stats["10"].update(today_published=2, slots={"a", "b", "c"})
