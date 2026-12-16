@@ -107,6 +107,7 @@ def export(d, cos=None):
             "开场结构",
             "闪回方式",
             "衔接检查",
+            "入库核验时长来源",
         ]
     )
     for slot in rows:
@@ -153,6 +154,7 @@ def export(d, cos=None):
                 c.get("transition"), ""
             ),
             m.get("continuity", ""),
+            ("成片实测" if slot.get("duration_source") == "edit_qa" else "原库") if slot["state"] == "verified" else "待核验",
         ]
         writer.writerow(
             [

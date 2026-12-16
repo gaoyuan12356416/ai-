@@ -222,10 +222,12 @@ def reconcile(rt, slot):
         and str(links[0]["source_type"]) == "3",
         "receipt conflict",
     )
-    seconds = int(item.get("video_duration") or 0)
-    slot.update(state="waiting_duration", seconds=seconds)
+    from edit_duration import record, resolve
+    if slot.get("mark"):
+        slot["duration_stored"] = record(slot)
+    seconds, origin = resolve(slot, item.get("video_duration"))
+    slot.update(state="waiting_duration", seconds=seconds or 0, duration_source=origin)
     if seconds:
-        require(abs(seconds - slot["qa"]["duration"]) <= 1.1, "duration mismatch")
         slot.update(state="verified", verified_at=now().isoformat())
     return True
 

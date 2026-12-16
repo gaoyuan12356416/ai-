@@ -197,6 +197,7 @@ def snapshot(d,record_index=False):
         verified=len(ids),
         remaining=TARGET - len(ids),
         intake=dict(Counter(s["state"] for s in seq)),
+        duration_at_acceptance=dict(Counter(s.get("duration_source", "catalog") for s in verified)),
         scores=dict(Counter(sum(s["mark"]["rubric"]) for s in verified)),
         pending_work=dict(counts),
         reviews=review_counts(d, seq,record_index),

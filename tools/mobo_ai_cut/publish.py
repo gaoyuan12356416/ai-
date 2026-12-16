@@ -111,7 +111,7 @@ def verified(d, part, data):
     ids = [mid for _, mid, _ in data]
     require(all(i.isdigit() for i in ids) and 0 < len(ids) == len(set(ids)) <= 50, "material scope")
     sql = (
-        """select JSON_ARRAY(id,name,remark,video_duration,data_source_id,language) from DB.ads_custom_source
+        """select JSON_ARRAY(id,name,remark,video_duration,data_source_id,language,url,content_sign) from DB.ads_custom_source
            where product='社媒moboreel' and is_delete=0 and type=2 and data_source=6 and user_id=248 and id in ("""
         + ",".join(ids)
         + ")"
@@ -128,11 +128,19 @@ def verified(d, part, data):
     )
     facts = {str(x[0]): x[1:] for x in json.loads(answer.stdout)}
     tag = f"CODEX_MOBO_{d.name}_{part}"
+    from edit_duration import resolve
+    by_mid = {str(s["material"]):s for s in slots(d) if s["state"] == "verified"}
     ok = []
     for no, mid, sid in data:
         if mid not in facts:
             continue
-        name, remark, sec, story, lang = facts[mid]
+        name, remark, sec, story, lang, url, sign = facts[mid]
+        if part == "D":
+            s = by_mid.get(mid)
+            require(s and s["req"]["url"] == url and s["req"]["content_sign"] == sign,
+                    "material URL or content changed")
+            sec, origin = resolve(s, sec)
+            require(sec is not None, "duration missing before handoff")
         if (
             str(story) == sid
             and name == f"{tag}_{no:02d}_{sid}_{lang}.mp4"

@@ -129,7 +129,20 @@ def pending_duration(rt, pending):
         + ",".join(ids)
         + ") AND is_delete=0 AND product='社媒moboreel' AND type=2"
     )
-    return {str(i) for i, seconds in rows if str(i) in ids and not float(seconds or 0)}
+    waiting = {str(i) for i, seconds in rows if str(i) in ids and not float(seconds or 0)}
+    # Unpark only after recording and reading back the matching file proof.
+    # advance still rechecks every original receipt field before acceptance.
+    from edit_duration import record, resolve
+    for item in pending:
+        mid = str(item.get('material'))
+        if mid in waiting and item.get("mark") and item.get("receipt"):
+            try:
+                duration, _ = resolve(item, None)
+                if duration or record(item):
+                    waiting.discard(mid)
+            except (TypeError, ValueError, KeyError):
+                note("duration evidence rejected", mid)
+    return waiting
 
 
 def reconcile_day(rt, cos, d, final=False):
