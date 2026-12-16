@@ -114,10 +114,35 @@ def drop_temp(root):
     shutil.rmtree(root)
 
 
+def pending_duration(rt, pending):
+    # This read only suppresses redundant polls for already accepted rows with
+    # duration still at zero. Every positive result goes through full reconcile.
+    ids = [str(x.get("material")) for x in pending if x["state"] == "waiting_duration"]
+    if not ids:
+        return set()
+    require(
+        len(ids) == len(set(ids)) <= TARGET and all(i.isascii() and i.isdigit() for i in ids),
+        "invalid pending material IDs",
+    )
+    rows = rt.q(
+        "SELECT JSON_ARRAY(id,video_duration) FROM DB.ads_custom_source WHERE id IN ("
+        + ",".join(ids)
+        + ") AND is_delete=0 AND product='社媒moboreel' AND type=2"
+    )
+    return {str(i) for i, seconds in rows if str(i) in ids and not float(seconds or 0)}
+
+
 def reconcile_day(rt, cos, d, final=False):
-    for p in sorted(d.glob("slot-??.json")):
-        x = load(p)
-        if x["state"] == "verified":
+    pending = [(p, load(p)) for p in sorted(d.glob("slot-??.json"))]
+    try:
+        waiting = pending_duration(rt, [x for _, x in pending])
+    except Exception as exc:
+        note("individual receipt checks", issue(exc))
+        waiting = set()
+    for p, x in pending:
+        if x["state"] == "verified" or (
+            x["state"] == "waiting_duration" and str(x.get("material")) in waiting
+        ):
             continue
         try:
             advance(rt, cos, p, x)

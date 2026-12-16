@@ -207,10 +207,28 @@ class ShortSubtitles(unittest.TestCase):
 class RevisionTests(unittest.TestCase):
     def test_respect_content_veto_when_selecting_base(self):
         from director import best_previous
-        cut = dict(cold=[],body=[[1,0,650]])
-        weak = dict(cold=[],body=[[1,2,650]])
-        good = dict(safe=True, opening_coherent=True, rubric=[22,22,19,13,13])
-        good["pass"]=True
-        high=dict(safe=True,opening_coherent=True,rubric=[25,24,20,14,15])
-        high["pass"]=False
-        self.assertEqual(best_previous([(cut,good),(weak,high)])["previous"],cut)
+
+        cut = dict(cold=[], body=[[1, 0, 650]])
+        weak = dict(cold=[], body=[[1, 2, 650]])
+        good = dict(safe=True, opening_coherent=True, rubric=[22, 22, 19, 13, 13])
+        good["pass"] = True
+        high = dict(safe=True, opening_coherent=True, rubric=[25, 24, 20, 14, 15])
+        high["pass"] = False
+        self.assertEqual(best_previous([(cut, good), (weak, high)])["previous"], cut)
+
+
+class ReceiptPolling(unittest.TestCase):
+    def test_skip_only_zero_duration(self):
+        from unittest.mock import Mock
+        from owner import pending_duration
+
+        rt = Mock()
+        rt.q.return_value = [[1, 0], [2, 673], [3, 0]]
+        pending = [dict(state="waiting_duration", material=str(i)) for i in [1, 2, 4]]
+        pending.append(dict(state="uncertain", material="3"))
+        self.assertEqual(pending_duration(rt, pending), {"1"})
+        rt.q.assert_called_once()
+        self.assertIn("1,2,4", rt.q.call_args.args[0])
+        self.assertEqual(pending_duration(rt, [pending[-1]]), set())
+        with self.assertRaises(ValueError):
+            pending_duration(rt, pending + pending[:1])
