@@ -100,7 +100,7 @@ def validate_request(value,config):
     parsed=urlsplit(source)
     if not JOB_RE.fullmatch(job) or not 1<=len(content)<=128 or value.get("video_template")!="random_overlay" or value.get("expected_profile")!=getattr(config,"profile",PROFILE) or value.get("source_trim_tail_seconds") not in (0,0.0): raise PrepareWorkerError("invalid_request","prepare identity/profile/trim invalid")
     page_pool = value.get("page_pool") is True
-    if parsed.scheme not in (("http","https") if page_pool else ("https",)) or not parsed.hostname or (not page_pool and parsed.hostname.lower() not in config.allowed_source_hosts) or parsed.username or parsed.password or parsed.fragment: raise PrepareWorkerError("invalid_request","source URL host invalid")
+    if parsed.scheme not in (("http","https") if page_pool else ("https",)) or not parsed.hostname or (not page_pool and (parsed.hostname.lower() not in config.allowed_source_hosts and not (parsed.hostname == "img.tianmai.cn" and parsed.port in (None, 443)))) or parsed.username or parsed.password or parsed.fragment: raise PrepareWorkerError("invalid_request","source URL host invalid")
     # Only the new FB auto 480p NVENC request carries a CQ override. Keep
     # old validated identities byte-compatible with frozen recipes/manifests.
     encoding = {}
