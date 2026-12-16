@@ -21,6 +21,13 @@ NEWFILES = ['features/social_material_effects/ai_report.py','features/social_mat
             'static/ai-cut-effects.js','static/ai-cut-effects.css']
 FILES = {f: (WEB if f.startswith('static/') else SERVICE)/f for f in BASEFILES+NEWFILES}
 FILES.update({'deploy/'+u: Path('/etc/systemd/system')/u for u in UNITS})
+PUBLIC = ['nginx/'+name for name in ('ai-cut-effects.css','ai-cut-effects.js',
+          'x-material-effects.js','x-material-effects.html','quick-nav.js')]
+FILES.update({k: Path('/usr/share/nginx/html')/Path(k).name for k in PUBLIC})
+
+
+def origin(f):
+    return 'static/'+Path(f).name if f.startswith('nginx/') else f
 
 
 def run(*args):
@@ -37,10 +44,10 @@ def check():
     if run('findmnt','-no','UUID','/mnt/data-disk').strip()!=b'3e8ac4e8-7770-456d-9e89-2ec5dd405fa8':
         raise RuntimeError('data disk')
     for f,p in FILES.items():
-        if p.is_symlink() or not (SOURCE/f).is_file():
+        if p.is_symlink() or not (SOURCE/origin(f)).is_file():
             raise RuntimeError(f)
-        if f in BASEFILES:
-            if p.read_bytes()!=run('git','show',BASE+':'+f):
+        if origin(f) in BASEFILES:
+            if p.read_bytes()!=run('git','show',BASE+':'+origin(f)):
                 raise RuntimeError('live baseline changed '+f)
         elif p.exists():
             raise RuntimeError('already exists '+f)
@@ -87,12 +94,12 @@ def rollback(backup):
         run('systemctl','stop',UNITS[0])
     changed = digest(FILES[API]) != log['files'][API]['before']
     for f,p in FILES.items():
-        if f in BASEFILES and digest(p)!=log['files'][f]['before']:
+        if origin(f) in BASEFILES and digest(p)!=log['files'][f]['before']:
             replace(backup/f,p)
     if changed:
         activate()
     for f,p in FILES.items():
-        if f not in BASEFILES:
+        if origin(f) not in BASEFILES:
             p.unlink(missing_ok=True)
     run('systemctl','daemon-reload')
     print('Restored report, preserving private snapshot.')
@@ -103,10 +110,10 @@ def apply(backup):
     backup.mkdir(mode=0o700)
     log=dict(report=str(SERVICE.resolve()),files={},commit=run('git','rev-parse','HEAD').decode().strip())
     for f,p in FILES.items():
-        if f in BASEFILES:
+        if origin(f) in BASEFILES:
             (backup/f).parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(p,backup/f)
-        log['files'][f]=dict(before=digest(backup/f),after=digest(SOURCE/f))
+        log['files'][f]=dict(before=digest(backup/f),after=digest(SOURCE/origin(f)))
     (backup/'files.json').write_text(json.dumps(log))
     check()
     STATE.mkdir(exist_ok=True,mode=0o700)
@@ -116,7 +123,7 @@ def apply(backup):
         p=FILES[f]
         if digest(p)!=log['files'][f]['before']:
             raise RuntimeError('concurrent change '+f)
-        replace(SOURCE/f,p)
+        replace(SOURCE/origin(f),p)
         if digest(p)!=log['files'][f]['after']:
             raise RuntimeError(f)
     try:
@@ -132,6 +139,8 @@ def apply(backup):
         activate()
         for f in ['static/x-material-effects.js','static/x-material-effects.html','static/quick-nav.js']:
             install(f)
+        for f in PUBLIC:
+            install(f)
         run('systemctl','enable','--now',UNITS[1])
         run('systemctl','is-active',UNITS[1])
         print('Activated',log['commit'],str(backup))
@@ -140,11 +149,45 @@ def apply(backup):
         raise
 
 
+def publish_static(backup):
+    # Complete the Nginx mirror switch when the reporting server is already active.
+    log=json.loads((backup/'files.json').read_bytes())
+    if run('git','status','--porcelain') or run('git','rev-parse','HEAD')!=run('git','rev-parse','@{u}'):
+        raise RuntimeError('verify checkout')
+    for f,p in FILES.items():
+        if f not in PUBLIC:
+            if digest(p)!=log['files'][f]['after'] or digest(SOURCE/f)!=digest(p):
+                raise RuntimeError('private mirror changed '+f)
+            continue
+        record=log['files'][origin(f)]
+        if p.is_symlink() or digest(p)!=record['before']:
+            raise RuntimeError('public files diverged '+f)
+        if record['before']:
+            (backup/f).parent.mkdir(exist_ok=True,parents=True)
+            shutil.copy2(p,backup/f)
+        if digest(backup/f)!=record['before']:
+            raise RuntimeError('backup check '+f)
+        log['files'][f]=record
+    log['static_commit']=run('git','rev-parse','HEAD').decode().strip()
+    record_path=backup/'files.json.new'
+    record_path.write_text(json.dumps(log))
+    os.replace(record_path,backup/'files.json')
+    for f in PUBLIC:
+        if digest(FILES[f])!=log['files'][f]['before']:
+            raise RuntimeError('concurrent public edit '+f)
+        replace(SOURCE/origin(f),FILES[f])
+        if digest(FILES[f])!=log['files'][f]['after']:
+            raise RuntimeError('public verification failed '+f)
+    print('Nginx static comparison assets match private mirror',len(PUBLIC))
+
+
 if __name__=='__main__':
     os.umask(0o077)
     action=sys.argv[1]
     if action=='check':
         check()
+    elif action=='publish-static':
+        publish_static(Path(sys.argv[2]).resolve())
     elif action in ('apply','rollback'):
         {'apply':apply,'rollback':rollback}[action](Path(sys.argv[2]).resolve())
     else:
