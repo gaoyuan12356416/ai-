@@ -34,9 +34,10 @@ class Fixture:
                                    drama_rule=dict(sort_by='x_revenue',effect_channel='youtube'),
                                    material_rule=dict(sort_by='spend')), '已提交 1 条'),
                               ('法语 · 新剧测试', dict(CONFIG, channel_ids=['4'], cover_mode='review'),'')])]
-        self.inventory = [dict(material_id='8200234',status='available')]
+        self.inventory = {3:[dict(material_id='8200234',status='available')]}
         self.polls, self.runs, self.log, self.external = {}, [], [], []
         self.history, self.writes = [], []
+        self.reject_once = None
 
     def route(self, route):
         req=route.request
@@ -55,6 +56,9 @@ class Fixture:
             data=req.post_data_json if req.post_data else {}
             suffix=path[len(BASE):]
             self.log.append((suffix,data))
+            if data and self.reject_once==suffix:
+                self.reject_once=None
+                return route.fulfill(json=dict(message='模拟保存失败'),status=422)
             return route.fulfill(json=self.api(suffix,data))
         if path.startswith('/') and path.count('/')==1 and (STATIC / path[1:]).is_file():
             return route.fulfill(path=STATIC / path[1:])
@@ -65,17 +69,32 @@ class Fixture:
             return dict(channels=CHANNELS)
         if path=='/templates':
             if data:
-                t=dict(data, id=4, enabled=False, updated_at=TIMESTAMP, version=1)
+                t=dict(id=len(self.templates)+1, enabled=False, updated_at=TIMESTAMP, version=0)
                 self.templates.insert(0,t)
-                return dict(template=t)
+                return self.api('/templates/'+str(t['id']),data)
             return dict(items=self.templates)
+        if path.startswith('/templates/') and path.count('/')==2:
+            t=next(x for x in self.templates if x['id']==int(path.split('/')[2]))
+            t.update(name=data['name'],config=data['config'],version=t['version']+1)
+            changes=self.api(path+'/inventory',dict(material_ids=data.get('material_ids',[])))
+            return dict(template=t,added=changes['added'] if 'material_ids' in data else None)
         if path.endswith(('/disable','/enable')):
             t=next(x for x in self.templates if x['id']==int(path.split('/')[2]))
             t.update(version=t['version']+1, enabled=path.endswith('/enable'))
             return dict(template=t)
         if path.endswith('/inventory'):
-            self.inventory.extend(dict(material_id=i, status='available') for i in data.get('material_ids',[]))
-            return dict(items=self.inventory)
+            t=next(x for x in self.templates if x['id']==int(path.split('/')[2]))
+            items=self.inventory.setdefault(t['id'],[])
+            mids=data.get('material_ids',[])
+            old=len(items)
+            if data.get('action')=='remove':
+                items[:]=[r for r in items if r['material_id'] not in mids or r['status']!='available']
+            else:
+                for mid in mids:
+                    if not any(r['material_id']==mid for r in items):
+                        items.append(dict(material_id=mid,status='published' if mid=='800' else 'available'))
+            t.update(inventory_total=len(items),inventory_available=sum(r['status']=='available' for r in items))
+            return dict(items=items,added=max(0,len(items)-old),removed=max(0,old-len(items)))
         if path.startswith('/requests/'):
             return self.polls[path.split('/')[-1]]
         if path.endswith(('/preview','/run')):
@@ -92,6 +111,9 @@ class Fixture:
                   for cid in data['channel_ids']]
             result=dict(template_id=3, template_name='英语 · 晚间追剧', version=2, rows=rows,
                         mode=data['mode'],total=len(rows), skipped=0,preview_hash='example-hash')
+            t=next(x for x in self.templates if x['id']==int(path.split('/')[2]))
+            if data['mode']=='template' and t['config']['model']=='pool':
+                result.update(template_id=t['id'],template_name=t['name'],mode='profile_pool')
             if commit:
                 result.update(id=10, created_at=TIMESTAMP, status='review', published=0, failed=0)
                 self.runs.append(result)
@@ -332,7 +354,114 @@ def check(page, fixture, out):
     click('toggle')
     at('proceed').click()
     expect(at('list').locator('[data-template="4"]')).to_contain_text('已启用')
+    assert 'material_ids' not in next(data for path,data in fixture.log if path=='/templates' and data)
+    click('new')
+    field('template_name').fill('英语追剧频道')
+    page.locator('#edit-form [data-language]').select_option('en')
+    page.locator('[data-select=add]').click()
+    field('model').select_option('pool')
+    expect(at('pool-timing')).to_be_visible()
+    field('pool_ids').fill('001 201 invalid')
+    writes=len(fixture.writes)
+    at('edit-form').locator('[type=submit]').click()
+    expect(at('editor-pool')).to_contain_text('格式错误')
+    assert len(fixture.writes)==writes
+    ids='8200231，8200232\n8200231 800'
+    field('pool_ids').fill(ids)
+    field('model').select_option('income')
+    expect(at('editor-pool')).to_be_hidden()
+    at('edit-form').locator('[type=submit]').click()
+    expect(at('confirm-text')).to_contain_text('原有库存不变')
+    at('cancel').click()
+    assert len(fixture.writes)==writes
+    field('model').select_option('pool')
+    expect(field('pool_ids')).to_have_value(ids)
+    expect(at('editor-pool')).to_contain_text('已去重 1 个')
+    page.evaluate('window.scrollTo(0,0)')
+    expect(page.locator('.toast')).to_have_count(0)
+    shot('pool-editor')
+    fixture.reject_once='/templates'
+    at('edit-form').locator('[type=submit]').click()
+    expect(at('save-error')).to_contain_text('模拟保存失败')
+    expect(field('pool_ids')).to_have_value(ids)
+    at('edit-form').locator('[type=submit]').click()
+    card=at('list').locator('[data-template="5"]')
+    expect(card).to_contain_text('可用 2 条 · 共 3 条')
+    payload=fixture.writes[-1][2]
+    assert payload['config']['model']=='pool' and 'material_ids' not in payload['config']
+    assert payload['material_ids']==['8200231','8200232','800']
+    assert payload['config']['schedule']['mode']=='fixed'
+    click('edit')
+    expect(at('editor-pool')).to_contain_text('可用 2 条 · 共 3 条')
+    field('pool_ids').fill('8200232 8200233')
+    field('schedule').select_option('random')
+    at('edit-form').locator('[type=submit]').click()
+    expect(card).to_contain_text('可用 3 条 · 共 4 条')
+    assert fixture.writes[-1][1]==BASE+'/templates/5'
+    assert fixture.templates[0]['config']['schedule']['mode']=='random'
+    click('toggle')
+    expect(at('confirm-text')).to_contain_text('每天到排期时间再选材')
+    at('cancel').click()
+    click('copy')
+    expect(at('editor-pool')).to_contain_text('新池不复制原素材')
+    expect(field('pool_ids')).to_have_value('')
+    click('back')
+    expect(page.locator('.toast')).to_have_count(0)
+    shot('pool-card')
+    click('stock')
+    expect(at('stock-list')).to_contain_text('库存 4 条')
+    expect(at('stock-table').locator('input')).to_have_count(3)
+    at('stock-filter').select_option('used')
+    expect(at('stock-table')).to_contain_text('800')
+    expect(at('stock-table').locator('input')).to_have_count(0)
+    at('stock-filter').select_option('available')
+    at('stock-search').fill('8200233')
+    at('stock-table').locator('input').check()
+    at('stock-remove').click()
+    at('cancel').click()
+    expect(at('stock-table').locator('input')).to_be_checked()
+    at('stock-remove').click()
+    at('proceed').click()
+    expect(at('stock-list')).to_contain_text('库存 3 条 · 可用 2 条')
+    assert fixture.writes[-1][2]==dict(action='remove',material_ids=['8200233'])
+    field('material_ids').fill('8200231；8200234 8200234')
+    fixture.reject_once='/templates/5/inventory'
+    at('add-stock').locator('[type=submit]').click()
+    expect(at('dialog-status')).to_contain_text('模拟保存失败')
+    expect(field('material_ids')).to_have_value('8200231；8200234 8200234')
+    at('add-stock').locator('[type=submit]').click()
+    expect(at('add-stock')).to_contain_text('本次新增 1 条，跳过已有 1 条')
+    expect(at('stock-list')).to_contain_text('库存 4 条 · 可用 3 条')
+    expect(page.locator('.toast')).to_have_count(0)
+    shot('pool-dialog')
+    click('pool')
+    expect(field('mode')).to_have_value('template')
+    expect(at('mode-hint')).to_contain_text('只从本模板素材池')
+    at('execute-form').locator('[type=submit]').click()
+    expect(at('preview')).to_contain_text('素材池 · 频道画像')
+    assert fixture.writes[-1][1]==BASE+'/templates/5/preview'
+    assert fixture.writes[-1][2]['mode']=='template'
+    assert len(fixture.runs)==1
+    click('close')
+    # The scheduler starts preparation at the slot. This is not the public release timestamp.
+    batch=fixture.runs[-1]
+    batch.update(template_id=5,template_name='英语追剧频道',mode='profile_pool',status='pending')
+    batch['rows'][0].update(status='pending',scheduled_at='',pool_trigger_at=TIMESTAMP)
+    click('records')
+    at('run-mode').select_option('profile_pool')
+    expect(at('history')).to_contain_text('素材池 · 频道画像')
+    click('detail')
+    expect(at('dialog-body')).to_contain_text('素材池 · 频道画像')
+    expect(at('dialog-body')).to_contain_text('尽快公开')
+    expect(at('dialog-body')).to_contain_text('计划选材 12/15 14:30')
+    click('close')
+    page.locator('[data-view=templates]').click()
     page.set_viewport_size(dict(width=390,height=844))
+    click('stock')
+    expect(at('stock-count')).to_be_visible()
+    assert at('dialog').evaluate('d=>d.scrollWidth<=d.clientWidth')
+    shot('pool-dialog-mobile')
+    click('close')
     for action in (None,'edit'):
         if action:
             click(action)

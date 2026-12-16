@@ -198,6 +198,24 @@
 .shorts .configuration{gap:8px 26px;margin:17px var(--pad);color:#4d607c;font-size:13px;flex-wrap:wrap}
 .shorts .configuration span{gap:6px}
 .shorts .configuration .s-icon{color:#6479ad}
+.shorts .pool-strip,.shorts .pool-editor{border-radius:12px;background:#f1f6ff;color:#35558f;font-size:13px}
+.shorts .pool-strip{margin:14px var(--pad);padding:12px 16px}
+.shorts :is(.pool-strip,.pool-editor,.pool-overview) strong{display:flex;align-items:center;gap:7px;color:#244580;font-size:14px}
+.shorts :is(.pool-strip,.pool-editor) small{display:block;margin-top:4px}
+.shorts .pool-strip button{color:var(--blue);border-color:#cbd9fa}
+.shorts .pool-editor{margin:16px 0;padding:16px}
+.shorts .pool-editor p,.shorts .pool-overview p{margin:8px 0 12px}
+.shorts .pool-overview{margin-top:0}
+.shorts .pool-overview p{margin-bottom:0}
+.shorts .pool-feedback{display:block;margin-top:6px;overflow-wrap:anywhere}
+.shorts .pool-feedback.invalid{color:#b83434}
+.shorts #add-stock .row{margin-top:12px}
+.shorts #stock-remove:enabled{color:#b83434;border-color:#e9c5c5}
+.shorts #stock-list :is(.filters input,.filters select){width:auto}
+.shorts #stock-list .filters input{flex:1 1 135px;max-width:320px}
+.shorts .scroll.inventory table{min-width:0}
+.shorts .scroll.inventory td{padding:10px 12px}
+.shorts .inventory tr:has(input:checked){background:#f2f6ff}
 .shorts .template-card .feedback{margin:0 var(--pad) 14px;font-size:13px;color:#904d0b;overflow-wrap:anywhere}
 .shorts .template-card .feedback .s-icon{vertical-align:-3px;margin-right:6px}
 .shorts .template-card>footer{flex-wrap:wrap;border-top:1px solid #ebeff5;padding:12px var(--pad)}
@@ -288,6 +306,7 @@
 .shorts .study.film{margin-bottom:8px;padding:17px 18px}
 .shorts .film .track{margin:14px 0 8px}
 .shorts .mode-buttons{display:grid;gap:10px;grid-template-columns:repeat(5,minmax(0,1fr))}
+.shorts .mode-buttons.pool-modes{grid-template-columns:1.4fr repeat(3,minmax(0,1fr))}
 .shorts .mode-buttons button{padding:13px 6px}
 .shorts #execute-form .mode-select{display:none}
 .shorts .when-select{grid-column:1/-1}
@@ -369,6 +388,10 @@
   .shorts .mode-buttons button{font-size:12px}
 }
 @media(max-width:760px){
+  .shorts .pool-strip{padding:12px}
+  .shorts .pool-strip button{flex:1;max-width:140px}
+  .shorts .scroll.inventory :is(th,td){padding:9px 5px;font-size:12px}
+  .shorts .inventory .check{font-size:12px;overflow-wrap:anywhere}
   .shorts{--gap:14px}
   .shorts .main{padding:14px;gap:14px}
   .shorts .topbar{flex-direction:row;align-items:center;gap:10px}
