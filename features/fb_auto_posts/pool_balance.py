@@ -1,5 +1,6 @@
-"""Balance one explicit Facebook material pool, without changing previous tasks."""
+"""Balance original videos across Pages in one explicit FB material or drama pool."""
 from collections import Counter, defaultdict, deque
+from functools import lru_cache
 
 from features.hit_drama_target import content_ids
 from features.publish_candidate_pool import allowed_content
@@ -26,20 +27,25 @@ def match(choices, prior, limit, prefer):
     demand = Counter(mid for mids in choices.values() for mid in mids)
     load = {mid: prior.get(mid, 0) for mid in demand}
     assigned = {}
-    # Index alternate edges by material. Visiting a popular original must
-    # not require rescanning all its owners' full candidate lists.
-    moves = defaultdict(dict)
+    # Drama pools can contain thousands of edits. Store only the owners,
+    # not a second index of every possible material-to-material move.
+    owners = defaultdict(dict)
+    indices = {mid: i for i, mid in enumerate(load)}
+
+    @lru_cache(None)
+    def mask(page):
+        # Only needed when moving an existing assignment. Dense Page pools
+        # frequently have identical alternatives, or differ by a few holds.
+        bits = 0
+        for mid in choices[page]:
+            bits |= 1 << indices[mid]
+        return bits
 
     def assign(page, mid):
         old = assigned.get(page)
-        for other in choices[page]:
-            if old is not None and other != old:
-                users = moves[old][other]
-                del users[page]
-                if not users:
-                    del moves[old][other]
-            if other != mid:
-                moves[mid].setdefault(other, {})[page] = None
+        if old is not None:
+            del owners[old][page]
+        owners[mid][page] = None
         assigned[page] = mid
 
     for page in sorted(choices, key=lambda p: (len(choices[p]), p)):
@@ -51,20 +57,28 @@ def match(choices, prior, limit, prefer):
         if limit and floor >= limit:
             break
         # Breadth first keeps direct choices and shorter moves on ties.
-        via = dict.fromkeys(direct, page)
-        queue = deque(direct)
+        via = dict.fromkeys(direct, page) if best > floor else {}
+        queue = deque(via)
+        seen = mask(page) if via else 0
         endpoint = None
-        while queue and best > floor:
+        while best > floor and queue:
             current = queue.popleft()
-            for other, users in moves[current].items():
-                if other in via:
+            for owner in owners[current]:
+                alternatives = mask(owner)
+                if not (alternatives & ~seen):
                     continue
-                via[other] = next(iter(users))
-                queue.append(other)
-                if load[other] < best:
-                    endpoint, best = other, load[other]
-                    if best == floor:
-                        break
+                seen |= alternatives
+                for other in choices[owner]:
+                    if other in via:
+                        continue
+                    via[other] = owner
+                    queue.append(other)
+                    if load[other] < best:
+                        endpoint, best = other, load[other]
+                        if best == floor:
+                            break
+                if best == floor:
+                    break
         if limit and best >= limit:
             continue
         if endpoint is None:
@@ -76,6 +90,7 @@ def match(choices, prior, limit, prefer):
             endpoint = prefer(page, tied) if len(tied) > 1 else tied[0]
             if endpoint not in tied:
                 raise ValueError('invalid FB material tie selection')
+            via[endpoint] = page
         load[endpoint] += 1
         while endpoint is not None:
             owner = via[endpoint]
@@ -86,55 +101,81 @@ def match(choices, prior, limit, prefer):
 
 
 def allocate(store, conn, config, contexts, snapshots, captions, profiles, identity, now,
-             *, quota, materials, slot_key, scores):
-    """Plan only authorized, in-slot Pages for an explicit material-ID list."""
+             *, quota, materials, slot_key, scores, candidate_limit):
+    """Plan authorized Pages using only the frozen pool and filtered catalog."""
     hit = config['hit_drama_publish']
     pool = hit['candidate_pool']
-    requested = set(pool['pool']['ids'])
+    kind = pool['pool']['kind']
+    requested = set(pool['pool']['ids']) if kind == 'material' else None
     catalog = hit.get('catalog', 'dramawave')
-    scopes, options, picks = {}, {}, {}
+    scopes, catalogs, page_items, options, picks = {}, {}, {}, {}, {}
+    # Preserve the ordinary ranked depth for portrait ties, even in small runs.
+    fresh_depth = max(candidate_limit, len(contexts))
     for pid, (lang, publish_at, _, _) in contexts.items():
         pick = picks[pid] = PagePick()
         if lang not in scopes:
             scopes[lang] = set(allowed_content(pool, lang, catalog)).intersection(content_ids(hit, lang))
-        scoped = [m for m in drama_limit.page_candidates(snapshots[pid], set())
-                  if m.material_id in requested and m.content_id in scopes[lang] and page_language(m.language) == lang
-                  and page_caption.material_eligible(config, pid, m, captions)]
-        if not scoped:
+        # Catalog rows are shared by Pages with the same language and copy
+        # requirements. Holds and caption eligibility remain Page-specific.
+        key = (id(snapshots[pid]), lang)
+        if key not in catalogs:
+            catalogs[key] = {m.material_id: m for m in drama_limit.page_candidates(snapshots[pid], set())
+                             if (requested is None or m.material_id in requested)
+                             and m.content_id in scopes[lang] and page_language(m.language) == lang}
+        items = page_items[pid] = catalogs[key]
+        if not items:
             pick.reason = 'fb_auto_no_eligible_video'
             continue
         blocked = cooldown_content_ids(conn, pid, publish_at, int(config.get('drama_cooldown_hours', 0)), now)
-        released = [m for m in scoped if m.content_id not in blocked]
-        if not released:
-            pick.reason = 'fb_auto_no_video_after_drama_cooldown'
-            continue
         excluded = store._cooldown_material_ids(conn, pid, int(config['cooldown_days']))
-        allowed = {m.material_id: m for m in released if m.material_id not in excluded}
-        if not allowed:
-            pick.reason = 'fb_auto_no_video_after_material_cooldown'
-            continue
-        options[pid] = {mid: m for mid, m in allowed.items() if mid not in quota.full}
-        pick.reason = EXHAUSTED
+        scoped = released = allowed = False
+        available = []
+        fresh = 0
+        for mid, m in items.items():
+            if not page_caption.material_eligible(config, pid, m, captions):
+                continue
+            scoped = True
+            if m.content_id in blocked:
+                continue
+            released = True
+            if mid in excluded:
+                continue
+            allowed = True
+            if mid in quota.full:
+                continue
+            available.append(mid)
+            # For N Pages, at most N-1 other assignments can consume fresh
+            # choices. Never truncate before their individual exclusions.
+            if kind == 'drama' and not quota.counts.get(mid):
+                fresh += 1
+                if fresh == fresh_depth:
+                    break
+        if available:
+            options[pid] = tuple(available)
+        pick.reason = ('fb_auto_no_eligible_video' if not scoped else
+                       'fb_auto_no_video_after_drama_cooldown' if not released else
+                       'fb_auto_no_video_after_material_cooldown' if not allowed else EXHAUSTED)
 
     def prefer(pid, mids):
         # Keep the native portrait/metrics/feedback decision within equal slots.
         # Recompute the audit if matching subsequently moves this Page.
         pick = picks[pid]
         pick.material, pick.selection = choose_profile_material(
-            [options[pid][mid] for mid in mids], (), decision=Decision(pid, identity, profiles),
-            snapshot=snapshots[pid], candidate_limit=len(requested), materials=materials,
+            [page_items[pid][mid] for mid in mids], (), decision=Decision(pid, identity, profiles),
+            snapshot=snapshots[pid], candidate_limit=len(mids), materials=materials,
             config=config, page_id=pid, slot_key=slot_key, scores=scores)
         return pick.material.material_id
 
     assigned = match(options, quota.counts, quota.limit, prefer)
     usage = Counter(assigned.values())
+    pool_size = len(requested) if requested is not None else len({mid for group in options.values() for mid in group})
     for pid, mid in assigned.items():
         pick = picks[pid]
         if pick.material is None or pick.material.material_id != mid:
             prefer(pid, [mid])
         pick.reason = ''
         pick.selection['material_allocation'] = dict(
-            policy=POLICY, material_id=mid, pool_size=len(requested), eligible=len(options[pid]),
+            policy=POLICY, material_id=mid, pool_kind=kind, pool_size=pool_size, eligible=len(options[pid]),
             assigned_before=quota.counts[mid], assigned_this_pass=usage[mid],
             distinct_this_pass=len(usage), page_limit=quota.limit)
     return picks

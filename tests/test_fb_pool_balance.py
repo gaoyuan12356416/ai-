@@ -15,7 +15,7 @@ from unittest.mock import patch
 from features.fb_auto_posts import pool_balance
 from features.fb_auto_posts.core import ActorScope, FBAutoPostStore
 from features.fb_auto_posts.material_quota import EXHAUSTED, MaterialQuota
-from features.fb_auto_posts.repositories import CandidateSnapshot, PageTarget
+from features.fb_auto_posts.repositories import CandidateSnapshot, MaterialRepository, PageTarget
 from scripts.test_fb_auto_validation import payload
 from tests.test_fb_profile_integration import NOW, classification, material, profiles
 
@@ -99,10 +99,12 @@ class ExplicitPoolPlans(unittest.TestCase):
             target['material_ids'] = ids
 
         def source(cfg):
-            if len(ids) > 20:
+            self.assertEqual(cfg['_balance_drama_pool'], kind == 'drama')
+            if kind == 'material' and len(ids) > 20:
                 self.assertGreaterEqual(cfg['_candidate_per_drama'], len(ids))
-            # An adapter may return an unrequested edit from an eligible drama.
-            return CandidateSnapshot(tuple([material(999, '101')] + self.candidates), (), (), self.labels)
+            # An extra edit of a requested drama is eligible only in drama mode.
+            extras = [material(998, 'outside'), material(999, '101')]
+            return CandidateSnapshot(tuple(extras + self.candidates), (), (), self.labels)
 
         pages = SimpleNamespace(list_pages=lambda *a, **kw:self.pages, legacy_conflicts=lambda groups:[])
         repo = SimpleNamespace(candidate_snapshot=source, choose_from=lambda rows, excluded:rows[0])
@@ -154,7 +156,97 @@ class ExplicitPoolPlans(unittest.TestCase):
         self.pages = [replace(self.pages[0], page_id=str(i)) for i in range(1000, 1022)]
         self.assertEqual(len({r['material_id'] for r in self.plan()}), 22)
 
-    def test_drama_pool_still_uses_the_original_selection(self):
+    def test_drama_pool_covers_every_edit_and_balances_repeats(self):
+        tasks = self.plan(kind='drama', retry=True)
+        counts = Counter(t['material_id'] for t in tasks)
+        self.assertEqual(set(counts), {'999', '1', '2', '3'})
+        self.assertEqual(sorted(counts.values()), [2, 2, 2, 3])
+        self.assertEqual(len({t['material_id'] for t in tasks[:4]}), 4)
+        for t in tasks:
+            mid = t['material_id']
+            audit = json.loads(t['selection_json'])
+            info = audit['material_allocation']
+            self.assertEqual((info['pool_kind'], info['pool_size'], info['distinct_this_pass']), ('drama', 4, 4))
+            self.assertEqual(info['assigned_this_pass'], counts[mid])
+            self.assertEqual(info['material_id'], audit['tag_profile']['selected_material_id'])
+            self.assertEqual(json.loads(t['moboreels_json'])['material']['material_id'], mid)
+
+    def test_single_drama_more_than_twenty_edits(self):
+        self.candidates = [material(i, '101') for i in range(1, 26)]
+        self.pages = [replace(self.pages[0], page_id=str(i)) for i in range(1000, 1026)]
         tasks = self.plan(kind='drama')
-        self.assertEqual({t['material_id'] for t in tasks}, {'999'})
-        self.assertTrue(all('material_allocation' not in json.loads(t['selection_json']) for t in tasks))
+        self.assertEqual({t['material_id'] for t in tasks}, {'999'} | {str(i) for i in range(1, 26)})
+
+    def test_single_page_still_uses_profile_to_break_ties(self):
+        self.pages = self.pages[:1]
+        self.labels = {('103','en'):classification('female','family')}
+        self.assertEqual(self.plan(kind='drama')[0]['material_id'], '3')
+
+    def test_drama_pool_filters_page_holds_before_limiting_options(self):
+        self.candidates = [material(i, '101') for i in range(1, 27)]
+        self.pages = self.pages[:2]
+        for page in self.pages:
+            self.hold[page.page_id] = {'999'} | {str(i) for i in range(1, 25)}
+        with patch('features.fb_auto_posts.core.candidate_depth', return_value=(2, 2)):
+            self.assertEqual({t['material_id'] for t in self.plan(kind='drama')}, {'25', '26'})
+
+    def test_drama_pool_uses_only_eligible_edits_and_respects_quota(self):
+        self.raw['max_pages_per_material'] = 1
+        self.pages[0] = replace(self.pages[0], eligible_token_count=0)
+        self.pages[1] = replace(self.pages[1], language='ja')
+        self.cool['103'] = {'101', '102', '103'}
+        self.hold['104'] = {'1', '2', '3', '999'}
+        self.cool['105'] = {'102', '103'}
+        self.hold['105'] = {'999'}
+        tasks = self.plan(kind='drama')
+        self.assertEqual([r['skip_reason'] for r in tasks[:4]], [
+            'fb_page_missing_eligible_token', 'fb_auto_no_eligible_video',
+            'fb_auto_no_video_after_drama_cooldown', 'fb_auto_no_video_after_material_cooldown'])
+        self.assertEqual(tasks[4]['material_id'], '1')
+        self.assertEqual(sorted(t['material_id'] for t in tasks if t['material_id']), ['1', '2', '3', '999'])
+        self.assertEqual(sum(t['skip_reason'] == EXHAUSTED for t in tasks), 1)
+
+
+class DramaCatalogTests(unittest.TestCase):
+    def test_mobo_campaign_filters_before_balancing_instead_of_truncating(self):
+        from tests.test_fb_mobo_launch_window import MoboLaunchWindowTests
+        f = MoboLaunchWindowTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.story(1, f.now)
+        f.story(2, f.now)
+        for mid in range(3, 32):
+            f.db.execute('INSERT INTO ads_custom_source SELECT ?, data_source_id, data_source, product, '
+                         'type, is_delete, url, name, tag_name, language, video_duration '
+                         'FROM ads_custom_source WHERE id=1', (mid,))
+        f.db.execute('UPDATE ads_custom_source SET is_delete=1 WHERE id=4')
+        target = dict(catalog='moboreels', content_ids=['101'])
+        hit = dict(target, candidate_pool=dict(pool=dict(kind='drama'), targets=[target]))
+        cfg = dict(f.config, hit_drama_publish=hit, _candidate_limit=2, _balance_drama_pool=True)
+        with patch('features.fb_video_publish.moboreels.institution_id', return_value='scope'):
+            ids = {r.material_id for r in f.repo.candidate_snapshot(cfg).candidates}
+        self.assertEqual(ids, {str(i) for i in range(1,32)} - {'2','4'})
+
+    def test_dw_scoped_drama_keeps_late_edits_with_and_without_profiles(self):
+        from features.fb_auto_posts.validation import normalize_template_payload
+        def select(sql, params):
+            if 's.data_source_id IN' in sql:
+                return [dict(material_id=str(i), content_id='101', media_url=material(i,'101').media_url,
+                             language='en', video_duration=60) for i in range(1, 31)]
+            if 'MAX(d0.id)' in sql:
+                return [dict(content_id='101', language='en', resource_type_v2='1')]
+            raise AssertionError(sql)
+        mysql = SimpleNamespace(schema='ads', blacklist_schema='ads', select=select)
+        metrics = SimpleNamespace(load_metric_window=lambda **_: SimpleNamespace(
+            by_drama={}, by_material={}, generation_ids=(), dates=()))
+        repo = MaterialRepository(mysql, metrics, now_fn=lambda: NOW)
+        target = dict(catalog='dramawave', content_ids=['101'])
+        hit = dict(target, candidate_pool=dict(pool=dict(kind='drama'), targets=[target]))
+        cfg = normalize_template_payload(payload())
+        cfg.update(app_id='1479', product='Dramawave', metric_product='Dramawave', metric_platform=0,
+                   language='en', hit_drama_publish=hit, _candidate_limit=2, _balance_drama_pool=True,
+                   drama_cooldown_hours=24)
+        with patch('features.fb_auto_posts.profile_selection.load_classifications', return_value={}):
+            for use_profile in (False, True):
+                rows = repo.candidate_snapshot(dict(cfg, _profile_selection=use_profile)).candidates
+                self.assertEqual(len(rows), 30)

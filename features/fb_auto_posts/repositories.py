@@ -521,6 +521,7 @@ class MaterialRepository:
         candidate_limit=max(1,min(int(config.get("_candidate_limit",self.candidate_limit)),self.candidate_limit))
         profile_mode = bool(config.get('_profile_selection'))
         strict_hit = bool(config.get('hit_drama_publish', {}).get('match_policy'))
+        balance_drama = config.get('_balance_drama_pool', False)
         classifications, classified_ids = {}, set()
         profile_error = ''
         if self.metric_store is None:
@@ -729,7 +730,7 @@ class MaterialRepository:
                         classified_ids.update(missing)
                     except Exception:
                         profile_error = 'candidate_metadata_unavailable'
-                if not profile_error:
+                if not profile_error and not balance_drama:
                     from .profile_material import retain_profile_candidates
                     candidates[:] = retain_profile_candidates(candidates, classifications, candidate_limit, per_drama_limit)
             if strict_hit:
@@ -742,7 +743,7 @@ class MaterialRepository:
                 kept = {item.material_id for group in groups.values()
                         for item in diverse_candidates(group, candidate_limit, per_drama_limit)}
                 candidates[:] = [item for item in candidates if item.material_id in kept]
-            elif not profile_mode or profile_error:
+            elif not balance_drama and (not profile_mode or profile_error):
                 candidates[:] = diverse_candidates(candidates, candidate_limit, per_drama_limit)
 
         def snapshot():
@@ -769,8 +770,8 @@ class MaterialRepository:
                         classifications.update(load_classifications(self.mysql, sorted({m.content_id for m in selected})))
                     except Exception:
                         profile_error = 'candidate_metadata_unavailable'
-                if ranks is not None:
-                    # Percentile winners are Page-specific, including within a portrait bucket.
+                if ranks is not None or balance_drama:
+                    # Keep percentile winners until Page restrictions and batch allocation.
                     return CandidateSnapshot(tuple(selected), tuple(metric_window.generation_ids),
                                              tuple(metric_window.dates), classifications, profile_error, ranks)
                 if profile_mode and not profile_error:

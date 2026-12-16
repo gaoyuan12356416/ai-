@@ -215,7 +215,8 @@ def candidate_snapshot(repo, config):
         labels = {(cid, lang): classify_story(provider_labels[cid], lang)
                   for cid in {item.content_id for item in candidates} if cid in provider_labels}
         return CandidateSnapshot(tuple(candidates), (), dates, labels, page_percentiles=ranks)
-    if ranks is None:
+    # A submitted drama pool needs its eligible edits until Page cooldowns are known.
+    if ranks is None and not config.get('_balance_drama_pool'):
         from .strategy import diverse_candidates
         candidates = diverse_candidates(candidates, shared_limit(config, language, limit, 0), limit)
     return CandidateSnapshot(tuple(candidates), (), dates, page_percentiles=ranks)

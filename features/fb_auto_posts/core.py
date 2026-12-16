@@ -686,8 +686,8 @@ class FBAutoPostStore:
         checked_page_counts(page_rows)
         source_pages = upcoming_claim.scoped(page_rows) if upcoming_claim else page_rows
         paid_priority = mobo_paid_priority(config)
-        balance_pool = bool(submitted_pool and submitted_pool['pool']['kind'] == 'material'
-                            and not hit_drama.get('match_policy'))
+        pool_kind = submitted_pool['pool']['kind'] if submitted_pool and not hit_drama.get('match_policy') else None
+        balance_pool = pool_kind in ('material', 'drama')
         with self.connect() as conn:
             max_reserved = 0 if paid_priority else max(
                 (len(self._cooldown_material_ids(conn, p.page_id, int(config['cooldown_days']))) for p in source_pages),
@@ -696,7 +696,7 @@ class FBAutoPostStore:
             # Explicit operator requests retain their targeted catalog contract.
             depths = {} if hit_drama else drama_limit.depths(conn, source_pages, config)
         candidate_limit, per_drama = candidate_depth(config, len(page_rows), max_reserved)
-        if balance_pool and per_drama:
+        if pool_kind == 'material' and per_drama:
             # An explicit list has at most 200 IDs. Keep even the 21st edit of a title.
             per_drama = max(per_drama, len(submitted_pool['pool']['ids']))
         profile_supported = paid_priority or ((not hit_drama or bool(submitted_pool)) and str(config.get('app_id')) == '1479')
@@ -728,6 +728,7 @@ class FBAutoPostStore:
             # Leave the Page refresh and atomic queue insert inside the same lease.
             catalog_seconds = max(1, min(6900, int(remaining) - 300))
         candidate_snapshots = page_caption.candidate_snapshots({**source_config,'_candidate_limit':candidate_limit,
+            '_balance_drama_pool':pool_kind == 'drama',
             '_candidate_per_drama':per_drama, '_drama_depths':depths,
             '_catalog_seconds':catalog_seconds, '_catalog_trigger':catalog_trigger,
             '_catalog_manual':trigger_type == 'manual',
@@ -850,7 +851,7 @@ class FBAutoPostStore:
                 batch_picks = pool_balance.allocate(
                     self, conn, config, eligible_contexts, candidate_snapshots, caption_snapshot,
                     profile_snapshot, profile_identity, now, quota=quota, materials=materials,
-                    slot_key=slot_key, scores=effect_scores)
+                    slot_key=slot_key, scores=effect_scores, candidate_limit=candidate_limit)
             elif paid_priority:
                 publish_times = {p.page_id: contexts[p.page_id][1] for p in page_rows
                                  if p.eligible_token_count > 0 and not contexts[p.page_id][3]}

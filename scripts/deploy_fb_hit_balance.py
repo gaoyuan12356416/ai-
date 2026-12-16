@@ -1,4 +1,4 @@
-"""Deploy explicit material-pool balancing only. Roll back code, never the ledger."""
+"""Deploy FB drama-pool balancing. Roll back code, never the ledger."""
 import argparse
 import json
 import os
@@ -8,9 +8,9 @@ import sys
 
 import deploy_fb_candidate_queue as deploy
 
-deploy.BASE = '8d2a1dfbac0ff6c29fe45cfaf963500da8bae257'
+deploy.BASE = '6231d320ca23ebd1512eb9abf9fd4fdfeb910130'
 deploy.FILES = ['features/fb_auto_posts/' + name + '.py' for name in
-                ('core', 'material_quota', 'pool_balance')]
+                ('core', 'moboreels', 'pool_balance', 'repositories')]
 deploy.ASSETS = ()
 
 
@@ -23,7 +23,7 @@ def stage(folder):
               'test_fb_social_mobo', 'test_fb_mobo_paid_metrics', 'test_fb_profile_integration',
               'test_fb_profile_selection', 'test_fb_drama_limit', 'test_dw_fb_coverage',
               'test_fb_catalog_plan', 'test_fb_hit_material_batch', 'test_fb_hit_profile',
-              'test_fb_hit_receipt')
+              'test_fb_hit_receipt', 'test_fb_mobo_launch_window')
     for filename in suites:
         name = 'tests/' + filename + '.py'
         deploy.atomic(candidate/name,(deploy.SOURCE/name).read_bytes())
