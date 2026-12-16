@@ -3,20 +3,18 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from functools import partial
 import hashlib
 import json
-import multiprocessing
-from threading import BrokenBarrierError
 import time
 import uuid
 
 from features.fb_page_assignment.runtime import log
 from features.fb_page_assignment.service import InvalidRequest, validate
 from .ledger import KEYED_INCIDENTS
+from .generations import build_pool, published, select_process
 
 
 def private_error(status, code):
@@ -32,47 +30,6 @@ def normalize(payload):
         raise InvalidRequest("page_group_id_required")
     content = json.dumps([pool, dramas], ensure_ascii=False, separators=(",", ":")).encode()
     return {"external_task_id": external, "page_group_id": pool, "drama_ids": dramas}, hashlib.sha256(content).hexdigest()
-
-
-_selector = None
-
-
-def _preload_worker(ready):
-    global _selector
-    from .selection import Selector
-    _selector = Selector()
-    try:
-        _selector.start_refresh()
-    except Exception as exc:
-        # A later atomic publication can repair a missing catalog without restarting.
-        log("v2_worker_preload_failed", category=type(exc).__name__)
-    try:
-        ready.wait(timeout=60)
-    except BrokenBarrierError:
-        log("v2_worker_preload_delayed")
-
-
-def _worker_ready():
-    # The initializer has completed before work is accepted by this process.
-    return True
-
-
-def select_process(requests, deadline):
-    global _selector
-    from .selection import Selector, SelectionError
-    if _selector is None:
-        _selector = Selector()
-        _selector.start_refresh()
-    results = _selector.select_batch(requests, deadline)
-    normalized = []
-    for result in results:
-        if isinstance(result, SelectionError):
-            normalized.append((result.status, str(result.code)))
-        elif isinstance(result, Exception):
-            normalized.append((503, "selection_unavailable"))
-        else:
-            normalized.append((200, result))
-    return normalized
 
 
 @dataclass
@@ -102,7 +59,10 @@ class Assignment:
         self.closed = False
         self.groups = set()
         self.pools = None
-        self.warming = None
+        self.head = None
+        self.refresh = None
+        self.stop_refresh = asyncio.Event()
+        self.rebuilding = asyncio.Lock()
         self.recoverable = set()
         self.keyed_incidents = {}
         self.clearing = {}
@@ -117,51 +77,87 @@ class Assignment:
         if hasattr(self.store, "active_keyed_incidents"):
             self.keyed_incidents = await asyncio.to_thread(self.store.active_keyed_incidents)
         if self.compute is None:
-            pool = self._pool()
             try:
-                await self.warming
-            except BaseException:
-                self._retire(pool)
-                raise
+                head = await asyncio.to_thread(published)
+                self.pools = await asyncio.to_thread(build_pool, head, self.parallel)
+                self.head = head
+                log("v2_catalog_activated", sha256=head["sha256"], version=head["version"])
+            except Exception as exc:
+                # Keep the shared TT listener up. Page requests fail explicitly until
+                # the first valid generation can be loaded by the watcher.
+                log("v2_catalog_not_ready", category=type(exc).__name__)
+                self.pools = await asyncio.to_thread(build_pool, None, self.parallel)
+            self.refresh = asyncio.create_task(self._watch_catalog())
         self.dispatch = asyncio.create_task(self._dispatch())
 
-    def _pool(self):
-        if self.pools is None:
-            context = multiprocessing.get_context("spawn")
-            pool = ProcessPoolExecutor(self.parallel, mp_context=context, initializer=_preload_worker,
-                                       initargs=(context.Barrier(self.parallel),))
-            self.pools = pool
-            self.warming = asyncio.create_task(self._warm(pool))
-        return self.pools
+    async def _refresh_catalog(self):
+        head = await asyncio.to_thread(published)
+        if self.head and head["sha256"] == self.head["sha256"]:
+            return
+        candidate = await asyncio.to_thread(build_pool, head, self.parallel)
+        try:
+            latest = await asyncio.to_thread(published)
+            if self.closed or latest["sha256"] != head["sha256"]:
+                return
+            # Dispatch and this handoff run on the same event loop. A job already
+            # submitted to the old pool must finish; never cancel or replay it.
+            old, self.pools, self.head = self.pools, candidate, head
+            candidate = None
+            log("v2_catalog_activated", sha256=head["sha256"], version=head["version"])
+            if old is not None:
+                await asyncio.to_thread(old.shutdown, wait=True)
+        finally:
+            if candidate is not None:
+                await asyncio.to_thread(candidate.shutdown, wait=True)
 
-    async def _warm(self, pool):
-        loop = asyncio.get_running_loop()
-        await asyncio.gather(*(loop.run_in_executor(pool, _worker_ready) for _ in range(self.parallel)))
+    async def _watch_catalog(self):
+        delay = 2
+        while not self.closed:
+            try:
+                await asyncio.wait_for(self.stop_refresh.wait(), delay)
+                return
+            except asyncio.TimeoutError:
+                pass
+            try:
+                await self._refresh_catalog()
+                delay = 2
+            except Exception as exc:
+                log("v2_catalog_refresh_failed", category=type(exc).__name__,
+                    retained_sha256=self.head["sha256"] if self.head else None)
+                delay = min(60, delay * 2)
 
-    def _retire(self, pool):
-        if self.pools is pool:
-            self.pools = self.warming = None
-            pool.shutdown(wait=False, cancel_futures=True)
-            return True
-        return False
+    async def _restore_pool(self):
+        async with self.rebuilding:
+            if self.pools is None:
+                pool = await asyncio.to_thread(build_pool, self.head, self.parallel)
+                if self.pools is None:
+                    self.pools = pool
+                else:  # A newer verified generation won the race.
+                    await asyncio.to_thread(pool.shutdown, wait=True)
 
     async def _select(self, requests, deadline):
         if self.compute is not None:
             return await self.compute(requests, deadline)
         for attempt in range(2):
-            pool = self._pool()
+            if self.pools is None:
+                await self._restore_pool()
+            if time.monotonic() >= deadline:
+                return [(503, "selection_deadline")] * len(requests)
+            pool = self.pools
             try:
-                await asyncio.shield(self.warming)
-                if time.monotonic() >= deadline:
-                    return [(503, "selection_deadline")] * len(requests)
                 result = await asyncio.get_running_loop().run_in_executor(pool, select_process, requests, deadline)
                 self.recover("worker_pool")
                 return result
             except BrokenProcessPool:
-                if self._retire(pool):
+                if self.pools is pool:
+                    self.pools = None
+                    pool.shutdown(wait=False, cancel_futures=True)
                     self.notify("worker_pool", code="process_pool_broken")
                 if attempt or time.monotonic() >= deadline:
                     raise
+
+    def ready(self):
+        return self.compute is not None or (self.head is not None and self.pools is not None)
 
     def busy(self):
         return bool(self.active or self.pending)
@@ -367,11 +363,14 @@ class Assignment:
 
     async def close(self):
         self.closed = True
+        self.stop_refresh.set()
         self.incoming.put_nowait(None)
         await self.dispatch
         if self.groups:
             await asyncio.gather(*tuple(self.groups), return_exceptions=True)
         if self.notifications:
             await asyncio.gather(*tuple(self.notifications), return_exceptions=True)
+        if self.refresh:
+            await self.refresh
         if self.pools:
-            await asyncio.to_thread(partial(self.pools.shutdown, wait=True))
+            await asyncio.to_thread(self.pools.shutdown, wait=True)

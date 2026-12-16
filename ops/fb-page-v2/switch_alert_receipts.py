@@ -12,7 +12,7 @@ import time
 
 
 UNIT = "fb-page-v2-alerts.service"
-DROP = Path("/etc/systemd/system/" + UNIT + ".d/zzzzzzzz-recovery-receipts.conf")
+DROP = Path("/etc/systemd/system/" + UNIT + ".d/zzzzzzzzzz-combined-recovery.conf")
 LEDGER = Path("/mnt/data-disk/fb-page-assignment-v2/alerts/v2-incidents.sqlite3")
 MODULE = Path("features/fb_page_assignment_v2/alerts.py")
 
@@ -74,7 +74,9 @@ def install(source, folder, expected, expected_hash):
         with closing(sqlite3.connect(str(folder / "alerts.before.sqlite3"))) as dst:
             src.backup(dst)
     shutil.copytree(previous, folder / "alerts", symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".git"))
-    shutil.copy2(source / MODULE, folder / "alerts" / MODULE)
+    for name in ("alerts.py", "alerts_server.py", "publication_receipts.py"):
+        module = MODULE.with_name(name)
+        shutil.copy2(source / module, folder / "alerts" / module)
     shutil.copy2(Path(__file__), folder / "switch_alert_receipts.py")
     (folder / "state.json").write_text(json.dumps(dict(previous=str(previous), source=str(source))))
     with DROP.open("x") as out:

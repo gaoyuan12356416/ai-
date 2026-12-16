@@ -12,6 +12,15 @@ def eligible(example):
                 and re.fullmatch(r"[1-9][0-9]{0,18}", str(example.get("page_group_id", ""))))
 
 
+def complete(payload, business):
+    if not business.get("available"):
+        return False
+    confirmed = {(str(row["parent"]), str(row["pool"])) for row in business.get("rows", ())
+                 if row["queues"] > 0 and row["confirmed_queues"] == row["queues"] and row["ads"] > 0}
+    return all((str(e["external_task_id"]), str(e["page_group_id"])) in confirmed
+               for e in payload["examples"] if eligible(e))
+
+
 def snapshot(payload, reader=None):
     examples = [e for e in payload["examples"] if eligible(e)]
     if not examples:

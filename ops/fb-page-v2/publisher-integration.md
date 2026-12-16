@@ -36,3 +36,9 @@ Page 池需存在、未删除且属于支持的产品。按池所属产品解析
 ## 飞书异常通知
 
 香港收到的异常由 V2 上报；发布机连不上香港或读取超时，可通过独立接口 `POST https://ai.yingliangads.com/api/integrations/v2/drama-page-alerts` 上报，鉴权方式相同。郜远收到首次故障、同原因五分钟汇总和恢复通知。故障原因与处理说明使用中文；旧请求冲突保留供核对，新请求不会因历史队列和剧组合而返回冲突。示例和事件规则见 [告警接入说明](alerts-integration.md)。
+
+## 画像刷新与服务就绪
+
+每批选页仍实时读取 Page 状态，沿用 47 秒服务端处理时限。后台按发布清单预热一组独立进程，每次最多两个进程同时加载。所有进程校验同一份快照、完成初始化且发布清单仍指向该版本后再切换。旧组完成在途工作后退出。刷新失败沿用上一份已验证画像，首次启动尚无可用画像时健康检查返回 503。
+
+选页子进程在接单前仅执行一次完整垃圾回收和 gc.freeze()。作用范围为该子进程启动时已跟踪的对象。后续请求继续自动回收。Linux 使用 MCL_CURRENT 和 MCL_ONFAULT 保护当时已有的映射，单进程预算 320 MiB，加载超出预算或锁定失败时记录 v2_worker_memory_unlocked 并继续。原有 CPU 优先级和换页配置保留。观察 v2_catalog_warmed 的 locked_kib、frozen_objects，v2_catalog_activated 及 v2_selection_timing 的 full_gc、major_faults。

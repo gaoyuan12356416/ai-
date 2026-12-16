@@ -185,6 +185,8 @@ class AlertHub:
 
     def interrupted(self):
         with self.db(True) as db:
+            # A read-only check has not reached Feishu. Only ambiguous sends stay fenced.
+            db.execute("UPDATE message SET state='pending' WHERE state='checking'")
             db.execute("UPDATE message SET state='unknown',last_error='interrupted_send' WHERE state='sending'")
 
     def _message(self, db, eid, mode, now, recovery=None):
@@ -195,13 +197,16 @@ class AlertHub:
                 "at": now, "last_seen": row['last'], "examples": json.loads(row["example"])}
         if recovery and recovery.get("receipt_task_id"):
             note["successful_response"] = {k: recovery[k] for k in ("external_task_id", "page_group_id", "receipt_task_id")}
-        db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
-                   (uuid.uuid4().hex, eid, mode, encoded(note), now))
+        due = now
         if (row["kind"] == "timeout" and mode in ("recovered", "late_recovered")
                 and any(publication_receipts.eligible(e) for e in note["examples"])):
-            followup = dict(note, mode="publication")
-            db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
-                       (uuid.uuid4().hex, eid, "publication", encoded(followup), now + 600))
+            # One durable recovery + receipt message. Keep the old publication mode
+            # compatible with messages enqueued before this upgrade.
+            note.update(mode="publication", recovered_at=row["closed"], check_start=now,
+                        late=mode == "late_recovered")
+            due += 600
+        db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
+                   (uuid.uuid4().hex, eid, note["mode"], encoded(note), due))
         db.execute("UPDATE episode SET announced=affected,announced_occurrences=occurrences,due=? WHERE id=?",
                    (now + 300, eid))
 
@@ -273,7 +278,7 @@ class AlertHub:
         now = self.clock()
         sql = """SELECT * FROM message m WHERE m.state='pending' AND m.next_try<=? AND NOT EXISTS
                  (SELECT 1 FROM message p WHERE p.incident=m.incident AND p.seq<m.seq
-                  AND p.state IN ('pending','sending')) ORDER BY m.seq LIMIT 1"""
+                  AND p.state IN ('pending','checking','sending')) ORDER BY m.seq LIMIT 1"""
         with self.db() as db:
             if not db.execute(sql, (now,)).fetchone():
                 return None
@@ -281,23 +286,48 @@ class AlertHub:
             row = db.execute(sql, (now,)).fetchone()
             if not row:
                 return None
-            db.execute("UPDATE message SET state='sending',tries=tries+1 WHERE id=?", (row["id"],))
-            return dict(id=row["id"], payload=json.loads(row["payload"]), tries=row["tries"] + 1)
+            payload = json.loads(row["payload"])
+            checking = payload["mode"] == "publication" and "business" not in payload
+            db.execute("UPDATE message SET state=?,tries=tries+1 WHERE id=?",
+                       ("checking" if checking else "sending", row["id"]))
+            return dict(id=row["id"], incident=row["incident"], payload=payload, tries=row["tries"] + 1)
 
     def prepare_publication(self, msg):
-        payload = msg["payload"]
-        if payload["mode"] == "publication" and "business" not in payload:
-            payload = dict(payload, at=self.clock(), business=publication_receipts.snapshot(payload))
-            with self.db(True) as db:
-                db.execute("UPDATE message SET payload=? WHERE id=? AND state='sending'",
-                           (encoded(payload), msg["id"]))
-            msg["payload"] = payload
+        note = msg["payload"]
+        if note["mode"] != "publication" or "business" in note:
+            return True
+        # Do not hold SQLite while waiting for the read-only SQL gate.
+        business = publication_receipts.snapshot(note)
+        now = self.clock()
+        checked = dict(note, at=now, business=business)
+        complete = publication_receipts.complete(note, business)
+        recheck = note.get("recheck", False)
+        start = note.get("check_start")
+        next_check = None
+        if start is not None and not complete:
+            next_check = next((start + delay for delay in (1800, 3900) if start + delay > now), None)
+        # First report after 10 min. Later observations are silent unless the
+        # final check still has gaps. Never retry an ad or an uncertain send.
+        send = not recheck or (not complete and next_check is None)
+        with self.db(True) as db:
+            if next_check and send:
+                checked["will_recheck"] = True
+            changed = db.execute("UPDATE message SET payload=?,state=? WHERE id=? AND state='checking'",
+                                 (encoded(checked), "sending" if send else "checked", msg["id"]))
+            if not changed.rowcount:
+                return False
+            if next_check:
+                db.execute("INSERT INTO message(id,incident,mode,payload,next_try) VALUES(?,?,?,?,?)",
+                           (uuid.uuid4().hex, msg["incident"], "publication",
+                            encoded(dict(note, recheck=True)), next_check))
+        msg["payload"] = checked
+        return send
 
     def finish(self, msg, state, receipt="", error=""):
         delay = min(300, 2 ** min(msg["tries"], 8))
         with self.db(True) as db:
             db.execute("""UPDATE message SET state=?,receipt=?,last_error=?,next_try=? WHERE id=?
-                          AND state='sending'""", (state, receipt, error, self.clock() + delay, msg["id"]))
+                          AND state IN ('sending','checking')""", (state, receipt, error, self.clock() + delay, msg["id"]))
 
     def status(self):
         with self.db() as db:
@@ -311,6 +341,12 @@ def text_for(payload):
              "late_recovered": "已恢复（延迟到达的异常）"}[payload["mode"]]
     if payload['kind']=='timeout' and payload['mode'] in ('recovered','late_recovered'):
         phase='后续调用已恢复' + ('（历史异常延迟到达）' if payload['mode']=='late_recovered' else '')
+    combined = payload["mode"] == "publication" and "recovered_at" in payload
+    if combined:
+        phase = ("原子批发布回执仍待核实" if payload.get("recheck")
+                 else "后续调用已恢复，原子批回执核对")
+        if payload.get("late"):
+            phase += "（历史异常延迟到达）"
     lines = ["香港 Page 画像 V2 " + phase, "通知生成时间（北京） " + bj,
              "故障环节：%s；原因：%s" % (
                  chinese_code(payload["kind"], KIND_ZH, "未识别的故障环节"),
@@ -322,6 +358,11 @@ def text_for(payload):
                      (stamp(payload['started']),stamp(payload.get('last_seen',payload['started']))))
     if payload['kind']=='timeout' and payload['mode'] in ('recovered','late_recovered'):
         lines.append('原超时子批是否完成须核对原回执。广告发布状态以该子批的发布队列回执为准。')
+    if combined:
+        recovery = datetime.fromtimestamp(payload["recovered_at"], timezone(timedelta(hours=8)))
+        lines.append("后续调用恢复时间（北京） " + recovery.strftime("%Y-%m-%d %H:%M:%S"))
+        lines.append("原请求选页超时。下列广告数据来自原子批的发布队列。")
+    if combined or (payload["kind"] == "timeout" and payload["mode"] in ("recovered", "late_recovered")):
         success = payload.get("successful_response")
         if success:
             label = "".join(ch for ch in success["external_task_id"] if ch.isprintable()) or "未知"
@@ -353,6 +394,10 @@ def text_for(payload):
     if payload["kind"] == "timeout" and payload["mode"] == "publication" and payload["affected"] > len(payload["examples"]):
         lines.append("本次列出 %d 个样例，累计受影响 %d 个子批或调用" %
                      (len(payload["examples"]), payload["affected"]))
+    if payload.get("will_recheck"):
+        lines.append("回执尚未齐全，将自动复查。补齐后不再提醒。")
+    if payload.get("recheck"):
+        lines.append("复查后仍未确认全部回执，请核对原发布队列，避免重复投放。")
     if payload["reason"] in ("idempotency_conflict", "queue_drama_pool_conflict") and payload["mode"] in ("first", "summary"):
         lines.append("处理说明：当前接口已取消任务查重，每次请求都会重新筛选 Page；此类历史冲突保留供核对，后续以实际执行结果判断恢复。")
     return "\n".join(lines)

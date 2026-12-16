@@ -2,13 +2,11 @@ import copy
 import json
 from pathlib import Path
 import tempfile
-import threading
-import time
 import unittest
 import importlib.util
 from unittest.mock import patch
 
-from features.fb_page_assignment_v2.selection import Selector, decide, eligible_pages
+from features.fb_page_assignment_v2.selection import Selector, SelectionCatalog, decide, eligible_pages
 from features.fb_page_assignment_v2.snapshot import Catalog, compact, expand, read_bundle, canon
 from features.fb_page_assignment_v2.ledger import Store
 from tests.test_page_v2_catalog import data, make_snapshot
@@ -42,10 +40,9 @@ class BackgroundCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             hub = AlertHub(directory, clock=lambda: clock[0])
             hub.accept({"events": [original, recovered]})
-            for _ in range(2):
-                msg = hub.claim()
-                self.assertNotEqual(msg["payload"]["mode"], "publication")
-                hub.finish(msg, "sent")
+            msg = hub.claim()
+            self.assertEqual(msg["payload"]["mode"], "first")
+            hub.finish(msg, "sent")
             self.assertIsNone(hub.claim())
             clock[0] += 600
             msg = hub.claim()
@@ -54,32 +51,41 @@ class BackgroundCatalogTests(unittest.TestCase):
                                                    "confirmed_queues":24, "ads":84}]}
             with patch("features.fb_page_assignment_v2.publication_receipts.snapshot", return_value=result) as lookup:
                 hub.prepare_publication(msg)
-                self.assertIn("84 个不同广告 ID", text_for(msg["payload"]))
+                text = text_for(msg["payload"])
+                self.assertIn("后续调用已恢复", text)
+                self.assertIn("后续 HTTP 200 对应子批 3446197", text)
+                self.assertIn("原子批已建 24 个发布子队列", text)
+                self.assertIn("84 个不同广告 ID", text)
+                self.assertNotIn("发布结果待核对", text)
                 hub.finish(msg, "pending")
                 clock[0] += 10
                 retried = hub.claim()
                 hub.prepare_publication(retried)
                 self.assertEqual(msg["payload"], retried["payload"])
                 self.assertEqual(lookup.call_count, 1)
+                hub.finish(retried, "sent")
+                clock[0] += 7200
+                self.assertIsNone(hub.claim())
+                self.assertEqual(hub.status(), {"sent": 2})
 
     def test_reader_keeps_its_generation_and_new_cold_cache_starts_empty(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_snapshot(root, data())
-            selector = Selector(Catalog(root), connection=lambda **_: None)
-            selector._refresh()
-            saved = selector._snapshot
+            def load():
+                source = Catalog(root, prepare=SelectionCatalog.prepare)
+                return Selector(snapshot=source.current(), connection=lambda **_: None)
+            old = load()
+            saved = old.preload()
             saved[1].cold["979", "title"] = {"de": ["revenge"]}
-            with selector._selecting:
-                updated = data()
-                updated["version"] = "20261202T000000000000Z"
-                make_snapshot(root, updated)
-                self.assertTrue(selector._refresh())
-                self.assertIs(selector._retired[0], saved)
-                self.assertEqual(saved[1].cold["979", "title"]["de"], ["revenge"])
-                self.assertFalse(selector._snapshot[1].cold)
-            selector._refresh()
-            self.assertFalse(selector._retired)
+            updated = data()
+            updated["version"] = "20261202T000000000000Z"
+            make_snapshot(root, updated)
+            new = load()
+            self.assertIs(old.preload(), saved)
+            self.assertEqual(saved[1].cold["979", "title"]["de"], ["revenge"])
+            self.assertNotEqual(new.preload()[0], saved[0])
+            self.assertFalse(new.preload()[1].cold)
 
     def test_compact_roundtrip_preserves_every_exact_direction_and_page_decision(self):
         value=data()
@@ -100,35 +106,6 @@ class BackgroundCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);head=make_snapshot(root,packed)
             self.assertEqual(read_bundle(root,head)[0],restored)
-
-    def test_refresh_does_not_hold_request_and_corruption_keeps_verified_snapshot(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory);first=make_snapshot(root,data())
-            source=Catalog(root);selector=Selector(source,connection=lambda **_:None)
-            entered,release=threading.Event(),threading.Event()
-            original=source.current
-            def blocked():
-                entered.set();release.wait(5);return original()
-            selector.start_refresh(interval=.01)
-            try:
-                with patch.object(source,'current',blocked):
-                    self.assertTrue(entered.wait(1))
-                    started=time.monotonic()
-                    self.assertEqual(selector.preload()[0],first)
-                    self.assertLess(time.monotonic()-started,.05)
-                    value=data();value['version']='20261201T010101000000Z'
-                    second=make_snapshot(root,value)
-                    # Readers still see the complete old generation while warming.
-                    self.assertEqual(selector.preload()[0],first)
-                    release.set()
-                    until=time.monotonic()+1
-                    while selector.preload()[0]!=second and time.monotonic()<until:time.sleep(.005)
-                    self.assertEqual(selector.preload()[0],second)
-                (root/'current.json').write_text('{broken')
-                time.sleep(.04)
-                self.assertEqual(selector.preload()[0],second)
-            finally:
-                release.set();selector.stop_refresh()
 
     def test_late_duplicate_timeout_never_reopens_recovered_signal(self):
         with tempfile.TemporaryDirectory() as directory:

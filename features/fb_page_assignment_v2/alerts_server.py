@@ -72,7 +72,8 @@ def deliver(hub, sender):
         return False
     if msg["payload"]["mode"] == "publication":
         try:
-            hub.prepare_publication(msg)
+            if not hub.prepare_publication(msg):
+                return True
         except Exception as exc:
             hub.finish(msg, "pending", error="receipt_snapshot_" + type(exc).__name__)
             return True

@@ -16,6 +16,7 @@ ROOT = Path("/data/fb-page-assignment-v2")
 POINTER = Path("/opt/fb-page-assignment-v2/current")
 UNIT = "fb-page-v2.service"
 PRIORITY = Path("/etc/systemd/system/" + UNIT + ".d/40-page-selection-priority.conf")
+MEMORY = PRIORITY.with_name("60-catalog-memory.conf")
 CPU_SHARES = b"[Service]\nCPUShares=2048\n"
 
 
@@ -83,13 +84,26 @@ def remove_priority(owned):
         subprocess.run(["systemctl", "daemon-reload"], check=True)
 
 
-def install(release, expected, priority=False):
+def remove_memory(owned, release):
+    if owned and MEMORY.exists():
+        if MEMORY.read_bytes() != (release / "ops/fb-page-v2" / MEMORY.name).read_bytes():
+            raise RuntimeError("a later memory configuration is active")
+        MEMORY.unlink()
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+
+
+def install(release, expected, priority=False, memory=False):
     release = Path(release).resolve()
     previous = POINTER.resolve()
     if release.parent != (ROOT / "releases").resolve() or previous.name != expected:
         raise ValueError("release path or deployed baseline changed")
     if not (release / "features/fb_page_assignment_v2/selection.py").is_file():
         raise ValueError("selector source missing")
+    own_memory = memory and not MEMORY.exists()
+    if memory:
+        config = (release / "ops/fb-page-v2" / MEMORY.name).read_bytes()
+        if not own_memory and MEMORY.read_bytes() != config:
+            raise RuntimeError("selector memory configuration changed")
     own_priority = priority and not PRIORITY.exists()
     if priority and not own_priority and PRIORITY.read_bytes() != CPU_SHARES:
         raise RuntimeError("selector CPU priority file changed")
@@ -102,14 +116,19 @@ def install(release, expected, priority=False):
         source.backup(dst)
         before = facts(dst)
     write(backup / "state.json", {"previous": str(previous), "candidate": str(release),
-                                  "old_pid": pid(), "old_receipts": len(before), "own_priority": own_priority,
+                                  "old_pid": pid(), "old_receipts": len(before), "own_priority": own_priority, "own_memory": own_memory,
                                   "unit_sha256": hashlib.sha256(unit).hexdigest()})
     (backup / "switch_selector.py").write_bytes(Path(__file__).read_bytes())
     try:
+        if own_memory:
+            MEMORY.parent.mkdir(parents=True, exist_ok=True)
+            with MEMORY.open("xb") as file:
+                file.write(config)
         if own_priority:
             PRIORITY.parent.mkdir(parents=True, exist_ok=True)
             with PRIORITY.open("xb") as file:
                 file.write(CPU_SHARES)
+        if own_priority or own_memory:
             subprocess.run(["systemctl", "daemon-reload"], check=True)
             unit = subprocess.check_output(["systemctl", "cat", UNIT])
         activate(release)
@@ -129,6 +148,7 @@ def install(release, expected, priority=False):
         write(backup / "acceptance.json", result)
         print(json.dumps(result))
     except BaseException:
+        remove_memory(own_memory, release)
         remove_priority(own_priority)
         if POINTER.resolve() == release:
             activate(previous)
@@ -146,6 +166,7 @@ def rollback(folder):
         return
     if str(current) != state["candidate"]:
         raise RuntimeError("a later release is active")
+    remove_memory(state.get("own_memory", False), current)
     remove_priority(state.get("own_priority", False))
     activate(Path(state["previous"]))
     print("rolled back selector code; all current receipts and catalog retained")
@@ -158,10 +179,11 @@ if __name__ == "__main__":
     start.add_argument("release")
     start.add_argument("--expected", required=True)
     start.add_argument("--cpu-priority", action="store_true", help="raise CPU shares for this cgroup v1 API")
+    start.add_argument("--catalog-memory", action="store_true")
     back = sub.add_parser("rollback")
     back.add_argument("backup")
     args = p.parse_args()
     if args.action == "install":
-        install(args.release, args.expected, args.cpu_priority)
+        install(args.release, args.expected, args.cpu_priority, args.catalog_memory)
     else:
         rollback(args.backup)

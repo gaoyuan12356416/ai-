@@ -161,7 +161,8 @@ class Endpoint:
                         await reply(http, writer, 200, await asyncio.to_thread(self.diagnostics), request_id, True)
                     break
                 if item.target == b"/healthz" and item.method == b"GET":
-                    await reply(http, writer, 200, {"ok":True,"version":2}, request_id, True)
+                    ok = self.service is None or self.service.ready()
+                    await reply(http, writer, 200 if ok else 503, {"ok":ok,"version":2}, request_id, True)
                     break
                 tt_call = item.target == TT_ROUTE and self.tt is not None
                 known = tt_call or (item.target == ROUTE and self.service is not None)

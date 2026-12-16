@@ -4,11 +4,11 @@ from __future__ import annotations
 from collections import Counter, defaultdict, OrderedDict
 from dataclasses import dataclass, field
 from heapq import nsmallest
+import gc
 import hashlib
 import os
 import sqlite3
 import time
-import threading
 import traceback
 
 from features.fb_page_assignment.runtime import log
@@ -137,7 +137,7 @@ def decide(ids, dramas, lanes, score_cache=None, deadline=None):
 
 
 class Selector:
-    def __init__(self, catalog=None, connection=None, freeze=None):
+    def __init__(self, catalog=None, connection=None, freeze=None, *, snapshot=None):
         if connection is None:
             from features.hk_sql_budget import budget_connection
             connection = budget_connection
@@ -146,61 +146,14 @@ class Selector:
             freeze = freeze_candidates
         self.catalog = catalog or Catalog(prepare=SelectionCatalog.prepare)
         self.connection, self.freeze = connection, freeze
-        self._snapshot = None
-        self._retired = []
-        self._selecting = threading.Lock()
-        self._background = False
-        self._stop = threading.Event()
-
-    def _refresh(self):
-        head, current = self.catalog.current()
-        changed = self._snapshot is None or head["sha256"] != self._snapshot[0]["sha256"]
-        if changed:
-            state = current if isinstance(current, SelectionCatalog) else SelectionCatalog.prepare(current)
-            if self._snapshot is not None:
-                self._retired.append(self._snapshot)
-            self._snapshot = (head, state)
-        if self._retired and self._selecting.acquire(blocking=False):
-            # No reader can still acquire a retired generation. Release large
-            # objects on the refresh thread, outside the short handoff lock.
-            retired, self._retired = self._retired, []
-            self._selecting.release()
-            retired.clear()
-        return changed
-
-    def start_refresh(self, interval=2):
-        self._background = True
-        last_error = [None, 0.]
-        def refresh():
-            start=time.monotonic()
-            try:
-                if self._refresh() or last_error[0]:
-                    log('v2_catalog_warmed', sha256=self._snapshot[0]['sha256'],
-                        elapsed_ms=round((time.monotonic()-start)*1000,1),
-                        page_count=len(self._snapshot[1].profiles))
-                last_error[0] = None
-            except Exception as exc:
-                kind=type(exc).__name__
-                if kind != last_error[0] or start-last_error[1] >= 60:
-                    log('v2_catalog_refresh_failed', category=kind,
-                        retained_sha256=self._snapshot[0]['sha256'] if self._snapshot else None)
-                    last_error[:]=[kind,start]
-        refresh()
-        def loop():
-            while not self._stop.wait(interval):refresh()
-        self._thread=threading.Thread(target=loop,name='page-catalog-warm',daemon=True)
-        self._thread.start()
-
-    def stop_refresh(self):
-        self._stop.set()
-        if hasattr(self,'_thread'):self._thread.join(timeout=5)
+        self._snapshot = snapshot
 
     def preload(self):
-        if not self._background:
-            self._refresh()
-        snapshot=self._snapshot
-        if snapshot is None:raise SelectionError(503,'catalog_not_ready')
-        return snapshot
+        if self._snapshot is not None:
+            return self._snapshot
+        # Standalone selectors (e.g. offline checks) can still read the current file.
+        head, value = self.catalog.current()
+        return head, value if isinstance(value, SelectionCatalog) else SelectionCatalog.prepare(value)
 
     def hotdrama_misses(self, catalog, facts, deadline):
         """Enrich out-of-catalog titles only after verifying the existing cross-product identity rule."""
@@ -348,19 +301,12 @@ class Selector:
                 d["theme_source"] = "indexed_lookup"
 
     def select_batch(self, requests, deadline):
-        # Each process serves one batch at a time. The refresh thread never waits
-        # for this lock or holds it while building or freeing a generation.
-        if not self._background:
-            return self._select_batch(requests, deadline)
-        with self._selecting:
-            return self._select_batch(requests, deadline)
-
-    def _select_batch(self, requests, deadline):
         errors = [None] * len(requests)
         if not requests:
             return errors
         started = previous = time.monotonic()
         cpu_start, faults_start = time.thread_time(), worker_faults()
+        full_gc_start = gc.get_stats()[2]["collections"]
         timings = {}
         page_read = {}
         failed_stage = None
@@ -432,6 +378,7 @@ class Selector:
             faults_end = worker_faults()
             log('v2_selection_timing', elapsed_ms=round((time.monotonic()-started)*1000,1),
                 stages_ms=timings, remaining_at_start_ms=round((deadline-started)*1000,1),
+                full_gc=gc.get_stats()[2]["collections"] - full_gc_start,
                 worker_pid=os.getpid(), cpu_ms=round((time.thread_time()-cpu_start)*1000,1),
                 major_faults=None if faults_start is None else faults_end-faults_start,
                 deadline_overrun_ms=round(max(0., time.monotonic()-deadline)*1000,1),

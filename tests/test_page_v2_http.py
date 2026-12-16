@@ -51,6 +51,18 @@ class HTTPTest(unittest.IsolatedAsyncioTestCase):
         headers,content=data.split(b"\r\n\r\n",1)
         return int(headers.split()[1]),json.loads(content)
 
+    async def test_health_requires_a_usable_generation(self):
+        for ready in (False, True):
+            with patch.object(self.app, "ready", return_value=ready):
+                reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+                writer.write(b"GET /healthz HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                headers, body = (await reader.read()).split(b"\r\n\r\n", 1)
+                writer.close()
+                await writer.wait_closed()
+            self.assertEqual(int(headers.split()[1]), 200 if ready else 503)
+            self.assertEqual(json.loads(body), {"ok": ready, "version": 2})
+
     async def test_identical_concurrent_calls_each_execute_and_return_their_own_result(self):
         counter=0
         async def compute(requests, deadline):
