@@ -1,4 +1,4 @@
-"""Deploy FB drama-pool balancing. Roll back code, never the ledger."""
+"""Deploy automatic FB material balancing. Roll back code, never the ledger."""
 import argparse
 import json
 import os
@@ -8,9 +8,9 @@ import sys
 
 import deploy_fb_candidate_queue as deploy
 
-deploy.BASE = '6231d320ca23ebd1512eb9abf9fd4fdfeb910130'
+deploy.BASE = '9ac3968bf499453a7dd233c58362dfbce413c1f2'
 deploy.FILES = ['features/fb_auto_posts/' + name + '.py' for name in
-                ('core', 'moboreels', 'pool_balance', 'repositories')]
+                ('core', 'pool_balance', 'material_quota', 'mobo_allocation', 'catalog_plan', 'repositories')]
 deploy.ASSETS = ()
 
 
@@ -23,13 +23,14 @@ def stage(folder):
               'test_fb_social_mobo', 'test_fb_mobo_paid_metrics', 'test_fb_profile_integration',
               'test_fb_profile_selection', 'test_fb_drama_limit', 'test_dw_fb_coverage',
               'test_fb_catalog_plan', 'test_fb_hit_material_batch', 'test_fb_hit_profile',
-              'test_fb_hit_receipt', 'test_fb_mobo_launch_window')
+              'test_fb_hit_receipt', 'test_fb_mobo_launch_window', 'test_fb_planning_catalog')
     for filename in suites:
         name = 'tests/' + filename + '.py'
         deploy.atomic(candidate/name,(deploy.SOURCE/name).read_bytes())
     log = folder / 'balance-tests.log'
     with log.open('w') as out:
-        subprocess.run([sys.executable,'-B','-m','unittest','-q',*['tests.'+s for s in suites]],
+        subprocess.run([sys.executable,'-B','-m','unittest','-q',*['tests.'+s for s in suites],
+                        'scripts.test_fb_auto_validation'],
                        env=dict(os.environ, PYTHONPATH=str(candidate/'tests')),
                        cwd=candidate,stdout=out,stderr=subprocess.STDOUT,check=True,timeout=180)
     (folder/'balance-tests.ok').touch()

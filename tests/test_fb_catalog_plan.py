@@ -88,6 +88,9 @@ class PlanTests(unittest.TestCase):
              patch.object(catalog.Catalog,'drama_facts',return_value=(facts,desc,labels,'')), \
              patch.object(catalog.Catalog,'hydrate',hydrate):
             res = catalog.snapshots(repo,cfg,{('en',True),('en',False),('fr',False),('fr',True)})
+            expanded = catalog.snapshots(repo, dict(cfg, _automatic_depth=4, _candidate_per_drama=1),
+                                         {('en',False)})
+            self.assertEqual({m.material_id for m in expanded['en',False].candidates}, {'1','2','4','5'})
         actual = {scope:[x.material_id for x in snap.candidates] for scope,snap in res.items()}
         self.assertEqual(actual, {('en',True):['1','2','5'],('en',False):['1','2','5'],
                                   ('fr',False):['6'], ('fr',True):[]})

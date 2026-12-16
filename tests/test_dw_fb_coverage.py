@@ -99,6 +99,21 @@ class Prelaunch(unittest.TestCase):
         self.assertEqual({t['content_id'] for t in detail['tasks']}, {'A','B'})
         self.assertEqual(detail['release_coverage']['total'], 3)
 
+    def test_prelaunch_covers_stories_then_rotates_edits_without_cap(self):
+        self.pages.rows = [replace(self.pages.rows[0], page_id=str(i)) for i in range(11, 19)]
+        self.materials.rows['B'] = '201'
+        original = self.materials.candidate_snapshot
+        def many(config):
+            snap = original(config)
+            return replace(snap, candidates=snap.candidates + (
+                replace(snap.candidates[0], material_id='102'),))
+        self.materials.candidate_snapshot = many
+        tasks = self.detail(self.start())['tasks']
+        self.assertEqual({t['content_id'] for t in tasks[:2]}, {'A', 'B'})
+        picks = [t['material_id'] for t in tasks]
+        self.assertEqual(set(picks[:3]), {'101','102','201'})
+        self.assertEqual(sorted(picks.count(k) for k in set(picks)), [2,3,3])
+
     def test_expiry_and_late_blacklist_are_respected(self):
         rid = self.start()
         self.materials.rows['B'] = '201'

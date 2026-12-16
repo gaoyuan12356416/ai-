@@ -98,6 +98,20 @@ class PaidBatchTests(unittest.TestCase):
                 self.assertTrue(all(r['material_id']=='1' for r in picked))
                 self.assertEqual(json.loads(picked[0]['selection_json'])['mobo_allocation']['max_pages_per_material'],limit)
 
+    def test_paid_repeat_templates_cover_eligible_edits_even_with_identical_portraits(self):
+        from collections import Counter
+        for limit in (0, 3):
+            self.template = self.store.create_template(dict(self.raw, max_pages_per_material=limit),
+                self.actor, dict(app_id='1479',product='Dramawave'))['id']
+            self.candidates = (material(1,'101'),material(2,'101'),material(3,'102'))
+            self.pages = [replace(self.pages[0], page_id=str(100*(limit+1)+i)) for i in range(8)]
+            self.profile = profiles({p.page_id:('male','revenge') for p in self.pages})
+            _, rows = self.plan('balanced-'+str(limit))
+            picks = [rows[p.page_id]['material_id'] for p in self.pages]
+            self.assertEqual(set(picks[:3]), {'1','2','3'})
+            self.assertEqual(sorted(Counter(picks).values()), [2,3,3])
+            self.assertTrue(all('mobo_allocation' in json.loads(t['selection_json']) for t in rows.values()))
+
     def test_capacity_matching_can_move_one_of_multiple_owners(self):
         choices = {'A':['1','2'],'B':['1'],'C':['1']}
         owners = {}

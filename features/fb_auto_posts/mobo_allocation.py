@@ -109,7 +109,7 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
                 missing = match_reason(decision, metadata)
                 tier = 0 if not missing else 1 if metadata.get('audience') in decision.weights else 2
                 ranks[m.content_id] = (tier, decision.rank(metadata) if tier < 2 else (0, 0))
-        available.sort(key=lambda m: ranks[m.content_id])
+        available.sort(key=lambda m: (used[m.material_id], ranks[m.content_id]))
         # Other Pages in this run can consume at most page_limit - 1 IDs.
         available = available[:page_limit]
         options[pid] = {m.material_id: m for m in available}
@@ -122,22 +122,27 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
                     for p in pages for mid in options[p]}
         full = {p: [mid for mid in positive[p] if capacity[mid]] for p in pages}
         order = sorted(pages, key=lambda p: (sort_keys[p], len(full[p]), p))
-        owners = {}
-        _extend_matching(full, (p for p in order if full[p]), owners, capacity)
-        matched_pages = {pid for assigned in owners.values() for pid in assigned}
-        remaining = {p: full[p] if p in matched_pages else [mid for mid in options[p] if capacity[mid]]
-                     for p in pages}
-        order = sorted(pages, key=lambda p: (sort_keys[p], len(remaining[p]), p))
-        _extend_matching(remaining, order, owners, capacity)
-        # A full title can leave a Page with just one edge. Only move a
-        # preferred assignment if an allowed fallback fills an extra Page.
-        unassigned = constrained.intersection(pages) - {p for group in owners.values() for p in group}
-        if unassigned:
-            _extend_matching({p: options[p] for p in pages},
-                             (p for p in order if p in unassigned), owners, capacity)
+        from .pool_balance import match, evidence
+        if quota.limit == 1:
+            # Unique by definition. Preserve the two-phase portrait match.
+            owners = {}
+            _extend_matching(full, (p for p in order if full[p]), owners, capacity)
+            matched_pages = {pid for assigned in owners.values() for pid in assigned}
+            remaining = {p: full[p] if p in matched_pages else [mid for mid in options[p] if capacity[mid]]
+                         for p in pages}
+            order = sorted(pages, key=lambda p: (sort_keys[p], len(remaining[p]), p))
+            _extend_matching(remaining, order, owners, capacity)
+            unassigned = constrained.intersection(pages) - {p for group in owners.values() for p in group}
+            if unassigned:
+                _extend_matching({p: options[p] for p in pages},
+                                 (p for p in order if p in unassigned), owners, capacity)
+            assignments = {pid: mid for mid, assigned in owners.items() for pid in assigned}
+        else:
+            # A better portrait remains the tie-breaker within one usage tier.
+            assignments = match({p: options[p] for p in pages}, used, quota.limit,
+                                lambda p, tied: tied[0], order=order)
         for pid in pages:
             picks[pid].reason = EXHAUSTED
-        assignments = {pid: mid for mid, assigned in owners.items() for pid in assigned}
         used.update(assignments.values())
         for pid, mid in assignments.items():
             decision, snap = decisions[pid], snapshots[pid]
@@ -150,6 +155,7 @@ def allocate(store, conn, config, publish_times, snapshots, captions, profiles, 
             picks[pid].material, picks[pid].reason = item, ''
             picks[pid].selection = dict(
                 arm='control', reason='paid_metric_order', tag_profile=portrait,
+                material_allocation=evidence(mid, quota, 'automatic', len(options[pid])),
                 mobo_allocation=dict(policy=POLICY if quota.limit == 1 else 'fb-mobo-profile-paid-page-limit-v1',
                                      max_pages_per_material=quota.limit, material_id=mid, content_id=item.content_id,
                                      metric_dates=list(snap.metric_dates), products=list(config['material_products']),

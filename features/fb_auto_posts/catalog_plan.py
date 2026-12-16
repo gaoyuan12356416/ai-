@@ -409,6 +409,12 @@ def snapshots(repo, config, scopes):
                 lang = scope[0]
                 depth = shared_limit(config, lang, limit, per_drama)
                 copies = per_drama
+                if config.get('_automatic_depth'):
+                    # Keep enough edits of each story for every Page and its
+                    # existing reservations. A different title can be completely
+                    # blocked on an individual Page, even in the same bucket.
+                    copies = max(copies, config['_automatic_depth'])
+                    depth = sum(len(ids) for _, _, _, ids in scope_groups[scope])
                 if deferred:
                     # Do not truncate the material ranking before the Page-specific
                     # percentiles. Only rows with observed metrics need hydration.

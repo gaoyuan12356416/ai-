@@ -17,6 +17,7 @@ def effective_limit(config):
 class MaterialQuota:
     def __init__(self, config, conn=None, run_id=None, *, track_usage=False):
         self.limit = effective_limit(config)
+        self.track_usage = track_usage
         self.counts = Counter()
         if run_id is not None and (self.limit or track_usage):
             # A slot conflict stores the attempted ID for diagnosis only. All
@@ -29,9 +30,9 @@ class MaterialQuota:
         self.full = {mid for mid, count in self.counts.items() if self.limit and count >= self.limit}
 
     def record(self, material_id):
-        if self.limit:
+        if self.limit or self.track_usage:
             self.counts[material_id] += 1
-            if self.counts[material_id] >= self.limit:
+            if self.limit and self.counts[material_id] >= self.limit:
                 self.full.add(material_id)
 
 

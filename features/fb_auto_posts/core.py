@@ -686,6 +686,7 @@ class FBAutoPostStore:
         checked_page_counts(page_rows)
         source_pages = upcoming_claim.scoped(page_rows) if upcoming_claim else page_rows
         paid_priority = mobo_paid_priority(config)
+        automatic = not (hit_drama or config.get('hit_drama_publish') or config.get('hit_material_publish'))
         pool_kind = submitted_pool['pool']['kind'] if submitted_pool and not hit_drama.get('match_policy') else None
         balance_pool = pool_kind in ('material', 'drama')
         with self.connect() as conn:
@@ -712,6 +713,9 @@ class FBAutoPostStore:
             # Bound copies per drama before the repository's global truncation.
             per_drama = per_drama or 20
             candidate_limit = min(5000, max(candidate_limit, len(dw_plan['stories'])*per_drama))
+        # Prelaunch runs decide which titles must be held as each Page is
+        # inserted. Paid Mobo runs have their own portrait-aware matching.
+        balance_pool = balance_pool or (automatic and not paid_priority and dw_plan is None)
         if mobo_plan is None and (not hit_drama or submitted_pool) and upcoming.enabled(config):
             mobo_plan = upcoming.discover(materials,config,self.now_fn())
         if mobo_plan is not None and submitted_pool:
@@ -728,7 +732,8 @@ class FBAutoPostStore:
             # Leave the Page refresh and atomic queue insert inside the same lease.
             catalog_seconds = max(1, min(6900, int(remaining) - 300))
         candidate_snapshots = page_caption.candidate_snapshots({**source_config,'_candidate_limit':candidate_limit,
-            '_balance_drama_pool':pool_kind == 'drama',
+            '_balance_drama_pool':pool_kind == 'drama' or automatic,
+            '_automatic_depth':len(page_rows) + max_reserved if automatic else 0,
             '_candidate_per_drama':per_drama, '_drama_depths':depths,
             '_catalog_seconds':catalog_seconds, '_catalog_trigger':catalog_trigger,
             '_catalog_manual':trigger_type == 'manual',
@@ -839,7 +844,8 @@ class FBAutoPostStore:
 
             # Final Page guards, run-wide assignments and task inserts share
             # one transaction, including continuations of an upcoming run.
-            quota = MaterialQuota(config, conn, run_id if upcoming_claim else None, track_usage=balance_pool)
+            quota = MaterialQuota(config, conn, run_id if upcoming_claim else None,
+                                  track_usage=balance_pool or automatic)
             coverage = None
             if paid_priority or balance_pool or dw_plan is not None:
                 contexts = {p.page_id: page_context(p) for p in page_rows}
@@ -879,7 +885,7 @@ class FBAutoPostStore:
                     if not candidate_pool and page_snapshot.candidates and all(
                             m.content_id in full for m in page_snapshot.candidates):
                         pre_reason = drama_limit.EXHAUSTED
-                    if (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
+                    if not coverage and (not hit_drama or submitted_pool) and (decision.reason or page_snapshot.profile_error or not profile_supported):
                         candidate_pool = diverse_candidates(candidate_pool, candidate_limit, per_drama)
                     scoped_candidates = [item for item in candidate_pool if (allowed is None or item.content_id in allowed)
                         and page_caption.material_eligible(config,page.page_id,item,caption_snapshot)]
@@ -891,12 +897,19 @@ class FBAutoPostStore:
                     if coverage:
                         available, dw_wait, pre_reason = coverage.choose(
                             page.page_id, language, task_publish_at, available, excluded, full)
+                        # Coverage has already checked actual release time,
+                        # daily capacity, held slots and per-Page exclusions.
+                        eligible_count = len(available)
+                        available = pool_balance.least_used(available, quota.counts)
                     if hit_drama and not submitted_pool:
                         material, selection = choose_material(available, excluded, materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
                     else:
                         material, selection = choose_profile_material(available, excluded,
                             decision=decision, snapshot=page_snapshot, candidate_limit=candidate_limit,
                             materials=materials, config=config, page_id=page.page_id, slot_key=slot_key, scores=effect_scores)
+                        if coverage and material is not None:
+                            selection['material_allocation'] = pool_balance.evidence(
+                                material.material_id, quota, 'prelaunch', eligible_count)
                     if material is None and scoped_candidates and not pre_reason and not dw_wait:
                         if not candidates:
                             pre_reason = "fb_auto_no_video_after_drama_cooldown"

@@ -801,7 +801,8 @@ class MaterialRepository:
         # repeating a full source-table scan for each Page language.
         from features.hit_drama_target import content_ids as target_content_ids
         target = config.get('hit_drama_publish')
-        complete_content_scan = inherit_language or bool(target) or profile_mode or bool(social.rules)
+        complete_content_scan = (inherit_language or bool(target) or profile_mode or bool(social.rules)
+                                 or bool(config.get('_automatic_depth')))
         scan_content_ids = target_content_ids(target, language) if target else priority_content_ids
         if (target or {}).get("candidate_pool"):
             from features.publish_candidate_pool import allowed_content

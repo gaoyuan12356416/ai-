@@ -79,7 +79,10 @@ class PageLimit(unittest.TestCase):
         self.materials.candidate_snapshot = lookup
         with patch('features.fb_auto_posts.core.load_profiles',return_value=self.profile):
             self.run_slot('manual-run')
-        self.assertEqual([r['content_id'] for r in self.tasks()[-2:]],['male','male'])
+        # Page 11 cannot use female. Page 12 must take a fresh eligible
+        # alternative before reusing Page 11's only material.
+        self.assertEqual([r['content_id'] for r in self.tasks()[-2:]],['male','female'])
+        self.assertEqual(len({r['material_id'] for r in self.tasks()[-2:]}), 2)
 
     def test_full_pool_is_scoped_and_replay_does_not_consume_capacity(self):
         history(self.store,'11','a',['published','unknown'])

@@ -157,11 +157,11 @@ class PlannerTests(unittest.TestCase):
             self.run_slot('manual-two')
         self.assertEqual([row['material_id'] for row in self.tasks()], ['1', '3'])
 
-    def test_no_page_income_does_not_expand_catalog(self):
+    def test_no_page_income_balances_in_native_rank_order(self):
         with patch('features.fb_auto_posts.core.load_profiles', return_value=({'pages': {}}, {})):
             self.run_slot('manual-one')
         self.assertFalse(any(config['_profile_selection'] for config in self.configs))
-        self.assertEqual([row['material_id'] for row in self.tasks()], ['1', '1'])
+        self.assertEqual([row['material_id'] for row in self.tasks()], ['1', '2'])
         self.assertEqual(json.loads(self.tasks()[0]['selection_json'])['tag_profile']['fallback_reason'], 'no_revenue_history')
 
     def test_run_limits_originals_independently_of_drama_and_video_mode(self):
@@ -173,7 +173,7 @@ class PlannerTests(unittest.TestCase):
         with patch('features.fb_auto_posts.core.load_profiles', return_value=profiles({})):
             run = self.run_slot('limited')
             self.assertTrue(self.run_slot('limited')['idempotent'])
-            self.assertEqual([r['material_id'] for r in self.tasks()], ['1','1','2','2',''])
+            self.assertEqual([r['material_id'] for r in self.tasks()], ['1','2','1','2',''])
             self.assertEqual(self.tasks()[-1]['skip_reason'], EXHAUSTED)
             detail = self.store.get_run(run['run_id'],self.actor)['run']
             self.assertIn('上限',detail['skipped_pages'][0]['message'])
@@ -209,19 +209,61 @@ class PlannerTests(unittest.TestCase):
         audit = json.loads(tasks[1]['selection_json'])['tag_profile']
         self.assertEqual(audit['fallback_level'], 'audience')
 
-    def test_unprofiled_page_recreates_global_bound_before_drama_cooldown(self):
+    def test_automatic_cooldown_before_depth_retains_last_eligible_material(self):
         self.enable_drama_cooldown()
         self.rows = tuple(material(i, f'old-{i}') for i in range(1, 1001)) + (material(1001, 'preferred'),)
         self.labels = {(row.content_id, 'en'): classification('male', 'revenge') for row in self.rows[:-1]}
         self.labels[('preferred', 'en')] = classification('female', 'sweet_romance')
         profile = profiles({'11': ('female', 'sweet_romance')})
         with patch('features.fb_auto_posts.core.load_profiles', return_value=profile), patch(
-                'features.fb_auto_posts.core.cooldown_content_ids', return_value={row.content_id for row in self.rows[:-1]}):
+                'features.fb_auto_posts.pool_balance.cooldown_content_ids', return_value={row.content_id for row in self.rows[:-1]}):
             self.run_slot('manual-one')
         tasks = self.tasks()
         self.assertEqual(tasks[0]['content_id'], 'preferred')
-        self.assertEqual(tasks[1]['status'], 'skipped')
-        self.assertEqual(tasks[1]['skip_reason'], 'fb_auto_no_video_after_drama_cooldown')
+        self.assertEqual([row['material_id'] for row in tasks], ['1001','1001'])
+        self.assertEqual(tasks[1]['status'], 'planned')
+
+    def test_automatic_profile_breaks_ties_beyond_global_depth(self):
+        self.rows = tuple(material(i, 'male') for i in range(1, 1002)) + (material(1002, 'female'),)
+        with patch('features.fb_auto_posts.core.load_profiles', return_value=self.profile):
+            self.run_slot('late')
+        self.assertEqual([t['content_id'] for t in self.tasks()], ['female', 'male'])
+
+    def test_scheduled_run_uses_all_edits_before_repeating(self):
+        from collections import Counter
+        self.enable_drama_cooldown()
+        tid = self.template['id']
+        self.store.set_template_status(tid, True, self.actor, 1)
+        self.page_rows = [replace(self.page_rows[0], page_id=str(i)) for i in range(101, 156)]
+        self.rows = tuple(material(i, 'same') for i in range(1, 25))
+        at = NOW.isoformat(timespec='seconds')
+        with self.store.connect() as conn:
+            conn.execute("""INSERT INTO fb_auto_due_slot(template_id,template_version,slot_key,
+                planned_publish_at_utc,created_at_utc,updated_at_utc,trigger_type)
+                VALUES(?,1,'daily:10:30',?,?,?,'auto')""", (tid, at, at, at))
+        self.store.claim_due_slot('test')
+        with patch('features.fb_auto_posts.core.load_profiles', return_value=profiles({})):
+            self.store.create_run(tid, 'daily:10:30', 'auto', self.actor, self.pages,
+                                  self.materials, expected_template_version=1)
+        rows = self.tasks()
+        picks = [t['material_id'] for t in rows]
+        self.assertEqual(len(set(picks[:24])), 24)
+        self.assertEqual(sorted(Counter(picks).values()), [2]*17 + [3]*7)
+        for t in rows:
+            info = json.loads(t['selection_json'])['material_allocation']
+            self.assertEqual((info['pool_kind'],info['distinct_this_pass']), ('automatic',24))
+
+    def test_constrained_page_retains_only_edit_others_use_alternatives(self):
+        self.rows = tuple(material(i, 'same') for i in range(1, 4))
+        self.page_rows = [replace(self.page_rows[0], page_id=str(i)) for i in range(11, 14)]
+        def excluded(conn, pid, days):
+            return {'2','3'} if pid == '13' else set()
+        with patch('features.fb_auto_posts.core.load_profiles', return_value=profiles({})), \
+             patch.object(self.store, '_cooldown_material_ids', side_effect=excluded):
+            self.run_slot('held')
+        rows = self.tasks()
+        self.assertEqual(rows[-1]['material_id'], '1')
+        self.assertEqual({t['material_id'] for t in rows}, {'1','2','3'})
 
 
 class CatalogCoverageTests(unittest.TestCase):
