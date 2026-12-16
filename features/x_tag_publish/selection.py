@@ -8,6 +8,27 @@ from features.x_auto_posts.x_sidecar import XPostAutoBridgeClient
 from .policy import Decision, ranked_dramas, language
 
 
+def fill_requested_durations(rows):
+    """Only selected, scoped IDs may request a bounded video metadata probe."""
+    from decimal import Decimal
+    from time import monotonic
+    from features.material_duration import missing, probe_once
+    from features.x_posts.source_duration import probe_source_metadata_duration
+    from features.x_posts.selector import normalize_material_url
+
+    stop = monotonic() + 8
+    result = []
+    for row in rows:
+        if (getattr(row, 'material_type', None) == 2 and row.is_delete == 0
+                and missing(row.video_duration) and monotonic() < stop):
+            n = probe_once(row.material_id, row.media_url,
+                           lambda url: probe_source_metadata_duration(normalize_material_url(url), deadline=stop))
+            if n:
+                row = replace(row, video_duration=Decimal(str(n)))
+        result.append(row)
+    return result
+
+
 def _check_slot_error(exc):
     if getattr(exc, 'code', '') in ('x_mobo_upcoming_daily_full', 'x_mobo_upcoming_paused'):
         raise NoEligibleMaterial({exc.code: 1}) from None
@@ -148,6 +169,8 @@ class ProfileSelector(TwoStageSelector):
         if hit:
             selected = hit.get('assignments', {}).get(str(request.account_id), {}).get('material_id')
             rows = [row for row in rows if str(row.material_id) == selected]
+        if (pool and pool.get('pool', {}).get('kind') == 'material') or hit:
+            rows = fill_requested_durations(rows)
         return super()._eligible_materials(request, drama, rows, blacklist, metrics, rejection_counts)
 
     def _select(self, request, *, reserve):

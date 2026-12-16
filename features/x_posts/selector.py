@@ -624,8 +624,15 @@ class DramawaveCandidateSelector:
                     "素材 %s 的视频时长数据无效" % material_id,
                 ) from None
             if source_duration <= 0:
+                from features.material_duration import lookup, remember, missing
+                raw_url = row.get("material_url")
+                if missing(row.get("video_duration")):
+                    source_duration = lookup(material_id, raw_url) or 0.0
+            if source_duration <= 0:
                 try:
                     source_duration = _float(probe_source_duration(material_url), "video_duration")
+                    if source_duration > 0:
+                        remember(material_id, raw_url, source_duration)
                     if source_duration <= 0:
                         raise CandidateSelectionError("empty measured duration")
                 except (XPostError, OSError, CandidateSelectionError):

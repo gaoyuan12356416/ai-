@@ -607,8 +607,8 @@ class ReadOnlyMySQLRepository:
                AND s.type=%s
                AND s.is_delete=%s
                AND {material_language} IN ({language_params})
-               AND s.video_duration>%s
-               AND s.video_duration<=%s
+               AND ((s.video_duration>%s AND s.video_duration<=%s)
+                    OR s.video_duration IS NULL OR s.video_duration=0)
                {upload_sql}
              ORDER BY s.id
         """.format(schema=self.schema, upload_sql=upload_sql, language_params=",".join("%s" for _ in languages),
@@ -625,8 +625,11 @@ class ReadOnlyMySQLRepository:
             MAX_X_AUTO_DURATION_SECONDS,
             *upload_params,
         )
+        from features.material_duration import cached_rows
         rows: List[MaterialSourceRow] = []
-        for row in self._stream_select(sql, params):
+        # Read only this already-scoped story and language. Broad queries never
+        # download media. A missing value still fails the normal hard gate.
+        for row in cached_rows(self._stream_select(sql, params)):
             try:
                 material_type = int(row.get("material_type"))
                 is_delete = int(row.get("is_delete"))

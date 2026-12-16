@@ -47,6 +47,8 @@ class CachedSelector(DramawaveCandidateSelector):
         row = self.raw.get(material_id)
         if not row:
             return []
+        from features.material_duration import cached_rows, remember
+        row = cached_rows([row], url="material_url")[0] if row.get("material_id") else row
         # Browsing never probes a page of media. Explicit selections may read
         # bounded MP4 metadata, but never trigger the legacy full-download fallback.
         try:
@@ -61,6 +63,7 @@ class CachedSelector(DramawaveCandidateSelector):
                     deadline=self.probe_deadline)
             except (XPostError, ValueError, OSError):
                 raise PoolCandidateRejection('material_duration_missing', '素材已找到，但暂未读到视频时长，请稍后按完整素材 ID 重试') from None
+            remember(material_id, row.get("material_url"), duration)
             row = {**row, 'video_duration': duration}
         return [row]
 
