@@ -23,7 +23,7 @@
     iap:{label:'充值收入 (USD)',hint:'应用内购买',color:'#467ab2',money:true},
     iaa:{label:'IAA 广告收入 (USD)',hint:'按 UTC 收益日统计',color:'#278877',money:true},
     refunds:{label:'退款 (USD)',hint:'退款金额',color:'#c39496',money:true},
-    published_count:{label:'成功发布数',hint:'已确认完成的目标发布 · 按 UTC 发布日',color:'#4e809e'},
+    published_count:{label:'成功发布数',hint:'按确认回执去重 · 北京时间 08:00 换日',color:'#4e809e'},
     post_count:{label:'X Post 数',hint:'X 目标账号 Post',color:'#537bb7'},
     repost_count:{label:'X Repost 数',hint:'X 目标账号 Repost',color:'#7695ae'},
     install_rate:{label:'安装率',percent:true},pay_rate:{label:'付费率',percent:true},links:{label:'生成链接数',hint:'所选 UTC 日期内创建的有效链接',color:'#8a99b0'},
@@ -334,24 +334,25 @@
       return false;
     } finally { if (current === serial && generation === epoch) { busy = false; updateControls(); } }
   }
-  function isYesterday() {
-    const day = utcDate(new Date(Date.now() - 86400000));
-    return applied?.get('start') === day && applied.get('end') === day;
+  function followsUpdates() {
+    const start = applied?.get('start'), end = applied?.get('end');
+    const now = Date.now(), today = utcDate(new Date(now));
+    return (start <= today && today <= end) || (start === end && end === utcDate(new Date(now - 86400000)));
   }
-  function canFollowYesterday() {
+  function canFollowUpdates() {
     return allowed && !document.hidden && !busy && !dirty && !exporting && !retained
-      && report?.meta.warehouse_version && isYesterday()
+      && report?.meta.warehouse_version && followsUpdates()
       && !$('#fetch-report-data')?.disabled && !document.querySelector('.multi-filter[open]');
   }
   let checkingVersion = false;
-  async function followYesterday() {
-    if (checkingVersion || !canFollowYesterday()) return;
+  async function followUpdates() {
+    if (checkingVersion || !canFollowUpdates()) return;
     const current = serial, generation = epoch, version = report.meta.warehouse_version;
     checkingVersion = true;
     try {
       // GET only. Never start a collection when a report tab is left open.
       const result = await request(API + '/refresh?after=' + encodeURIComponent(version));
-      if (generation !== epoch || current !== serial || !canFollowYesterday()) return;
+      if (generation !== epoch || current !== serial || !canFollowUpdates()) return;
       if (result.state === 'complete' && result.version > version) {
         await loadReport(new URLSearchParams(applied));
       }
@@ -445,10 +446,35 @@
     const max = Math.max(1,...rows.map(row => finite(row[key]) ? Math.abs(Number(row[key])) : 0));
     $('#ranking-chart').innerHTML = rows.map((row,index) => `<div class="ranking-row"><span class="ranking-position">${index+1}</span><div class="ranking-content"><div class="ranking-copy"><span title="${esc(row.label)}">${esc(row.label || '未标记分组')}</span><strong>${metricDisplay(row,key)}</strong></div><div class="ranking-track" aria-hidden="true"><span style="width:${finite(row[key]) ? Math.abs(Number(row[key]))/max*100 : 0}%"></span></div></div></div>`).join('');
   }
+  const beijingTime = new Intl.DateTimeFormat('zh-CN', {
+    timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+  });
+  function batchStart(meta) {
+    // warehouse_refresh.refresh stamps the version at collection start, before
+    // reading receipts. fetched_at is the later time the verified view was built.
+    const parts = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)\d{8}Z$/.exec(meta.warehouse_version || '');
+    if (!parts) return '';
+    const [,year,month,day,hour,minute] = parts;
+    const start = Date.parse(year + '-' + month + '-' + day + 'T' + hour + ':' + minute + ':00Z');
+    return Number.isFinite(start) ? beijingTime.format(start) : '';
+  }
+  function renderPublicationWindow() {
+    const note = $('#publication-window');
+    if (!note) return; // Previously cached markup.
+    const {start,end} = report.meta;
+    const first = Date.parse(start + 'T00:00:00Z'), until = Date.parse(end + 'T00:00:00Z') + 86400000;
+    note.hidden = !Number.isFinite(first) || !Number.isFinite(until);
+    if (note.hidden) return;
+    const period = beijingTime.format(first) + (until <= Date.now() ? ' 至 ' + beijingTime.format(until) + ' 前' : ' 起');
+    const batch = batchStart(report.meta);
+    note.textContent = '成功发布数按 UTC 统计（北京时间 ' + period + '）'
+      + (batch ? ' · 本批于 ' + batch + ' 开始采集' : '') + ' · 发布监测「今天」从北京时间 00:00 起算';
+  }
   function renderTable() {
     const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...tableMetricKeys,...unitMetricKeys];
     const sort = applied.get('sort'),direction = applied.get('direction');
     $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ') + ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条';
+    renderPublicationWindow();
     // Older cached HTML can load this script before it includes the cost note.
     let unitMetricNote = $('#unit-metric-note');
     if (!unitMetricNote) {
@@ -536,9 +562,15 @@
     $('#report-content').classList.remove('hidden'); scopeLabel(report.meta.scope);
     const platforms = applied.getAll('platform');
     $('#report-period').textContent = (report.meta.start || applied.get('start')) + ' — ' + (report.meta.end || applied.get('end')) + ' · UTC · ' + (platforms.length ? platforms.map(platformLabel).join(' / ') : '全部渠道') + (report.quality.complete === false ? ' · 合计不完整' : '');
-    $('#report-updated').textContent = report.meta.data_source === 'ads_ai_hourly_warehouse'
-      ? '每小时更新 · 最近同步：' + stamp(report.meta.fetched_at) + (report.meta.snapshot_stale ? ' · 更新延迟，正在显示上次成功数据' : '') + (isYesterday() ? ' · 新数据就绪后自动刷新' : '')
-      : '源数据更新：' + stamp(report.meta.source_updated_at) + ' · 查询时间：' + stamp(report.meta.fetched_at);
+    if (report.meta.data_source === 'ads_ai_hourly_warehouse') {
+      const batch = batchStart(report.meta), generated = Date.parse(report.meta.fetched_at);
+      const timing = [batch && batch + ' 开始采集', Number.isFinite(generated) && beijingTime.format(generated) + ' 生成报表'];
+      $('#report-updated').textContent = ['每小时更新', ...timing, (batch || Number.isFinite(generated)) && '北京时间',
+        report.meta.snapshot_stale && '更新延迟，正在显示上次成功数据', followsUpdates() && '新数据就绪后自动刷新'
+      ].filter(Boolean).join(' · ');
+    } else {
+      $('#report-updated').textContent = '源数据更新：' + stamp(report.meta.source_updated_at) + ' · 查询时间：' + stamp(report.meta.fetched_at);
+    }
     renderQuality(); renderKpis(); renderGantt(); renderTrend(); renderConversion(); renderRanking(); renderTable(); updateControls();
   }
   async function exportCsv() {
@@ -650,7 +682,7 @@
   document.addEventListener('click',event => { document.querySelectorAll('.multi-filter[open]').forEach(node => { if (!event.composedPath().includes(node)) node.open = false; }); });
   document.addEventListener('keydown',event => { if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(node => { node.open = false; }); });
   window.addEventListener('pagehide',() => { ++epoch; ++serial; ++exportSerial; reportController?.abort(); exportController?.abort(); });
-  window.setInterval(followYesterday, 60000);
-  document.addEventListener('visibilitychange', followYesterday);
+  window.setInterval(followUpdates, 60000);
+  document.addEventListener('visibilitychange', followUpdates);
   void initialize();
 })();
