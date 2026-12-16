@@ -631,27 +631,28 @@
 
   // These entries still authorize legacy API requests in navigation.json.
   // Apply this rule only when projecting that configuration into sidebar links.
-  const RETIRED_TT_SHORTCUTS = new Map([
+  const RETIRED_SHORTCUTS = new Map([
+    ["youtubeAnalytics", "/youtube-analytics.html"],
     ["ttAccountSettings", "/tt-account-settings.html"],
     ["ttPostPool", "/tt-post-pool.html"],
     ["ttAutoPublishTemplates", "/tt-auto-publish-templates.html"],
     ["ttAutoPublishRuns", "/tt-publish-logs.html"],
   ]);
-  const retiredTtPaths = new Set([
-    ...RETIRED_TT_SHORTCUTS.values(),
+  const retiredShortcutPaths = new Set([
+    ...RETIRED_SHORTCUTS.values(),
     "/tt-auto-publish-template.html",
     "/tt-auto-publish-runs.html",
   ]);
 
-  function retiredTtShortcut(item) {
-    if (RETIRED_TT_SHORTCUTS.has(item.key) || RETIRED_TT_SHORTCUTS.has(item.view)) return true;
+  function retiredShortcut(item) {
+    if (RETIRED_SHORTCUTS.has(item.key) || RETIRED_SHORTCUTS.has(item.view)) return true;
     const href = navItemHref(item);
     if (!href || href === "#") return false;
     try {
       const target = new URL(href, window.location.href);
       if (target.origin !== window.location.origin) return false;
-      if (target.hash && RETIRED_TT_SHORTCUTS.has(target.hash.slice(1))) return true;
-      return !href.startsWith("#") && retiredTtPaths.has(target.pathname);
+      if (target.hash && RETIRED_SHORTCUTS.has(target.hash.slice(1))) return true;
+      return !href.startsWith("#") && retiredShortcutPaths.has(target.pathname);
     } catch {
       return false;
     }
@@ -1014,7 +1015,7 @@
   function buildNavHtml(config, options) {
     return sortItems(config).map(group => {
       if (!visibleFor(options.auth || {}, group)) return "";
-      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredTtShortcut(item));
+      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredShortcut(item));
       if (!items.length) return "";
       // The global pool inherits the channel list's existing module and visibility.
       const source = items.findIndex(item => item.key === "youtubeChannelList");
