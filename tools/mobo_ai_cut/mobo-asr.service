@@ -1,0 +1,33 @@
+[Unit]
+Description=MoboReels private speech timestamps on HK GPU
+After=local-fs.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=mobo-asr
+Group=mobo-asr
+WorkingDirectory=/opt/mobo-asr/current
+RuntimeDirectory=mobo-asr
+RuntimeDirectoryMode=0700
+UMask=0077
+Environment=HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=0
+Environment=LD_LIBRARY_PATH=/data/gaoyuan-studio/venv/lib/python3.10/site-packages/nvidia/cublas/lib:/data/gaoyuan-studio/venv/lib/python3.10/site-packages/nvidia/cudnn/lib
+ExecStart=/data/gaoyuan-studio/venv/bin/python -I -B -u /opt/mobo-asr/current/speech_worker.py serve
+Restart=on-failure
+RestartSec=20
+Nice=10
+MemoryMax=6G
+CPUQuota=200%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+
+[Install]
+WantedBy=multi-user.target

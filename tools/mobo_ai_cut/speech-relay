@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fixed command only. This is also the restricted account's login shell.
+exec /usr/bin/python3 -I -B /opt/mobo-asr/current/speech_worker.py relay

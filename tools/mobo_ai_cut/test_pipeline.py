@@ -110,3 +110,20 @@ class Scheduling(unittest.TestCase):
         backoff(k,self.tasks,"busy",True)
         self.assertEqual(choose(self.tasks,set(),2,Counter(),self.cap,3)["number"],2)
         self.assertIsNone(choose(self.tasks,{2},2,Counter(),self.cap,3))
+
+
+class SpeechTests(unittest.TestCase):
+    def test_reject_bad_audio(self):
+        import io
+        import json
+        import hashlib
+        from speech_worker import packet
+        data = b"x" * 90
+        hdr = dict(size=len(data), lang="en", digest=hashlib.sha256(data).hexdigest())
+        def read(a, b):
+            return packet(io.BytesIO(json.dumps(a).encode() + b"\n" + b))
+        self.assertEqual(read(hdr,data)[-1],data)
+        for head, pcm in ((hdr,data[:-1]),(hdr,b"m"+data[1:]),({**hdr,"size":32000000},data),
+                          ({**hdr,"lang":"not a code"},data),({**hdr,"digest":"wrong"},data)):
+            with self.assertRaises(ValueError):
+                read(head, pcm)
