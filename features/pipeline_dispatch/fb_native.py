@@ -27,6 +27,10 @@ from features.fb_video_publish import moboreels
 from features.fb_auto_posts.moboreels import ensure_link as ensure_moboreels_link
 
 CPU_PROFILE = "fb-post-random-overlay-libx264-480x854-v1"
+GPU_PROFILE = PROFILE.replace("720x1280", "480x854")
+# Only new Facebook auto preparations for these templates opt in. The
+# stored descriptor, including absence of an override, wins on recovery.
+NVENC_CQ23_TEMPLATES = frozenset({8, 13})
 _INITIALIZE_LOCK = threading.Lock()
 
 class FBNativeBridge:
@@ -272,9 +276,13 @@ class FBNativeBridge:
                         source = prepare_source_url(task["source_media_url"]) if policy else task["source_media_url"]
                     else:
                         source = obj(task["snapshot_json"])["material"]["media_url"]
-                    profile = CPU_PROFILE if job.get("executor_backend") == "cpu" else PROFILE.replace("720x1280", "480x854")
+                    profile = CPU_PROFILE if job.get("executor_backend") == "cpu" else GPU_PROFILE
                     descriptor = {"kind": "fb_prepare", "request": {"job_id": task["gpu_job_id"], "content_id": task["content_id"],
                                   "source_url": source, "source_trim_tail_seconds": 0, "video_template": task.get("video_template") or "random_overlay", "expected_profile": profile}}
+                    if (family == "auto" and profile == GPU_PROFILE
+                            and task.get("template_id") in NVENC_CQ23_TEMPLATES
+                            and descriptor["request"]["video_template"] == "random_overlay"):
+                        descriptor["request"]["nvenc_cq"] = 23
                     if family == "video" and task.get("source_kind") == "pool":
                         descriptor["request"]["page_pool"] = True
                     descriptor["required_capabilities"] = prepare_capabilities("fb", profile, "cpu" if profile == CPU_PROFILE else "gpu", job)

@@ -29,6 +29,7 @@ class FBSourceLockTests(unittest.TestCase):
         self.runtime = SimpleNamespace(store=self.auto, executor=SimpleNamespace(live_enabled=True),
             pages=SimpleNamespace(eligible_credentials=credentials),
             manual_worker=SimpleNamespace(store=self.video, sources=None,
+                _moboreels_link=lambda task, **kw: task,
                 _task_credentials=lambda task: credentials(task['page_id'])))
         self.bridge = FBNativeBridge(self.runtime)
         self.claim = {'claim_token': 'a' * 32, 'node_id': 'fixture-node'}

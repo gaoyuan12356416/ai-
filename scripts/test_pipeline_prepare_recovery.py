@@ -11,7 +11,6 @@ from features.fb_auto_posts.core import FBAutoPostStore
 from features.fb_video_publish.core import Store as FBVideoStore
 from features.pipeline_dispatch.fb_native import FBNativeBridge, CPU_PROFILE
 from features.pipeline_dispatch.adapters import AdapterError
-from scripts import test_pipeline_tt_bridge as tt_fixtures
 
 
 class FBPrepareRecoveryTests(unittest.TestCase):
@@ -37,7 +36,7 @@ class FBPrepareRecoveryTests(unittest.TestCase):
                 gpu_job_id,created_at_utc,updated_at_utc) VALUES('manual','batch','tenant','owner','page','material2','content2',
                 1,1,?,'2026-11-02','random_overlay','queued',?,'planned','ready',?,?,?)""", (instant, snapshot, 'm' * 32, instant, instant))
         self.runtime = SimpleNamespace(store=self.auto, executor=SimpleNamespace(live_enabled=True),
-            manual_worker=SimpleNamespace(store=self.video))
+            manual_worker=SimpleNamespace(store=self.video, _moboreels_link=lambda task, **kw: task))
         self.bridge = FBNativeBridge(self.runtime)
 
     def reserve(self, family, generation=1, backend='cpu'):
@@ -47,6 +46,42 @@ class FBPrepareRecoveryTests(unittest.TestCase):
                'executor_capabilities': ['catalog:fb:' + ('a' if generation == 1 else 'b') * 64]}
         claim = {'claim_token': str(generation) * 32, 'node_id': backend + '-node'}
         return job, claim, self.bridge.reserve(job, claim)
+
+    def _use_template(self, template_id):
+        with self.auto.connect() as conn:
+            conn.execute("BEGIN")
+            conn.execute("PRAGMA defer_foreign_keys=ON")
+            for table, field in (("fb_auto_template","id"), ("fb_auto_template_version","template_id"),
+                                 ("fb_auto_run","template_id"), ("fb_auto_task","template_id")):
+                conn.execute(f"UPDATE {table} SET {field}=? WHERE {field}=1", (template_id,))
+            conn.commit()
+
+    def test_8_gpu_cq_survives_reclaim(self):
+        self._use_template(8)
+        _, _, first = self.reserve('auto', backend='gpu')
+        self.assertEqual(first['request']['nvenc_cq'], 23)
+        self.assertEqual(first['request']['expected_profile'], 'tt-post-random-overlay-h264-480x854-v3')
+        self.assertEqual(first, self.reserve('auto', 2, 'gpu')[2])
+
+    def test_13_gpu_cq(self):
+        self._use_template(13)
+        self.assertEqual(self.reserve('auto', backend='gpu')[2]['request']['nvenc_cq'],23)
+
+    def test_13_frozen_cq21_stays_legacy(self):
+        self._use_template(13)
+        with patch('features.pipeline_dispatch.fb_native.NVENC_CQ23_TEMPLATES', frozenset()):
+            first = self.reserve('auto', backend='gpu')[2]
+        self.assertNotIn('nvenc_cq', first['request'])
+        self.assertEqual(first, self.reserve('auto', 2, 'gpu')[2])
+
+    def test_cpu_and_manual_never_take_gpu_override(self):
+        self._use_template(8)
+        self.assertNotIn('nvenc_cq', self.reserve('auto', backend='cpu')[2]['request'])
+        self.assertNotIn('nvenc_cq', self.reserve('video', backend='gpu')[2]['request'])
+
+    def test_unrelated_fb_template_unchanged(self):
+        self._use_template(11)
+        self.assertNotIn('nvenc_cq', self.reserve('auto', backend='gpu')[2]['request'])
 
     def test_auto_and_manual_reclaim_same_descriptor_without_waiting_native_lease(self):
         for family in ('auto', 'video'):
@@ -105,6 +140,7 @@ class FBPrepareRecoveryTests(unittest.TestCase):
 
 class TTPrepareRecoveryTests(unittest.TestCase):
     def setUp(self):
+        from scripts import test_pipeline_tt_bridge as tt_fixtures
         self.fixture = tt_fixtures.TTBridgeTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
@@ -161,6 +197,7 @@ class TTPrepareRecoveryTests(unittest.TestCase):
 
 class TTManualPrepareRecoveryTests(unittest.TestCase):
     def setUp(self):
+        from scripts import test_pipeline_tt_bridge as tt_fixtures
         self.fixture = tt_fixtures.PoolBridgeTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
