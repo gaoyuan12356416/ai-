@@ -44,3 +44,27 @@ class Coverage(unittest.TestCase):
             result = coverage({"4"})
         self.assertNotIn("any_platform", result)
         self.assertEqual(result["x"]["unavailable"], "OSError")
+
+
+class ReviewCounts(unittest.TestCase):
+    def test_approved_plus_revisions_are_counted_once(self):
+        import tempfile
+        from pathlib import Path
+        from common import save
+        from delivery import review_counts
+
+        bad = dict(sha="a", rubric=[24, 24, 18, 14, 13], safe=True, opening_coherent=False)
+        good = dict(sha="b", rubric=[24, 24, 19, 14, 14], safe=True, opening_coherent=True)
+        good["pass"] = True
+        seq = [dict(row=dict(sid="1"), qa=dict(sha="b"), mark=good, previous_reviews=[bad])]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            save(d / "scratch" / "0001-1" / "v1" / "score.json", bad)
+            save(d / "rejects" / "2.json", dict(reviews=[dict(bad, sha="c", rubric=[20, 20, 16, 12, 11])]))
+            result = review_counts(d, seq, True)["legacy"]
+            self.assertTrue((d/"review-index.json").exists())
+            self.assertEqual(review_counts(d,seq)["legacy"],result)
+            self.assertEqual(
+                result,
+                dict(unique_files=3, story_ids=2, high_score_veto=1, max_score=95, below_90=1, approved=1),
+            )

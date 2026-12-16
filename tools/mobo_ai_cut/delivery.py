@@ -100,7 +100,48 @@ def coverage(ids):
     return summary
 
 
-def snapshot(d):
+def review_counts(d, seq, record_index=False):
+    # Deduplicate retries and approved files. A scan of rejects alone is biased.
+    marks = load(d / "review-index.json", {})
+
+    def record(sid, mark):
+        if not isinstance(mark, dict) or not mark.get("sha") or not mark.get("rubric"):
+            return
+        compact = {k: mark[k] for k in ("scheme", "safe", "pass", "opening_coherent", "rubric") if k in mark}
+        marks[mark["sha"]] = (sid, compact)
+
+    for path in (d / "rejects").glob("*.json"):
+        for mark in load(path, {}).get("reviews", []):
+            record(path.stem, mark)
+    for path in (d / "scratch").glob("*/v*/score.json"):
+        record(path.parent.parent.name.split("-")[-1], load(path))
+    for s in seq:
+        for mark in s.get("previous_reviews", []) + [s["mark"]]:
+            record(s["row"]["sid"], mark)
+    if record_index:
+        save(d / "review-index.json", marks)
+    result = {}
+    for scheme in sorted({m.get("scheme", "legacy") for _, m in marks.values()}):
+        rows = [(sid, m) for sid, m in marks.values() if m.get("scheme", "legacy") == scheme]
+        scores = [sum(m["rubric"]) for _, m in rows]
+        result[scheme] = dict(
+            unique_files=len(rows),
+            story_ids=len({sid for sid, _ in rows}),
+            high_score_veto=sum(
+                sum(m["rubric"]) >= 90
+                and not (
+                    m.get("safe") is True and m.get("pass") is True and m.get("opening_coherent") is True
+                )
+                for _, m in rows
+            ),
+            max_score=max(scores),
+            below_90=sum(score < 90 for score in scores),
+            approved=len({s["qa"]["sha"] for s in seq if s["mark"].get("scheme", "legacy") == scheme}),
+        )
+    return result
+
+
+def snapshot(d,record_index=False):
     meta = load(d / "meta.json")
     seq = slots(d)
     verified = [s for s in seq if s["state"] == "verified"]
@@ -120,7 +161,7 @@ def snapshot(d):
         lease = load(p, {})
         if not lease or lease.get("sid") in {s["row"]["sid"] for s in seq}:
             continue
-        if lease.get("after", 0) > now().timestamp():
+        if not lease.get("number") or lease.get("after", 0) > now().timestamp():
             step = "backoff"
         elif not (folder / "source.json").exists():
             step = "source"
@@ -146,6 +187,7 @@ def snapshot(d):
         intake=dict(Counter(s["state"] for s in seq)),
         scores=dict(Counter(sum(s["mark"]["rubric"]) for s in verified)),
         pending_work=dict(counts),
+        reviews=review_counts(d, seq,record_index),
         rejected=len(list((d / "rejects").glob("*.json"))),
         delivery=report,
         complete=report.get("any_platform") == TARGET,
@@ -168,7 +210,7 @@ def main():
         if not (d / "meta.json").is_file():
             continue
         try:
-            report = snapshot(d)
+            report = snapshot(d, args.record)
             if args.record:
                 save(d / "delivery.json", report)
             print(json.dumps(report, ensure_ascii=False))

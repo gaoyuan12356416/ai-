@@ -223,6 +223,7 @@ def make_one(row, src, root, history, meta, n):
                     cut=plan,
                     qa=qa,
                     mark=mark,
+                    previous_reviews=[m for _, m in feedback if isinstance(m, dict) and m.get("sha")],
                     req=req,
                     number=n,
                     folder=str(directory),
@@ -464,8 +465,12 @@ def main():
     if state["reviewed"] < meta["target"]:
         state = work(rt, cos, d, meta, deadline)
     until = min(deadline, time.time() + 60 * 90)
-    while state["reviewed"] > state["verified"] and time.time() < until:
-        time.sleep(110)
+    while state["reviewed"] > state["verified"] and time.time() < deadline:
+        # Late duration jobs can finish after the usual 90 minutes. Once every
+        # remaining request is accepted, this is strictly receipt readback.
+        if time.time() >= until and not set(state["progress"]) <= {"verified", "waiting_duration"}:
+            break
+        time.sleep(110 if time.time() < until else 300)
         state = reconcile_day(rt, cos, d)
     state = reconcile_day(rt, cos, d, True)
     note("final", state["verified_today"], state["progress"], state["watch"])
