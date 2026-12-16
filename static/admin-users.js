@@ -59,7 +59,9 @@ function catalog(nav, backend, retired) {
       if (key === "x_video_publish") info = "当前侧栏的 X 手动发布归属「X 账号与发布」。";
       if (inactive) info = "仅保留历史记录，可单独收回。";
       const alias = key.startsWith("fb_") ? "FB" : key.startsWith("tt_") ? "TT" : key.startsWith("youtube_") ? "YT" : "";
-      const index = [group, linked?.group, title, original, info, ...pages, alias, key, ...pages.map(p=>p.replace(/TikTok/gi,"TT").replace(/Facebook/gi,"FB"))].join(" ");
+      // Descriptions often mention other modules to explain a distinction. Search only actual names.
+      const aliases = pages.map(p=>p.replace(/TikTok/gi,"TT").replace(/Facebook/gi,"FB"));
+      const index = [group, linked?.group, title, original, ...pages, alias, key, ...aliases].join(" ");
       return {key, group, title, info, index, inactive, needs:[...(linked?.needs || [])]};
     });
   }
@@ -306,18 +308,18 @@ export function createDirectory(root, api, toast) {
     if (editor.targets.every(u=>!!u.permissions[key] === on)) editor.patch.delete(key);
     else editor.patch.set(key,on);
   }
-  function start(targets) {
+  function start(targets, preset=false) {
     if (!targets.length) return;
-    editor = {targets,patch:new Map(),q:"",group:""};
+    editor = {targets,preset,patch:new Map(),q:"",group:""};
     edit();
   }
   function edit() {
     pending = null;
-    const {targets, q} = editor;
-    const single = targets.length===1, u = targets[0];
+    const {targets, q, preset} = editor;
+    const single = !preset && targets.length===1, u = targets[0];
     const admin = single && roleAdmin(u);
-    const title = single ? `${u.name || u.en_name || u.user_id} · ${admin?"管理员":"普通用户"}` : `批量配置 · ${targets.length} 人`;
-    const hint = single ? `ID ${u.user_id}  ·  团队 ${u.tenant_key || "—"}  ·  首次登录 ${dateText(u.first_login_at)}` :
+    const title = preset ? "新建权限方案" : single ? `${u.name || u.en_name || u.user_id} · ${admin?"管理员":"普通用户"}` : `批量配置 · ${targets.length} 人`;
+    const hint = preset ? "勾选要复用的权限，也可以参考现有方案或同事。保存方案不会改变用户权限。" : single ? `ID ${u.user_id}  ·  团队 ${u.tenant_key || "—"}  ·  首次登录 ${dateText(u.first_login_at)}` :
       "横线表示部分用户有权限。勾选为全部开通，取消勾选为全部收回，未修改的保持原样。";
     const role = single && u.user_id!==actor.user_id ?
       act("role",admin?"降为普通用户":"设为管理员","ua-link ua-caution") : "";
@@ -327,12 +329,13 @@ export function createDirectory(root, api, toast) {
         `${role}<span class="ua-grow"></span>${act("close","关闭","ua-outline")}`);
       return;
     }
-    const team = single ? "" : `<details class="ua-targets"><summary>查看所选 ${targets.length} 人</summary>${targets.map(t=>`<div>${esc(fullName(t))}</div>`).join("")}</details>`;
+    const team = single || preset ? "" : `<details class="ua-targets"><summary>查看所选 ${targets.length} 人</summary>${targets.map(t=>`<div>${esc(fullName(t))}</div>`).join("")}</details>`;
+    const next = preset ? act("savePreset","下一步","ua-primary") : act("review","核对变更","ua-primary");
     show(title,hint,`${team}
       <div class="ua-edittools">${search("permission","搜索平台、页面或权限",q)}
-      ${act("reuse","套用方案 / 参考同事","ua-outline")}${act("savePreset","存为方案","ua-outline")}</div>
+      ${act("reuse","套用方案 / 参考同事","ua-outline")}${preset?"":act("savePreset","存为方案","ua-outline")}</div>
       <div class="ua-editor"><nav aria-label="权限分组"></nav><div class="ua-perms"></div></div>`,
-      `${role}<div class="ua-grow ua-count" aria-live="polite"></div>${act("undoAll","重置更改","ua-link")}${act("review","核对变更","ua-primary")}`,true);
+      `${role}<div class="ua-grow ua-count" aria-live="polite"></div>${act("undoAll","重置更改","ua-link")}${next}`,true);
     permissionList();
   }
   function permissionList(keep=false) {
@@ -362,6 +365,11 @@ export function createDirectory(root, api, toast) {
     });
     body.querySelectorAll("[data-mixed]").forEach(el=>el.indeterminate=true);
     body.scrollTop = offset;
+    if (editor.preset) {
+      $(".ua-count").textContent = "已选 " + patch.size + " 项";
+      $("[data-act=savePreset]").disabled = $("[data-act=undoAll]").disabled = !patch.size;
+      return;
+    }
     const changes = plan();
     const add = changes.reduce((sum,e)=>sum+e.grant.length,0);
     const remove = changes.reduce((sum,e)=>sum+e.revoke.length,0);
@@ -371,6 +379,7 @@ export function createDirectory(root, api, toast) {
   }
 
   function review(role=false) {
+    if (editor.preset) return;
     const {targets} = editor, u=targets[0];
     const promote = !roleAdmin(u);
     const entries = role ? [{user_id:u.user_id,role:u.role,expected:keys(u),new_role:promote?"admin":"user"}] : plan();
@@ -400,11 +409,11 @@ export function createDirectory(root, api, toast) {
       const button = editor ? act("applyPreset","添加","ua-link",p.id,valid?"":"disabled") : act("removePreset","删除","ua-link ua-caution",p.id);
       return `<div class="ua-choice"><span>${esc(p.name)}
         <small>${esc(titles(p.keys).join("、"))}${valid?"":"（包含已失效的权限，请重新建方案）"}</small></span>${button}</div>`;
-    }).join("") || `<p class="ua-sub">暂无方案。在用户的「配置权限」中选择功能后，点击「存为方案」。</p>`;
+    }).join("") || `<p class="ua-sub">暂无方案。可新建方案，或在用户的「配置权限」中选择功能后，点击「存为方案」。</p>`;
   }
   function schemes() {
     show("共享权限方案","所有管理员均可使用。方案保存权限组合，不与用户绑定。",
-      `<div class="ua-choices">${presetList()}</div>`);
+      `<div class="ua-choices">${presetList()}</div>`,act("newPreset","新建方案","ua-primary"));
   }
   function colleagues(q) {
     const candidates = users.filter(u=>!roleAdmin(u) && !editor.targets.includes(u) &&
@@ -445,6 +454,11 @@ export function createDirectory(root, api, toast) {
         if (!result.preset) throw Error("未收到方案保存回执");
         if (body.action==="create_preset") {
           presets.unshift(result.preset);
+          if (editor.preset) {
+            editor = null;
+            schemes();
+            return;
+          }
           edit();
           $(".ua-count").textContent = editor.patch.size ? "方案已保存 · 用户变更尚未提交" : "方案已保存";
         } else {
@@ -543,6 +557,8 @@ export function createDirectory(root, api, toast) {
       case "review": review(); return;
       case "commit": submit(pending); return;
       case "presets": schemes(); return;
+      // A standalone template starts from a blank set, without any target user ID.
+      case "newPreset": start([{permissions:{}}],true); return;
       case "reuse":
         show("套用方案 / 参考同事","只补充权限，保留已有授权。不会复制角色，核对并确认后才会生效。",
           `<h4>共享方案</h4>${presetList()}<h4>参考普通用户</h4>${search("colleague","搜索同事姓名或 ID")}
