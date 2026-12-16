@@ -14,6 +14,8 @@ CHANNELS = [dict(id=str(i), name=name, language=lang, language_label=label,
                 ('Drama de Hoy', 'es', '西班牙语'), ('Histoires en série', 'fr', '法语')], 1)]
 CHANNELS.append(dict(id='5', channel_id='UCExampleCheckLanguage05', name='Drama Premiere',
                      language='', eligible=False, reason='授权待更新'))
+CHANNELS.append(dict(id='6', channel_id='UCExampleUnsetLanguage06', name='Drama Studio',
+                     language='', eligible=True))
 TIMESTAMP = '2026-12-15T06:30:00Z'
 CONFIG = dict(channel_ids=['1','2'], model='income', ai_copy='general', cover_mode='auto',
               drama_rule=dict(sort_by='roas', effect_channel='x', spend_min=30),
@@ -34,11 +36,14 @@ class Fixture:
                               ('法语 · 新剧测试', dict(CONFIG, channel_ids=['4'], cover_mode='review'),'')])]
         self.inventory = [dict(material_id='8200234',status='available')]
         self.polls, self.runs, self.log, self.external = {}, [], [], []
+        self.history, self.writes = [], []
 
     def route(self, route):
         req=route.request
         url=urlsplit(req.url)
         path=url.path
+        if req.method not in ('GET','HEAD'):
+            self.writes.append((req.method,path,req.post_data_json))
         if url.netloc != 'localhost:38889':
             self.external.append(req.url)
             return route.abort()
@@ -94,7 +99,7 @@ class Fixture:
             self.polls[token]=result
             return dict(pending=True, request_id=token)
         if path=='/runs':
-            return dict(items=self.runs)
+            return dict(items=self.runs+self.history)
         if path in ('/runs/10/retry','/runs/10/release'):
             batch=self.runs[-1]
             row=batch['rows'][0]
@@ -119,10 +124,82 @@ def check(page, fixture, out):
 
     field=lambda k: page.locator(f'[name="{k}"]')
     at=lambda k: page.locator('#'+k)
+    # Keep previous batches separate from tasks created during this test.
+    fixture.history=[dict(id=i,template_id=2,template_name='西语 · 热门剧集',version=2,
+                          status=status,mode='template',created_at=TIMESTAMP,
+                          total=1,published=int(status=='published'),failed=int(status=='failed'),skipped=0)
+                     for i,status in enumerate(('published','review','failed','unknown'),1)]
     page.goto('http://localhost:38889/youtube-shorts.html')
-    expect(at('list').locator('tbody tr')).to_have_count(3)
+    cards=at('list').locator('[data-template]')
+    expect(cards).to_have_count(3)
+    expect(cards.first).to_contain_text('Pocket Drama')
+    expect(at('totals').locator('[data-action=issues] strong')).to_have_text('3')
+    expect(at('totals').locator('[data-action=active-plans] strong')).to_contain_text('7 条')
     expect(page.locator('[data-quick-nav-key=youtubeShorts]')).to_have_class('nav-item active')
     shot('01  模板列表')
+
+    # Searching by a secondary channel must find the card even if only the first name is shown.
+    at('search').fill('stories daily')
+    expect(cards).to_have_count(1)
+    expect(cards).to_have_attribute('data-template','3')
+    click('channels')
+    channel_rows=at('dialog-body').locator('tbody tr')
+    expect(channel_rows).to_have_count(2)
+    expect(channel_rows).to_contain_text(['Pocket Drama','Stories Daily'])
+    expect(at('dialog-body').locator('[data-action=link]')).to_have_count(2)
+    click('close')
+    at('search').fill(CHANNELS[2]['channel_id'])
+    expect(cards).to_have_count(1)
+    expect(cards).to_have_attribute('data-template','2')
+    at('enabled').select_option('off')
+    expect(cards).to_have_count(0)
+    click('reset')
+    expect(cards).to_have_count(3)
+    click('status-filter')
+    expect(cards).to_have_count(2)
+    click('active-plans')
+    expect(at('dialog-body').locator('tbody tr')).to_contain_text(['4 条','3 条'])
+    click('close')
+    click('reset')
+
+    for category,total,example in [('ready',4,'Pocket Drama'),('language',1,'Drama Studio'),
+                                   ('blocked',1,'Drama Premiere')]:
+        legend=at('channel-stats').locator(f'[data-action=open-links][data-key="{category}"]')
+        expect(legend.locator('b')).to_have_text(str(total))
+        legend.click()
+        expect(at('links')).to_be_visible()
+        expect(at('directory').locator('tbody tr')).to_have_count(total)
+        expect(at('directory')).to_contain_text(example)
+        page.locator('[data-view=templates]').click()
+
+    click('issues')
+    expect(at('run-status')).to_have_value('attention')
+    expect(at('history').locator('tbody tr')).to_have_count(3)
+    expect(at('history').locator('tbody tr')).to_contain_text(['待审封面','失败','待核对'])
+    click('reset-runs')
+    expect(at('history').locator('tbody tr')).to_have_count(4)
+    page.locator('[data-view=templates]').click()
+
+    click('guide')
+    demo=at('dialog').locator('.guide-demo')
+    expect(demo).to_be_visible()
+    steps=at('dialog').locator('[data-action=guide-step]')
+    expect(steps).to_have_count(4)
+    scenes=[('记住追剧码','DEMO'),('进入频道主页','点我的头像'),
+            ('打开首条链接','在这里继续追剧'),('输入四位码','搜索短剧')]
+    for index,(title,preview) in enumerate(scenes):
+        step=at('dialog').locator(f'[data-action=guide-step][data-key="{index}"]')
+        if index:
+            step.click()
+        expect(step).to_have_attribute('aria-pressed','true')
+        expect(at('dialog').locator('[data-action=guide-step][aria-pressed=true]')).to_have_count(1)
+        expect(step).to_contain_text(title)
+        expect(demo.locator('#scene')).to_contain_text(preview)
+    shot('05  引导演示')
+    click('close')
+    assert not fixture.writes, fixture.writes
+    assert not fixture.runs and not fixture.polls
+
     click('edit')
     expect(at('summary')).to_contain_text('4 条')
     expect(page.locator('[data-mark="5"]')).to_be_disabled()
@@ -178,6 +255,8 @@ def check(page, fixture, out):
     assert data['preview_hash']=='example-hash' and data['operation_id']
     click('close')
     click('records')
+    expect(at('history').locator('tbody tr')).to_have_count(1)
+    expect(at('history')).to_contain_text('英语 · 晚间追剧')
     click('detail')
     expect(at('dialog-body')).to_contain_text('W9F3')
     expect(at('dialog-body').locator('a')).to_have_attribute('href','/youtube-publish.html?task_id=test-task')
@@ -200,7 +279,7 @@ def check(page, fixture, out):
     at('proceed').click()
     expect(at('dialog-body').locator('[data-action=retry]')).to_have_count(0)
     expect(at('dialog-body')).to_contain_text('待执行')
-    assert fixture.log[-1]==('/runs/10/retry',dict(task_id='test-task',publish_at='2039-01-01T00:05:00Z'))
+    assert fixture.writes[-1]==('POST',BASE+'/runs/10/retry',dict(task_id='test-task',publish_at='2039-01-01T00:05:00Z'))
     row.update(status='failed',can_retry=True)
     at('dialog-body').locator('[data-action=detail]').click()
     click('retry')
@@ -208,7 +287,7 @@ def check(page, fixture, out):
     at('proceed').click()
     expect(at('dialog-body').locator('[data-action=retry]')).to_have_count(0)
     expect(at('dialog-body')).to_contain_text('待执行')
-    assert fixture.log[-1]==('/runs/10/retry',dict(task_id='test-task'))
+    assert fixture.writes[-1]==('POST',BASE+'/runs/10/retry',dict(task_id='test-task'))
     row.update(status='reserved',can_release=True)
     at('dialog-body').locator('[data-action=detail]').click()
     click('release')
@@ -218,7 +297,7 @@ def check(page, fixture, out):
     click('release')
     at('proceed').click()
     expect(at('dialog-body')).to_contain_text('已取消')
-    assert fixture.log[-1]==('/runs/10/release',dict(task_id='test-task'))
+    assert fixture.writes[-1]==('POST',BASE+'/runs/10/release',dict(task_id='test-task'))
     click('close')
     page.locator('[data-view=templates]').click()
     click('new')
@@ -240,7 +319,7 @@ def check(page, fixture, out):
     assert cfg['schedule']==dict(mode='random',daily_count=3,times=[])
     click('toggle')
     at('proceed').click()
-    expect(at('list').locator('tbody tr').first).to_contain_text('已启用')
+    expect(at('list').locator('[data-template="4"]')).to_contain_text('已启用')
     page.set_viewport_size(dict(width=390,height=844))
     for action in (None,'edit'):
         if action:
