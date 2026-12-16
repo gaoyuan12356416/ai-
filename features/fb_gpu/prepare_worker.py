@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote, urlsplit
 import requests
-from features.random_gpu.profiles import base_profile, canvas
+from features.random_gpu.profiles import base_profile, canvas, SD_PROFILES
 
 
 from features.random_gpu.compositor import BACKEND, LEGACY, backend, fuse_command, preflight, validate_source_overlay
@@ -95,13 +95,22 @@ def cleanup_stale_failed_jobs(config,*,now_fn=time.time,exclude_jobs=()):
     return removed
 
 def validate_request(value,config):
-    if not isinstance(value,Mapping) or set(value)-{"page_pool"}!={"job_id","content_id","source_url","source_trim_tail_seconds","video_template","expected_profile"} or ("page_pool" in value and value["page_pool"] is not True): raise PrepareWorkerError("invalid_request","prepare fields invalid")
+    if not isinstance(value,Mapping) or set(value)-{"page_pool", "nvenc_cq"}!={"job_id","content_id","source_url","source_trim_tail_seconds","video_template","expected_profile"} or ("page_pool" in value and value["page_pool"] is not True): raise PrepareWorkerError("invalid_request","prepare fields invalid")
     job=str(value.get("job_id") or ""); content=str(value.get("content_id") or ""); source=str(value.get("source_url") or "")
     parsed=urlsplit(source)
     if not JOB_RE.fullmatch(job) or not 1<=len(content)<=128 or value.get("video_template")!="random_overlay" or value.get("expected_profile")!=getattr(config,"profile",PROFILE) or value.get("source_trim_tail_seconds") not in (0,0.0): raise PrepareWorkerError("invalid_request","prepare identity/profile/trim invalid")
     page_pool = value.get("page_pool") is True
     if parsed.scheme not in (("http","https") if page_pool else ("https",)) or not parsed.hostname or (not page_pool and parsed.hostname.lower() not in config.allowed_source_hosts) or parsed.username or parsed.password or parsed.fragment: raise PrepareWorkerError("invalid_request","source URL host invalid")
-    return {"job_id":job,"content_id":content,"source_url":source, **({"page_pool":True} if page_pool else {}), **({"expected_profile":value["expected_profile"]} if base_profile(value["expected_profile"])!=value["expected_profile"] else {})}
+    # Only the new FB auto 480p NVENC request carries a CQ override. Keep
+    # old validated identities byte-compatible with frozen recipes/manifests.
+    encoding = {}
+    if "nvenc_cq" in value:
+        if (page_pool or type(value["nvenc_cq"]) is not int or value["nvenc_cq"] != 23
+                or value["expected_profile"] != SD_PROFILES[PROFILE]
+                or getattr(config, "video_encoder", "h264_nvenc") != "h264_nvenc"):
+            raise PrepareWorkerError("invalid_request", "invalid Facebook NVENC quality")
+        encoding["nvenc_cq"] = value["nvenc_cq"]
+    return {"job_id":job,"content_id":content,"source_url":source, **encoding, **({"page_pool":True} if page_pool else {}), **({"expected_profile":value["expected_profile"]} if base_profile(value["expected_profile"])!=value["expected_profile"] else {})}
 
 def _probe(config,path):
     try: result=subprocess.run([config.ffprobe,"-v","error","-show_streams","-show_format","-of","json",str(path)],capture_output=True,text=True,timeout=120,check=True); payload=json.loads(result.stdout)
@@ -112,7 +121,16 @@ def _probe(config,path):
     if not math.isfinite(duration) or duration<=0: raise PrepareWorkerError("fb_gpu_probe_failed","media duration invalid",502)
     return {"duration":duration,"has_audio":audio is not None,"video":video,"audio":audio,"format":payload.get("format") or {}}
 
-def build_command(config,source,output,info,recipe,assets):
+def native_command(config,source,output,info,recipe,assets,request):
+    from features.random_gpu import native_pipeline
+    options = None
+    if "nvenc_cq" in request:
+        options = dict(codec="h264", profile="high", preset="P5", rc="vbr",
+                       cq=request["nvenc_cq"], bitrate=0, fps=30, gop=60, idrperiod=60)
+    return native_pipeline.command(source, output, info, recipe, assets,
+                                   encoder_options=options, canvas_size=canvas(config.profile))
+
+def build_command(config,source,output,info,recipe,assets,*,nvenc_cq=21):
     width, height = canvas(getattr(config, "profile", None))
     source_overlay=validate_source_overlay(recipe)
     rotation=int(recipe["rotation_millidegrees"])/1000; scale=int(recipe["scale_bp"])/10000; opacity=int(recipe["tint_opacity_bp"])/10000
@@ -131,7 +149,7 @@ def build_command(config,source,output,info,recipe,assets):
     # The validated source duration already bounds output via -t; apad fills
     # short or missing audio. Output -shortest can stall before that bound with
     # padded audio, so retain the explicit duration as the output stop condition.
-    command += ["-filter_complex",graph,"-map","[v]","-map",audio,"-af","aresample=48000:async=1:first_pts=0,apad","-c:v","h264_nvenc","-profile:v","high","-preset","p5","-rc","vbr","-cq","21","-b:v","0","-pix_fmt","yuv420p","-fps_mode","cfr","-g","60","-keyint_min","60","-c:a","aac","-profile:a","aac_low","-ar","48000","-ac","2","-b:a","192k","-movflags","+faststart","-t","%.6f"%info["duration"],str(output)]
+    command += ["-filter_complex",graph,"-map","[v]","-map",audio,"-af","aresample=48000:async=1:first_pts=0,apad","-c:v","h264_nvenc","-profile:v","high","-preset","p5","-rc","vbr","-cq",str(nvenc_cq),"-b:v","0","-pix_fmt","yuv420p","-fps_mode","cfr","-g","60","-keyint_min","60","-c:a","aac","-profile:a","aac_low","-ar","48000","-ac","2","-b:a","192k","-movflags","+faststart","-t","%.6f"%info["duration"],str(output)]
     if getattr(config,"video_encoder","h264_nvenc")=="libx264":
         command=software_command(command)
     return fuse_command(command,recipe,output,info,canvas_size=(width,height)) if config.compositor_backend==BACKEND else command
@@ -305,8 +323,8 @@ class PrepareProcessor:
                     try:
                         from features.random_gpu import native_pipeline
                         native = native_pipeline.enabled() and getattr(self.config,"video_encoder","h264_nvenc")=="h264_nvenc"
-                        render_command = (native_pipeline.command(source,output,source_info,recipe,paths,canvas_size=canvas(self.config.profile)) if native
-                                          else build_command(self.config,source,output,source_info,recipe,paths))
+                        render_command = (native_command(self.config,source,output,source_info,recipe,paths,request) if native
+                                          else build_command(self.config,source,output,source_info,recipe,paths,nvenc_cq=request.get("nvenc_cq",21)))
                         self.runner(render_command,capture_output=True,text=True,timeout=self.config.timeout,check=True)
                     except RenderStalled:
                         if native:
@@ -329,7 +347,7 @@ class PrepareProcessor:
                             if abs(normalized_info["duration"]-source_info["duration"])>1:
                                 raise PrepareWorkerError("fb_gpu_normalized_duration_invalid","normalized duration mismatch",502)
                             output.unlink(missing_ok=True)
-                            self.runner(build_command(self.config,normalized,output,normalized_info,recipe,paths),capture_output=True,text=True,timeout=self.config.timeout,check=True)
+                            self.runner(build_command(self.config,normalized,output,normalized_info,recipe,paths,nvenc_cq=request.get("nvenc_cq",21)),capture_output=True,text=True,timeout=self.config.timeout,check=True)
                         finally:
                             normalized.unlink(missing_ok=True)
                 except Exception as exc:
