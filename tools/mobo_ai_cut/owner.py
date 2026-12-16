@@ -3,7 +3,7 @@
 import argparse
 import collections
 import datetime as dt
-import fcntl
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -12,10 +12,10 @@ import shutil
 import sys
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 
 from common import ROOT, TARGET, save, load, require, now, setup, current
-from director import refine, Unsuitable, write_cut, final_review, verdict, too_close
+from director import best_previous, refine, Unsuitable, write_cut, final_review, verdict, too_close
 from library import Artifacts, request, valid_owner, advance
 from report import slots, export, view, thumb
 from render import render
@@ -125,7 +125,7 @@ def reconcile_day(rt, cos, d, final=False):
             cos
             if final
             or state["verified"] == state["target"]
-            or (state["verified"] and state["verified"] % 10 == 0)
+            or (state["verified"] and (state["verified"] == 1 or state["verified"] % 10 == 0))
             else None,
         )
     except Exception as e:
@@ -134,30 +134,8 @@ def reconcile_day(rt, cos, d, final=False):
     return view(d)
 
 
-def candidate_queue(d, rows, history):
-    counts = collections.Counter(x["row"]["sid"] for x in slots(d))
-    skip = {x["sid"] for x in (load(f) for f in (d / "rejects").glob("*.json"))}
-    # Alternate cuts compete on historical performance and available unused footage.
-    q = []
-    for i, row in enumerate(rows):
-        sid = row["sid"]
-        q.append((i, i + 1, 1, row))
-        if row["priority"] >= 36 and row["pay"] >= 8:
-            q.append((i + 14.5, len(rows) + i + 1, 2, row))
-    for _, idx, which, row in sorted(q):
-        sid = row["sid"]
-        if sid in skip or counts[sid] >= which or (d / "rejects" / (sid + ".json")).exists():
-            continue
-        if which == 2 and (not history[sid] or len(history[sid]) >= 3):
-            continue
-        # Only promote fresh variants when a materially different timeline is feasible.
-        if len(history[sid]) >= 4 and idx > 100:
-            continue
-        yield idx, row
-
-
 def prep(row, root):
-    # Separate catalog client for prefetch. All paths are absolute.
+    # Each isolated worker owns its catalog client.
     rt = setup()
     src = study(rt, row, root)
     return src
@@ -172,7 +150,11 @@ def make_one(row, src, root, history, meta, n):
         try:
             plan = load(directory / "plan.json")
             if not plan:
-                plan = write_cut(row, src, root, history, feedback)
+                rough = directory / "rough.json"
+                plan = load(rough)
+                if not plan:
+                    plan = write_cut(row, src, root, history, feedback)
+                    save(rough, plan)
                 plan = refine(row, src, root, plan, feedback)
             require(not any(too_close(plan, x) for x in history), "insufficient story variation")
             require(
@@ -189,12 +171,15 @@ def make_one(row, src, root, history, meta, n):
             note("edit", n, row["sid"], version, plan["seconds"])
             qa = load(directory / "qa01/record.json")
             if not qa:
-                qa = render(row, plan, root, directory, meta["tag"], n)
+                with ENCODE:
+                    qa = render(row, plan, root, directory, meta["tag"], n)
             mark = load(directory / "score.json")
             if not mark:
                 mark = final_review(row, src, plan, qa, directory)
                 save(directory / "score.json", mark)
             ok = verdict(qa, mark)
+            if "scheme" not in mark:
+                ok = False  # Only legacy rejected work can be in an uncommitted scratch folder.
             note("review", row["sid"], sum(mark["rubric"]), ok)
             if ok:
                 req = request(meta, n, row, qa, mark)
@@ -211,7 +196,12 @@ def make_one(row, src, root, history, meta, n):
                     reviewed_at=now().isoformat(),
                 )
             feedback.append([plan, mark])
+            save(root / "feedback.json", feedback)
             if not mark.get("safe") or sum(mark["rubric"]) < 65:
+                break
+            # A third full recut is justified only for a remaining, actionable near miss.
+            if version == 2 and (not best_previous(feedback) or max(
+                (sum(m["rubric"]) for _, m in feedback if isinstance(m, dict)), default=0) < 85):
                 break
         except Unsuitable:
             raise
@@ -221,81 +211,123 @@ def make_one(row, src, root, history, meta, n):
     raise Unsuitable(str(feedback[-1][1] if feedback else "No approval")[:160])
 
 
-def work(rt, cos, d, meta, deadline):
-    history = past()
-    from mobo_editor import selection, EditorBusy
+PREP = ENCODE = None
 
-    raw = load(d / "pool.json") or select(rt, d)
-    # Keep the original input order fixed across restarts once chosen.
+
+def init_worker(prep_gate, render_gate):
+    global PREP, ENCODE
+    PREP, ENCODE = prep_gate, render_gate
+
+
+def make_job(job, prior, meta):
+    from mobo_editor import EditorBusy
+    row, root, n = job["row"], job["root"], job["number"]
+    try:
+        with PREP:
+            src = prep(row, root)
+        note("study ready", n, row["sid"], src["dur"])
+        slot = make_one(row, src, root, prior, meta, n)
+        return "ok", slot
+    except EditorBusy:
+        return "busy", "editor at capacity"
+    except (Unsuitable, ValueError) as exc:
+        return "reject", issue(exc)
+    except Exception as exc:
+        traceback.print_tb(exc.__traceback__, limit=3)
+        return "retry", issue(exc)
+
+
+def work(rt, cos, d, meta, deadline):
+    from mobo_editor import selection
+    from production import jobs, choose, reach, backoff
+
+    history = past()
     queue = d / "queue.json"
     if not queue.exists():
-        plan = selection(d, raw)
-        save(queue, plan)
-    else:
-        plan = load(queue)
-    candidates = iter(candidate_queue(d, plan, history))
-    errors = 0
-
-    def start_next(executor):
-        pair = next(candidates, None)
-        if not pair:
-            return None
-        idx, row = pair
-        root = d / "scratch" / ("%04d-%s" % (idx, row["sid"]))
-        return row, root, executor.submit(prep, row, root)
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        nxt = start_next(executor)
-        while nxt and len(slots(d)) < meta["target"] and time.time() < deadline:
-            row, root, future = nxt
-            n = len(slots(d)) + 1
-            sid = row["sid"]
-            nxt = None
-            try:
-                src = future.result()
-                if n < meta["target"]:
-                    nxt = start_next(executor)
-                current(rt, row)
-                note("study ready", n, sid, src["dur"])
-                while True:
-                    try:
-                        slot = make_one(row, src, root, history[sid], meta, n)
-                        break
-                    except EditorBusy:
-                        note("max capacity wait", sid)
-                        if time.time() + 300 > deadline:
-                            return reconcile_day(rt, cos, d, True)
-                        time.sleep(300)
-                p = d / ("slot-%02d.json" % n)
-                require(not p.exists(), "number reserved")
-                require(all(x["qa"]["sha"] != slot["qa"]["sha"] for x in slots(d)), "duplicate file")
-                save(p, slot)
-                history[sid].append(slot["cut"])
-                errors = 0
-            except Exception as exc:
-                note("replace", sid, issue(exc))
-                if not isinstance(exc, (Unsuitable, ValueError)):
-                    errors += 1
-                    traceback.print_tb(exc.__traceback__, limit=3)
+        save(queue, selection(d, load(d / "pool.json") or select(rt, d)))
+    plan = load(queue)
+    require(len(plan) == len({x["sid"] for x in plan}), "duplicate candidate")
+    capacity = reach()
+    save(d / "reach.json", dict(capacity, at=now().isoformat()))
+    accepted = slots(d)
+    tasks = jobs(d, plan, accepted, history, capacity)
+    target = meta["target"]
+    occupied = {s["number"] for s in accepted}
+    require(len(occupied) == len(accepted) and all(1 <= n <= target for n in occupied), "invalid slot")
+    counts = collections.Counter(x["row"]["lang"] for x in accepted)
+    workers = max(1, min(8, int(os.environ.get("MOBO_WORKERS", "6"))))
+    ctx = multiprocessing.get_context("spawn")
+    running = {}
+    next_check = pause = outages = 0
+    note("pipeline", workers, "workers", len(tasks), "available", capacity)
+    # render and splice use relative paths and chdir. They must never share a process.
+    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=init_worker,
+            initargs=(ctx.BoundedSemaphore(3), ctx.BoundedSemaphore(2))) as executor:
+        while (tasks or running) and len(accepted) < target:
+            clock = time.time()
+            if clock >= next_check:
+                if any(s["state"] != "verified" for s in slots(d)):
+                    reconcile_day(rt, cos, d)
+                next_check = time.time() + 60
+            if clock < deadline and clock >= pause and len(running) < workers:
+                if shutil.disk_usage(d).free < 55 * 1024**3:
+                    note("storage reserve, waiting")
+                    pause = clock + 120
                 else:
-                    errors = 0
-                # Infrastructure faults must not exhaust the catalog.
-                if errors >= 3:
-                    raise RuntimeError("consecutive infrastructure errors") from None
-                save(
-                    d / "rejects" / (sid + ".json"),
-                    {
-                        "sid": sid,
-                        "reason": issue(exc),
-                        "time": now().isoformat(),
-                        "reviews": [load(f) for f in sorted(root.glob("v*/score.json"))],
-                        "feedback": load(root / "feedback.json", []),
-                    },
-                )
+                    while len(running) < workers and len(occupied) < target:
+                        job = choose(tasks, occupied, target, counts, capacity, clock)
+                        if not job:
+                            break
+                        row, n = job["row"], job["number"]
+                        occupied.add(n)
+                        counts[row["lang"]] += 1
+                        note("dispatch", n, row["sid"], row["lang"], job["retry"])
+                        running[executor.submit(make_job, job, history[row["sid"]], meta)] = job
+            if not running:
+                if clock >= deadline or not tasks:
+                    break
+                time.sleep(min(30, max(1, max(pause, min(x["after"] for x in tasks)) - clock)))
+                continue
+            done, _ = wait(running, timeout=45, return_when=FIRST_COMPLETED)
+            for future in done:
+                job = running.pop(future)
+                row, root, n = job["row"], job["root"], job["number"]
+                sid = row["sid"]
+                state, result = future.result()
+                if state == "ok":
+                    p = d / ("slot-%02d.json" % n)
+                    require(not p.exists() and result["number"] == n and result["row"]["sid"] == sid,
+                            "number reserved")
+                    require(all(x["qa"]["sha"] != result["qa"]["sha"] for x in accepted), "duplicate file")
+                    require(verdict(result["qa"], result["mark"]), "failed review")
+                    save(p, result)
+                    accepted.append(result)
+                    history[sid].append(result["cut"])
+                    outages = next_check = 0
+                    note("approved", n, sid, sum(result["mark"]["rubric"]))
+                    continue
+                occupied.remove(n)
+                counts[row["lang"]] -= 1
+                if state in ("busy", "retry"):
+                    outages += 1
+                    note("defer", sid, result, job["retry"] + 1)
+                    if state == "busy" or outages >= workers:
+                        pause = time.time() + (300 if state == "busy" else 90)
+                        outages = 0
+                    if state == "busy" or job["retry"] < 3:
+                        backoff(job, tasks, result, state == "busy")
+                        continue
+                    result = "infrastructure exhausted: " + result
+                else:
+                    outages = 0
+                note("replace", sid, result)
+                save(d / "rejects" / (sid + ".json"), dict(
+                    sid=sid, reason=result, time=now().isoformat(),
+                    reviews=[load(f) for f in sorted(root.glob("v*/score.json"))],
+                    feedback=load(root / "feedback.json", [])))
                 drop_temp(root)
-            reconcile_day(rt, cos, d)
-            if not nxt and len(slots(d)) < meta["target"] and time.time() < deadline:
-                nxt = start_next(executor)
+            if done:
+                export(d)
     return reconcile_day(rt, cos, d, True)
 
 
@@ -322,6 +354,7 @@ def main():
         return
     require(__debug__, "optimized mode disables checks")
     os.umask(0o077)
+    import fcntl
     lock = (ROOT / "owner.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     rt = setup()
@@ -356,7 +389,7 @@ def main():
             export(pastday, cos)
     meta = frozen_day(rt, d)
     deadline = dt.datetime.combine(
-        now().date() + dt.timedelta(days=1), dt.time(7, 45), tzinfo=now().tzinfo
+        now().date() + dt.timedelta(days=1), dt.time(7, 10), tzinfo=now().tzinfo
     ).timestamp()
     state = reconcile_day(rt, cos, d)
     if state["reviewed"] < meta["target"]:

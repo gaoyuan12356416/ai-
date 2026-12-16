@@ -1,0 +1,112 @@
+import unittest
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from common import save
+from director import verdict
+from production import jobs, choose, backoff
+from scoring import totals, VERSION
+from gpu_speech import validate_response
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        self.qa = dict(sha="ab", duration=630, frames=15750, delta=0, lufs=-15, peak=-2,
+                       observations=[])
+        self.review = dict(sha="ab", safe=True, reason="逐项观察", opening="孩子开门", ending="来人是谁",
+                           opening_coherent=True, continuity="3秒等妈妈", scheme=VERSION,
+                           checks=[[5,5,4,4,4],[5,5,4,4,4],[5,5,4,4],[5,5,4],[5,5,4]],
+                           evidence=[dict(t=t, fact=f"画面中人物正在行动{i}")
+                                     for i,t in enumerate((3,300,620,4,215))])
+        self.review["pass"] = True
+        self.grade()
+
+    def grade(self):
+        self.review["rubric"] = totals(self.review, self.qa["duration"])
+        return verdict(self.qa, self.review)
+
+    def test_no_free_points(self):
+        self.assertEqual(sum(self.review["rubric"]), 90)
+        self.assertTrue(self.grade())
+        self.review["checks"][0][0] -= 1
+        with self.assertRaises(ValueError):
+            verdict(self.qa, self.review)
+        self.assertFalse(self.grade())
+
+    def test_full_range_and_veto(self):
+        self.review["checks"] = [[5] * n for n in (5,5,4,3,3)]
+        self.assertTrue(self.grade())
+        self.assertEqual(sum(self.review["rubric"]), 100)
+        for key in ("safe", "pass", "opening_coherent"):
+            self.assertFalse(verdict(self.qa, {**self.review, key: False}))
+        self.review["checks"][2][3] = 2
+        self.assertFalse(self.grade())
+
+    def test_invalid_evidence(self):
+        self.review["evidence"][2]["t"] = 120
+        self.assertFalse(self.grade())
+        self.review["evidence"][2]["t"] = 900
+        with self.assertRaises(ValueError):
+            self.grade()
+        self.review["evidence"][2]["t"] = 620
+        self.review["checks"][2][3] = True
+        with self.assertRaises(ValueError):
+            self.grade()
+
+    def test_audio_binding(self):
+        r = dict(language="en", digest="a", engine="hk-large-v3", lines=[[0,4,"Hello",[]]])
+        self.assertEqual(validate_response(r, "a", 4, "en"), r)
+        for args in [("b",4,"en"),("a",1,"en"),("a",4,"ja")]:
+            with self.assertRaises(ValueError):
+                validate_response(r, *args)
+
+
+class Scheduling(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.cap = {"x":{"en":25,"ja":16},"fb":{"en":120,"ja":4}}
+        self.plan = [dict(sid=str(n+1), lang=lang, pay=9)
+                     for n,lang in enumerate(["it","en","ja","en","ja"] + ["en"]*95)]
+        self.tasks = jobs(self.d, self.plan, [], {}, self.cap)
+
+    def test_scoped_resumption(self):
+        j = choose(self.tasks, set(), 3, Counter(), self.cap, 1)
+        self.assertEqual((j["row"]["sid"], j["number"]), ("2", 1))
+        q = choose(self.tasks, {1}, 3, Counter(en=1), self.cap, 1)
+        self.assertEqual((q["row"]["sid"],q["number"]), ("3",2))
+        saved = [{"row":q["row"], "number":2}]
+        pending = jobs(self.d, self.plan, saved, {}, self.cap)
+        self.assertEqual(choose(pending, {2}, 3, Counter(), self.cap, 2)["number"],1)
+        self.assertEqual(choose(pending, {1,2}, 3, Counter(), self.cap, 2)["number"],3)
+        self.assertIsNone(choose(pending, {1,2,3}, 3, Counter(), self.cap, 2))
+
+    def test_50_unique_out_of_order(self):
+        got, sids, active = set(), set(), []
+        while len(got) < 50:
+            while len(active)<6:
+                j = choose(self.tasks, got | {a["number"] for a in active}, 50, Counter(), self.cap, 1)
+                if not j:
+                    break
+                active.append(j)
+            j = active.pop()
+            got.add(j["number"])
+            sids.add(j["row"]["sid"])
+        self.assertEqual(got, set(range(1,51)))
+        self.assertEqual(len(sids), 50)
+        self.assertEqual(active, [])
+
+    def test_provider_outage_does_not_claim_or_reject(self):
+        j = choose(self.tasks,set(),2,Counter(),self.cap,1)
+        backoff(j, self.tasks, "provider")
+        self.assertIsNone(j["number"])
+        self.assertFalse((self.d/"rejects").exists())
+        k = choose(self.tasks,set(),2,Counter(),self.cap,2)
+        self.assertNotEqual(j["row"],k["row"])
+        self.assertEqual(k["number"],1)
+        save(k["root"]/"v1/plan.json", {"a":1})
+        backoff(k,self.tasks,"busy",True)
+        self.assertEqual(choose(self.tasks,set(),2,Counter(),self.cap,3)["number"],2)
+        self.assertIsNone(choose(self.tasks,{2},2,Counter(),self.cap,3))

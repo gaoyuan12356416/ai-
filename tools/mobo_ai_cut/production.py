@@ -1,0 +1,94 @@
+"""Choose distinct work for isolated processes. Only the owner may write a slot."""
+import time
+from common import load, save, require, now
+
+
+def reach():
+    # Advisory only. The native publishers re-check live eligibility and cooldowns.
+    from publish import XDB, FDB, X, FB, rows
+    result = {}
+    for lane, db, sql, tid in (
+        ("x", XDB, """select language,count(distinct account_id) n from x_auto_task
+          where run_id=(select max(id) from x_auto_run where template_id=?)
+          and language<>'' group by language""", X),
+        ("fb", FDB, """select language,count(distinct page_id) n from fb_auto_run_page
+          where run_id=(select max(id) from fb_auto_run where template_id=?)
+          and eligible_token_count>0 and language<>'' group by language""", FB),
+    ):
+        try:
+            result[lane] = {r["language"]: int(r["n"]) for r in rows(db, sql, (tid,))}
+        except Exception as exc:
+            print("capacity snapshot unavailable", lane, type(exc).__name__, flush=True)
+            result[lane] = {}
+    return result
+
+
+def jobs(d, plan, accepted, history, capacity):
+    """Resume persisted reservations before deciding on new jobs. A failed job releases its number."""
+    used = {x["number"] for x in accepted}
+    ready = {x["row"]["sid"] for x in accepted}
+    failed = {p.stem for p in (d / "rejects").glob("*.json")}
+    tasks = []
+    for i, row in enumerate(plan, 1):
+        sid = row["sid"]
+        if sid in failed or sid in ready:
+            continue
+        root = d / "scratch" / ("%04d-%s" % (i, sid))
+        state = load(root / "lease.json", {})
+        require(not state or state.get("sid") == sid, "lease identity")
+        number = state.get("number")
+        # A pre-upgrade job may have an existing numbered cut.
+        if not number and (root / "v1/plan.json").exists():
+            number = len(accepted) + 1
+        if number:
+            require(number not in used, "conflicting number on resume")
+            used.add(number)
+        tasks.append(dict(row=row, root=root, number=number, index=i,
+                          started=root.exists(), prior=bool(history.get(sid)),
+                          retry=state.get("retry", 0), after=state.get("after", 0)))
+    return tasks
+
+
+def choose(tasks, occupied, target, counts, capacity, clock):
+    available = sorted(set(range(1, target + 1)) - set(occupied))
+    if not available:
+        return
+    reserved = {j["number"] for j in tasks if j["number"]}
+    require(reserved <= set(available), "bad reservation")
+    free = sorted(set(available) - reserved)
+    x, fb = capacity["x"], capacity["fb"]
+
+    def priority(job):
+        row = job["row"]
+        lang = row["lang"]
+        both = counts[lang] < min(x.get(lang, 0), fb.get(lang, 0))
+        one = counts[lang] < max(x.get(lang, 0), fb.get(lang, 0))
+        # The editorial order already mixes ad signals, revenue, age and recommendation.
+        # Use the latest account mix to avoid producing inaccessible languages first.
+        return (not job["number"], not job["started"], not one, not both,
+                job["prior"], job["index"] + (12 if row["pay"] < 7 else 0))
+
+    next_job = min((j for j in tasks if j["after"] <= clock and (j["number"] or free)),
+                   key=priority, default=None)
+    if next_job:
+        tasks.remove(next_job)
+        next_job["number"] = next_job["number"] or free[0]
+        persist(next_job)
+    return next_job
+
+
+def persist(job):
+    save(job["root"] / "lease.json", dict(number=job["number"], sid=job["row"]["sid"],
+         retry=job["retry"], after=job["after"], at=now().isoformat()))
+
+
+def backoff(job, tasks, error, busy=False):
+    job["retry"] += 1
+    job["after"] = time.time() + (300 if busy else min(900, 45 * 2 ** min(job["retry"] - 1, 5)))
+    # Keep a rendered asset bound to its original number. A provider outage
+    # without a render must leave that number available for a different story.
+    if not (job["root"] / "v1/plan.json").exists():
+        job["number"] = None
+    persist(job)
+    save(job["root"] / "last-error.json", dict(error=error, time=now().isoformat()))
+    tasks.append(job)

@@ -49,7 +49,7 @@ def audit(n):
                 int(nf * 0.26),
                 int(nf * 0.48),
                 int(nf * 0.73),
-                nf - 320,
+                nf - 180,
                 nf - 110,
                 nf - 18,
             ]
@@ -105,6 +105,7 @@ def audit(n):
             + list(range(0, nf, max(125, nf // 112)))
             + opening
             + [25, 49, 72, nf - 107, nf - 61]
+            + list(range(nf - 350, nf - 82, 16))
         )
     )
     k = args.index("-filter_complex") + 1
@@ -191,5 +192,6 @@ def audit(n):
         edl=data["edl"],
         spec=sp,
     )
-    Path(dest("record.json")).write_text(json.dumps(obj))
+    from common import save
+    save(dest("record.json"), obj)
     return obj

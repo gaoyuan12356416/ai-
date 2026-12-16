@@ -11,13 +11,16 @@ WorkingDirectory=/opt/mobo-ai-cut/current
 ExecStart=/usr/bin/python3 -u owner.py run
 UMask=0077
 Nice=10
-CPUQuota=820%
+CPUQuota=1250%
+Environment=MOBO_WORKERS=6
 CPUWeight=35
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 Environment=OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE PYTHONUTF8=1
 Environment=TMPDIR=/mnt/data-disk/mobo-ai-cut/tmp
 RuntimeMaxSec=24h
+MemoryHigh=18G
+MemoryMax=24G
 TimeoutStopSec=110
 Restart=on-failure
 RestartPreventExitStatus=3

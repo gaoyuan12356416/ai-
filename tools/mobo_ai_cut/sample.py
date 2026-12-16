@@ -89,6 +89,12 @@ def transcribe(video, dest, lang):
             str(wav),
         ]
     )
+    from gpu_speech import offload
+    remote = offload(wav, lang)
+    if remote is not None:
+        save(dest, remote)
+        wav.unlink(missing_ok=True)
+        return remote
     segments, info = engine().transcribe(
         str(wav),
         language=lang,
@@ -106,7 +112,7 @@ def transcribe(video, dest, lang):
         ]
         lines.append([round(float(s.start), 2), round(float(s.end), 2), s.text.strip(), words])
     wav.unlink(missing_ok=True)
-    rec = {"language": info.language, "lines": lines}
+    rec = {"language": info.language, "lines": lines, "engine": "cpu-small"}
     save(dest, rec)
     return rec
 
@@ -191,6 +197,7 @@ def study(rt, row, root):
         ep["black"] = contact(src, r / (stem + ".jpg"), ep["dur"])
         ep["lines"] = rec["lines"]
         ep["language"] = rec["language"]
+        ep["engine"] = rec.get("engine", "cpu-small")
     require(sum(len(e["lines"]) for e in facts) > 10, "dialogue evidence unavailable")
     data = dict(sid=row["sid"], dur=round(duration, 2), episodes=facts)
     save(root / "source.json", data)

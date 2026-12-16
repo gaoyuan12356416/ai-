@@ -54,8 +54,8 @@ def art(n, lang, key, lines, color, call, title):
             center(d, lang, tx, yy + j * 90, 75, color if j else "white")
         d.rounded_rectangle((473, 1225, 595, 1230), 3, fill=color)
         for j, tx in enumerate(title.split("|")):
-            center(d, lang, tx, 1320 + j * 63, 49, "#F5F4FC", 865, 0)
-        center(d, lang, call, 1510, 52, color, 877, 0)
+            center(d, lang, tx, 1300 + j * 72, 61, "#F5F4FC", 884, 1)
+        center(d, lang, call, 1500, 62, color, 886, 1)
     elif key == "back":
         im = Image.new("RGBA", (1080, 1920))
         d = ImageDraw.Draw(im)
