@@ -27,7 +27,7 @@ from director import (
 )
 from library import Artifacts, advance, request, valid_owner
 from render import render
-from sample import study
+from sample import NoSourceToday, study
 from selection import select
 
 
@@ -274,6 +274,8 @@ def make_job(job, prior, meta):
         note("study ready", n, row["sid"], src["dur"])
         slot = make_one(row, src, root, prior, meta, n)
         return "ok", slot
+    except NoSourceToday:
+        return "unavailable", "provider_no_video"
     except EditorBusy:
         return "busy", "editor at capacity"
     except (Unsuitable, ValueError) as exc:
@@ -304,7 +306,7 @@ def work(rt, cos, d, meta, deadline):
     workers = max(1, min(8, int(os.environ.get("MOBO_WORKERS", "6"))))
     ctx = multiprocessing.get_context("spawn")
     running = {}
-    next_check = pause = outages = 0
+    next_check = pause = outages = gaps = 0
     note("pipeline", workers, "workers", len(tasks), "available", capacity)
     # render and splice use relative paths and chdir. They must never share a process.
     with ProcessPoolExecutor(
@@ -325,9 +327,11 @@ def work(rt, cos, d, meta, deadline):
                     pause = clock + 120
                 else:
                     while len(running) < workers and len(occupied) < target:
-                        job = choose(tasks, occupied, target, counts, capacity, clock)
+                        job = choose(tasks, occupied, target, counts, capacity, clock, prefer_older=gaps >= 2)
                         if not job:
                             break
+                        if gaps >= 2:
+                            gaps -= 2
                         row, n = job["row"], job["number"]
                         occupied.add(n)
                         counts[row["lang"]] += 1
@@ -362,6 +366,13 @@ def work(rt, cos, d, meta, deadline):
                     continue
                 occupied.remove(n)
                 counts[row["lang"]] -= 1
+                if state == "unavailable":
+                    gaps += 1
+                    note("no video", sid)
+                    save(d / "unavailable" / (sid + ".json"),
+                         dict(sid=sid, reason=result, time=now().isoformat()))
+                    drop_temp(root)
+                    continue
                 if state in ("busy", "retry"):
                     outages += 1
                     note("defer", sid, result, job["retry"] + 1)

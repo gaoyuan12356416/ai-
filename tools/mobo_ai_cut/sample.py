@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from urllib.parse import urlsplit
 
 from common import current, load, require, save
@@ -178,13 +179,52 @@ def contact(src, out, duration, step=10):
     return gaps
 
 
+class NoSourceToday(ValueError):
+    """The provider explicitly reports no video. Recheck eligibility next day."""
+
+
+class EpisodeResponse:
+    """Observe one existing read without storing URLs or sending a second request."""
+
+    def __init__(self, provider):
+        self.provider = provider
+        self.empty = False
+
+    def _post(self, endpoint, body):
+        response = self.provider._post(endpoint, body)
+        if endpoint == "/api/story/getepislist" and response.status_code == 200:
+            data = response.json()
+            self.empty = (
+                isinstance(data, dict)
+                and data.get("code") == -1
+                and data.get("message") == "The video cannot be empty. Please check."
+                and data.get("data") in (None, [])
+            )
+        return response
+
+
+def episode_list(content, sid):
+    # The shared client's read_response normally merges application errors,
+    # transport failures and throttling into the same provider_read_failed.
+    isolated = copy(content)
+    reader = EpisodeResponse(content.provider)
+    isolated.provider = reader
+    try:
+        result = isolated.episodes(sid, refresh=True)
+    except Exception as exc:
+        if reader.empty and getattr(exc, "code", "") == "provider_read_failed":
+            raise NoSourceToday("provider_no_video") from None
+        raise
+    return result["list"]
+
+
 def study(rt, row, root):
     current(rt, row)
     r = root / "r01"
     r.mkdir(parents=True, exist_ok=True)
     if (root / "source.json").exists():
         return load(root / "source.json")
-    eps = [e for e in rt.ct.episodes(row["sid"], refresh=True)["list"] if 0 < e["epis_no"] < row["pay"]]
+    eps = [e for e in episode_list(rt.ct, row["sid"]) if 0 < e["epis_no"] < row["pay"]]
     eps = eps[:12]
     require([e["epis_no"] for e in eps] == list(range(1, len(eps) + 1)) and eps, "free episode gap")
     with ThreadPoolExecutor(2) as pool:

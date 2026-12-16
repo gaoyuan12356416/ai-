@@ -41,6 +41,7 @@ def jobs(d, plan, accepted, history, capacity):
     used = {x["number"] for x in accepted}
     ready = {x["row"]["sid"] for x in accepted}
     failed = {p.stem for p in (d / "rejects").glob("*.json")}
+    failed.update(p.stem for p in (d / "unavailable").glob("*.json"))
     tasks = []
     for i, row in enumerate(plan, 1):
         sid = row["sid"]
@@ -71,7 +72,7 @@ def jobs(d, plan, accepted, history, capacity):
     return tasks
 
 
-def choose(tasks, occupied, target, counts, capacity, clock):
+def choose(tasks, occupied, target, counts, capacity, clock, prefer_older=False):
     available = sorted(set(range(1, target + 1)) - set(occupied))
     if not available:
         return
@@ -92,6 +93,9 @@ def choose(tasks, occupied, target, counts, capacity, clock):
             not job["started"],
             not one,
             not both,
+            # After two empty provider responses, interleave a more mature
+            # candidate. Do not remove new releases or displace active slots.
+            prefer_older and row.get("age", 0) < 3,
             job["prior"],
             job["index"] + (12 if row["pay"] < 7 else 0),
         )

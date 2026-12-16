@@ -201,6 +201,7 @@ def snapshot(d,record_index=False):
         pending_work=dict(counts),
         reviews=review_counts(d, seq,record_index),
         rejected=len(list((d / "rejects").glob("*.json"))),
+        no_video=len(list((d / "unavailable").glob("*.json"))),
         delivery=report,
         complete=report.get("any_platform") == TARGET,
     )

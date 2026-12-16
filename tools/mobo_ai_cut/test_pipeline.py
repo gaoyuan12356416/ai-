@@ -97,6 +97,16 @@ class Scheduling(unittest.TestCase):
         ]
         self.tasks = jobs(self.d, self.plan, [], {}, self.cap)
 
+    def test_no_video_skips_one_day_without_changing_the_base_ranking(self):
+        self.plan[1]["age"] = 1
+        self.plan[3]["age"] = 5
+        self.assertEqual(choose(self.tasks, set(), 3, Counter(), self.cap, 1, True)["row"]["sid"], "4")
+        save(self.d / "unavailable/2.json", {"sid": "2"})
+        pending = jobs(self.d, self.plan, [], {}, self.cap)
+        self.assertNotIn("2", {j["row"]["sid"] for j in pending})
+        fresh = jobs(self.d / "tomorrow", self.plan, [], {}, self.cap)
+        self.assertEqual(choose(fresh, set(), 3, Counter(), self.cap, 1)["row"]["sid"], "2")
+
     def test_scoped_resumption(self):
         j = choose(self.tasks, set(), 3, Counter(), self.cap, 1)
         self.assertEqual((j["row"]["sid"], j["number"]), ("2", 1))
@@ -135,6 +145,40 @@ class Scheduling(unittest.TestCase):
         backoff(k, self.tasks, "busy", True)
         self.assertEqual(choose(self.tasks, set(), 2, Counter(), self.cap, 3)["number"], 2)
         self.assertIsNone(choose(self.tasks, {2}, 2, Counter(), self.cap, 3))
+
+
+class Sources(unittest.TestCase):
+    class Down(Exception):
+        code = "provider_read_failed"
+
+    class Content:
+        def __init__(self, status, data):
+            from unittest.mock import Mock
+
+            self.provider = Mock()
+            self.provider._post.return_value = Mock(status_code=status, json=lambda: data)
+
+        def episodes(self, sid, refresh):
+            r = self.provider._post("/api/story/getepislist", {"story_id": sid, "project_type": 2})
+            if r.status_code != 200 or r.json()["code"] != 200:
+                raise Sources.Down()
+            return {"list": r.json()["data"]}
+
+    def test_only_explicit_empty_is_terminal(self):
+        from sample import episode_list, NoSourceToday
+
+        gap = dict(code=-1, message="The video cannot be empty. Please check.", data=None)
+        ct = self.Content(200, gap)
+        orig = ct.provider
+        with self.assertRaises(NoSourceToday):
+            episode_list(ct, "123")
+        self.assertIs(ct.provider, orig)
+        orig._post.assert_called_once()
+        for status, payload in [(429, gap), (500, gap), (200, dict(gap, message="busy")),
+                                (200, dict(gap, code=429)), (200, dict(gap, data=[1]))]:
+            with self.assertRaises(Sources.Down):
+                episode_list(self.Content(status, payload), "123")
+        self.assertEqual(episode_list(self.Content(200, {"code": 200, "data": [1, 2]}), "123"), [1, 2])
 
 
 class SpeechTests(unittest.TestCase):
