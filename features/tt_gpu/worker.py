@@ -2439,6 +2439,8 @@ GUIDE_FILES = {
 
 CINEMA_STYLE = "cinema-v1"
 CINEMA_TRANSITION = "code-guide-cinema-v1"
+# This is the v5 guide package identity used by prepared jobs and rollbacks.
+# Keep it stable even though only the visual plate is fed to the encoder.
 CINEMA_FILES = {
     "cinema.mp4": "9f76e54a40ef87e3121771e8fc392e5c1fce6cdcd94780d2e02da13e4a8090f7",
     "score.flac": "64acb14fde17b3a236e917ca6443258f57c80b61c9b9601f1ec6906689021275",
@@ -2642,11 +2644,26 @@ def _cinema_background(frames, stop):
     return parts
 
 
+def _guide_audio(frames, has_audio):
+    """Keep the story clock, with a 60 ms de-click and a silent guide."""
+    source = ("[0:a]aresample=48000:async=1:first_pts=0:min_hard_comp=0.02"
+              if has_audio else "anullsrc=r=48000:cl=stereo")
+    cut = frames * 1600
+    fade = min(cut, 2880)
+    total = cut + round(GUIDE_SECONDS * 48000)
+    return (
+        f"{source},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        f"atrim=end_sample={cut},asetpts=N/SR/TB,"
+        f"afade=t=out:ss={cut-fade}:ns={fade}:curve=hsin,"
+        "alimiter=limit=0.805:attack=5:release=62:level=0:latency=1,"
+        f"apad=whole_len={total},asetpts=N/SR/TB[outa]"
+    )
+
+
 def _build_cinema_command(config, source, output, seconds, has_audio, guide, stop):
     frames = max(1, round(seconds * 30))
     end = "%.6f" % (frames / 30)
     skip, prefix = max(0, 300 - frames), max(0, frames - 300)
-    source_audio = "[0:a]aresample=48000:async=1:first_pts=0,apad" if has_audio else "anullsrc=r=48000:cl=stereo"
     # Packed colour and matte share one H.264 timestamp to prevent alpha drift.
     parts = [
         f"[0:v]setpts=PTS-STARTPTS,{_base_video_filter()},trim=end_frame={frames},"
@@ -2662,22 +2679,11 @@ def _build_cinema_command(config, source, output, seconds, has_audio, guide, sto
         ("[head][taught]concat=n=2:v=1:a=0" if prefix else "[taught]null")
         + ",settb=1/30,setpts=N,scale=out_range=tv,format=yuv420p,setparams=range=limited[outv]",
     ]
-    start = max(0, frames-66)
-    length = max(1, frames-start-min(5, frames//5))
-    samples = (frames+525)*1600
-    parts += [
-        f"{source_audio},atrim=end_sample={frames*1600},asetpts=PTS-STARTPTS,"
-        f"afade=t=out:ss={start*1600}:ns={length*1600}:curve=hsin,"
-        "aformat=sample_fmts=fltp:channel_layouts=stereo[program]",
-        f"[2:a]atrim=start_sample={skip*1600},asetpts=PTS-STARTPTS,adelay={prefix*1600}S:all=1[score]",
-        "[program][score]amix=inputs=2:duration=longest:normalize=0,"
-        "alimiter=limit=0.805:attack=5:release=62:level=0:latency=1,"
-        f"apad,atrim=end_sample={samples},asetpts=PTS-STARTPTS[outa]",
-    ]
+    parts.append(_guide_audio(frames, has_audio))
     return [
         config.ffmpeg_bin, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
         "-t", end, "-i", str(source), "-i", str(GUIDE_DIR / "cinema.mp4"),
-        "-i", str(GUIDE_DIR / "score.flac"), "-filter_complex_threads", "3",
+        "-filter_complex_threads", "3",
         "-filter_complex", ";".join(parts), "-map", "[outv]", "-map", "[outa]", "-color_range", "tv",
         *_encoder_arguments(config), "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
         "-g", "60", "-keyint_min", "60", "-flags", "+cgop", "-c:a", "aac",
@@ -2714,7 +2720,6 @@ def build_code_guide_command(config, source, output, seconds, has_audio, guide, 
 
     # This is the same cubic easing as the Android home-bar gesture in the plate.
     shift = "-117.6*(1-pow(1-clip((t-2.5)/0.23,0,1),3))*pow(1-clip((t-3.71)/0.23,0,1),3)"
-    source_audio = "[0:a]aresample=48000:async=1:first_pts=0,apad" if has_audio else "anullsrc=r=48000:cl=stereo"
     badge = label(code, "199-text_w/2", "717", 44, "0xfff9e4", "gte(t,%.6f)" % begin, True)
     labels = ",".join([
         label(code, "538-text_w/2", "260", 46, "0xffe4a0", "gte(t,0.43)", True),
@@ -2733,10 +2738,8 @@ def build_code_guide_command(config, source, output, seconds, has_audio, guide, 
         "tpad=stop_mode=clone:stop_duration=0.34,format=yuva420p,fade=t=out:d=0.34:alpha=1[still];"
         f"[1:v]setpts=PTS-STARTPTS,{labels}[guide];"
         "[guide][still]overlay=eof_action=pass:repeatlast=0[post];"
-        f"{source_audio},atrim=duration={end},asetpts=PTS-STARTPTS,"
-        f"afade=t=out:st={duration-0.06:.6f}:d=0.06,aformat=channel_layouts=stereo[sa];"
-        f"[1:a]atrim=duration={GUIDE_SECONDS},asetpts=PTS-STARTPTS[oa];"
-        "[pre][sa][post][oa]concat=n=2:v=1:a=1[outv][outa]"
+        "[pre][post]concat=n=2:v=1:a=0[outv];"
+        + _guide_audio(round(duration * 30), has_audio)
     )
     return [
         config.ffmpeg_bin, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
