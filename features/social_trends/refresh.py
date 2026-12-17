@@ -35,6 +35,9 @@ def get(session,url,**params):
 
 def yt(session,lang,config):
     geo=config["geo"]
+    # Use the same locale and cookie session as Explore; do not retry a rate limit here.
+    session.headers["Accept-Language"] = lang + "-" + geo + "," + lang + ";q=0.9"
+    session.get(GT.rstrip("/"),params=dict(hl=lang,geo=geo),timeout=(4,12)).raise_for_status()
     def call(path, payload, **extra):
         text=get(session,GT+"api/"+path,hl=lang,tz=0,req=json.dumps(payload,separators=(",",":")),**extra)
         return json.loads(text[text.index("{"):])

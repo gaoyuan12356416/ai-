@@ -93,6 +93,8 @@ def select(platform, language, title, plot, proposed=(), keywords=()):
     info = LOCALES.get(lang,{})
     typed = GENRES.get(lang,{})
     formal = [t for t in info.get("terms",[]) if t not in typed]
+    if lang=="fr":
+        formal = [t for t in formal if t!="drama en francais"]
     facts = (str(title or "")+" "+str(plot or ""))[:6400].casefold()
     themes = [word for word,pattern in typed.items() if re.search(pattern, facts)]
     def allowed(words):
@@ -104,6 +106,9 @@ def select(platform, language, title, plot, proposed=(), keywords=()):
     suggested = allowed(proposed)
     phrases = allowed(keywords)
     eligible = {fold(t):t for t in formal+themes+suggested+phrases}
+    # The unaccented spelling is metadata only.
+    if lang=="fr":
+        eligible["dramaenfrancais"]="drama en français"
     ranking, source = read_feed(platform,lang)
     picked = []
     for raw in ranking:
@@ -125,16 +130,17 @@ def select(platform, language, title, plot, proposed=(), keywords=()):
     ranked = list(unique(picked))
     story = list(unique(suggested+themes+phrases))
     base = list(unique(formal))
-    first = ranked[:2] or base[:1]
+    first = ranked[:2] or (base[:1] if platform=="youtube" or not story else story[:1])
     special = [s for s in story if fold(s) not in {fold(w) for w in base+first}]
     public = list(unique(first+special+story+base))[:3]
     # Keep FB/X/TT captions short enough for existing platform-specific fitters.
-    if platform != "youtube" and len(public)>2 and platform=="x":
+    if platform=="x" and len(public)>2:
         public = list(unique(first[:1]+special+public))[:2]
     tags = [hashtag(w) for w in public]
     background = []
     if platform=="youtube":
-        for word in unique(public+ranked+phrases+themes+base+story):
+        spelling = ["drama en francais"] if lang=="fr" else []
+        for word in unique(public+ranked+spelling+phrases+themes+base+story):
             if len(background)>=9:
                 break
             background.append(word)
