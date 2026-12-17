@@ -88,7 +88,8 @@ def fixture(kind,data):
             allowed={(r['campaign_id'],r['adset_id'],r['ad_id']) for r in before if r['site_id']=='2310'}
             def read(_app,sql,limit):
                 if 'coverage_only' in sql:return []
-                return [r.copy() for r in (after if 'adset_id IS NULL' in sql else before) if r['site_id']=='2310']
+                return sorted([r.copy() for r in (after if 'adset_id IS NULL' in sql else before) if r['site_id']=='2310'],
+                              key=lambda r:(r['adset_id'],r['campaign_id'],r['ad_id']))
             routes.query_source_rows=read
             fb=backend_scope.facebook_source(dict(SOCIAL_DAILY_FB_SOURCES={'2310':allowed}),TODAY,TODAY,'2310')[0]
             assert len(fb)==4,len(fb)
