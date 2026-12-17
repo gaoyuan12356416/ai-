@@ -47,6 +47,7 @@ class Product(unittest.TestCase):
         self.assertEqual(run['body_template'],'Watch {{m_url}} {name}')
         candidate['source_date']=run['source_date']
         q=self.f.legacy.create_manual_plan(run['id'],[candidate])['queues'][0]
+        q=self.f.legacy.get_queue(q['id'])
         self.assertEqual(q['body_template'],run['body_template'])
         q.update(preflight_duration=42)
         destination='https://ai.yingliangads.com/m/example_test_link'
@@ -65,6 +66,28 @@ class Product(unittest.TestCase):
             self.assertNotIn('dramawave',result['post_text'].lower())
             self.assertEqual(result,XNativeBridge._links(bridge,q,result))
             provider.assert_called_once()
+
+    def test_source(self):
+        from features.x_video_publish.sources import SourceRepository
+        repo=SourceRepository(SimpleNamespace(schema='offline'))
+        for product,app in (('MoboShort',0), ('moboreels',0), ('社媒moboreel',0), ('',2373)):
+            raw=dict(material_id='501',product=product,source_app_id=app,material_type=2,
+                     material_is_deleted=0, material_url='https://example.test/media.mp4',
+                     material_name='sample',material_language='en',content_id='173651322',
+                     source_tag_name='Drama',video_duration=60)
+            meta=dict(language='en',drama_name='Drama',description='Test',labels=['Different tag'],
+                      series_code='173651322')
+            with patch('features.x_posts.moboreels.story_metadata',return_value=meta):
+                resolved=repo._resolve_rows(['501'],[raw],mappings=([],[]))
+            self.assertEqual(resolved['items']['501']['source_provider'],'moboreels')
+            self.assertEqual(resolved['items']['501']['tag'],'Different tag')
+
+    def test_v1(self):
+        candidate=fixtures.material_candidate({'source_date':'2026-01-01'},1,'501')
+        candidate.update(source_provider='moboreels',content_id='173651322',body_template='Go {{url}}')
+        row=self.f.legacy._queue_payload(candidate,run_date='2026-01-02',candidate_rank=1,require_compliance=True)
+        self.assertEqual(row['body_template'],'Go {{m_url}}')
+        self.assertEqual(candidate['body_template'],'Go {{url}}')
 
     def test_mixed(self):
         source=Mock()
