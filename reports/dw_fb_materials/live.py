@@ -1,4 +1,6 @@
 """Reuse a gated read connection during interaction. Never reuse an ACL decision."""
+from concurrent.futures import ThreadPoolExecutor
+import logging
 import os
 import re
 import select
@@ -12,6 +14,9 @@ from source import cli
 
 class LiveGroup:
     def __init__(self):
+        # The SQL gate uses PR_SET_PDEATHSIG, which follows the launching
+        # thread on Linux. A short-lived HTTP handler cannot own a shared CLI.
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='dw-fb-membership')
         self.lock = threading.Lock()
         self.proc = None
         self.timer = None
@@ -40,6 +45,9 @@ class LiveGroup:
                 self.close()
 
     def __call__(self):
+        return self._worker.submit(self._read).result()
+
+    def _read(self):
         with self.lock:
             try:
                 if self.proc is None or self.proc.poll() is not None or time.monotonic()-self.started > 85:
@@ -73,6 +81,7 @@ class LiveGroup:
                 self.timer.daemon = True
                 self.timer.start()
                 return values
-            except Exception:
+            except Exception as exc:
+                logging.getLogger('dw-fb').warning('Group membership check failed: %s', type(exc).__name__)
                 self.close()
                 raise

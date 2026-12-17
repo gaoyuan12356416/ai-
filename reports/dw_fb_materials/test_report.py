@@ -1,4 +1,5 @@
 """Regression tests with an isolated session DB and synthetic paid ads."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import gzip
 import hashlib
@@ -6,12 +7,15 @@ import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from access import authorize
 from catalog import catalog, compact
 from facts import aggregate, revenue_rows
+from live import LiveGroup
 from publish import SCHEMA, SUMS
 from query import report
 
@@ -94,6 +98,38 @@ class TestAccess(unittest.TestCase):
                 db.commit()
             return self.members
         self.assertEqual(self.call('member',revoke),403)
+
+    def test_membership_outlives_request_but_never_caches_access(self):
+        group = LiveGroup()
+        self.addCleanup(group.close)
+        proc = Mock()
+        proc.poll.return_value = None
+
+        def spawn(*args, **kwargs):
+            proc.owner = threading.current_thread()
+            return proc
+
+        def read(*args):
+            # The Linux SQL gate exits when the thread that launched it exits.
+            if not proc.owner.is_alive():
+                return b''
+            return ('1\n'+''.join(x+'\n' for x in self.members)+'90987021\n').encode()
+
+        def request():
+            with ThreadPoolExecutor(max_workers=1) as handler:
+                return handler.submit(self.call,'member',group).result(timeout=5)
+
+        with patch('live.cli',return_value=(['mysql'],{})), \
+                patch('live.subprocess.Popen',side_effect=spawn) as launch, \
+                patch('live.select') as select, patch('live.os') as os:
+            select.select.return_value = ([proc.stdout],[],[])
+            os.read.side_effect = read
+            self.assertEqual(request(),200)
+            self.assertEqual(request(),200)
+            self.members.clear()
+            self.assertEqual(request(),403)
+            self.assertEqual(launch.call_count,1)
+            self.assertEqual(proc.stdin.write.call_count,3)
 
 
 class TestMetrics(unittest.TestCase):
