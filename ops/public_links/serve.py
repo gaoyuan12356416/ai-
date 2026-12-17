@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import threading
+import lookup as reverse
 from urllib.parse import urlsplit,parse_qs,urlencode
 
 from links import address,connect,materialize,reserve,source,DB,STATE,ROOT
@@ -82,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect()) as db:
                     ok=bool(db.execute("SELECT 1 FROM meta WHERE key='seed'").fetchone())
                 return self.reply(200 if ok else 503,dict(ok=ok))
+            if target.path==reverse.API:
+                return self.reply(*reverse.dispatch(self.headers.get('Cookie',''),target.query))
             if target.path in ENDPOINTS:
                 ip=str(ipaddress.ip_address(self.headers.get('X-Real-IP','127.0.0.1')))
                 return self.reply(*forward(target,ip))
@@ -104,9 +107,10 @@ def sweep():
     while True:
         try:
             tail()
+            reverse.index_catalog()
         except Exception as exc:
             logging.error('mirror catch-up failed: %s',type(exc).__name__)
-        time.sleep(180)
+        time.sleep(60)
 
 
 if __name__=='__main__':
