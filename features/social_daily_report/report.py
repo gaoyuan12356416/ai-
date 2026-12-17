@@ -105,7 +105,7 @@ def blocks(report):
         scope_text = ("Facebook、YouTube、X 统计后台已归属的内容和短链。TikTok 统计 2250 站点全部收入。"
                       "\n离职员工的收入和效果计入待归属。")
         if report["daily_attribution"]["tt_recipient"]:
-            scope_text += "TikTok 未匹配发布人的推荐收入归郜远。"
+            scope_text += "TikTok 通用短链及原待归属收入全部归郜远。"
     if report.get("prepared_at"):
         collected = datetime.fromisoformat(report["prepared_at"]).astimezone(timezone(timedelta(hours=8)))
         scope_text += "\n数据采集完成：北京时间 " + collected.strftime("%m-%d %H:%M:%S")
@@ -140,7 +140,7 @@ def blocks(report):
                 text += "\n" + income_split(report, row, platform)
             if platform == "tiktok" and person.get("tt_credit"):
                 credit = person["tt_credit"]
-                text += "\n其中新归属推荐收入 " + money(credit["revenue_cents"])
+                text += "\n其中通用短链及原待归属收入 " + money(credit["revenue_cents"])
                 if split:
                     text += "（" + income_split(report, credit, platform) + "）"
         result.append([{"tag": "hr"}, md(text)])

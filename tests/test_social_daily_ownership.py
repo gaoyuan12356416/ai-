@@ -19,11 +19,10 @@ def tiktok_report(recipient="u", departed=(), site_tenant="t"):
     shared = summarize(selected, facts, {"_system_report": True}, query, "snapshot", metric_coverage=coverage)
     shared["meta"]["content_scope"] = "ai_backend_confirmed_publications_and_manual_shortlinks"
     report = present(shared, TT_DAY)
-    purchases = [payment(1, "Post", 3242), dict(payment(2, "TTpost", 14197), campaign_id="0001", featured=1),
+    purchases = [payment(1, "Post", 3242), dict(payment(2, "TTpost", 14197), campaign_id="0001"),
                  dict(payment(3, "Other", 1998), user_key="b"*64)]
     ad_groups = [group("Post", 3242, 544),
-                 dict(group("TTpost", 14197, 140), campaign_id="0001", featured_orders=1,
-                      featured_iap=1419700, iap_usd_1e4=1419700, featured_iaa=9082, iaa_usd_1e4=14013),
+                 dict(group("TTpost", 14197, 140), campaign_id="0001"),
                  group("Other", 1998, 378)]
     sums = billing.aggregate(catalog, purchases, TT_DAY, ad_groups)
     billing.apply(report, sums)
@@ -33,29 +32,21 @@ def tiktok_report(recipient="u", departed=(), site_tenant="t"):
 
 
 class DailyOwnershipTests(unittest.TestCase):
-    def test_mixed_campaign_keeps_site_rounding_and_rejects_changing_channel(self):
-        featured, other = billing.Bucket(), billing.Bucket()
-        billing._split_tiktok(dict(event_name="ad_revenue", featured_iaa=51, iaa_usd_1e4=60,
-                                   revenue_cents=0), featured, other)
-        self.assertEqual((featured.revenue_cents, other.revenue_cents), (0, 0))
-        with self.assertRaisesRegex(ValueError, "billing_reconciliation_failed"):
-            billing.aggregate([], [dict(payment(1, "TTpost", 100), featured=1)], TT_DAY, [group("TTpost", 100, 0)])
-
-    def test_featured_revenue_only_and_unique_payers(self):
+    def test_whole_original_tiktok_bucket_is_credited_once_and_payers_deduplicated(self):
         report = tiktok_report()
         require_complete(report)
         person, = report["rows"]
         pending = report["unassigned"]
-        self.assertEqual((person["revenue_cents"], pending["revenue_cents"]), (18074, 2425))
-        self.assertEqual((person["iap_cents"], person["iaa_cents"]), (17439, 635))
-        self.assertEqual((person["conversions"], pending["conversions"], report["totals"]["conversions"]), (1, 1, 2))
+        self.assertEqual((person["revenue_cents"], pending["revenue_cents"]), (20499, 0))
+        self.assertEqual((person["iap_cents"], person["iaa_cents"]), (19437, 1062))
+        self.assertEqual((person["conversions"], pending["conversions"], report["totals"]["conversions"]), (2, 0, 2))
         self.assertEqual((person["installs"], pending["installs"], person["published_count"]), (1, 1, 1))
         tt = report["platforms"]["tiktok"]
-        self.assertEqual(tt["assigned_income"]["revenue_cents"], 18074)
-        self.assertEqual(tt["unassigned_income"]["revenue_cents"], 2425)
+        self.assertEqual(tt["assigned_income"]["revenue_cents"], 20499)
+        self.assertEqual(tt["unassigned_income"]["revenue_cents"], 0)
         self.assertEqual(tt["totals"]["revenue_cents"], 20499)
         text = json.dumps(build_cards(report, "chat"), ensure_ascii=False)
-        for token in ("$142.88", "$141.97", "$0.91", "$24.25", "$180.74", "1 位发布人"):
+        for token in ("$167.13", "$161.95", "$5.18", "$204.99", "1 位发布人"):
             self.assertIn(token, text)
         self.assertNotIn("通用短链及待归属", text)
 
@@ -63,8 +54,8 @@ class DailyOwnershipTests(unittest.TestCase):
         report = tiktok_report(recipient="target", departed=["u"])
         require_complete(report)
         person, = report["rows"]
-        self.assertEqual((person["owner"], person["revenue_cents"], person["published_count"]), ("target", 14288, 0))
-        self.assertEqual(report["unassigned"]["revenue_cents"], 6211)
+        self.assertEqual((person["owner"], person["revenue_cents"], person["published_count"]), ("target", 16713, 0))
+        self.assertEqual(report["unassigned"]["revenue_cents"], 3786)
         self.assertEqual(report["unassigned"]["published_count"], 1)
         self.assertEqual(person["clicks"], 0)
 

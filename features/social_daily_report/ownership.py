@@ -19,11 +19,11 @@ def apply_rules(report, financials, catalog):
     tenant = rules["tenant"]
     departed = {(tenant, user_id) for user_id in rules["departed_user_ids"]}
     recipient = tenant, rules["tt_user_id"]
-    transfer = financials["tt_featured"]
+    # Use the original site-only bucket before any former employee is regrouped.
+    transfer = financials["tt_unassigned"]
     tt = report["platforms"].get("tiktok")
     credit = bool(tt and tenant and recipient[1] and site_tenant(catalog) == tenant and recipient not in departed)
-    remaining = financials["tt_remaining"] if credit else financials["tt_unassigned"]
-    pending = _unassigned(report, financials, departed, remaining)
+    pending = _unassigned(report, financials, departed, Bucket() if credit else transfer)
 
     if tt:
         assigned = Bucket()
