@@ -36,8 +36,11 @@ class Generation:
         if data.get("format") != 1 or not data.get("portrait"):
             raise ValueError("invalid_tt_catalog")
         self.version = hashlib.sha256(raw).hexdigest()
-        self.channels = data["channels"]
-        for ch in self.channels:
+        self.channels = []
+        for ch in data["channels"]:
+            bc = ch.get("bc_id")
+            if not (isinstance(bc, str) and bc.isascii() and bc.isdigit()):
+                continue
             if not (
                 isinstance(ch["asset_id"], str)
                 and ch["asset_id"].isascii()
@@ -47,6 +50,12 @@ class Generation:
                 and isinstance(ch["branches"], dict)
             ):
                 raise ValueError("invalid_channel")
+            self.channels.append(ch)
+        if data["channels"] and not self.channels:
+            raise ValueError("missing_bc_bindings")
+        skipped = len(data["channels"]) - len(self.channels)
+        if skipped:
+            logging.getLogger(__name__).warning("tt_invalid_bc_skipped count=%d", skipped)
         self.warm = data["warm"]
         self.aliases, self.themes = data["aliases"], data["themes"]
         self.directions = {cid: (a, langs) for a, langs, ids in data["directions"] for cid in ids}
@@ -234,9 +243,17 @@ class Service:
         if not row:
             return None
         results, stages, facts = map(json.loads, row[1:])
-        active = {c["asset_id"]: c["language"] for c in gen.channels}
-        if any(r["asset_id"] and active.get(r["asset_id"]) != facts[r["drama_id"]][0] for r in results):
-            raise BindingChanged()
+        active = {c["asset_id"]: c for c in gen.channels}
+        for result in results:
+            if result["asset_id"] is None:
+                result["bc_id"] = None
+                continue
+            channel = active.get(result["asset_id"])
+            if not channel or channel["language"] != facts[result["drama_id"]][0]:
+                raise BindingChanged()
+            # Pre-upgrade receipts lack bc_id. Enrich the response only, never reassign a stored pair.
+            if result.setdefault("bc_id", channel["bc_id"]) != channel["bc_id"]:
+                raise BindingChanged()
         return dict(task_id=row[0], results=results), stages, facts
 
     async def submit(self, raw, request_id, deadline):

@@ -78,7 +78,7 @@ def choose(ids, facts, channels, usage=None, *, single_asset=False):
                 lowest = min(ch["cents"] for ch in same)
                 stage = "lowest_income"
                 eligible = [ch for ch in same if ch["cents"] == lowest]
-        asset = None
+        asset = bc = None
         if eligible:
             focus = audience if all(a == audience for _, a, _ in requested) else ""
 
@@ -91,12 +91,13 @@ def choose(ids, facts, channels, usage=None, *, single_asset=False):
                 return usage.loads[key] + mismatch, usage.loads[key], not untested
 
             best = min(map(priority, eligible))
-            asset = random.choice([c["asset_id"] for c in eligible if priority(c) == best])
+            selected = random.choice([c for c in eligible if priority(c) == best])
+            asset, bc = selected["asset_id"], selected["bc_id"]
             key = (lang, asset)
             usage.loads[key] += 1
             if focus and stage in ("trial", "empty_profile"):
                 usage.focus.setdefault(key, focus)
         for cid in group:
-            results.append(dict(drama_id=cid, asset_id=asset))
+            results.append(dict(drama_id=cid, asset_id=asset, bc_id=bc))
             audit.append(stage)
     return results, audit

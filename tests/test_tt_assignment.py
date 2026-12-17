@@ -3,7 +3,7 @@ from features.tt_assignment.selection import choose
 
 
 def ch(asset,lang,cents,branches):
-    return dict(asset_id=asset, language=lang, cents=cents, branches=branches)
+    return dict(asset_id=asset, bc_id="70"+asset, language=lang, cents=cents, branches=branches)
 
 
 class TTSelection(unittest.TestCase):
@@ -15,6 +15,7 @@ class TTSelection(unittest.TestCase):
         self.assertEqual(stages,["profile","empty_profile","empty_profile","no_language"])
         self.assertEqual(rows[0]["asset_id"],"1")
         self.assertEqual({r["asset_id"] for r in rows[1:3]},{"3","4"})
+        self.assertEqual([r["bc_id"] for r in rows],["70"+r["asset_id"] for r in rows[:3]]+[None])
         self.assertIsNone(rows[-1]["asset_id"])
         rows, stages=choose(["miss","miss"],facts,cs[:2])
         self.assertEqual([r["asset_id"] for r in rows],["2","2"])

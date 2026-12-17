@@ -68,6 +68,7 @@ def main():
     if not any(v[0]=="profile" for v in key.values()):
         raise ValueError("positive controls missing")
     args.out.write_text(json.dumps(dict(version=hashlib.sha256(raw).hexdigest(),answers=key,
+                                        bc_by_asset={c["asset_id"]:c["bc_id"] for c in snap["channels"]},
                                         cold_count=len(set(ids)-snap["warm"].keys()))))
     from collections import Counter
     print(len(key),dict(Counter(v[0] for v in key.values())))

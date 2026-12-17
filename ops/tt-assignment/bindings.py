@@ -72,7 +72,7 @@ def reconcile(bc, active, live, labels, identities, previous, now):
                 issues[username] = "pending_name"
                 continue
         matches[username] = dict(
-            asset_id=aid, proof=signature, verified=verified, cached_name=not bool(present), label=label
+            asset_id=aid, bc_id=bc, proof=signature, verified=verified, cached_name=not bool(present), label=label
         )
     return matches, issues
 

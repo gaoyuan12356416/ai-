@@ -21,6 +21,7 @@ import paid
 def channel(key, lang="en", points=0, cents=10000):
     return dict(
         asset_id=key,
+        bc_id="789012345678901234" + key,
         channel="channel-" + key,
         language=lang,
         cents=cents,
@@ -116,8 +117,10 @@ class Assets(unittest.TestCase):
             )[0]
 
         prior = {"1": check({"1": {"label"}}, {})["alice"]}
+        self.assertEqual(prior["1"]["bc_id"], "bc")
         self.assertFalse(check({}, {}))
         cached = check({}, prior, 2000)["alice"]
+        self.assertEqual(cached["bc_id"], "bc")
         self.assertTrue(cached["cached_name"])
         self.assertEqual(cached["verified"], 1000)
         self.assertFalse(check({}, prior, 1000 + bindings.NAME_GRACE + 1))
@@ -209,7 +212,9 @@ class Receipts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({c for c, r in calls}, {200})
         self.assertEqual(len({r["task_id"] for c, r in calls}), 1)
         self.assertEqual(set(calls[0][1]), {"task_id", "results"})
-        self.assertEqual(set(calls[0][1]["results"][0]), {"drama_id", "asset_id"})
+        self.assertEqual(calls[0][1]["results"], [
+            {"drama_id": "a", "asset_id": "1", "bc_id": "7890123456789012341"}
+        ])
         calls = await asyncio.gather(*(self.submit(i, include_details=True) for i in range(1, 40)))
         self.assertEqual(Counter(r["results"][0]["stage"] for c, r in calls), {"trial": 4, "profile": 35})
         with closing(sqlite3.connect(self.app.db)) as db:
@@ -217,10 +222,51 @@ class Receipts(unittest.IsolatedAsyncioTestCase):
         other = Service(self.root, self.path)
         self.addCleanup(other.close)
         self.app = other
-        self.assertEqual((await self.submit(reuse_result=True))[0], 200)
+        self.assertEqual((await self.submit(reuse_result=True))[1]["results"][0]["bc_id"], "7890123456789012341")
         self.snapshot["channels"].pop(0)
         other.current = Generation(self.pack())
         self.assertEqual((await self.submit(reuse_result=True))[0], 409)
+
+    async def test_shared_pair_persisted_and_rebound(self):
+        opts = dict(ids=["a", "b", "a"], single_asset=True, reuse_result=True)
+        status, first = await self.submit(**opts)
+        self.assertEqual(status, 200)
+        self.assertEqual(first["results"], [
+            dict(drama_id=cid, asset_id="1", bc_id="7890123456789012341") for cid in opts["ids"]
+        ])
+        with closing(sqlite3.connect(self.app.db)) as db:
+            self.assertEqual(json.loads(db.execute("SELECT results FROM receipts").fetchone()[0]), first["results"])
+        _, again = await self.submit(**opts, include_details=True)
+        self.assertEqual(again["task_id"], first["task_id"])
+        self.assertEqual(again["results"], [dict(r, stage="profile", language="en") for r in first["results"]])
+        self.snapshot["channels"][0]["bc_id"] = "999"
+        self.app.current = Generation(self.pack())
+        self.assertEqual(await self.submit(**opts), (409, {"error": "assignment_no_longer_available"}))
+
+    async def test_legacy_receipt_enriched_without_rewrite(self):
+        opts = dict(ids=["a", "e"], reuse_result=True)
+        _, first = await self.submit(**opts)
+        legacy = json.dumps([dict(drama_id=r["drama_id"], asset_id=r["asset_id"]) for r in first["results"]])
+        with closing(sqlite3.connect(self.app.db)) as db:
+            db.execute("UPDATE receipts SET results=?", (legacy,))
+            db.commit()
+            self.assertEqual(await self.submit(**opts), (200, first))
+            self.assertEqual(db.execute("SELECT results FROM receipts").fetchall(), [(legacy,)])
+
+    async def test_incomplete_bc_does_not_break_other_channels(self):
+        del self.snapshot["channels"][0]["bc_id"]
+        with self.assertLogs("features.tt_assignment.service", level="WARNING"):
+            self.app.current = Generation(self.pack())
+        status, response = await self.submit()
+        self.assertEqual(status, 200)
+        result = response["results"][0]
+        self.assertIn(result["asset_id"], ("2", "3"))
+        self.assertEqual(result["bc_id"], "789012345678901234" + result["asset_id"])
+        self.snapshot["channels"] = self.snapshot["channels"][:1]
+        self.path.write_bytes(self.pack())
+        with self.assertLogs("features.tt_assignment.service", level="WARNING"):
+            self.app.refresh()
+        self.assertEqual(len(self.app.current.channels), 2)
 
     async def test_default_and_validation(self):
         self.assertNotEqual((await self.submit())[1]["task_id"], (await self.submit())[1]["task_id"])
@@ -228,9 +274,11 @@ class Receipts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.submit(ids=["a"] * 101))[0], 400)
         rows = (await self.submit(ids=["a", "d", "e"], include_details=True))[1]["results"]
         self.assertEqual([r["stage"] for r in rows], ["profile", "empty_profile", "unknown_language"])
+        for r in rows[:2]:
+            self.assertEqual(r["bc_id"], "789012345678901234" + r["asset_id"])
         self.assertIsNone(rows[-1]["asset_id"])
-        self.assertEqual(
-            (await self.submit(ids=["a", "c"], single_asset=True))[1]["results"][0]["asset_id"], None
-        )
+        self.assertIsNone(rows[-1]["bc_id"])
+        mixed = (await self.submit(ids=["a", "c"], single_asset=True))[1]["results"]
+        self.assertEqual(mixed, [dict(drama_id=cid, asset_id=None, bc_id=None) for cid in ("a", "c")])
         self.app.current = None
         self.assertEqual((await self.submit())[0], 503)

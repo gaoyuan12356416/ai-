@@ -72,8 +72,10 @@ async def run(args):
                         raise ValueError("incorrect_"+stage+"_"+row["drama_id"])
                 elif value is not None:
                     raise ValueError("unexpected_asset")
+                if row["bc_id"] != (inputs["bc_by_asset"][value] if value is not None else None):
+                    raise ValueError("incorrect_bc_id")
                 stages[stage]+=1
-            minimal=[dict(drama_id=r["drama_id"],asset_id=r["asset_id"]) for r in rows]
+            minimal=[dict(drama_id=r["drama_id"],asset_id=r["asset_id"],bc_id=r["bc_id"]) for r in rows]
             msg=json.dumps([external,task,minimal],sort_keys=True,separators=(",",":")).encode()
             hashes[task]=hashlib.sha256(msg).hexdigest()
         except Exception as exc:
