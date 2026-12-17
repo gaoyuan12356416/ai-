@@ -131,6 +131,23 @@ class TestAccess(unittest.TestCase):
             self.assertEqual(launch.call_count,1)
             self.assertEqual(proc.stdin.write.call_count,3)
 
+    def test_disconnected_gate_reopens_once_and_still_fails_closed(self):
+        group = LiveGroup()
+        self.addCleanup(group.close)
+        member = ('1\n'+next(iter(self.members))+'\n90987021\n').encode()
+        with patch('live.cli',side_effect=lambda **kw: (['mysql'],{})), \
+                patch('live.subprocess.Popen',side_effect=lambda *a,**kw: Mock(poll=lambda:None)) as launch, \
+                patch('live.select') as select, patch('live.os') as os, \
+                self.assertLogs('dw-fb',level='WARNING'):
+            select.select.return_value = ([1],[],[])
+            os.read.side_effect = [b'',member, b'',b'1\n90987021\n', b'',b'', b'0\n90987021\n']
+            self.assertEqual(self.call('member',group),200)
+            self.assertEqual(self.call('member',group),403)
+            self.assertEqual(self.call('member',group),503)
+            self.assertEqual(launch.call_count,4)
+            self.assertEqual(self.call('member',group),503)
+            self.assertEqual(os.read.call_count,7)
+
 
 class TestMetrics(unittest.TestCase):
     def setUp(self):

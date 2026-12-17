@@ -45,7 +45,12 @@ class LiveGroup:
                 self.close()
 
     def __call__(self):
-        return self._worker.submit(self._read).result()
+        # An interrupted gate may close its pipe without a result. Rejoin the
+        # FIFO once with a new read. Never retry a decision or invalid response.
+        try:
+            return self._worker.submit(self._read).result()
+        except (EOFError, BrokenPipeError):
+            return self._worker.submit(self._read).result()
 
     def _read(self):
         with self.lock:
@@ -67,8 +72,10 @@ class LiveGroup:
                     if not select.select([p.stdout],[],[],max(0,deadline-time.monotonic()))[0]:
                         raise TimeoutError('permission query timed out')
                     chunk = os.read(p.stdout.fileno(),16384)
-                    if not chunk or len(data)>1024*1024:
-                        raise RuntimeError('incomplete membership response')
+                    if not chunk:
+                        raise EOFError('incomplete membership response')
+                    if len(data)+len(chunk)>1024*1024:
+                        raise RuntimeError('oversized membership response')
                     data += chunk
                 if not data.startswith(b'1\n'):
                     raise RuntimeError('expected read-only server')
