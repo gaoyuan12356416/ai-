@@ -59,6 +59,8 @@ def lookup(cid,actor,visible):
     if not ID.fullmatch(cid):return 400,dict(error='invalid_id')
     with closing(connect()) as db:
         link=db.execute('select * from links where public=?',(cid,)).fetchone()
+        if not link and len(cid)==32:
+            link=db.execute("select * from links where alias=? and site='2284' and length(public)>32",(cid,)).fetchone()
     unavailable=(404,dict(error='not_found'))
     if not link:return unavailable
     site=link['site']
@@ -82,7 +84,7 @@ def lookup(cid,actor,visible):
             return unavailable
     data={k:item.get(k) for k in ('platform','link_id','owner','owner_label','channel','channel_label',
             'drama','drama_label','publish_template','publish_template_label','link_type')}
-    data.update(af_c_id=cid,original_id=link['original'],site_id=site,material_id=link['material'],
+    data.update(af_c_id=link['public'],original_id=link['original'],site_id=site,material_id=link['material'],
                 task_id=item['link_id'] if site=='2250' else link['original'])
     return 200,dict(item=data)
 

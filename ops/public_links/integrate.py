@@ -67,7 +67,7 @@ def report(tag,name,s):
         result=public_ids.normalize(result)""")
     elif name.endswith('/billing'):
         s=once(s,'    for bill in [*bills, *ads]:',f"""    {imp}
-    for bill in public_ids.normalize([*bills, *ads]):""")
+    for bill in public_ids.normalize([*(dict(b,date=day) for b in bills), *ads]):""")
     elif name=='x_account_stats/service':
         s=once(s,'    return dict(metrics), exact_campaigns, campaign_evidence',f"""    {imp}
     for frozen, (public, _, _) in public_ids.by_original('2116',exact_campaigns).items():
