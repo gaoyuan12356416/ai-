@@ -10,6 +10,7 @@ from access import authorize
 import assets
 from catalog import compact
 from live import LiveGroup
+import playback
 from query import report
 
 BASE = '/reports/dw-fb-materials/'
@@ -38,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('X-Frame-Options','DENY')
         self.send_header('X-Robots-Tag','noindex, nofollow, noarchive')
-        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if redirect:
             self.send_header('Location',redirect)
         self.end_headers()
@@ -48,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         path = urlsplit(self.path).path
         ispage = path in (BASE[:-1],BASE,BASE+'index.html','/legacy/','/legacy/index.html')
-        if not ispage and path not in (BASE+'data',BASE+'prepare',BASE+'asset-status',BASE+'download'):
+        if not ispage and path not in (BASE+'data',BASE+'preview',BASE+'prepare',BASE+'asset-status',BASE+'download'):
             return self.reply(404)
         actor = {}
         code = authorize(self.headers.get('Cookie',''),membership=GROUP,actor=actor)
@@ -62,14 +63,16 @@ class Handler(BaseHTTPRequestHandler):
             html = Path(__file__).with_name('index.html').read_bytes()
             script = Path(__file__).with_name('board.js').read_bytes()
             return self.reply(200,html.replace(b'/*__SCRIPT__*/',script),'text/html; charset=utf-8')
-        if path==BASE+'download' and self.command in ('GET','HEAD'):
+        if path in (BASE+'preview',BASE+'download') and self.command in ('GET','HEAD'):
             if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):
                 return self.reply(403)
             if not STREAMS.acquire(timeout=2):
-                return self.reply(429,'下载繁忙，请稍后重试')
+                return self.reply(429,'视频读取繁忙，请稍后重试')
             try:
-                from transfer import download
                 aid = parse_qs(urlsplit(self.path).query).get('id',[''])[0]
+                if path==BASE+'preview':
+                    return playback.stream(self,aid,actor)
+                from transfer import download
                 return download(self,assets.ready(aid,actor))
             finally:
                 STREAMS.release()
@@ -78,7 +81,11 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get_content_type()!='application/json' or
                 self.headers.get('Sec-Fetch-Site','same-origin') not in ('none','same-origin')):
             return self.reply(403)
-        if not LIMIT.acquire(timeout=3):
+        # Waiting for a Meta player must not consume the report search slots.
+        limit = STREAMS if path==BASE+'preview' else LIMIT
+        if not limit.acquire(timeout=3):
+            if path==BASE+'preview':
+                return self.reply(429,'视频读取繁忙，请稍后重试')
             return self.reply(503,'报表繁忙，请稍后重试')
         try:
             n=int(self.headers.get('Content-Length','0'))
@@ -87,7 +94,9 @@ class Handler(BaseHTTPRequestHandler):
             values=json.loads(self.rfile.read(n))
             if not isinstance(values,dict):
                 return self.reply(400)
-            if path==BASE+'prepare':
+            if path==BASE+'preview':
+                data=playback.open_preview(values,actor)
+            elif path==BASE+'prepare':
                 data=assets.prepare(values,actor)
             elif path==BASE+'asset-status':
                 data=assets.status(str(values.get('id','')),actor)
@@ -97,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OverflowError):
             return self.reply(400,'请检查日期和编号格式')
         finally:
-            LIMIT.release()
+            limit.release()
 
     def handle_report(self):
         try:

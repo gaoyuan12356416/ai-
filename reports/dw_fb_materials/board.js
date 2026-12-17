@@ -77,77 +77,66 @@ function refs(ref) {
   const ids = labels.map((label,i)=>ref[i]?label+' '+h(ref[i]):'').filter(Boolean);
   return ids.length?'<details class="refs"><summary>查看编号</summary><p>'+ids.join('<br>')+'</p></details>':'';
 }
-const transfers = new Map();
-const assetKey = r=>[r.mid,r.ref[0],r.ref[2]].join('-');
-function actions(item,i) {
-  if (!/^[1-9][0-9]{4,22}$/.test(item.ref[0])) return '';
-  const state = transfers.get(assetKey(item)) || {};
-  const disabled = state.busy?' disabled':'';
-  return '<div class="links actions" data-key="'+h(assetKey(item))+'">'+
-    '<button data-asset="download" data-i="'+i+'"'+disabled+'><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>下载素材</button>'+
-    '<button class="send" data-asset="post" data-i="'+i+'"'+disabled+' title="带入 Facebook 视频发布页，手动确认发布">发 Post '+arrow+'</button>'+
-    '<small role="status" class="'+(state.error?'gold':'')+'">'+h(state.text)+'</small></div>';
-}
-function feedback(key,state) {
-  transfers.set(key,state);
-  for (const el of document.querySelectorAll('.actions[data-key]')) {
-    if (el.dataset.key!==key) continue;
-    for (const b of el.querySelectorAll('button')) b.disabled=!!state.busy;
-    const msg=el.querySelector('small');
-    msg.textContent=state.text;
-    msg.className=state.error?'gold':'';
+let previewRequest;
+function stopPreview() {
+  previewRequest?.abort();
+  previewRequest = null;
+  const video = $('playerStage')?.querySelector('video');
+  if (video) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
   }
 }
-async function assetCall(path,body) {
-  const r=await fetch(base+path,{method:'POST',cache:'no-store',credentials:'same-origin',
-    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if (r.status===401 || r.status===403) {
-    lock(r.status);
-    throw Error('请重新核验权限');
+async function openPreview(row) {
+  stopPreview();
+  const ctl = previewRequest = new AbortController();
+  const dialog = $('viewer'), status = $('playerStatus'), retry = $('retryPreview');
+  const note = $('playerNote');
+  $('playerName').textContent = row.name;
+  note.textContent = [row.series?'资源 '+row.series:'',row.same?'广告 '+row.ref[0]:'同名广告参考 · '+row.ref[0]].filter(Boolean).join(' · ');
+  note.className = row.same?'':'gold';
+  $('playerQuality').textContent = '';
+  status.hidden = false;
+  $('playerMessage').textContent = '正在读取视频…';
+  retry.hidden = true;
+  retry.onclick = ()=>openPreview(row);
+  if (!dialog.open) dialog.showModal();
+
+  function fail(message) {
+    if (ctl.signal.aborted) return;
+    stopPreview();
+    status.hidden = false;
+    $('playerMessage').textContent = message;
+    retry.hidden = false;
   }
-  if (!r.ok) throw Error([400,404,409,429].includes(r.status)?await r.text():'准备失败，请稍后重试');
-  return await r.json();
-}
-async function useAsset(row,action) {
-  const key=assetKey(row);
-  if (transfers.get(key)?.busy) return;
-  if (!row.same && !confirm('本行使用同名广告作为参考。确认使用广告 '+row.ref[0]+' 的预览视频？')) return;
-  const post=action==='post';
-  const tab=post?window.open('about:blank','_blank'):null;
-  if(tab) {
-    tab.opener=null;
-    tab.document.title='Facebook 视频发布';
-    tab.document.body.textContent='正在核对 B 组素材，请稍候…';
-  }
-  feedback(key,{busy:true,text:'核对广告预览中…'});
   try {
-    let data=await assetCall('prepare',{mid:row.mid,ad:row.ref[0],video:row.ref[2]||''});
-    if (!/^814[0-9]{10}$/.test(data.id)) throw Error('素材编号无效');
-    if (post) {
-      const url='/fb-video-publish.html#dwfb='+data.id;
-      if (tab && !tab.closed) tab.location.replace(url);
-      else if (!tab) location.assign(url);
-      feedback(key,{text:tab?.closed?'已取消打开':'已转到视频发布页'});
-      return;
-    }
-    for(let i=0;data.state!=='ready' && i<180;i++) {
-      feedback(key,{busy:true,text:data.state==='queued'?'排队中…':'正在转存并校验视频…'});
-      await new Promise(resolve=>setTimeout(resolve,Math.min(5000,1600+i*400)));
-      if (blocked) return;
-      data=await assetCall('asset-status',{id:data.id});
-    }
-    if (data.state!=='ready') throw Error('仍在准备，稍后可再次点击查看');
-    const m=data.material;
-    const a=document.createElement('a');
-    a.href=base+'download?id='+encodeURIComponent(data.id);
-    a.download='';
-    document.body.append(a);
-    a.click();
-    a.remove();
-    feedback(key,{text:m.quality+' · '+m.width+' × '+m.height+(m.has_audio?'':' · 无音轨')});
-  } catch (e) {
-    if(tab&&!tab.closed) tab.close();
-    feedback(key,{error:true,text:e instanceof TypeError?'网络异常，请重试':e.message});
+    const res = await fetch(base+'preview',{method:'POST',cache:'no-store',credentials:'same-origin',
+      headers:{'Content-Type':'application/json'},signal:ctl.signal,
+      body:JSON.stringify({mid:row.mid,ad:row.ref[0],video:row.ref[2]||''})});
+    if (ctl.signal.aborted) return;
+    if (res.status===401 || res.status===403) return lock(res.status);
+    if (!res.ok) return fail([400,404,409,429].includes(res.status)?await res.text():'暂时无法读取视频，请稍后重试。');
+    const data = await res.json();
+    if (ctl.signal.aborted) return;
+    if (!/^[0-9a-f]{32}$/.test(data.id)) return fail('视频预览信息无效，请重试。');
+    const video = document.createElement('video');
+    video.controls = video.playsInline = video.autoplay = true;
+    video.defaultMuted = video.muted = true;
+    video.setAttribute('controlslist','nodownload');
+    video.setAttribute('aria-label',row.name);
+    video.oncontextmenu = e=>e.preventDefault();
+    video.onloadedmetadata = ()=>{
+      if (ctl.signal.aborted) return;
+      status.hidden = true;
+      $('playerQuality').textContent = (data.quality==='HD'?'高清':'标清')+' · '+video.videoWidth+' × '+video.videoHeight;
+    };
+    video.onerror = ()=>fail('视频加载中断，请重试或打开 Facebook 广告预览。');
+    $('playerStage').append(video);
+    video.src = base+'preview?id='+data.id;
+  } catch {
+    fail('预览连接失败，请重试。');
   }
 }
 function entrances(item,i) {
@@ -160,18 +149,22 @@ function entrances(item,i) {
   const parts = /^(\d+)_(\d+)$/.exec(story);
   const post = parts?'https://www.facebook.com/'+parts[1]+'/posts/'+parts[2]+'/':'';
   const primary = preview || post || watch;
-  if (!primary) return '<small>链接待补</small>'+actions(item,i);
   let html = '<div class="links">';
-  if (preview) html += anchor(preview,'广告预览'+arrow,'primary');
+  if (/^[1-9][0-9]{4,22}$/.test(ad)) {
+    html += '<button class="primary play" data-preview="'+i+'" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.75v10.5L13 8z" fill="currentColor" stroke="none"/></svg>在线预览</button>';
+  }
+  if (preview) html += anchor(preview,'广告预览'+arrow,'');
   if (watch) html += anchor(watch,verified?'看视频':'试开视频','good');
-  if (post && (!preview || !watch)) html += anchor(post,'试开原帖',preview?'':'primary');
-  html += '<button class="icon" aria-label="复制首选链接" title="复制首选链接" data-copy="'+h(primary)+'">'+copySvg+'</button></div>';
+  if (post && (!preview || !watch)) html += anchor(post,'试开原帖','');
+  if (primary) html += '<button class="icon" aria-label="复制 Facebook 链接" title="复制 Facebook 链接" data-copy="'+h(primary)+'">'+copySvg+'</button>';
+  html += '</div>';
   const notes = [];
+  if (!primary) notes.push('Facebook 链接待补');
   if (!item.same) notes.push('同名广告参考');
   if (watch && !verified) notes.push('视频页待核对');
   if (!watch && preview) notes.push('优先看预览');
   if (notes.length) html+='<small class="gold">'+notes.join(' · ')+'</small>';
-  return html+actions(item,i);
+  return html;
 }
 function heading(label,key,cls='numeric') {
   const active = ($('ordering').value || (view==='day'?'date':'spend'))===key;
@@ -186,7 +179,7 @@ function table(d) {
   $('cols').innerHTML = '<tr>'+(byDay?heading('日期','date',''):'<th>排名</th>')+
     '<th>素材名称</th><th>剧名 / 资源 ID</th>'+heading('消耗','spend')+heading('D0 ROAS','roas')+
     heading('D0 收入','revenue')+heading(d.start!==d.end&&!byDay?'广告日计数':'广告数','ads')+
-    '<th>Facebook 入口</th></tr>';
+    '<th>素材预览 / Facebook</th></tr>';
   $('items').innerHTML = d.items.map((row,i)=>{
     const [sp,iaa,iap,users,orders,ads] = row.figures;
     const tag = row.lang?'<span class="tag">'+h(row.lang)+'</span>':'';
@@ -232,6 +225,7 @@ function render(d) {
   warning('');
 }
 function lock(code) {
+  stopPreview();
   blocked = true;
   model = null;
   document.body.replaceChildren();
@@ -340,12 +334,16 @@ $('trend').onclick = ()=>{
 };
 $('items').onclick = e=>{
   const btn = e.target.closest('button');
-  if (btn?.dataset.asset) useAsset(model.items[Number(btn.dataset.i)],btn.dataset.asset);
+  if (btn?.dataset.preview!==undefined) openPreview(model.items[Number(btn.dataset.preview)]);
   if (btn?.dataset.copy) copy(btn.dataset.copy);
   if (btn?.dataset.details) details(model.items[Number(btn.dataset.details)]);
 };
 $('close').onclick = ()=>$('dialog').close();
 $('dialog').onclose = ()=>detailRequest?.abort();
+$('closePreview').onclick = ()=>$('viewer').close();
+$('viewer').onclose = ()=>{
+  if (!$('viewer')?.open) stopPreview();
+};
 $('ordering').onchange = ()=>{dir = 'desc';run();};
 $('direction').onclick = ()=>{dir = dir==='desc'?'asc':'desc'; run();};
 $('cols').onclick = e=>{
@@ -363,7 +361,7 @@ for (const id of ['first','prev','next','last']) $(id).onclick = ()=>{
 const series = new URLSearchParams(location.search).get('series');
 if (/^\d{1,20}$/.test(series)) $('series').value = series;
 if (location.hash || location.search) history.replaceState(null,'',base);
-window.addEventListener('pagehide',()=>{if (!blocked) document.body.hidden = true;});
+window.addEventListener('pagehide',()=>{stopPreview(); if (!blocked) document.body.hidden = true;});
 window.addEventListener('pageshow',e=>{if (e.persisted) location.reload();});
 function recheck() {
   if (!blocked && !document.hidden && Date.now()-lastCheck>60000 && $('progress').hidden) load(false,true);

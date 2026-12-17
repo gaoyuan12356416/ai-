@@ -56,11 +56,18 @@ dialog{border:0;border-radius:14px;box-shadow:0 16px 50px #0d1c3e28;color:var(--
 @media(max-width:1120px){.inputs{grid-template-columns:1fr 1.5fr 1.3fr}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.links{min-width:100px}.toolbar{gap:10px}.intro{align-items:flex-start}.period{gap:6px}}
 @media(max-width:830px){.wrap{padding:0 12px}.intro{margin:15px 0;width:100%}h1{font-size:22px}.head{min-height:50px}.brand small{display:none}.inputs{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.tools{gap:7px}.filter{padding:12px}.tools select{flex:1;padding:0 5px;min-width:90px;max-width:none}.tools .extras{width:100%;flex-wrap:nowrap}.tools input{width:50%}.kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:10px 0}.kpi:nth-child(3){grid-column:span 2}.kpi strong{font-size:20px}.kpi{padding:10px 12px}.period{width:100%}.period input{padding:0 6px;font-size:13px;width:138px}.brand{font-size:15px}.brand svg{width:26px;height:26px}.head button{font-size:12px;padding:5px 7px}.head small{font-size:11px}.mobile-hide{display:none!important}
 #grid,#grid tbody{display:block;width:100%}#grid thead{display:none}#grid tr{display:flex;flex-wrap:wrap;border-top:1px solid var(--line);gap:10px 13px;padding:14px}#grid td{border:0;display:block;width:auto;padding:0;text-align:left;min-width:0}#grid .name,#grid .drama{width:100%;max-width:none}#grid .name{order:-2}#grid .day{order:-3}#grid .drama{display:flex;flex-wrap:wrap;gap:5px 8px;align-items:center}#grid .numeric:before{content:attr(data-title);display:block;color:var(--mute);font-size:11px;margin-bottom:3px}#grid .links{max-width:100%;gap:9px}#grid .meta{margin-top:3px}.pager{padding:12px;justify-content:center}.toolbar{padding:12px}.toolbar .flex{gap:6px}.tabs button{font-size:12px;padding:6px 8px}.toolbar button{font-size:12px}.push{margin-left:0}.tools .push{margin-left:auto}.tools #reload{margin-left:0}.pager button{padding:5px 8px}}
-.links.actions{margin-top:7px;min-width:166px}.links.actions button{flex:1 0 auto}
-.links.actions .send{color:var(--blue);border-color:#bed3f7;background:#f1f6ff;font-weight:600}
-.links.actions .send:hover{background:#e0ebff}.actions small{flex-basis:100%;max-width:210px;white-space:normal}
-.actions small:empty{display:none}.actions svg{width:14px;height:14px}
-@media(max-width:1310px){.actions svg{display:none}.links.actions{min-width:141px}}
+.links .play{font-weight:600;gap:4px}.play svg{width:14px;height:14px}
+@media(min-width:1311px){.links{min-width:270px}}
+#viewer{width:min(720px,94vw);max-height:94vh;max-height:94dvh}
+#viewer .between{padding:14px 18px;flex-wrap:nowrap}#viewer .between>div{min-width:0}
+#playerName{font-size:15px;line-height:1.6;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+#closePreview{flex:none}#playerStage{background:#0a101b;position:relative;height:min(70vh,740px);height:min(70dvh,740px)}
+#playerStage video{display:block;object-fit:contain;width:100%;height:100%;background:#0a101b}
+#playerStatus{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:#e0e8f5;text-align:center;padding:20px}
+#playerStatus:has(button[hidden]):before{content:"";width:24px;height:24px;border-radius:50%;border:3px solid #60758f;border-top-color:white;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#playerStatus:before{animation:none!important}}
+@media(max-height:540px){#playerStage{height:calc(90vh - 105px)}#viewer .between{padding:8px 14px}#playerName{-webkit-line-clamp:1}}
 </style></head>
 <body>
 <div id="progress" hidden></div>
@@ -99,12 +106,17 @@ dialog{border:0;border-radius:14px;box-shadow:0 16px 50px #0d1c3e28;color:var(--
 </section>
 </div>
 <details class="notes"><summary>查看统计口径和链接说明</summary>
-<p>下载和发 Post 会先从所选广告预览获取完整视频，优先高清，高清不可用时尝试标清。首次转存需要时间。发 Post 会将素材带入 Facebook 视频发布页，选择 Page 并确认后才会提交。素材仅限 114 组使用。</p>
+<p>点击“在线预览”可在报表内播放视频或拖动进度条。默认静音，可在播放器中开启声音。标有“同名广告参考”的素材会播放对应参考广告的视频。若视频不可用，可尝试旁边的 Facebook 链接。</p>
 <p>按广告账户的报表日期统计本月正消耗的 DramaWave 外部 Facebook 视频广告，排除当日 A 组广告系列和图片广告。去掉投放日期及剧 ID 标记后，按剧 ID 和完整文件名聚合。跨日广告数按每天的广告数累加，素材名按所选期间去重。</p>
 <p>金额单位为美元。消耗来自 Facebook 广告层级。D0 收入取 ads_app_revenues 的当日 IAA 与 IAP 之和，按日期、广告系列和广告 ID 对应。D0 ROAS 用所选范围的 D0 总收入除以总消耗。无匹配归因记录的广告保留消耗，收入暂按 0 统计。回传数据可能继续变化。</p>
 <p>资源 ID、剧 ID 与各类编号均精确匹配，多个筛选条件同时生效。素材名、剧名可用关键词搜索。广告 ID 用于定位所在素材，指标按该素材汇总。视频、创意和帖子 ID 可搜索已核对的记录。每个素材优先展示已获取的预览，链接指向时段外的同名广告时会标明。预览和播放取决于 Facebook 账号权限。</p>
 </details>
 </main>
+<dialog id="viewer" aria-labelledby="playerName" aria-describedby="playerNote">
+<div class="between"><div><h2 id="playerName"></h2><div class="meta"><span id="playerNote"></span><span id="playerQuality"></span></div></div>
+<button id="closePreview" autofocus>关闭</button></div>
+<div id="playerStage"><div id="playerStatus" role="status"><p id="playerMessage"></p><button id="retryPreview" hidden>重新预览</button></div></div>
+</dialog>
 <dialog id="dialog"><div class="between"><div><h2 id="detailName"></h2></div><button id="close">关闭</button></div><p class="muted" id="detailMeta"></p><div class="scroll" id="detailRows"></div></dialog><div id="toast" role="status" hidden></div>
 <script>
 /*__SCRIPT__*/
