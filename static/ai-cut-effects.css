@@ -216,6 +216,9 @@
 .aq-bar span { background: var(--segment); }
 .aq-distribution p, .aq-money, .aq-sample, .aq-table small, .aq-metrics thead { color: #5a6f89; font-size: 12px; }
 .aq-distribution { margin-bottom: 13px; }
+.aq-sensitivity { font-size: 12px; line-height: 1.65; color: #526581; margin-bottom: 12px; }
+.aq-sensitivity strong { display: inline-block; margin-right: 6px; }
+.aq-reversal { padding: 8px 10px; border-radius: 8px; background: #fff6e6; color: #885615; }
 .aq-money { padding: 10px 0; color: #334c6b; }
 .aq-sample { margin-top: auto; line-height: 1.7; border-top: 1px solid #e7edf6; padding-top: 10px; }
 .aq-empty { padding: 25px 0; color: #536581; }

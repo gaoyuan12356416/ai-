@@ -42,6 +42,17 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(x['items'][0]['controls'],2)
         self.assertEqual(x['metrics']['revenue']['ai'],0)
 
+    def test_alternative_time_range_separate_and_owner_scoped(self):
+        rows=[entry(1,1,True,clicks=7),entry(2,2,False,clicks=3),
+              entry(3,3,False,clicks=17,second=72000),entry(4,4,False,clicks=100,owner='other')]
+        x=compare(*rows,actor=OWNER)['x']
+        self.assertEqual((x['metrics']['clicks']['other'],x['alternate_clicks']['other']),(3,10))
+        self.assertEqual(x['control_posts'],1)
+        self.assertNotIn('alternate_clicks',compare(*rows,match='story')['x'])
+        only_wide=compare(rows[0],rows[2],actor=OWNER)['x']
+        self.assertEqual(only_wide['paired'],0)
+        self.assertEqual(only_wide['alternate_clicks']['other'],17)
+
     def test_joint_coverage_and_weighted_yield(self):
         x=compare(entry(1,1,True,views=None,clicks=9),entry(2,2,True,views=0,clicks=1),
                   entry(3,3,True,views=200,clicks=0),entry(4,4,True,views=100,clicks=6),

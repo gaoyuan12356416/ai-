@@ -139,4 +139,14 @@ def _platform(rows, observed, channel, scope):
 
 def diagnose(base, observed, channel, scope):
     platforms = ('fb','x') if channel == 'all' else (channel,)
-    return [_platform(base, observed, plat, scope) for plat in platforms]
+    results = []
+    for plat in platforms:
+        report = _platform(base, observed, plat, scope)
+        # Show how much the time window changes click results on this exact snapshot.
+        # Never merge the reference into the selected cohort or broaden its permissions.
+        if scope in ('near', 'account') and report['mature']:
+            alternate = 'account' if scope == 'near' else 'near'
+            other = _platform(base, observed, plat, alternate)
+            report['alternate_clicks'] = other['metrics'].get('clicks')
+        results.append(report)
+    return results

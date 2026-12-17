@@ -50,6 +50,16 @@
     const counts=(list,key)=>list.filter(x=>x.outcome===key).length;
     const change=item=>item.metrics.clicks ? item.metrics.clicks.ai-item.metrics.clicks.other : null;
     const timeRule=d.match==='near'?'同账号或主页，发布时间相差不超过 2 小时':d.match==='account'?'同账号或主页，不限时差':'同一剧目，不限账号和时差';
+    function sensitivity(p) {
+      if(!p.alternate_clicks) return '';
+      const a=p.metrics.clicks, b=p.alternate_clicks;
+      const flips=a && (a.ai-a.other)*(b.ai-b.other)<0;
+      const scope=d.match==='near'?'同账号不限时差':'同账号限 2 小时';
+      return `<div class="aq-sensitivity${flips?' aq-reversal':''}">
+        <strong>${flips?'点击对比反转':'换个时段范围看'}</strong>
+        ${scope}时，${b.materials} 条可比素材的帖均点击为 AI ${fmt(b.ai,2)}，对照 ${fmt(b.other,2)}。${flips?'样本随时段变化，需同档期复测。':''}
+      </div>`;
+    }
     const hint=(p,items)=>{
       const {views,clicks,click_yield:rate,interaction_yield:eng}=p.metrics;
       if(!clicks) return ['暂不能判断','双方都要有可核验的点击记录。请查看样本覆盖或更换对照范围。'];
@@ -88,7 +98,7 @@
       if(!p.paired){
         const text=!p.posts?'当前范围没有已发布的 AI 素材。':!p.mature?'观察期未结束或收入尚未同步。可选更早的发布日期或较短观察期。':
           '没有满足当前条件的对照。可调整日期或对照范围，系统不会自动放宽。';
-        return `<article class="analytics-panel aq-card">${header}<p class="aq-empty">${text}</p>${sample}</article>`;
+        return `<article class="analytics-panel aq-card">${header}<p class="aq-empty">${text}</p>${sensitivity(p)}${sample}</article>`;
       }
       const [title,tip]=hint(p,items);
       const splits=[['win',w],['tie',t],['loss',l]];
@@ -108,6 +118,7 @@
           <div class="aq-bar" aria-hidden="true">${splits.map(([k,num])=>`<span class="aq-${k}" style="flex:${num}"></span>`).join('')}</div>
           <p>按每条素材的帖均点击比较 · 中位数 AI ${fmt(clicks.median,2)}，对照 ${fmt(clicks.other_median,2)}</p>
         </div>`:''}
+        ${sensitivity(p)}
         <div class="aq-scroll" tabindex="0" aria-label="${names[p.platform]}质量对比">
           <table class="aq-metrics"><thead><tr><th>指标</th><th>AI</th><th>对照</th><th>相对差异</th><th>帖数 AI / 对照</th></tr></thead><tbody>${metrics}</tbody></table>
         </div>
