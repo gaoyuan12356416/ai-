@@ -114,13 +114,15 @@ def report(data, params, actor, now=None):
     asof = date.fromisoformat(data['end'])
     start = date.fromisoformat(get('start',str(asof-timedelta(days=6))))
     end = date.fromisoformat(get('end',data['end']))
-    scope, channel = get('match','period'), get('platform','all')
-    dimension, age = get('group','material'), int(get('age','0'))
+    quality = get('mode') == 'quality'
+    scope, channel = get('match','near' if quality else 'period'), get('platform','all')
+    dimension, age = get('group','material'), int(get('age','1' if quality else '0'))
     language, batch = get('lang'),get('batch')
     if (not date.fromisoformat(data['start'])<=start<=end<=asof
-            or scope not in ('period','matched','story') or channel not in ('all','x','fb')
+            or scope not in (('near','account','story') if quality else ('period','matched','story'))
+            or channel not in ('all','x','fb')
             or dimension not in ('material','day','platform','lang','batch','story')
-            or age not in (0,1,3,7)):
+            or age not in ((1,3,7) if quality else (0,1,3,7))):
         raise ValueError('invalid selection')
     visible = [r for r in data['posts'] if admin or
                (r['owner']==actor['user_id'] and r['tenant']==actor['tenant_key'])]
@@ -140,6 +142,24 @@ def report(data, params, actor, now=None):
     batch_size = sum(v==batch for v in data['editions'].values()) if admin and batch else None
     pool = [p for p in base if not age or
             str(date.fromisoformat(p['day'])+timedelta(days=age-1))<=joint]
+    clock = now or datetime.now(BJ)
+    context = dict(ok=True,group=dimension,age=age,match=scope,
+                   start=first,end=last,platform=channel,batch=batch,lang=language,
+                   released=len(released),batch_size=batch_size,
+                   minimum=data['start'],maximum=data['end'],languages=langs,batches=sorted(batches,reverse=True),
+                   created=data['created'],metrics=data['metrics'],financial=data['financial'],
+                   sync=data['sync'],scope='institution' if admin else 'self',
+                   stale=(clock-datetime.fromisoformat(data['created'])).total_seconds()>1500,
+                   delayed=data['degraded'] or not data['financial'] or
+                       (clock-datetime.fromisoformat(data['financial'])).total_seconds()>5400,
+                   pending=len(base)-len(pool),orders_through=order_day or None,
+                   ads_through=ad_day or None,joint_through=joint or None,
+                   ambiguous=data['conflicts'] if admin else None)
+    if quality:
+        from .ai_quality import diagnose
+        # Ownership, batch, dates and complete observation windows apply on both sides.
+        observed = [(p, project(p,age,order_day,ad_day,joint,data['coverage'])) for p in pool]
+        return dict(context, quality=diagnose(base, observed, channel, scope))
     def key(row):
         return (row['day'],row['platform'],row['lang'],row['story'] if scope=='story' else '')
     if scope!='period':
@@ -179,17 +199,5 @@ def report(data, params, actor, now=None):
                     for i in indices):
                 shared_amount += Decimal(values[2])-Decimal(values[3])+Decimal(values[4])
                 shared_count += 1
-    clock = now or datetime.now(BJ)
-    return dict(ok=True,summary=summary,items=items,group=dimension,age=age,match=scope,
-                start=first,end=last,platform=channel,batch=batch,lang=language,
-                released=len(released),batch_size=batch_size,
-                minimum=data['start'],maximum=data['end'],languages=langs,batches=sorted(batches,reverse=True),
-                created=data['created'],metrics=data['metrics'],financial=data['financial'],
-                sync=data['sync'],scope='institution' if admin else 'self',
-                stale=(clock-datetime.fromisoformat(data['created'])).total_seconds()>1500,
-                delayed=data['degraded'] or not data['financial'] or
-                    (clock-datetime.fromisoformat(data['financial'])).total_seconds()>5400,
-                pending=len(base)-len(pool),unpaired=len(pool)-len(chosen),
-                orders_through=order_day or None,ads_through=ad_day or None,joint_through=joint or None,
-                shared_amount=money(shared_amount) if shared_count else None, shared_days=shared_count,
-                ambiguous=data['conflicts'] if admin else None)
+    return dict(context,summary=summary,items=items,unpaired=len(pool)-len(chosen),
+                shared_amount=money(shared_amount) if shared_count else None,shared_days=shared_count)

@@ -46,11 +46,15 @@ def write(path, data):
     os.replace(out.name, path)
 
 
-def day_of(value):
+def local_time(value):
     stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if not stamp.tzinfo:
         raise ValueError('timestamp without zone')
-    return stamp.astimezone(BJ).date().isoformat()
+    return stamp.astimezone(BJ)
+
+
+def day_of(value):
+    return local_time(value).date().isoformat()
 
 
 def registry():
@@ -124,7 +128,8 @@ def confirmed(links, start, end, paths=None):
                         post = acc + '_' + post
                     if plat == 'fb' and not post.startswith(acc+'_'):
                         continue
-                    day = day_of(r['stamp'])
+                    published = local_time(r['stamp'])
+                    day = published.date().isoformat()
                     if not start <= day <= end:
                         continue
                     for idx in candidates[plat, int(r['task'])]:
@@ -140,7 +145,8 @@ def confirmed(links, start, end, paths=None):
                         if key in receipts and receipts[key]['idx'] != idx:
                             conflicts.add(key)
                             continue
-                        receipts[key] = dict(idx=idx, day=day, platform=plat, post=post, account=acc,
+                        receipts[key] = dict(idx=idx, day=day, second=published.hour*3600+published.minute*60+published.second,
+                                             platform=plat, post=post, account=acc,
                                              mid=str(r['mid']), story=str(r['story']), title=r['title'] or '',
                                              name=r['name'] or '', lang=(r['lang'] or '').lower())
     return [row for k,row in receipts.items() if k not in conflicts], len(conflicts)

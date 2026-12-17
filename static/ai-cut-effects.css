@@ -171,3 +171,113 @@
   #cutSearch { padding-inline: 6px; font-size: 12px; }
   .cut-report .report-pagination { gap: 8px; padding-inline: 12px; flex-wrap: wrap; }
 }
+
+/* Quality diagnostics share the report controls, with separate comparisons per platform. */
+.cut-mode-bar, #cutMode, .aq-card header, .aq-scope, .aq-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cut-mode-bar { gap: 6px 18px; }
+#cutMode { gap: 2px; padding: 3px; border: 1px solid #dce5f6; border-radius: 11px; background: #fff; }
+#cutMode button {
+  font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+  padding: 8px 15px; background: none; color: #526581;
+}
+#cutMode [aria-pressed=true] { background: var(--brand); color: #fff; }
+#cutModeHint, .aq-scope, .aq-intro { color: #546a87; font-size: 12px; }
+#cutForm.is-quality .cut-match { grid-column: span 2; }
+#qualityPanel { display: grid; gap: 15px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.aq-scope { justify-content: space-between; align-items: baseline; gap: 4px 15px; }
+.aq-scope strong { color: #263f65; font-size: 14px; }
+.aq-scope span { display: block; margin-top: 3px; }
+.aq-scope summary, .aq-table summary { cursor: pointer; color: var(--brand); }
+.aq-scope ul, .aq-table ul { padding: 4px 0 0 17px; line-height: 1.8; }
+.aq-cards { display: grid; gap: 15px; grid-template-columns: repeat(auto-fit,minmax(min(100%,449px),1fr)); }
+.aq-card { padding: 17px 20px 14px; display: flex; flex-direction: column; }
+.aq-card header { justify-content:space-between; gap: 6px; }
+.aq-card h2 { font-size: 19px; line-height: 1.3; }
+.aq-card header span { font-size: 12px; color: #536884; }
+.aq-callout { background: #eef4ff; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+.aq-callout strong { font-size: 15px; color: #104bad; }
+.aq-callout p { color: #364d70; margin-top: 4px; font-size: 13px; line-height: 1.7; }
+.aq-legend { justify-content: space-between; gap: 3px; }
+.aq-win { --status: #087864; --segment: #16a58a; }
+.aq-loss { --status: #b34526; --segment: #e57c56; }
+.aq-tie, .aq-unknown { --status: #546984; --segment: #d0dbea; }
+.aq-legend button {
+  color: var(--status); background: none; border: 0; font-size: 12px; padding: 3px 0;
+  white-space: nowrap; display: inline-flex; align-items: center; gap: 6px;
+}
+.aq-legend button:hover { text-decoration: underline; }
+.aq-legend b { font-size: 18px; font-weight: 650; }
+.aq-bar { display: flex; height: 8px; overflow: hidden; border-radius: 6px; margin: 4px 0 8px; }
+.aq-bar span { background: var(--segment); }
+.aq-distribution p, .aq-money, .aq-sample, .aq-table small, .aq-metrics thead { color: #5a6f89; font-size: 12px; }
+.aq-distribution { margin-bottom: 13px; }
+.aq-money { padding: 10px 0; color: #334c6b; }
+.aq-sample { margin-top: auto; line-height: 1.7; border-top: 1px solid #e7edf6; padding-top: 10px; }
+.aq-empty { padding: 25px 0; color: #536581; }
+.aq-scroll { overflow: auto; max-width: 100%; }
+.aq-metrics, .aq-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; text-align: right; }
+.aq-metrics th, .aq-metrics td, .aq-table th, .aq-table td {
+  border-bottom: 1px solid #e9eff7; padding: 8px 6px; white-space: nowrap; line-height: 1.5;
+}
+.aq-metrics th, .aq-table th { font-weight: 500; }
+.aq-metrics thead, .aq-table thead { background: #f6f9fd; }
+.aq-metrics th:first-child, .aq-table :is(th,td):is(:first-child,:last-child) { text-align: left; }
+.aq-metrics tbody td:nth-child(2) { color: #164ba3; font-weight: 650; }
+.aq-metrics td:last-child { font-size: 12px; color: #5a6f89; }
+.aq-review .chart-heading { justify-content: flex-start; padding-bottom: 6px; gap: 8px; }
+.aq-review .chart-heading h2 { margin-right: 8px; }
+.aq-review select {
+  min-width: 0; max-width: 100%; padding: 8px 9px; height: 39px; border-radius: 8px;
+  border: 1px solid #dce4ef; background: white; font-size: 12px; color: var(--ink);
+}
+.aq-review .report-search { margin-left: auto; flex: 1 1 160px; min-width: 0; max-width: 270px; }
+.aq-intro { padding: 4px 23px 14px; }
+.aq-table :is(th,td) { padding: 12px; vertical-align: top; }
+.aq-table th { color: #536884; font-size: 12px; }
+.aq-table small { display: block; margin-top: 3px; font-size: 11px; color: var(--status, #5a6f89); }
+.aq-table tr:hover td { background: #f8faff; }
+.aq-table td:first-child, .aq-table td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.aq-table :is(th,td):first-child { padding-left: 22px; min-width: 210px; width: 26%; }
+.aq-table :is(th,td):last-child { padding-right: 22px; min-width: 210px; width: 27%; }
+.aq-table summary { font-weight: 600; }
+.aq-table p, .aq-table ul { font-size: 12px; color: #546a87; line-height: 1.65; margin-top: 4px; }
+.aq-review .aq-scroll { max-height: 72vh; }
+.aq-table th { position: sticky; top: 0; background: #f6f9fd; z-index: 1; }
+.aq-table .aq-empty { padding: 25px; }
+#aqTitle { scroll-margin-top: 14px; }
+@container cut (min-width: 641px) and (max-width: 855px) {
+  #cutForm.is-quality .cut-match { grid-column: span 3; }
+}
+@container cut (max-width: 910px) {
+  .aq-review .chart-heading { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding-inline: 14px; }
+  .aq-review .chart-heading h2 { grid-column: 1/-1; }
+  .aq-review .report-search { width:100%; max-width:none; }
+  .aq-intro { padding-inline: 14px; }
+  .aq-table, .aq-table tbody, .aq-table td { display: block; }
+  .aq-table thead { display:none; }
+  .aq-table tr { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 14px; border-top: 1px solid #dce5f4; gap: 10px; }
+  .aq-table tbody td, .aq-table tbody td:first-child, .aq-table tbody td:last-child {
+    min-width: 0; width: auto; padding: 0; border: 0; text-align: left; white-space: normal;
+  }
+  .aq-table td:first-child, .aq-table td:last-child { grid-column: 1/-1; }
+  .aq-table td:nth-child(2)::before { content: "配对 / 已发"; }
+  .aq-table td:nth-child(3)::before { content: "帖均点击 · AI / 对照"; }
+  .aq-table td:nth-child(4)::before { content: "帖均浏览 · AI / 对照"; }
+  .aq-table td:nth-child(5)::before { content: "千浏览点击 · AI / 对照"; }
+  .aq-table td::before { display: block; margin-bottom: 3px; font-size: 11px; color: #607590; }
+}
+@container cut (max-width: 480px) {
+  .aq-card { padding: 13px 12px; }
+  .aq-legend button { gap: 3px; font-size: 11px; }
+  .aq-legend b { font-size: 15px; }
+  .aq-metrics :is(td,th) { font-size: 12px; padding: 7px 4px; }
+  .aq-metrics th:first-child { position: sticky; left: 0; background: #f6f9fd; }
+  .aq-review select, .aq-review input[type=search] { padding-inline: 4px; font-size: 11px; }
+  .aq-review .report-pagination { padding: 12px; gap: 8px; flex-wrap: wrap; }
+  #cutForm.is-quality .cut-match select { font-size: 11px; }
+}

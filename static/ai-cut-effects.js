@@ -20,11 +20,18 @@
   main.classList.add('cut-report');
   document.title = 'AI 素材社媒效果 · 数据报表';
   head.querySelector('h1').textContent = 'AI 素材社媒效果';
-  head.querySelector('p').textContent = 'MoboReels · 比较同期发布的 AI 剪辑与其他素材';
+  head.querySelector('p').textContent = 'Mobo 社媒短剧库 · AI 剪辑与其他已发布素材对比';
   const jump = $('aiCutTab');
   jump.href = '/x-material-effects.html';
   jump.textContent = '社媒素材效果';
   main.insertAdjacentHTML('beforeend', `
+    <div class="cut-mode-bar">
+      <div id="cutMode" role="group" aria-label="查看方式">
+        <button type="button" data-mode="quality">质量诊断</button>
+        <button type="button" data-mode="report">发布数据与明细</button>
+      </div>
+      <span id="cutModeHint"></span>
+    </div>
     <form id="cutForm" class="analytics-panel filter-panel effects-filters" aria-label="筛选与分组">
       <fieldset class="cut-dates"><legend>发布日期（北京时间）</legend>
         <input type="date" name="start" aria-label="发布开始日期" required><span>至</span>
@@ -39,10 +46,8 @@
       <label>AI 制作批次<select name="batch"><option value="">全部批次</option></select></label>
       <label>观察期<select name="age"><option value="0">发布至今</option><option value="1">发布首日</option>
         <option value="3">前 3 个自然日</option><option value="7">前 7 个自然日</option></select></label>
-      <label class="cut-match">同期对照范围<select name="match"><option value="period">同一发布日期范围</option>
-        <option value="matched">同日、同平台、同语种</option>
-        <option value="story">同日、同平台、同语种、同剧</option></select></label>
-      <label>明细分组<select name="group">${options(Object.entries(dimensions))}</select></label>
+      <label class="cut-match">同期对照范围<select name="match"></select></label>
+      <label id="cutGroup">明细分组<select name="group">${options(Object.entries(dimensions))}</select></label>
       <div class="cut-actions">
         <button type="button" class="btn btn-secondary" id="cutReset">重置</button>
         <button class="btn btn-primary" type="submit">查询</button>
@@ -51,6 +56,8 @@
     <p id="cutStatus" class="analytics-message" role="status" aria-live="polite">正在读取已核验的发布记录…</p>
     <div id="cutData" class="report-content" hidden>
       <div class="scope-strip"><span id="cutScope"></span><span id="cutTime"></span></div>
+      <div id="qualityPanel" hidden></div>
+      <div id="publishedPanel" class="report-content" hidden>
       <section class="kpi-grid" id="cutSummary" aria-label="AI 制作核心指标"></section>
       <section class="analytics-panel cut-overview" aria-labelledby="cutCompareTitle">
         <div class="chart-heading"><h2 id="cutCompareTitle">同期对比</h2><span id="cutFresh"></span></div>
@@ -60,7 +67,7 @@
         </div>
         <div class="cut-foot"><p id="cutExclusions"></p>
           <details><summary>统计口径与数据覆盖</summary>
-            <ul><li>统计 MoboReels 发布短链能核验的 X、Facebook 帖子。按平台和帖子 ID 去重，素材按正式素材 ID 跨平台去重。AI 制作来自 Codex 入库批次和实测记录，其他素材指未归入这些批次的 Mobo 素材。</li>
+            <ul><li>按本机构 Mobo 社媒短剧库的发布短链和 X、Facebook 成功回执核验。按平台和帖子 ID 去重，素材按正式素材 ID 跨平台去重。AI 制作来自已核验的 Codex 剪辑批次。对照为其余已发素材，可来自 MoboReels 或 MoboShort，不等同于纯人工剪辑。</li>
             <li>按发布时间筛选，观察期从发布当天开始。固定天数只纳入观察期已结束且订单、广告已同步的帖子。严格对照仅保留两组均有发布的组合，按实际帖子计数，未作等权抽样。</li>
             <li>浏览、赞、评论取平台最近一次累计采样，固定观察期取末日最后一次采样。缺样不补零。X 与 Facebook 的浏览定义不同，建议分平台对比。有效点击排除自动流量，按短链计次。</li>
             <li>金额为美元。净充值为充值减退款。收入合计为净充值加广告收入，只取两者共同同步的已结束日期。充值单与净充值可比收入合计更早更新。订单和广告沿用 Mobo 来源日期，来源未明示时区。</li>
@@ -84,10 +91,37 @@
           <button class="btn btn-secondary btn-sm" id="cutNext" type="button">下一页</button>
         </div></div>
       </section>
+      </div>
     </div>`);
   const form = $('cutForm');
   const ctrl = form.elements;
-  const state = {rows:[],page:1,size:25,sort:'revenue',desc:true,kind:'ai',data:null,request:0};
+  const state = {rows:[],page:1,size:25,sort:'revenue',desc:true,kind:'ai',data:null,request:0,mode:''};
+  const modes = {
+    quality: {
+      age:'1', match:'near', hint:'同日、同平台、同语种配对，按 AI 素材等权比较',
+      choices:[['near','同账号或主页 · 发布时间相差 ≤ 2 小时'],['account','同账号或主页 · 不限时差'],['story','同剧目 · 不限账号和时差']],
+    },
+    report: {
+      age:'0', match:'period', hint:'按实际发布量汇总，可查看全部已发素材及收入归属',
+      choices:[['period','同一发布日期范围'],['matched','同日、同平台、同语种'],['story','同日、同平台、同语种、同剧']],
+    },
+  };
+  function selectMode(mode) {
+    if (state.mode) {
+      modes[state.mode].age=ctrl.age.value;
+      modes[state.mode].match=ctrl.match.value;
+    }
+    state.mode=mode;
+    const quality=mode==='quality', spec=modes[mode];
+    for(const b of $('cutMode').querySelectorAll('button')) b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+    $('cutModeHint').textContent=spec.hint;
+    form.classList.toggle('is-quality',quality);
+    $('cutGroup').hidden=ctrl.group.disabled=quality;
+    ctrl.age.options[0].hidden=ctrl.age.options[0].disabled=quality;
+    ctrl.age.value=spec.age;
+    ctrl.match.innerHTML=options(spec.choices);
+    ctrl.match.value=spec.match;
+  }
   const labels = {materials:'素材数', posts:'帖子数', accounts:'账号数',views:'浏览量', views_per_post:'帖均浏览',
     clicks:'有效点击', orders:'充值单', refunds:'退款单', net:'净充值', ads:'广告收入', revenue:'收入合计',
     revenue_per_post:'帖均收入', revenue_per_material:'素材均收', likes:'点赞', comments:'评论'};
@@ -138,9 +172,6 @@
     $('cutByMetric').innerHTML = `<thead><tr><th scope="col">指标</th><th scope="col">AI 制作</th>
       <th scope="col">其他素材</th><th scope="col">相对差异</th></tr></thead>
       <tbody>${brief.map(k=>`<tr><th scope="row">${labels[k]}</th>${cell(a,k)}${cell(b,k)}<td>${delta(k)||'—'}</td></tr>`).join('')}</tbody>`;
-    const scope=d.scope==='self'?'本人推广':'机构全部';
-    $('cutScope').textContent = `${scope} · ${names[d.platform]} · 美元 · ${d.joint_through ? '收入截至 '+d.joint_through : '收入暂无共同完整日'}`;
-    $('cutTime').textContent = '更新于 '+stamp(d.created)+'（北京时间）';
     $('cutFresh').textContent = `AI 已发布 ${d.released} 条素材${d.batch_size==null?'':' / 该批入库 '+d.batch_size+' 条'} · 订单${d.orders_through?'至 '+d.orders_through:'待同步'} · 广告${d.ads_through?'至 '+d.ads_through:'待同步'}`;
     const notes=[];
     if (d.pending) notes.push(`${d.pending} 帖观察期或同步尚未完成`);
@@ -223,6 +254,8 @@
   }
   async function load(params) {
     const version=++state.request;
+    const quality=state.mode==='quality';
+    params.set('mode',state.mode);
     params.set('view','ai_cuts');
     $('cutData').hidden=true;
     message('正在读取已核验的发布记录…');
@@ -234,21 +267,33 @@
       if (!r.ok) throw Error('报表暂时无法读取，请稍后刷新。');
       const d=await r.json();
       if(version!==state.request) return;
-      if(!d.summary) throw Error('数据正在更新，请稍后刷新。');
+      if(quality ? !d.quality : !d.summary) throw Error('数据正在更新，请稍后刷新。');
       state.data=d; state.page=1;
       ctrl.lang.innerHTML=options([['','全部语种'],...d.languages.map(k=>[k,names[k]||k])]);
       ctrl.batch.innerHTML=options([['','全部批次'],...d.batches.map(k=>[k,k])]);
-      for (const key of ['start','end','age','group','lang','platform','match','batch']) ctrl[key].value=d[key];
+      for (const key of ['start','end','age','group','lang','platform','match','batch']) {
+        if (!ctrl[key].disabled) ctrl[key].value=d[key];
+      }
       for (const f of [ctrl.start,ctrl.end]){f.min=d.minimum; f.max=d.maximum;}
       for (const b of $('cutDays').querySelectorAll('button')){
         const n=+b.dataset.span;
         b.setAttribute('aria-pressed',String(d.start===day(d.maximum,n<0?1:n-1)&&d.end===day(d.maximum,n<0?1:0)));
       }
-      const live=new URLSearchParams(new FormData(form)); live.set('view','ai_cuts');
+      const live=new URLSearchParams(new FormData(form)); live.set('view','ai_cuts'); live.set('mode',state.mode);
       history.replaceState(null,'',location.pathname+'?'+live);
-      if(d.group==='material'&&state.sort==='materials')state.sort='revenue';
-      $('cutSearch').value='';
-      compare(d); detail();
+      $('qualityPanel').hidden=!quality;
+      $('publishedPanel').hidden=quality;
+      const scope=d.scope==='self'?'本人推广':'机构全部';
+      $('cutScope').textContent = `${scope} · ${names[d.platform]} · 美元 · ${d.joint_through ? '收入截至 '+d.joint_through : '收入暂无共同完整日'}`;
+      $('cutTime').textContent = '更新于 '+stamp(d.created)+'（北京时间）';
+      if (quality) {
+        if (!window.AiCutQuality) throw Error('质量诊断加载失败，请刷新页面或切换到发布数据。');
+        window.AiCutQuality.render($('qualityPanel'),d,{enc,names,fmt});
+      } else {
+        if(d.group==='material'&&state.sort==='materials')state.sort='revenue';
+        $('cutSearch').value='';
+        compare(d); detail();
+      }
       const warnings=[];
       if(d.stale) warnings.push('快照更新延迟，请核对时间');
       if(d.delayed) warnings.push('财务数据同步延迟');
@@ -265,6 +310,13 @@
     void load(new URLSearchParams(new FormData(form)));
   }
   form.onsubmit=e=>{e.preventDefault();apply();};
+  $('cutMode').onclick=e=>{
+    const mode=e.target.dataset.mode;
+    if(!mode || mode===state.mode) return;
+    selectMode(mode);
+    if (ctrl.start.value && ctrl.end.value) apply();
+    else void load(new URLSearchParams());
+  };
   form.onchange=e=>{
     if(e.target.tagName==='SELECT') apply();
     else {
@@ -289,6 +341,8 @@
   $('cutPrev').onclick=()=>{state.page--;detail();};
   $('cutNext').onclick=()=>{state.page++;detail();};
   async function init() {
+    // Keep existing links to cumulative tables and exports on the same view.
+    selectMode(initial.get('mode')==='report' || (!initial.has('mode') && (initial.has('age') || initial.has('match') || initial.has('group'))) ? 'report' : 'quality');
     const controls = {userCard:'#userCard',authButton:'#authButton',refreshButton:'#refreshPage'};
     let auth={};
     UiTopbar.render({...controls,auth});
