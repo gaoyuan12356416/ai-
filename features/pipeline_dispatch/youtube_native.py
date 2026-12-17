@@ -214,6 +214,7 @@ class YouTubeNativeBridge:
                             automatic = self._automatic_short(task)
                             if task["production_template"] == "shorts_180_v1":
                                 code = self._short_code(conn,task)
+                                shorts_tags = self._short_tags(conn,task)
                             if not automatic:
                                 content, mime = approved_cover_bytes(task, self.workflow.root)
                     owner = "pipeline:" + str(job["id"]) + ":" + str(job["generation"])
@@ -238,6 +239,8 @@ class YouTubeNativeBridge:
                             "sha256": task["production_input_sha256"], "size": int(task["production_input_size"])}
                         if task["production_template"] == "shorts_180_v1":
                             descriptor["request"]["production"].update(code=code,automatic=automatic)
+                            if shorts_tags:
+                                descriptor["request"]["tags"] = shorts_tags
                             # The SQLite lease transaction is closed. Freeze only public data
                             # once per claim. No access token or image bytes enter the ledger.
                             descriptor["request"]["shorts_profile"] = self._shorts_profile(task)
@@ -331,7 +334,10 @@ class YouTubeNativeBridge:
             task, native = self._owned(job, saved)
             if name == "youtube_begin_resumable":
                 privacy = "public" if task["workflow"] == "legacy" else "private"
-                if details != {"title": task["title"], "description": task["description_rendered"], "size": task["source_size"], "privacy_status": privacy} or not task["source_sha256"]:
+                expected = {"title": task["title"], "description": task["description_rendered"], "size": task["source_size"], "privacy_status": privacy}
+                if task.get("production_template")=="shorts_180_v1" and descriptor["request"].get("tags"):
+                    expected["tags"] = descriptor["request"]["tags"]
+                if details != expected or not task["source_sha256"]:
                     raise AdapterError("youtube_source_identity_changed")
                 if task["workflow"] == "legacy":
                     with self.workflow.db(True) as conn:
@@ -388,6 +394,26 @@ class YouTubeNativeBridge:
     def _automatic_short(task):
         return (task.get("production_template")=="shorts_180_v1" and task["thumbnail_status"]=="skipped"
                 and not task["approved_cover_path"] and not task["approved_cover_sha256"])
+
+    @staticmethod
+    def _short_tags(conn, task):
+        # Older jobs have no tags. Never reselect against a later trend window.
+        row = conn.execute("SELECT copy FROM youtube_shorts_job WHERE task_id=? AND channel_id=? AND material_id=? AND content_id=?",
+                           (task["preparation_id"], task["channel_id"], task["source_material_id"], task["content_id"])).fetchone()
+        if not row or not row[0]:
+            return []
+        try:
+            frozen = json.loads(row[0])
+        except (ValueError,TypeError):
+            return []
+        if not isinstance(frozen,dict) or not isinstance(frozen.get("tags"),list):
+            return []
+        tags = frozen["tags"]
+        if (len(tags)>12 or any(not isinstance(t,str) or not 2<=len(t)<=100 or
+                re.search(r"[#<>\x00-\x1f]",t) for t in tags)
+                or sum(len(t)+1+2*(" " in t) for t in tags)>500):
+            return []
+        return tags
 
     @staticmethod
     def _short_code(conn, task):

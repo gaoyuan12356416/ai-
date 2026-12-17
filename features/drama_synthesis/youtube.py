@@ -386,7 +386,7 @@ class YouTubeHTTPClient:
             raise YouTubeHTTPError("youtube_source_empty", "视频文件为空", status=400)
         return total
 
-    def begin_resumable(self, token: str, *, title: str, description: str, size: int, privacy_status: str = "public") -> str:
+    def begin_resumable(self, token: str, *, title: str, description: str, size: int, privacy_status: str = "public", tags=None) -> str:
         if privacy_status not in self.allowed_upload_privacy:
             raise YouTubeHTTPError("youtube_privacy_invalid", "YouTube视频隐私设置无效", status=400)
         query = {"uploadType": "resumable", "part": "snippet,status"}
@@ -394,6 +394,8 @@ class YouTubeHTTPClient:
             query["notifySubscribers"] = "false"
         params = urlencode(query)
         body = {"snippet": {"title": title, "description": description}, "status": {"privacyStatus": privacy_status}}
+        if tags:
+            body["snippet"]["tags"] = list(tags)
         session = self.session_factory()
         session.trust_env = False
         try:

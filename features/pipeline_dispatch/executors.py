@@ -994,8 +994,11 @@ class NodeExecutors:
                 if not session_uri:
                     context.phase("upload_initialize")
                     privacy = "public" if legacy else "private"
-                    with context.operation("youtube_begin_resumable", {"title": request["title"], "description": request["description"], "size": artifact["size"], "privacy_status": privacy}) as credential:
-                        session_uri = api.begin_resumable(credential["access_token"], title=request["title"], description=request["description"], size=artifact["size"], privacy_status=privacy)
+                    metadata = {"title": request["title"], "description": request["description"], "size": artifact["size"], "privacy_status": privacy}
+                    if not legacy and treatment.get("template")=="shorts_180_v1" and request.get("tags"):
+                        metadata["tags"] = request["tags"]
+                    with context.operation("youtube_begin_resumable", metadata) as credential:
+                        session_uri = api.begin_resumable(credential["access_token"], **metadata)
                     self._validate_youtube_session(session_uri)
                     context.checkpoint("youtube_session", {"session_uri": session_uri, "size": artifact["size"]})
                 self._validate_youtube_session(session_uri)
