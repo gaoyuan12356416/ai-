@@ -1,0 +1,29 @@
+en|US|united-states|short drama,mini series,short series,vertical drama,micro drama|What would you do next?|Watch the rest on DramaWave|Tap the channel’s profile picture.|Open the first link.|Enter code {code}.
+es|MX|mexico|dramas en español,dramas cortos,miniseries,novelas cortas,fantasía medieval|¿Qué harías tú en su lugar?|Sigue la historia en DramaWave|Toca la foto de perfil del canal.|Abre el primer enlace.|Ingresa el código {code}.
+fr|FR|france|drama en français,mini série,drama en francais,série fantastique,romance fantastique|Et toi, qu’aurais-tu fait à sa place ?|Pour voir la suite sur DramaWave|Touche la photo de profil de la chaîne.|Ouvre le premier lien.|Saisis le code {code}.
+id|ID|indonesia|drama pendek,serial pendek,kisah cinta,drama romantis,cinta online|Kalau jadi dia, kamu bakal gimana?|Tonton lanjutannya di DramaWave|Ketuk foto profil kanal ini.|Buka tautan pertama.|Masukkan kode {code}.
+th|TH|thailand|ละครสั้น,ซีรีส์สั้น,ละครครอบครัว,ละครเศร้า,ละครดราม่า|ถ้าเป็นคุณ คุณจะทำอย่างไรต่อไป?|ดูตอนต่อไปใน DramaWave|แตะรูปโปรไฟล์ของช่องนี้|เปิดลิงก์แรก|กรอกรหัส {code}
+ru|RU|russia|мини сериалы,короткие сериалы,зомби апокалипсис,фантастика,сериалы про зомби|А как бы вы поступили на месте героя?|Смотрите продолжение в DramaWave|Нажмите на фото профиля канала.|Перейдите по первой ссылке.|Введите код {code}.
+pt|BR|brazil|novela curta,mininovela,drama em português,série curta,novelas curtas|E você, o que faria?|Continue assistindo no DramaWave|Toque na foto de perfil do canal.|Abra o primeiro link.|Digite o código {code}.
+de|DE|germany|kurzserie,miniserie,kurzdrama,serie auf deutsch,kurzfilme|Was würdest du jetzt tun?|Weiter geht’s auf DramaWave|Tippe auf das Profilbild des Kanals.|Öffne den ersten Link.|Gib den Code {code} ein.
+ja|JP|japan|ショートドラマ,短編ドラマ,縦型ドラマ,ミニドラマ,ショートストーリー|あなたならどうする？|続きはDramaWaveで|チャンネルのアイコンをタップ|最初のリンクを開く|コード「{code}」を入力
+ko|KR|south-korea|숏드라마,숏폼드라마,미니드라마,짧은드라마,웹드라마|여러분이라면 어떻게 하시겠어요?|DramaWave에서 이어 보기|채널 프로필 사진을 누르세요.|첫 번째 링크를 여세요.|코드 {code}를 입력하세요.
+ar|EG|egypt|مسلسلات قصيرة,مسلسل قصير,دراما قصيرة,مسلسلات بالعربي,حلقات قصيرة|ماذا كنت ستفعل لو كنت مكانه؟|شاهد البقية على DramaWave|اضغط على صورة القناة.|افتح الرابط الأول.|أدخل الرمز {code}.
+zh-tw|TW|taiwan|短劇,熱門短劇,迷你劇,短劇推薦,追劇|換作是你，會怎麼選？|在 DramaWave 繼續觀看|點選頻道頭像|開啟第一個連結|輸入劇碼 {code}
+zh|TW|taiwan|短剧,热门短剧,迷你剧,短剧推荐,追剧|换作你，会怎么选？|在 DramaWave 继续观看|点击频道头像|打开第一条链接|输入剧码 {code}
+pl|PL|poland|miniserial,krótkie seriale,serial po polsku,krótki serial,krótkie odcinki|Co zrobisz w takiej sytuacji?|Oglądaj dalej w DramaWave|Dotknij zdjęcia profilowego kanału.|Otwórz pierwszy link.|Wpisz kod {code}.
+tr|TR|turkey|kısa dizi,mini dizi,dikey dizi,Türkçe dizi,kısa diziler|Sen olsan ne yapardın?|Devamı DramaWave’de|Kanalın profil fotoğrafına dokun.|İlk bağlantıyı aç.|{code} kodunu gir.
+vi|VN|vietnam|phim ngắn,phim bộ ngắn,phim ngắn hay,phim nhiều tập,phim hay|Nếu là bạn thì bạn sẽ làm gì?|Xem tiếp trên DramaWave|Nhấn vào ảnh đại diện của kênh.|Mở liên kết đầu tiên.|Nhập mã {code}.
+it|IT|italy|miniserie,serie brevi,dramma in italiano,serie in italiano,serie corta|Tu cosa faresti?|Guarda il seguito su DramaWave|Tocca la foto del profilo del canale.|Apri il primo link.|Inserisci il codice {code}.
+ms|MY|malaysia|drama pendek,drama bersiri,drama bahasa melayu,drama mini,drama pendek melayu|Apa yang akan anda lakukan?|Tonton sambungannya di DramaWave|Ketik gambar profil saluran ini.|Buka pautan pertama.|Masukkan kod {code}.
+hi|IN|india|हिंदी ड्रामा,लघु धारावाहिक,हिंदी सीरीज,हिंदी कहानी,छोटी सीरीज|आप होते तो क्या करते?|आगे की कहानी DramaWave पर देखें|चैनल की प्रोफ़ाइल तस्वीर पर टैप करें।|पहला लिंक खोलें।|कोड {code} डालें।
+tl|PH|philippines|maikling serye,maikling drama,seryeng tagalog,dramang tagalog,maikling kuwento|Kung ikaw ito, ano ang gagawin mo?|Panoorin ang kasunod sa DramaWave|Pindutin ang larawan ng channel.|Buksan ang unang link.|Ilagay ang code na {code}.
+ro|RO|romania|miniserial,serial scurt,seriale în română,seriale scurte,episoade scurte|Tu ce ai face?|Urmărește continuarea pe DramaWave|Apasă pe poza de profil a canalului.|Deschide primul link.|Introdu codul {code}.
+el|GR|greece|μίνι σειρά,μικρές σειρές,σειρές στα ελληνικά,μικρά επεισόδια,σύντομες σειρές|Εσύ τι θα έκανες;|Δες τη συνέχεια στο DramaWave|Πάτησε τη φωτογραφία του καναλιού.|Άνοιξε τον πρώτο σύνδεσμο.|Βάλε τον κωδικό {code}.
+cs|CZ|czech-republic|minisérie,krátký seriál,krátké seriály,seriály česky,krátké díly|Co byste udělali vy?|Sledujte pokračování na DramaWave|Klepněte na fotku kanálu.|Otevřete první odkaz.|Zadejte kód {code}.
+sv|SE|sweden|miniserie,kortserie,korta serier,serier på svenska,korta avsnitt|Vad skulle du göra?|Se fortsättningen på DramaWave|Tryck på kanalens profilbild.|Öppna den första länken.|Ange koden {code}.
+da|DK|denmark|miniserie,kort serie,serier på dansk,korte serier,korte afsnit|Hvad ville du gøre?|Se videre på DramaWave|Tryk på kanalens profilbillede.|Åbn det første link.|Indtast koden {code}.
+nl|NL|netherlands|miniserie,korte serie,korte afleveringen,series in het Nederlands,korte series|Wat zou jij doen?|Kijk verder op DramaWave|Tik op de profielfoto van het kanaal.|Open de eerste link.|Voer code {code} in.
+hu|HU|hungary|minisorozat,rövid sorozat,sorozatok magyarul,rövid részek,rövid sorozatok|Te mit tennél?|Folytatás a DramaWave-en|Koppints a csatorna profilképére.|Nyisd meg az első linket.|Írd be a kódot: {code}.
+uk|UA|ukraine|мінісеріал,короткі серіали,серіали українською,короткий серіал,короткі серії|Як би ви вчинили?|Дивіться далі на DramaWave|Натисніть на фото профілю каналу.|Відкрийте перше посилання.|Введіть код {code}.
+bn|BD|bangladesh|বাংলা নাটক,ছোট নাটক,বাংলা সিরিজ,ছোট গল্প,ধারাবাহিক নাটক|আপনি হলে কী করতেন?|বাকি অংশ দেখুন DramaWave-এ|চ্যানেলের প্রোফাইল ছবিতে ট্যাপ করুন।|প্রথম লিংকটি খুলুন।|কোড {code} লিখুন।
