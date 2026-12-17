@@ -1,0 +1,22 @@
+[Unit]
+Description=AI private short-link projection and resolver
+After=network.target
+RequiresMountsFor=/mnt/data-disk/ai-public-links
+ConditionPathIsMountPoint=/mnt/data-disk
+
+[Service]
+User=nginx
+Group=nginx
+WorkingDirectory=/mnt/data-disk/ai-public-links/current
+ExecStart=/usr/bin/python3 -Bu serve.py
+ProtectSystem=strict
+ReadWritePaths=/mnt/data-disk/ai-public-links/state /mnt/data-disk/ai-public-links/public
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0027
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

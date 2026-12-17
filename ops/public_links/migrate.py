@@ -154,7 +154,7 @@ def tail():
         known=set(row[0] for row in db.execute('SELECT path FROM paths'))
         n=0;errors=0
         for path,_,_ in inventory():
-            if path not in known or not (PUBLIC/path[1:]).exists():
+            if path not in known:
                 try:
                     materialize(db,path)
                     n+=1
