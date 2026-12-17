@@ -213,8 +213,82 @@
     const paint=()=>{const q=$("xpOwnSearch").value.toLowerCase(),rows=P.accounts.filter(a=>[a.display_name,a.username,a.x_user_id].some(x=>String(x || "").toLowerCase().includes(q)));$("xpOwnCount").textContent=`显示 ${rows.length} / ${P.accounts.length} 个账号`;$("xpOwnRows").innerHTML=rows.map(a=>{const s=a.operating_stats || {},m=a.public_metrics || {};return `<tr><td><div class="xp-account-cell">${avatar(a)}<div><strong>${e(a.display_name || a.username)}</strong><small>@${e(a.username)} · ID ${e(a.x_user_id)}</small></div></div></td><td><div class="xp-metrics">${[["累计 Post",s.published_posts_total],["昨日 Post",s.published_posts_yesterday],["累计 Repost",s.reposts_total],["昨日 Repost",s.reposts_yesterday],["累计收入",s.revenue_total_usd],["昨日收入",s.revenue_yesterday_usd]].map(([k,v])=>`<span>${k}<b>${e(v ?? "—")}</b></span>`).join("")}</div></td><td><span class="xp-tag">${a.daily_auto_publish_configured?"已配置":"未配置"}</span></td><td>${e(label(a.language))}<p class="xp-muted">由账号剧语言设置决定</p></td><td>${a.publish_approved?"已允许":"未允许"}</td><td>粉丝 ${e(m.followers_count ?? "—")}<br>帖子 ${e(m.tweet_count ?? "—")}<br>喜欢 ${e(m.like_count ?? "—")}</td><td><span class="xp-tag">${e(P.status(a.status))}</span><p class="xp-muted">${e(P.reason(a))}</p></td><td><div class="xp-actions"><button class="xp-button small" data-own-settings="${e(a.account_id)}">发布设置</button><button class="xp-button small" data-own-pool="${e(a.account_id)}">素材池</button></div></td></tr>`;}).join("") || '<tr><td colspan="8" class="xp-empty">没有符合条件的账号</td></tr>';};
     paint();$("xpOwnSearch").oninput=paint;$("xpReloadOwn").onclick=event=>P.busy(event.target,async()=>{try{await P.refreshAccounts();paint();}catch(error){P.error("xpPageError",error);}});$("xpOwnRows").onclick=event=>{const s=event.target.closest("[data-own-settings]"),p=event.target.closest("[data-own-pool]");if(s)P.openSettings(s.dataset.ownSettings,paint).catch(error=>P.error("xpPageError",error));if(p)P.openPool(p.dataset.ownPool).catch(error=>P.error("xpPageError",error));};$("xpExcel").onclick=()=>P.openExcel().catch(error=>P.error("xpPageError",error));
   }
-  async function records(batchId){const version=++generation;$("xpContent").innerHTML='<section class="xp-panel"><div class="xp-section-head"><div><h2>发布记录</h2><p>包含手动、素材池与 Excel；上一批进行中也可创建下一批。</p></div><button id="xpCreateNext" class="xp-button primary">继续创建下一批</button></div><div id="xpRecordsError" class="xp-error" hidden></div><div class="xp-table-wrap"><table class="xp-table"><thead><tr><th>批次</th><th>来源</th><th>状态</th><th>帖子数</th><th>创建时间（北京时间）</th><th>操作</th></tr></thead><tbody id="xpRecordRows"><tr><td colspan="6" class="xp-empty">正在加载…</td></tr></tbody></table></div><div class="xp-actions"><button id="xpRecordPrev" class="xp-button small">上一页</button><button id="xpRecordNext" class="xp-button small">下一页</button><button id="xpRecordRefresh" class="xp-button small">刷新</button></div></section>';$("xpCreateNext").onclick=()=>navigate("manual");const load=async()=>{try{const data=await P.api("/batches?"+new URLSearchParams({cursor:recordCursor,limit:"50"}));if(version!==generation||current!=="records")return;recordNext=data.next_cursor || "";$("xpRecordRows").innerHTML=(data.items || []).map(b=>`<tr><td>${e(b.batch_id)}</td><td>${e({manual:"手动",pool:"素材池",excel:"Excel"}[b.source] || b.source)}</td><td>${e(P.status(b.status))}</td><td>${Number(b.total_tasks || 0)}</td><td>${e(P.bj(b.created_at_utc))}</td><td><button class="xp-button small" data-batch="${e(b.batch_id)}">查看详情</button></td></tr>`).join("") || '<tr><td colspan="6" class="xp-empty">暂无发布批次</td></tr>';$("xpRecordPrev").disabled=!recordStack.length;$("xpRecordNext").disabled=!recordNext;}catch(error){P.error("xpRecordsError",error);}};$("xpRecordPrev").onclick=()=>{recordCursor=recordStack.pop() || "";load();};$("xpRecordNext").onclick=()=>{recordStack.push(recordCursor);recordCursor=recordNext;load();};$("xpRecordRefresh").onclick=load;$("xpRecordRows").onclick=event=>{const b=event.target.closest("[data-batch]");if(b)detail(b.dataset.batch);};await load();if(batchId&&version===generation&&current==="records")await detail(batchId);}
-  async function detail(id){
+  function stopButton(batch){
+    const count=Number(batch.stoppable_count);
+    if(batch.source!=="manual" || !(count>0))return "";
+    return `<button type="button" class="xp-button small xp-stop" data-stop-batch="${e(batch.batch_id)}" data-count="${count}" aria-label="手动终止批次 ${e(batch.batch_id)}，可终止 ${count} 条">手动终止</button>`;
+  }
+  function confirmStop(button,onStopped){
+    if($("xpStopDialog"))return;
+    const id=button.dataset.stopBatch,count=Number(button.dataset.count);
+    const modal=P.dialog("xpStopDialog",`终止批次 ${id}？`,
+      `<p>当前有 <strong>${count} 条</strong>任务可终止。确认后，只会终止该批次中尚未开始向 X 上传的任务。</p>
+       <p>已发布的帖子会保留，正在上传或发帖的任务会继续，结果待核对的任务仍需核对。</p>
+       <p class="xp-muted">终止后无法恢复原任务。实际终止数量以确认时的状态为准。</p>
+       <div id="xpStopError" class="xp-error" role="alert" hidden></div>`,
+      '<button class="xp-button" data-xp-close autofocus>取消</button><button class="xp-button xp-stop-confirm" id="xpConfirmStop">确认终止</button>');
+    const confirm=modal.querySelector("#xpConfirmStop");
+    modal.oncancel=event=>{if(confirm.disabled)event.preventDefault();};
+    confirm.onclick=async()=>{
+      if(confirm.disabled)return;
+      const buttons=modal.querySelectorAll("button");
+      buttons.forEach(node=>node.disabled=true);
+      confirm.textContent="正在终止…";
+      let result;
+      try{
+        result=await P.post("/batches/"+encodeURIComponent(id)+"/stop",{});
+        if(result.batch?.batch_id!==id || !Number.isInteger(result.stopped_count))throw new Error("未收到完整的终止结果");
+      }catch(error){
+        P.error("xpStopError",error.message+"。请关闭后刷新记录，核对最新状态。");
+        buttons.forEach(node=>node.disabled=false);
+        confirm.hidden=true;
+        modal.querySelector("footer [data-xp-close]").textContent="关闭";
+        return;
+      }
+      modal.close();
+      const message=result.stopped_count ? `批次 ${id} 已终止 ${result.stopped_count} 条任务` : `批次 ${id} 已无可终止的任务`;
+      P.toast(message);
+      onStopped(result.batch,message);
+    };
+  }
+  async function records(batchId){
+    const version=++generation;
+    const valid=()=>version===generation&&current==="records";
+    $("xpContent").innerHTML='<section class="xp-panel"><div class="xp-section-head"><div><h2>发布记录</h2><p>包含手动、素材池与 Excel；上一批进行中也可创建下一批。</p></div><button id="xpCreateNext" class="xp-button primary">继续创建下一批</button></div><div id="xpRecordsError" class="xp-error" hidden></div><div class="xp-table-wrap"><table class="xp-table"><thead><tr><th>批次</th><th>来源</th><th>状态</th><th>帖子数</th><th>创建时间（北京时间）</th><th>操作</th></tr></thead><tbody id="xpRecordRows"><tr><td colspan="6" class="xp-empty">正在加载…</td></tr></tbody></table></div><div class="xp-actions"><button id="xpRecordPrev" class="xp-button small">上一页</button><button id="xpRecordNext" class="xp-button small">下一页</button><button id="xpRecordRefresh" class="xp-button small">刷新</button></div></section>';
+    $("xpCreateNext").onclick=()=>navigate("manual");
+    let request=0;
+    const load=async()=>{
+      if(!valid())return;
+      const seq=++request;
+      P.error("xpRecordsError","");
+      try{
+        const data=await P.api("/batches?"+new URLSearchParams({cursor:recordCursor,limit:"50"}));
+        if(!valid()||seq!==request)return;
+        recordNext=data.next_cursor || "";
+        $("xpRecordRows").innerHTML=(data.items || []).map(b=>{
+          const stopped=b.terminated_count ? `<span class="xp-muted xp-stop-count">已终止 ${Number(b.terminated_count)} 条</span>` : "";
+          return `<tr><td>${e(b.batch_id)}</td><td>${e({manual:"手动",pool:"素材池",excel:"Excel"}[b.source] || b.source)}</td>
+            <td>${b.status==="terminated"&&stopped ? "已终止 "+Number(b.terminated_count)+" 条" : e(P.status(b.status))+stopped}</td>
+            <td>${Number(b.total_tasks || 0)}</td><td>${e(P.bj(b.created_at_utc))}</td>
+            <td><div class="xp-actions"><button class="xp-button small" data-batch="${e(b.batch_id)}">查看详情</button>${stopButton(b)}</div></td></tr>`;
+        }).join("") || '<tr><td colspan="6" class="xp-empty">暂无发布批次</td></tr>';
+        $("xpRecordPrev").disabled=!recordStack.length;
+        $("xpRecordNext").disabled=!recordNext;
+      }catch(error){if(valid()&&seq===request)P.error("xpRecordsError",error);}
+    };
+    $("xpRecordPrev").onclick=()=>{recordCursor=recordStack.pop() || "";load();};
+    $("xpRecordNext").onclick=()=>{recordStack.push(recordCursor);recordCursor=recordNext;load();};
+    $("xpRecordRefresh").onclick=load;
+    $("xpRecordRows").onclick=event=>{
+      const stop=event.target.closest("[data-stop-batch]");
+      if(stop){confirmStop(stop,load);return;}
+      const b=event.target.closest("[data-batch]");
+      if(b)detail(b.dataset.batch,load);
+    };
+    await load();
+    if(batchId&&valid())await detail(batchId,load);
+  }
+  async function detail(id,refreshList){
     if(current!=="records")return;
     const version=generation;
     const modal=P.dialog("xpBatchDetail","批次 "+id+" · 发布详情",
@@ -232,9 +306,23 @@
       const rect=modal.getBoundingClientRect();
       if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)modal.close();
     });
+    const render=(batch,message="")=>{
+      const summary=batch.blocked_reason || message;
+      content.innerHTML=`<div class="xp-detail-summary"><strong>批次 ${e(batch.batch_id)}</strong><span class="xp-tag">${e(P.status(batch.status))}</span>${stopButton(batch)}</div>${summary?`<div class="xp-notice" role="status">${e(summary)}</div>`:""}${P.taskRows(batch.items) || '<div class="xp-empty">任务准备中</div>'}`;
+    };
+    content.onclick=event=>{
+      const stop=event.target.closest("[data-stop-batch]");
+      if(!stop||refresh.disabled)return;
+      confirmStop(stop,(batch,message)=>{
+        if(valid()){P.error("xpDetailError","");render(batch,message);}
+        refreshList();
+      });
+    };
     const load=async()=>{
       if(!valid()||refresh.disabled)return;
       refresh.disabled=true;
+      const stop=content.querySelector("[data-stop-batch]");
+      if(stop)stop.disabled=true;
       P.error("xpDetailError","");
       const scrollTop=body.scrollTop;
       content.setAttribute("aria-busy","true");
@@ -244,14 +332,14 @@
         if(!valid())return;
         const batch=data.batch;
         if(!batch)throw new Error("批次详情不完整，请刷新重试。");
-        content.innerHTML=`<div class="xp-detail-summary"><strong>批次 ${e(batch.batch_id)}</strong><span class="xp-tag">${e(P.status(batch.status))}</span></div>${batch.blocked_reason?`<div class="xp-notice">${e(batch.blocked_reason)}</div>`:""}${P.taskRows(batch.items) || '<div class="xp-empty">任务准备中</div>'}`;
+        render(batch);
         body.scrollTop=scrollTop;
       }catch(error){
         if(!valid())return;
         P.error("xpDetailError",error);
         if(content.querySelector(".xp-empty"))content.innerHTML='<div class="xp-empty">详情加载失败，请点击下方“刷新详情”重试。</div>';
       }finally{
-        if(valid()){refresh.disabled=false;content.removeAttribute("aria-busy");}
+        if(valid()){if(stop)stop.disabled=false;refresh.disabled=false;content.removeAttribute("aria-busy");}
       }
     };
     refresh.onclick=load;

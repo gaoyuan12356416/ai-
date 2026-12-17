@@ -27,6 +27,8 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 PREVIEW_TTL_SECONDS = 600
 MAX_ROWS = 200
 _TERMINAL = {"failed_preflight", "completed", "completed_with_errors", "stopped", "needs_review"}
+MANUAL_STOP = "x_video_manual_stop"
+STOP_MESSAGE = "已由发布人手动终止，未向 X 发帖"
 
 
 def validate_account_duration(account, material):
@@ -326,7 +328,7 @@ def assert_personal_run_publishable(db_path, run_id, account=None, *, platform_a
         return task
 
 
-def settle_personal_reservations(conn, run_id, timestamp):
+def settle_personal_reservations(conn, run_id, timestamp, *, release_reason="x_video_batch_preflight_failed"):
     """True means personal run; keep shared reservations until every sibling settles."""
     task = personal_task(conn, run_id)
     if task is None:
@@ -340,7 +342,7 @@ def settle_personal_reservations(conn, run_id, timestamp):
         conn.execute("""UPDATE x_post_manual_material_reservation SET state=?,release_reason=?,updated_at=?
           WHERE state='active' AND material_key=? AND manual_run_id IN
           (SELECT manual_run_id FROM x_video_publish_task WHERE batch_id=? AND material_id=?)""",
-          ("consumed" if any_queue else "released", "" if any_queue else "x_video_batch_preflight_failed", timestamp, task["material_id"], task["batch_id"], task["material_id"]))
+          ("consumed" if any_queue else "released", "" if any_queue else release_reason, timestamp, task["material_id"], task["batch_id"], task["material_id"]))
     return True
 
 
@@ -627,16 +629,29 @@ class PersonalStore:
             db.execute("UPDATE x_video_publish_preview SET batch_id=? WHERE token_hash=?", (batch_id, frozen["token_hash"]))
             return dict(self._batch(db, actor, batch_id), created=True)
 
-    def _batch(self, conn, actor, batch_id):
-        actor_subject(actor)
-        if actor.get("x_platform_access") is True:
+    def _batch(self, conn, actor, batch_id, *, for_stop=False):
+        owner = actor_subject(actor)
+        if actor.get("x_platform_access") is True and not for_stop:
             row = conn.execute("SELECT * FROM x_video_publish_batch WHERE id=?", (int(batch_id),)).fetchone()
         else:
-            row = conn.execute("SELECT * FROM x_video_publish_batch WHERE id=? AND tenant_key=? AND user_id=?", (int(batch_id),) + actor_subject(actor)).fetchone()
+            row = conn.execute("SELECT * FROM x_video_publish_batch WHERE id=? AND tenant_key=? AND user_id=?", (int(batch_id),) + owner).fetchone()
         if not row:
             raise XPostError("x_video_batch_not_found", "发布批次不存在", 404)
+        own_manual = row["source"] == "manual" and (row["tenant_key"], row["user_id"]) == owner
+        if for_stop and not own_manual:
+            raise XPostError("x_video_not_manual", "只能终止手动发布批次", 409)
         result = {k: row[k] for k in ("id", "source", "created_at", "idempotency_key")}
-        tasks = conn.execute("""SELECT t.*,r.status AS run_status,r.error_code,r.error_message,
+        # A personal task has one run and at most one direct queue. Use the
+        # same predicate for the UI and for the recheck under BEGIN IMMEDIATE.
+        tasks = conn.execute("""SELECT t.*,r.status AS run_status,r.error_code,r.error_message,r.unknown_count,
+          (r.trigger_source='manual' AND r.status IN ('queued','running') AND r.expected_count=1
+           AND r.published_count=0 AND r.unknown_count=0 AND r.failed_count=0
+           AND ((q.id IS NULL AND r.queued_count=0) OR
+             (q.status='queued' AND q.delivery_mode='direct' AND NOT EXISTS
+               (SELECT 1 FROM x_post_repost_ledger z WHERE z.queue_id=q.id)
+              AND (l.id IS NULL OR (l.status='reserved' AND l.attempt_count=0 AND l.unknown_outcome=0
+                AND l.started_at='' AND l.x_media_id='' AND l.x_post_id='' AND l.x_post_url='' AND l.published_at=''))))
+          ) AS before_upload,
           q.id AS queue_id,q.status AS queue_status,l.id AS log_id,l.status AS log_status,
           l.unknown_outcome,l.x_post_id,l.x_post_url,l.post_text,
           l.error_code AS log_error_code,l.error_message AS log_error_message
@@ -646,6 +661,8 @@ class PersonalStore:
         result["tasks"] = []
         for task in tasks:
             item = dict(task)
+            item["stoppable"] = bool(item.pop("before_upload")) and own_manual
+            terminated = item["run_status"] == "stopped" and item["error_code"] == MANUAL_STOP
             log_code = item.pop("log_error_code")
             log_message = item.pop("log_error_message")
             if log_code or log_message:
@@ -656,10 +673,12 @@ class PersonalStore:
             item["error_message"] = redact_text(item["error_message"], 500)
             item["source_snapshot"] = json.loads(item.pop("source_snapshot_json"))
             item["account_snapshot"] = json.loads(item.pop("account_snapshot_json"))
-            if item["unknown_outcome"] or item["run_status"] == "needs_review" or item["log_status"] in {"post_creating", "repost_creating"}:
+            if item["unknown_outcome"] or item["unknown_count"] or item["run_status"] == "needs_review" or item["log_status"] in {"post_creating", "repost_creating"}:
                 status = "needs_review"
             elif item["queue_status"] == "published":
                 status = "success"
+            elif terminated:
+                status = "terminated"
             elif item["queue_status"] == "failed" or item["run_status"] in {"failed_preflight", "completed_with_errors", "stopped"}:
                 status = "failed"
             elif item["run_status"] == "running" or item["queue_status"] in {"reserved", "publishing"}:
@@ -670,11 +689,45 @@ class PersonalStore:
             item["account_id"] = str(item["account_id"])
             item["unknown_outcome"] = bool(item["unknown_outcome"])
             result["tasks"].append(item)
-        counts = {s: sum(t["status"] == s for t in result["tasks"]) for s in ("waiting", "processing", "success", "failed", "needs_review")}
+        counts = {s: sum(t["status"] == s for t in result["tasks"]) for s in ("waiting", "processing", "success", "failed", "needs_review", "terminated")}
+        result["stoppable_count"] = sum(t["stoppable"] for t in result["tasks"])
         stopped = any(t["run_status"] == "stopped" for t in result["tasks"])
         result.update(counts=counts, expected_count=len(result["tasks"]), status="needs_review" if counts["needs_review"] else "stopped" if stopped else "running" if counts["processing"] else "queued" if counts["waiting"] else "completed_with_errors" if counts["failed"] else "completed")
         result["blocked_reason"] = "部分任务结果待核对，其他任务独立执行" if counts["needs_review"] else "部分任务已停止，其他任务独立执行" if stopped else ""
+        if counts["terminated"]:
+            if not counts["needs_review"]:
+                result["status"] = "running" if counts["processing"] or counts["waiting"] else "terminated"
+            result["blocked_reason"] = "，".join("%s %d 条" % (label, counts[key]) for key, label in (
+                ("terminated", "已终止"), ("success", "已发布"), ("failed", "失败"),
+                ("needs_review", "结果待核对"), ("processing", "处理中"), ("waiting", "等待")
+            ) if counts[key])
         return result
+
+    def stop_batch(self, actor, batch_id):
+        """Stop only this owner's unattempted tasks, serialized with plan and upload claims."""
+        with self._connection(write=True) as conn:
+            batch = self._batch(conn, actor, batch_id, for_stop=True)
+            timestamp = utc_now()
+            affected = {}
+            for task in batch["tasks"]:
+                if not task["stoppable"]:
+                    continue
+                if task["log_id"]:
+                    conn.execute("""UPDATE x_post_publish_log SET status='cancelled',error_code=?,
+                      error_message=?,updated_at=? WHERE id=?""",
+                      (MANUAL_STOP, STOP_MESSAGE, timestamp, task["log_id"]))
+                if task["queue_id"]:
+                    conn.execute("UPDATE x_post_queue SET status='cancelled',updated_at=? WHERE id=?",
+                                 (timestamp, task["queue_id"]))
+                conn.execute("""UPDATE x_post_manual_run SET status='stopped',error_code=?,error_message=?,
+                  finished_at=?,updated_at=? WHERE id=?""",
+                  (MANUAL_STOP, STOP_MESSAGE, timestamp, timestamp, task["manual_run_id"]))
+                affected[task["material_id"]] = task["manual_run_id"]
+            # Settle shared material only after all same-batch siblings have their final state.
+            for run_id in affected.values():
+                settle_personal_reservations(conn, run_id, timestamp, release_reason=MANUAL_STOP)
+            current = self._batch(conn, actor, batch_id) if affected else batch
+            return current, batch["stoppable_count"]
 
     def get_batch(self, actor, batch_id):
         with self._connection() as conn:

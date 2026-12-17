@@ -19,6 +19,8 @@ def client_processing(value):
     return 'random_overlay' if value=='random' else 'original'
 
 def task_error_message(task):
+    if task.get('status') == 'terminated':
+        return ''  # The task badge already identifies the operator decision.
     message = task.get('error_message') or ''
     if (task.get('status') == 'failed' and task.get('error_code') == 'x_upstream_error'
             and 'your account is temporarily locked.' in message.lower()):
@@ -29,6 +31,8 @@ def batch_dto(batch, *, include_items=True):
     status_map={'waiting':'queued','processing':'processing','success':'published','needs_review':'unknown',
                 'completed_with_errors':'partial','running':'processing','stopped':'stopped'}
     result = {'batch_id':str(batch['id']),'source':batch['source'],'status':status_map.get(batch['status'],batch['status']),
+              'stoppable_count':batch.get('stoppable_count',0),
+              'terminated_count':batch.get('counts',{}).get('terminated',0),
               'blocked_reason':batch.get('blocked_reason') or '', 'created_at_utc':batch['created_at'],
               'total_tasks':len(batch.get('tasks',[])),'created':bool(batch.get('created'))}
     if not include_items:
@@ -259,6 +263,10 @@ class PublishingService:
             result=self.store.list_batches(actor,limit=limit,offset=offset)
             return {'items':[batch_dto(b, include_items=False) for b in result['items']],
                     'next_cursor':str(offset+limit) if offset+limit<result['total'] else ''}
+        match=re.fullmatch(r'/batches/([1-9][0-9]*)/stop',path)
+        if method=='POST' and match:
+            batch,stopped=self.store.stop_batch(actor,match[1])
+            return {'batch':batch_dto(batch),'stopped_count':stopped}
         match=re.fullmatch(r'/batches/([1-9][0-9]*)',path)
         if match:
             return {'batch':batch_dto(self.store.get_batch(actor,match[1]))}

@@ -38,7 +38,7 @@ class FakeSource:
             "drama_name": "Fixture drama", "drama_description": "Fixture description", "language": "en",
             "duration_seconds": 45, "preview_url": "https://media.example.invalid/" + str(n) + ".mp4"} for n in range(101, 110)}
 
-    def resolve(self, mids):
+    def resolve(self, mids, *, allow_future_deploy=False):
         self.calls.append(list(mids))
         return {"items": {mid: copy.deepcopy(self.materials[mid]) for mid in mids if mid in self.materials},
                 "errors": {mid: {"code": "material_not_found", "message": "Fixture material absent"} for mid in mids if mid not in self.materials}}
@@ -231,6 +231,25 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM x_post_queue").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM x_post_manual_material_reservation").fetchone()[0], 2)
 
+    def test_stop_batch_is_same_origin_cookie_only_and_replay_safe(self):
+        preview = self.dispatch("POST", "/preflight", self.manual())[0][1]
+        body = {"preview_id": preview["preview_id"], "idempotency_key": "fixture-stop"}
+        batch = self.dispatch("POST", "/batches", body)[0][1]["batch"]
+        path = "/batches/" + batch["batch_id"] + "/stop"
+        self.assertEqual(3, self.dispatch("GET", "/batches")[0][1]["items"][0]["stoppable_count"])
+        self.assertEqual(404, self.dispatch("GET", path)[0][0])
+        self.assertEqual(404, self.dispatch("POST", path+"/extra")[0][0])
+        self.assertEqual(403, self.dispatch("POST", path, {}, {"Sec-Fetch-Site": "cross-site"})[0][0])
+        self.session["auth_type"] = "api_token"
+        self.assertEqual(401, self.dispatch("POST", path)[0][0])
+        self.session["auth_type"] = "feishu"
+        response, _ = self.dispatch("POST", path, {"actor": {"user_id": "other"}})
+        self.assertEqual((200, 3), (response[0], response[1]["stopped_count"]))
+        self.assertEqual({"terminated"}, {t["status"] for t in response[1]["batch"]["items"]})
+        self.assertEqual(0, self.dispatch("POST", path)[0][1]["stopped_count"])
+        again = self.dispatch("POST", "/batches", body)[0][1]["batch"]
+        self.assertEqual((batch["batch_id"], 3, 0), (again["batch_id"], again["terminated_count"], again["stoppable_count"]))
+
     def test_manual_invalid_inputs_fail_but_other_accounts_are_allowed(self):
         for change in (lambda p: p["pairs"].pop(), lambda p: p["pairs"][0].update(caption_template="")):
             payload = self.manual()
@@ -374,6 +393,15 @@ class FakeMySQL:
 
     def select(self, sql, params):
         self.calls.append((sql, list(params)))
+        if "SELECT bundle.row_kind,bundle.row_json" in sql:
+            # Exact-ID preflight reads all three bounded sets in one statement.
+            rows = [("material", r) for r in self.sources if r["material_id"] in params]
+            rows.extend([("drama", {"content_id": "fixture-content", "series_code": "fixture-series",
+                "language": "en", "drama_name": "Fixture drama", "drama_labels": "Romance",
+                "drama_description": "Fixture description", "app_id": 1479})] * self.resource_count)
+            rows.extend([("deploy", {"content_id": "fixture-content", "app_id": 1479,
+                "app": "fixture-app", "language": "en", "deploy_time": 0})] * self.deploy_count)
+            return [{"row_kind": kind, "row_json": json.dumps(row)} for kind, row in rows]
         if "FROM `fixture_schema`.ads_custom_source" in sql:
             if "WHERE s.id IN" in sql:
                 return [dict(r) for r in self.sources if r["material_id"] in params]
@@ -392,7 +420,8 @@ class SourceBoundaryTests(unittest.TestCase):
         source = SourceRepository(mysql)
         result = source.resolve(["101", "102", "103"])
         self.assertEqual(len(result["items"]), 3)
-        self.assertEqual(len(mysql.calls), 3)
+        self.assertEqual(len(mysql.calls), 1)
+        self.assertEqual(mysql.calls[0][0].count("LIMIT 4001"), 2)
         self.assertTrue(all("LIMIT" in sql for sql, _ in mysql.calls))
         mysql.calls.clear()
         listing = source.listing({"limit": "2"})
@@ -421,7 +450,7 @@ class SourceBoundaryTests(unittest.TestCase):
         source = SourceRepository(mysql)
         source.listing({"q": "9000000000000000001", "limit": "50", "language": "jp"})
         sql, params = mysql.calls[0]
-        self.assertIn("s.id=%s", sql)
+        self.assertIn("s.id IN (%s)", sql)
         self.assertIn("9000000000000000001", params)
         self.assertNotIn("9000000000000000001", sql)
         self.assertIn("ja", params)
@@ -432,10 +461,11 @@ class SourceBoundaryTests(unittest.TestCase):
         with self.assertRaises(PublishingError):
             source.resolve(["1e3"])
 
-    def test_missing_duration_never_probes_or_downloads_media(self):
+    def test_missing_duration_does_not_download_full_media_when_metadata_unavailable(self):
         mysql = FakeMySQL()
         mysql.sources[0]["video_duration"] = 0
-        with patch("features.x_posts.selector.probe_source_duration", side_effect=AssertionError("No media download allowed")):
+        with patch("features.x_video_publish.sources.probe_source_metadata_duration", side_effect=OSError()), \
+             patch("features.x_posts.selector.probe_source_duration", side_effect=AssertionError("No media download allowed")):
             result = SourceRepository(mysql).resolve(["101"])
         self.assertEqual(result["items"], {})
         self.assertEqual(result["errors"]["101"]["code"], "material_duration_missing")

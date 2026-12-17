@@ -17,7 +17,7 @@
     return normalized === raw ? stamp : NaN;
   };
   P.templateError = text => !String(text || "").trim() ? "发布文案不能为空。" : /[{}]/.test(String(text).replace(/\{\{m_url\}\}/g,"").replace(/\{(?:name|desc|url)\}/g,"")) ? "仅支持 {name}、{desc}、{url}、{{m_url}} 宏参数。" : new TextEncoder().encode(text).length > 8000 ? "文案模板超过 8,000 UTF-8 字节。" : "";
-  P.status = code => ({active:"有效",stopped:"已停止",queued:"等待",preparing:"加工中",ready:"待发布",running:"处理中",processing:"处理中",submitted:"平台处理中",published:"成功",completed:"已完成",partial:"部分完成",failed:"失败",blocked:"已阻止",unknown:"结果待核对",cancelled:"已取消",skipped:"已跳过",pending:"待发布",removed:"已移除",disabled:"已停用"}[code] || code || "—");
+  P.status = code => ({active:"有效",stopped:"已停止",terminated:"已终止",queued:"等待",preparing:"加工中",ready:"待发布",running:"处理中",processing:"处理中",submitted:"平台处理中",published:"成功",completed:"已完成",partial:"部分完成",failed:"失败",blocked:"已阻止",unknown:"结果待核对",cancelled:"已取消",skipped:"已跳过",pending:"待发布",removed:"已移除",disabled:"已停用"}[code] || code || "—");
   P.error = (id, error) => { const node=P.$(id); if(node) { node.textContent=error?.message || String(error || ""); node.hidden=!node.textContent; } };
   P.toast = message => { let node=P.$("xpToast"); if(!node) { node=document.createElement("div");node.id="xpToast";node.className="xp-toast";node.setAttribute("role","status");document.body.appendChild(node); } node.textContent=message;node.hidden=false;clearTimeout(P.toast.timer);P.toast.timer=setTimeout(()=>node.hidden=true,4500); };
   P.api = async (path, options={}) => {

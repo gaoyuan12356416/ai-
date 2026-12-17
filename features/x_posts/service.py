@@ -16657,6 +16657,9 @@ class XPostStore:
             if not queue:
                 conn.rollback()
                 raise XPostError("x_post_queue_not_found", "发布队列记录不存在", 404)
+            # A planner may have read the queue before the owner stopped it.
+            if queue["status"] == "cancelled" and queue["manual_run_id"]:
+                raise XPostError("x_post_queue_cancelled", "该发布任务已终止", 409)
             route = self._assert_drama_duration_route_consistency(conn, queue)
             if (
                 route is not None
@@ -16958,7 +16961,8 @@ class XPostStore:
             if not row:
                 conn.rollback()
                 raise XPostError("x_post_log_not_found", "发布日志不存在", 404)
-            if row["status"] == "published":
+            # A late preparation failure cannot undo an earlier pre-upload stop.
+            if row["status"] in {"published", "cancelled"}:
                 conn.commit()
                 return _row_dict(row)
             # A handled X response (including an explicit 4xx/429 during Post

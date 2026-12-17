@@ -264,6 +264,79 @@ class PersonalPublishTests(unittest.TestCase):
         self.assertEqual(len(self.freeze(batch["tasks"][2])["queues"]), 1)
         self.assertTrue(self.legacy.get_log(log["id"])["unknown_outcome"])
 
+    def test_stop_immediate_and_future_siblings_releases_only_unqueued_material(self):
+        rows = self.rows()
+        rows[-1]["scheduled_at"] = "2030-01-03 12:00"
+        batch = self.commit(self.preview(rows))
+        original = batch["tasks"][0]
+        self.assertEqual(original["manual_run_id"], self.legacy.claim_manual_run()["run"]["id"])
+        other = self.commit(self.preview([dict(rows[0], material_id="503")]), key="other-batch")
+        current, count = self.store.stop_batch(ACTOR, batch["id"])
+        self.assertEqual((3, "terminated", 0), (count, current["status"], current["stoppable_count"]))
+        self.assertEqual((current, 0), self.store.stop_batch(ACTOR, batch["id"]))
+        with self.assertRaises(XPostError):
+            self.freeze(original)
+        with contextlib.closing(self.store.connect()) as db:
+            self.assertEqual([("501", "released"), ("502", "released"), ("503", "active")],
+                [tuple(r) for r in db.execute("SELECT material_key,state FROM x_post_manual_material_reservation ORDER BY id")])
+            self.assertEqual(0, db.execute("SELECT count(*) FROM x_post_queue").fetchone()[0])
+        self.assertEqual(other["tasks"][0]["manual_run_id"], self.legacy.claim_manual_run()["run"]["id"])
+        self.assertEqual(3, self.preview()["valid_count"])
+
+    def test_stop_frozen_queue_and_reserved_log_fences_stale_worker(self):
+        batch = self.commit()
+        q1, q2 = [self.freeze(t)["queues"][0]["id"] for t in batch["tasks"][:2]]
+        log = self.legacy.reserve_log(q2)
+        self.legacy.prepare_log(log["id"], "https://example.test/long", "https://example.test/1.html", "Second")
+        self.assertEqual(3, self.store.stop_batch(ACTOR, batch["id"])[1])
+        with self.assertRaises(XPostError):
+            self.legacy.reserve_log(q1)
+        with self.assertRaises(XPostError):
+            self.legacy.mark_publishing(log["id"])
+        self.legacy.mark_failed(log["id"], "stale", "late preparation error")
+        self.assertEqual("cancelled", self.legacy.get_log(log["id"])["status"])
+        self.assertEqual(0, self.legacy.get_log(log["id"])["attempt_count"])
+        with contextlib.closing(self.store.connect()) as db:
+            self.assertEqual(["cancelled", "cancelled"], [r[0] for r in db.execute("SELECT status FROM x_post_queue")])
+            self.assertEqual("consumed", db.execute("SELECT state FROM x_post_manual_material_reservation WHERE material_key='501'").fetchone()[0])
+        self.assertEqual(3, self.preview()["valid_count"])
+
+    def test_stop_rechecks_after_upload_and_preserves_receipts_and_unknowns(self):
+        batch = self.commit(self.preview(self.rows()+[
+            {"account_id": "3", "material_id": "503", "caption": "Fourth"}]))
+        self.assertEqual(4, batch["stoppable_count"])
+        logs = []
+        for i, task in enumerate(batch["tasks"][:3]):
+            queue = self.freeze(task)["queues"][0]
+            lid = self.legacy.reserve_log(queue["id"])["id"]
+            self.legacy.prepare_log(lid, "https://example.test/long", "https://example.test/1.html", task["caption"])
+            self.legacy.mark_publishing(lid)
+            if i < 2:
+                self.legacy.mark_media_uploaded(lid, "111")
+            if i == 0:
+                self.legacy.mark_published(lid, "111", "222", "https://x.com/account1/status/222")
+            logs.append(self.legacy.get_log(lid))
+        current, count = self.store.stop_batch(ACTOR, batch["id"])
+        self.assertEqual((1, "needs_review", 0), (count, current["status"], current["stoppable_count"]))
+        self.assertEqual(["success", "needs_review", "processing", "terminated"], [t["status"] for t in current["tasks"]])
+        self.assertEqual(logs, [self.legacy.get_log(r["id"]) for r in logs])
+        self.legacy.mark_published(logs[1]["id"], "111", "333", "https://x.com/account2/status/333")
+        self.assertEqual("running", self.store.get_batch(ACTOR, batch["id"])["status"])
+        self.legacy.mark_failed(logs[2]["id"], "upload_error", "upload failed")
+        final, count = self.store.stop_batch(ACTOR, batch["id"])
+        self.assertEqual((0, "terminated", 2, 1), (count, final["status"], final["counts"]["success"], final["counts"]["failed"]))
+
+    def test_stop_owner_and_source_boundaries(self):
+        for n, source in enumerate(("manual", "pool", "excel")):
+            batch = self.commit(self.preview([dict(self.rows()[0], material_id=str(501+n))], source=source),
+                                key="isolated-"+source)
+            actor = dict(OTHER, x_platform_access=True) if source == "manual" else ACTOR
+            self.assertEqual(0, self.store.get_batch(actor, batch["id"])["stoppable_count"])
+            with self.assertRaises(XPostError) as error:
+                self.store.stop_batch(actor, batch["id"])
+            self.assertEqual(404 if source == "manual" else 409, error.exception.status)
+            self.assertEqual("queued", self.store.get_batch(ACTOR, batch["id"])["status"])
+
     def test_explicit_stopped_parent_is_not_presented_as_queued(self):
         batch = self.commit()
         with contextlib.closing(self.store.connect()) as conn:

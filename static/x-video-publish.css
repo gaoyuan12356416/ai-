@@ -17,3 +17,12 @@ html.xp-detail-open{overflow:hidden}
 .xp-link-warning code{font-size:12px}
 .xp-link-warning.xp-link-fixed{background:#eef8f5;color:#156044;border-color:#a8dcca;border-left-color:#2c986c}
 #xpLinkWarning{margin:10px 0}
+.xp-button.xp-stop{color:#b3261e;border-color:#efc5c2}
+.xp-button.xp-stop:hover{background:#fff3f2;border-color:#d86961}
+.xp-button.xp-stop-confirm{background:#ba3028;color:white;border-color:#ba3028}
+.xp-button.xp-stop-confirm:hover{background:#9f241f}
+.xp-button.xp-stop-confirm[hidden]{display:none}
+.xp-stop-count{display:block;font-size:12px}
+#xpStopDialog{width:min(460px,calc(100% - 32px))}
+#xpStopDialog p{margin:0 0 12px;line-height:1.7}
+#xpStopDialog p:last-of-type{margin-bottom:0}

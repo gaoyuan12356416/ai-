@@ -14,6 +14,7 @@ def route(method,path):
               or re.fullmatch(r'/(?:batches|operations)/[A-Za-z0-9._:-]{1,160}',suffix)
               or re.fullmatch(r'/accounts/[1-9][0-9]{0,18}/pool(?:/operations/[A-Za-z0-9._:-]{1,160})?',suffix)))
              or (method=='POST' and (suffix in {'/draft','/preflight','/excel/preview','/batches'}
+              or re.fullmatch(r'/batches/[1-9][0-9]{0,17}/stop',suffix)
               or re.fullmatch(r'/accounts/[1-9][0-9]{0,18}/(?:settings|pool/(?:settings|enable|pause|remove|move|items(?:/preview)?))',suffix))))
     if not valid:
         raise PublishingError('not_found','接口不存在',404)
