@@ -14,7 +14,7 @@
   const exportDraft=()=>({schema:1,material_ids:[...selected.keys()],materials:[...selected.values()],account_ids:candidateIds,pairs:pairRows(),material_schedules_local:{...times},processing_mode:processing,active_pair:active});
   const restore=d=>{if(!d || d.schema!==1)return;const ids=(d.material_ids || []).map(String);selected=new Map((d.materials || []).filter(m=>ids.includes(String(m.material_id))).map(m=>[String(m.material_id),m]));for(const id of ids)if(!selected.has(id))selected.set(id,{material_id:id,material_name:`素材 ${id}`,language:""});candidateIds=[...new Set((d.account_ids || []).map(String))];pairs=new Map((d.pairs || []).filter(p=>selected.has(String(p.material_id))&&candidateIds.includes(String(p.account_id))).map(p=>[key(p.material_id,p.account_id),p]));times={...(d.material_schedules_local || {})};processing=d.processing_mode || "original";active=d.active_pair || "";};
   const prune=()=>{for(const [k,p] of pairs)if(!selected.has(p.material_id)||!candidateIds.includes(p.account_id))pairs.delete(k);if(!pairs.has(active))active=pairRows()[0]?key(pairRows()[0].material_id,pairRows()[0].account_id):"";};
-  async function accepted(result){dirty=false;selected=new Map();candidateIds=[];pairs=new Map();times={};active="";operation=P.uid();await P.post("/draft",{draft:null}).catch(()=>{});await navigate("records",result.batch_id || result.batch?.batch_id);}
+  async function accepted(result){lastRepair=[];dirty=false;selected=new Map();candidateIds=[];pairs=new Map();times={};active="";operation=P.uid();await P.post("/draft",{draft:null}).catch(()=>{});await navigate("records",result.batch_id || result.batch?.batch_id);}
   P.accepted=accepted;
   async function previewVideo(m){const url=P.url(m?.preview_url);if(!url){P.toast("此素材暂未提供可预览视频地址。");return;}const modal=P.dialog("xpVideo",m.material_name || "视频预览",`<video class="xp-video" controls preload="metadata" src="${e(url)}"></video>`);modal.addEventListener("close",()=>{const video=modal.querySelector("video");video.pause();video.removeAttribute("src");video.load();});}
   async function picker(){
@@ -43,15 +43,164 @@
     $("xpPairRows").innerHTML=[...selected.values()].filter(m=>(!lang||sameLanguage(m.language,lang))&&(!only||!pairRows().some(p=>p.material_id===m.material_id))).map(m=>`<article class="xp-pair"><h3>${e(m.material_name || m.material_id)} <span class="xp-muted">${e(label(m.language))}${Number(m.duration_seconds)>1200?" · 超过 1200 秒，仅限会员账号":""}</span></h3><div class="xp-pair-grid">${candidateIds.map(id=>{const a=P.account(id),reason=P.reason(a)||(!sameLanguage(a?.language,m.language)?"剧语言不匹配":"")||durationReason(a,m);return `<label class="${reason?"xp-disabled":""}"><input type="checkbox" data-pair-material="${e(m.material_id)}" data-pair-account="${e(id)}" ${pairs.has(key(m.material_id,id))?"checked":""} ${reason&&!pairs.has(key(m.material_id,id))?"disabled":""}><span>${e(a?.display_name || a?.username || id)}<small class="xp-muted">${reason?" · "+e(reason):""}</small></span></label>`;}).join("") || '<span class="xp-muted">请先选择本批候选账号</span>'}</div></article>`).join("") || '<div class="xp-empty">没有符合筛选条件的素材</div>';
     $("xpSummary").innerHTML=summary();$("xpFooterSummary").innerHTML=summary();
   }
-  function previewCaption(){const p=pairs.get(active),m=p&&material(p.material_id),a=p&&P.account(p.account_id);const caption=p?String(p.caption_template || "").replace(/\{\{m_url\}\}/g,"【提交后生成 Moboreels 推广短链】").replace(/\{(name|desc|url)\}/g,(_,macro)=>({name:m?.drama_name || m?.material_name || "【缺少剧名】",desc:m?.drama_description || "【简介由服务端预检核对】",url:"【提交后生成独立短链】"}[macro])):"建立配对后预览本条 X 帖文";$("xpXPreview").innerHTML=`<header>${avatar(a)}<div><strong>${e(a?.display_name || "X 帖子预览")}</strong><small class="xp-muted"> @${e(a?.username || "account")}</small></div><strong style="margin-left:auto">𝕏</strong></header><p>${e(caption)}</p><div class="xp-x-video">${P.url(m?.thumbnail_url)?`<img src="${e(P.url(m.thumbnail_url))}" alt="视频封面">`:e(m?.material_name || "视频")}</div><p class="xp-muted">Moboreels 发布仅允许当前剧库已上架的剧目；未匹配、已下架或状态无法核实时会拦截，执行前再次校验。文案与账号资格由服务端再次核对；真实短链在发布时生成。</p>`;}
+  function previewCaption(){const p=pairs.get(active),m=p&&material(p.material_id),a=p&&P.account(p.account_id);const caption=p?String(p.caption_template || "").replace(/\{\{m_url\}\}/g,"【提交后生成 Moboreels 推广短链】").replace(/\{(name|desc|url)\}/g,(_,macro)=>({name:m?.drama_name || m?.material_name || "【缺少剧名】",desc:m?.drama_description || "【简介由服务端预检核对】",url:"【提交后生成独立短链】"}[macro])):"建立配对后预览本条 X 帖文";$("xpXPreview").innerHTML=`<header>${avatar(a)}<div><strong>${e(a?.display_name || "X 帖子预览")}</strong><small class="xp-muted"> @${e(a?.username || "account")}</small></div><strong style="margin-left:auto">𝕏</strong></header><p>${e(caption)}</p><div class="xp-x-video">${P.url(m?.thumbnail_url)?`<img src="${e(P.url(m.thumbnail_url))}" alt="视频封面">`:e(m?.material_name || "视频")}</div><p class="xp-muted">Moboreels 发布仅允许当前剧库已上架的剧目；未匹配、已下架或状态无法核实时会拦截，执行前再次校验。文案与账号资格由服务端再次核对；动态短链会在发布时生成。</p>`;showLinkWarning();}
   function renderCaption(){prune();const rows=pairRows();$("xpCaptionPair").innerHTML=rows.map(p=>`<option value="${e(key(p.material_id,p.account_id))}">${e(material(p.material_id)?.material_name || p.material_id)} → ${e(P.account(p.account_id)?.display_name || p.account_id)}</option>`).join("") || '<option value="">请先手工建立配对</option>';$("xpCaptionPair").value=active;$("xpCaption").value=pairs.get(active)?.caption_template || "";$("xpCaption").disabled=!pairs.has(active);$("xpResetCaption").disabled=!pairs.has(active);previewCaption();}
+  // Work on the manual editor's pairs only. No link requests or changes to account defaults.
+  const fixedLink = /(?<![a-z0-9_.@/?=&%-])(?:https?:\/\/|(?<!:)\/\/)?(?:(?:gy\.g2flow\.com|ai\.yingliangads\.com)\/(?:s\/\d+|s2l(?:-tag|\/(?:tt|tt-auto|fb|facebook|youtube))?\/\d+\.html|m\/[\w-]+)|(?:t\.co|bit\.ly|tinyurl\.com|reels\.cdreader\.com)\/[\w-]+)\/?(?:[?#][a-z0-9_~%=&+./-]*[a-z0-9_~%=&+/-])?(?![\w/-]|\.[a-z0-9])/gi;
+  let lastRepair = [];
+
+  function findTitle(text, titles) {
+    // Prefer explicit title fields, including the localized X format "【日本語】…：劇名".
+    const candidates = [];
+    const label = /^\s*(?:剧名|劇名|片名|剧目|ドラマ名|作品名|タイトル|drama(?:\s+(?:name|title))?|title|series(?:\s+name)?|título|judul|titre|【[^】\n]{1,20}】[^:：\n]{0,70})\s*[:：]\s*/i;
+    for (const line of text.matchAll(/[^\r\n]+/g)) {
+      const prefix = line[0].match(label)?.[0];
+      const quotes = [...line[0].matchAll(/《([^《》\n]+)》|「([^「」\n]+)」|『([^『』\n]+)』/g)];
+      if (quotes.length) {
+        for (const q of quotes) {
+          const title = q[0].slice(1,-1);
+          if (title.trim() && !/[{}]|https?:/i.test(title))
+            candidates.push({title,start:line.index+q.index+1});
+        }
+      } else if (prefix) {
+        const title = line[0].slice(prefix.length).split(/[#＃@]|\{(?:url|desc)\}|\{\{m_url\}\}/)[0].trimEnd();
+        if (title && !/https?:|[{}]/i.test(title)) candidates.push({title,start:line.index+prefix.length});
+      }
+    }
+    if (candidates.length) return candidates.length===1 ? candidates[0] : null;
+    // A pasted caption can mention a different drama in the batch. Match whole
+    // names, never part of a Latin word, a URL, a hashtag or an existing macro.
+    const plain = text.replace(/https?:\/\/\S+|[#＃@]\S+|\{[^{}]+\}/gi,s=>" ".repeat(s.length));
+    for (const title of titles) {
+      const start = plain.indexOf(title);
+      if (start<0 || plain.indexOf(title,start+title.length)>=0) continue;
+      if (/^\w/.test(title) && /\w/.test(plain[start-1] || "")) continue;
+      if (/\w$/.test(title) && /\w/.test(plain[start+title.length] || "")) continue;
+      candidates.push({title,start});
+    }
+    return candidates.length===1 ? candidates[0] : null;
+  }
+
+  function linkIssues() {
+    const issues = [];
+    const titles = [...new Set([...selected.values()].map(m=>m.drama_name?.trim()).filter(Boolean))];
+    for (const p of pairs.values()) {
+      const before = p.caption_template || "";
+      let hasLink = before.includes("{url}") || before.includes("{{m_url}}");
+      const links = [];
+      let after = before.replace(fixedLink, link=>{
+        links.push(link);
+        if (hasLink) return "";
+        hasLink = true;
+        return "{url}";
+      });
+      if (!links.length) continue;
+      const found = after.includes("{name}") ? null : findTitle(after,titles);
+      const title = found?.title || "";
+      if (found) after = after.slice(0,found.start)+"{name}"+after.slice(found.start+title.length);
+      issues.push({p,before,after,link:links[0],title,needsReview:!after.includes("{name}")});
+    }
+    return issues;
+  }
+
+  function repairLinks(issues) {
+    lastRepair = issues;
+    for (const issue of issues) issue.p.caption_template = issue.after;
+    const first = issues.find(i=>i.needsReview) || issues[0];
+    active = key(first.p.material_id,first.p.account_id);
+    touch();
+    renderCaption();
+  }
+
+  function showLinkWarning() {
+    const box = $("xpLinkWarning");
+    if (!box) return;
+    const issues = linkIssues();
+    const here = issues.find(i=>i.p===pairs.get(active));
+    const sample = here || issues[0];
+    const canUndo = lastRepair.length && lastRepair.every(({p,after})=>
+      pairs.get(key(p.material_id,p.account_id))===p && p.caption_template===after);
+    if (!canUndo) lastRepair = [];
+    box.hidden = !issues.length && !canUndo;
+    if (box.hidden) { box.innerHTML=""; return; }
+    box.classList.toggle("xp-link-fixed",!issues.length);
+    const controls = [];
+    const lines = [];
+    if (issues.length) {
+      lines.push("<strong>"+(here?"本条含固定短链":"其他配对含固定短链")+" · 共 "+issues.length+" 条</strong>");
+      lines.push("固定短链可能跳到其他剧目，收入也可能记到旧帖。");
+      lines.push("<code>"+e(sample.link)+"</code> → "+(sample.after.includes("{{m_url}}")?"{{m_url}}":"{url}"));
+      if (sample.title) lines.push("《"+e(sample.title)+"》 → {name}");
+      const unknown = issues.filter(i=>i.needsReview).length;
+      if (unknown) lines.push(unknown+" 条未识别出剧名，只替换链接。可选中原剧名后点 {name}。");
+      if (here) controls.push('<button type="button" class="xp-button small primary" id="xpFixOne">一键替换本条链接和剧名</button>');
+      else controls.push('<button type="button" class="xp-button small" id="xpFindLink">查看文案</button>');
+      if (!here || issues.length>1) controls.push('<button type="button" class="xp-button small" id="xpFixAll">替换全部 '+issues.length+' 条</button>');
+    }
+    if (canUndo) {
+      const missing = lastRepair.filter(i=>i.needsReview).length;
+      lines.push("已替换 "+lastRepair.length+" 条文案"+(missing?"，还有 "+missing+" 条需核对剧名。":"。"));
+      controls.push('<button type="button" class="xp-button small" id="xpUndoFix">撤销替换</button>');
+    }
+    box.innerHTML = lines.map(line=>"<div>"+line+"</div>").join("")+'<div class="xp-actions">'+controls.join("")+'</div>';
+    if ($("xpFixOne")) $("xpFixOne").onclick=()=>repairLinks([here]);
+    if ($("xpFixAll")) $("xpFixAll").onclick=()=>repairLinks(issues);
+    if ($("xpFindLink")) $("xpFindLink").onclick=()=>{
+      active=key(sample.p.material_id,sample.p.account_id);
+      renderCaption();
+      $("xpCaption").focus();
+    };
+    if ($("xpUndoFix")) $("xpUndoFix").onclick=()=>{
+      for (const {p,before} of lastRepair) p.caption_template=before;
+      lastRepair=[];
+      touch();
+      renderCaption();
+    };
+  }
+
+  async function reviewManual() {
+    try {
+      if (P.pending("batch")) { P.showPending(accepted); return; }
+      await P.refreshAccounts();
+      if (current!=="manual") return;
+      renderCandidates();
+      renderPairs();
+      const request = payload();
+      const issues = linkIssues();
+      const preview = await P.post("/preflight",request);
+      if (current!=="manual" || operation!==request.idempotency_key) {
+        P.toast("文案或配对已变更，请重新核对。");
+        return;
+      }
+      P.confirm(preview,request.idempotency_key,accepted);
+      if (!issues.length) return;
+      const modal = $("xpConfirmation");
+      const notice = modal.querySelector(".xp-notice");
+      const missing = issues.filter(i=>i.needsReview).length;
+      notice.classList.add("xp-link-warning");
+      notice.innerHTML = '<strong>有 '+issues.length+' 条文案含固定短链</strong>'+
+        '<div>直接提交将保留旧链接，可能跳错剧目或把收入记到旧帖。替换后将重新核对，不会直接发布。</div>'+
+        (missing?'<div>'+missing+' 条未识别出剧名，只替换链接，请另行核对。</div>':'')+
+        '<div class="xp-actions"><button type="button" class="xp-button small primary" id="xpReviewFix">一键替换链接和剧名并重新核对</button></div>';
+      $("xpConfirmSubmit").textContent = "保留固定链接并提交 "+(preview.items?.length || 0)+" 条";
+      $("xpReviewFix").onclick=()=>{
+        modal.close();
+        modal.remove();
+        if (operation!==request.idempotency_key || current!=="manual") return;
+        repairLinks(issues);
+        return P.busy($("xpReviewPublish"),reviewManual);
+      };
+    } catch (error) { P.error("xpManualError",error); }
+  }
+
   function renderManual(){
-    $("xpContent").innerHTML=`<div id="xpManualError" class="xp-error" role="alert" hidden></div><fieldset class="xp-fields"><section class="xp-panel"><div class="xp-section-head"><div><h2><b>01</b>选择素材</h2><p>视频可跨页多选、排序，并逐条设置北京时间。</p></div><button id="xpChooseMaterials" class="xp-button primary">选择素材</button></div><div id="xpSelectedMaterials"></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>02</b>选择账号</h2><p>这里只选择本批候选账号，不会自动建立任何配对。</p></div><button id="xpRefreshAccounts" class="xp-button">刷新账号</button></div><div id="xpCandidateAccounts" class="xp-candidates"></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>03</b>指定对应关系</h2><p>每个勾选代表一条帖子；每条素材的目标账号全部手工指定；超过 1200 秒仅可选择会员账号。</p></div></div><div class="xp-statline" id="xpSummary"></div><div class="xp-filters"><select class="xp-input" id="xpPairLanguage" aria-label="配对语言">${options()}</select><label class="xp-check"><input type="checkbox" id="xpUnassigned">只看未分配素材</label></div><div id="xpPairRows"></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>04</b>编辑发布文案</h2><p>每个配对独立保存，切换不会丢失输入。</p></div></div><label class="xp-field">当前配对<select id="xpCaptionPair"></select></label><div class="xp-caption-layout"><div><label class="xp-field">本条帖文<textarea id="xpCaption" rows="8"></textarea></label>${P.macros("xpCaption")}<button id="xpResetCaption" class="xp-button small">恢复此账号当前默认文案</button></div><article id="xpXPreview" class="xp-x-preview"></article></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>05</b>视频加工</h2><p>后台按冻结的选择处理视频；实际执行时间可能受队列顺序影响。</p></div></div><div class="xp-grid2"><label class="xp-pick"><input name="xpProcessing" type="radio" value="original" ${processing==="original"?"checked":""}><div><strong>原片发布</strong><small>使用通过发布校验的原视频</small></div></label><label class="xp-pick"><input name="xpProcessing" type="radio" value="random_overlay" ${processing==="random_overlay"?"checked":""}><div><strong>随机加工</strong><small>使用现有视频加工流程</small></div></label></div></section></fieldset><footer class="xp-footer"><div><div class="xp-statline" id="xpFooterSummary"></div><span class="xp-muted" id="xpDraftStatus">${dirty?"有未保存的修改":"草稿保存到当前登录账号"}</span></div><div class="xp-actions"><button id="xpSaveDraft" class="xp-button">保存草稿</button><button id="xpReviewPublish" class="xp-button primary">核对发布</button></div></footer>`;
+    $("xpContent").innerHTML=`<div id="xpManualError" class="xp-error" role="alert" hidden></div><fieldset class="xp-fields"><section class="xp-panel"><div class="xp-section-head"><div><h2><b>01</b>选择素材</h2><p>视频可跨页多选、排序，并逐条设置北京时间。</p></div><button id="xpChooseMaterials" class="xp-button primary">选择素材</button></div><div id="xpSelectedMaterials"></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>02</b>选择账号</h2><p>这里只选择本批候选账号，不会自动建立任何配对。</p></div><button id="xpRefreshAccounts" class="xp-button">刷新账号</button></div><div id="xpCandidateAccounts" class="xp-candidates"></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>03</b>指定对应关系</h2><p>每个勾选代表一条帖子；每条素材的目标账号全部手工指定；超过 1200 秒仅可选择会员账号。</p></div></div><div class="xp-statline" id="xpSummary"></div><div class="xp-filters"><select class="xp-input" id="xpPairLanguage" aria-label="配对语言">${options()}</select><label class="xp-check"><input type="checkbox" id="xpUnassigned">只看未分配素材</label></div><div id="xpPairRows"></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>04</b>编辑发布文案</h2><p>每个配对独立保存，切换不会丢失输入。</p></div></div><label class="xp-field">当前配对<select id="xpCaptionPair"></select></label><div class="xp-caption-layout"><div><label class="xp-field">本条帖文<textarea id="xpCaption" rows="8" aria-describedby="xpLinkWarning"></textarea></label><div id="xpLinkWarning" class="xp-notice xp-link-warning" role="status" hidden></div>${P.macros("xpCaption")}<button id="xpResetCaption" class="xp-button small">恢复此账号当前默认文案</button></div><article id="xpXPreview" class="xp-x-preview"></article></div></section><section class="xp-panel"><div class="xp-section-head"><div><h2><b>05</b>视频加工</h2><p>后台按冻结的选择处理视频；实际执行时间可能受队列顺序影响。</p></div></div><div class="xp-grid2"><label class="xp-pick"><input name="xpProcessing" type="radio" value="original" ${processing==="original"?"checked":""}><div><strong>原片发布</strong><small>使用通过发布校验的原视频</small></div></label><label class="xp-pick"><input name="xpProcessing" type="radio" value="random_overlay" ${processing==="random_overlay"?"checked":""}><div><strong>随机加工</strong><small>使用现有视频加工流程</small></div></label></div></section></fieldset><footer class="xp-footer"><div><div class="xp-statline" id="xpFooterSummary"></div><span class="xp-muted" id="xpDraftStatus">${dirty?"有未保存的修改":"草稿保存到当前登录账号"}</span></div><div class="xp-actions"><button id="xpSaveDraft" class="xp-button">保存草稿</button><button id="xpReviewPublish" class="xp-button primary">核对发布</button></div></footer>`;
     renderMaterials();renderCandidates();renderPairs();renderCaption();
     $("xpChooseMaterials").onclick=()=>picker().catch(error=>P.error("xpManualError",error));$("xpRefreshAccounts").onclick=event=>P.busy(event.target,async()=>{try{await P.refreshAccounts();renderCandidates();renderPairs();renderCaption();P.toast("账号已刷新；本次编辑文案保留");}catch(error){P.error("xpManualError",error);}});
     $("xpSelectedMaterials").oninput=event=>{const id=event.target.dataset.materialTime;if(id){times[id]=event.target.value;touch();}};$("xpSelectedMaterials").onclick=event=>{const button=event.target.closest("button");if(!button)return;if(button.dataset.video)previewVideo(material(button.dataset.video));if(button.dataset.remove){selected.delete(button.dataset.remove);delete times[button.dataset.remove];prune();touch();renderManual();}if(button.dataset.move){const entries=[...selected],i=entries.findIndex(([id])=>id===button.dataset.move),j=i+Number(button.dataset.direction);if(j>=0&&j<entries.length){[entries[i],entries[j]]=[entries[j],entries[i]];selected=new Map(entries);touch();renderManual();}}};
     $("xpCandidateAccounts").onchange=event=>{const id=event.target.dataset.candidate;if(id){candidateIds=event.target.checked?[...new Set([...candidateIds,id])]:candidateIds.filter(x=>x!==id);prune();touch();renderPairs();renderCaption();}};$("xpPairRows").onchange=event=>{const mid=event.target.dataset.pairMaterial,aid=event.target.dataset.pairAccount;if(!mid||!aid)return;const k=key(mid,aid),a=P.account(aid);if(event.target.checked)pairs.set(k,{material_id:mid,account_id:aid,caption_template:a.caption_template || "",config_version:a.config_version ?? 0});else pairs.delete(k);touch();renderPairs();renderCaption();};$("xpPairLanguage").onchange=renderPairs;$("xpUnassigned").onchange=renderPairs;$("xpCaptionPair").onchange=event=>{active=event.target.value;renderCaption();};$("xpCaption").oninput=event=>{const p=pairs.get(active);if(p){p.caption_template=event.target.value;touch();previewCaption();}};$("xpResetCaption").onclick=()=>{const p=pairs.get(active),a=p&&P.account(p.account_id);if(a){p.caption_template=a.caption_template || "";p.config_version=a.config_version ?? 0;touch();renderCaption();}};document.querySelectorAll('[name="xpProcessing"]').forEach(input=>input.onchange=()=>{processing=input.value;touch();});$("xpContent").onclick=event=>{const macro=event.target.closest("[data-xp-macro]");if(macro)P.insertMacro(macro);};
-    $("xpSaveDraft").onclick=event=>P.busy(event.target,async()=>{try{await P.post("/draft",{draft:exportDraft()});dirty=false;$("xpDraftStatus").textContent="草稿已保存";P.toast("草稿已保存到当前账号");}catch(error){P.error("xpManualError",error);}});$("xpReviewPublish").onclick=event=>P.busy(event.target,async()=>{try{if(P.pending("batch")){P.showPending(accepted);return;}await P.refreshAccounts();renderCandidates();renderPairs();const request=payload();const preview=await P.post("/preflight",request);P.confirm(preview,request.idempotency_key,accepted);}catch(error){P.error("xpManualError",error);}});
+    $("xpSaveDraft").onclick=event=>P.busy(event.target,async()=>{try{await P.post("/draft",{draft:exportDraft()});dirty=false;$("xpDraftStatus").textContent="草稿已保存";P.toast("草稿已保存到当前账号");}catch(error){P.error("xpManualError",error);}});
+    $("xpReviewPublish").onclick=event=>P.busy(event.target,reviewManual);
   }
   function payload(){
     const c=count();if(!c.materials)throw new Error("请至少选择一条视频。");if(c.unassigned)throw new Error(`还有 ${c.unassigned} 条视频未分配账号，请手工勾选目标账号。`);if(!c.tasks || c.tasks>200)throw new Error("每批需有 1–200 条帖子。");const rows=pairRows();
