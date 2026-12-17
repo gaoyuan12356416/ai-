@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from links import (STATE, PUBLIC, DISK, ROOT, DB, Source, inventory, source, read_original,
-                   address, wrapper, digest, assign, bind, connect, write_public, locate, materialize)
+                   render, mobo_routes, digest, assign, bind, connect, write_public, locate, materialize)
 
 FB=DISK/'fb-auto-post-publisher/fb-auto-post.sqlite3'
 TT=DISK/'tt-post-publisher/tt-post.sqlite3'
@@ -106,17 +106,18 @@ def seed(apply):
             db.execute('BEGIN IMMEDIATE')
             # Block all old ambiguous values, including YouTube storage prefixes.
             db.executemany('INSERT OR IGNORE INTO reserved VALUES(?)',((k,) for k,v in counts.items() if v>1))
+            routes=mobo_routes(db)
             ids={k:assign(db,r,collision=counts[r.original[:32]]>1) for k,r in records.items()}
             print('reserved',len(ids),'unique',len(set(ids.values())),flush=True)
             for path,(key,sha) in files.items():
                 r=records[key]
-                body=wrapper(address(r.site,ids[key],r.dp))
+                body=render(r,ids[key],routes)
                 bind(db,path,key,sha,digest(body))
             db.execute("INSERT OR IGNORE INTO meta VALUES('seed',?)",(int(time.time()),))
         n=0
         for i,(path,(key,sha)) in enumerate(files.items(),1):
             r=records[key]
-            body=wrapper(address(r.site,ids[key],r.dp))
+            body=render(r,ids[key],routes)
             n+=write_public(path,body)
             if i%40000==0:print('rendered',i,n,flush=True)
         print('created',n,'reused',len(files)-n,flush=True)
@@ -132,6 +133,7 @@ def verify():
     with closing(connect()) as db:
         assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
         assert not db.execute('pragma foreign_key_check').fetchall()
+        routes=mobo_routes(db)
         expected={r['path']:r for r in db.execute('SELECT * FROM paths JOIN links USING(identity)')}
         # Hold a stable publication cut. Concurrent additions are the next delta, not corruption.
         missing=set()
@@ -144,7 +146,7 @@ def verify():
                 row=expected.pop(path)
                 body=(PUBLIC/path[1:]).read_bytes()
                 if not (r.identity==row['identity'] and sha==row['source_sha'] and digest(body)==row['body_sha']
-                        and body==wrapper(address(site,row['public'],r.dp)) and row['site']==site):
+                        and body==render(r,row['public'],routes) and row['site']==site):
                     raise ValueError('integrity')
                 totals[site]+=1
             except (KeyError,ValueError,OSError) as e:
@@ -162,7 +164,7 @@ def verify():
                     row=db.execute('SELECT * FROM paths JOIN links USING(identity) WHERE path=?',(path,)).fetchone()
                 body=(PUBLIC/path[1:]).read_bytes()
                 if not (row and r.identity==row['identity'] and sha==row['source_sha'] and digest(body)==row['body_sha']
-                        and body==wrapper(address(site,row['public'],r.dp)) and row['site']==site):
+                        and body==render(r,row['public'],routes) and row['site']==site):
                     raise ValueError('delta integrity')
                 totals[site]+=1
             except (KeyError,ValueError,OSError) as e:

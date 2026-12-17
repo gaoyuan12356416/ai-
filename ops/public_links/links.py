@@ -96,6 +96,24 @@ def address(site,cid,dp):
     return BASE+site+'/view?'+urlencode([('af_c_id',cid),('af_dp',dp)])
 
 
+MOBO = re.compile(r'https://ai\.yingliangads\.com/m/[A-Za-z0-9_-]{8,64}')
+
+
+def mobo_routes(db):
+    return {key[5:]: value for key,value in db.execute(
+        "SELECT key,value FROM meta WHERE key GLOB 'mobo:2116:*'")}
+
+
+def render(r,cid,routes):
+    # An explicit, receipt-backed correction redirects through the native click counter.
+    target=routes.get(r.identity)
+    if target is None:
+        return wrapper(address(r.site,cid,r.dp))
+    if r.site!='2116' or not MOBO.fullmatch(target):
+        raise ValueError('invalid Mobo route')
+    return wrapper(target)
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -198,7 +216,7 @@ def materialize(db,path):
     with db:
         db.execute('BEGIN IMMEDIATE')
         cid=assign(db,r)
-        body=wrapper(address(site,cid,r.dp))
+        body=render(r,cid,mobo_routes(db))
         bind(db,path,r.identity,sha,digest(body))
     write_public(path,body)
     return body
