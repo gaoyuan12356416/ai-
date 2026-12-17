@@ -8,6 +8,7 @@ are intentionally outside the X publishing eligibility contract.
 
 from __future__ import annotations
 
+from features.publishing_products import current_app_id, source_app_scope, source_app_sql, is_mobo_product
 import math
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -393,6 +394,7 @@ class DramawaveCandidateSelector:
             SELECT
                 CAST(cs.id AS CHAR) AS material_id,
                 cs.product AS product,
+                {source_app_sql} AS source_app_id,
                 cs.type AS material_type,
                 cs.is_delete AS material_is_deleted,
                 cs.url AS material_url,
@@ -404,7 +406,7 @@ class DramawaveCandidateSelector:
              FROM `{schema}`.ads_custom_source cs
              WHERE cs.id = %s
               LIMIT 2
-        """.format(schema=self.schema)
+        """.format(schema=self.schema, source_app_sql=source_app_sql("cs", self.schema))
         return _cursor_rows(
             self.connection,
             sql,
@@ -424,10 +426,10 @@ class DramawaveCandidateSelector:
                 r.labels AS drama_labels, r.desc AS drama_description
               FROM `{schema}`.ads_drama_resource r FORCE INDEX (content_id)
              WHERE r.content_id = %s
-               AND r.app_id = 1479
+               AND r.app_id = {source_app_id}
                {language_clause}
              ORDER BY r.id ASC
-        """.format(schema=self.schema, language_clause=language_clause)
+        """.format(schema=self.schema, source_app_id=current_app_id(), language_clause=language_clause)
         return _cursor_rows(
             self.connection,
             sql,
@@ -458,18 +460,19 @@ class DramawaveCandidateSelector:
         return _cursor_rows(
             self.connection,
             sql,
-            (content_id, DEFAULT_DRAMAWAVE_APP_ID, *languages),
+            (content_id, current_app_id(), *languages),
             query_stage="deploy_time",
         )
 
-    def _validate_drama_deploy_time(self, content_id, language, *, canonical_language=False):
+    def _validate_drama_deploy_time(self, content_id, language, *, canonical_language=False,
+                                   allow_future=False):
         rows = self._drama_deploy_rows(
             content_id, language, canonical_language=canonical_language
         )
         if not rows:
             raise PoolCandidateRejection(
                 "drama_deploy_time_missing",
-                "短剧没有可核验的Dramawave可投放时间",
+                "短剧没有可核验的素材所属产品可投放时间",
             )
         deploy_times = []
         for row in rows:
@@ -493,20 +496,19 @@ class DramawaveCandidateSelector:
                 ) from None
             if (
                 mapped_content_id != content_id
-                or mapped_app_id != DEFAULT_DRAMAWAVE_APP_ID
+                or mapped_app_id != current_app_id()
                 or mapped_language.casefold() != language.casefold()
                 or deploy_time < 0
                 or deploy_time > MAX_SUPPORTED_EPOCH_SECONDS
             ):
                 raise PoolCandidateRejection(
                     "drama_deploy_time_invalid",
-                    "短剧可投放时间与Dramawave素材映射不一致",
+                    "短剧可投放时间与素材所属产品素材映射不一致",
                 )
             deploy_times.append(deploy_time)
 
         effective_deploy_time = max(deploy_times)
-        from features.hit_publish import future_allowed
-        if effective_deploy_time > int(self.now.timestamp()) and not future_allowed(content_id, language, effective_deploy_time):
+        if not allow_future and effective_deploy_time > int(self.now.timestamp()):
             available_at = datetime.fromtimestamp(
                 effective_deploy_time, timezone.utc
             ).astimezone(SHANGHAI_TZ)
@@ -529,6 +531,8 @@ class DramawaveCandidateSelector:
         require_dramawave_product=True,
         use_drama_language=False,
     ):
+        from .moboreels import source_enabled, story_metadata
+        moboreels = source_enabled()
         material_rows = self._pool_material_rows(
             material_id,
             allow_long_duration=allow_long_duration,
@@ -545,8 +549,8 @@ class DramawaveCandidateSelector:
                 "素材 %s 存在重复源数据" % material_id,
             )
         row = material_rows[0]
-        from features.x_tag_publish.material_catalog import MOBO_PRODUCTS
-        moboreels = str(row.get("product") or "").strip().casefold() in MOBO_PRODUCTS
+        mobo_material = is_mobo_product(row.get("product"), row.get("source_app_id"))
+        moboreels = moboreels or mobo_material
         if moboreels:
             require_dramawave_product = False
             use_drama_language = True
@@ -555,10 +559,7 @@ class DramawaveCandidateSelector:
             key = material_key(candidate_id)
             if key != material_id:
                 raise CandidateSelectionError("material identity mismatch")
-            product = (
-                _text(row.get("product"), "product", limit=64)
-                if require_dramawave_product else None
-            )
+            product = str(row.get("product") or "").strip()
             material_type = _integer(row.get("material_type"), "material_type")
             material_is_deleted = _integer(
                 row.get("material_is_deleted"), "material_is_deleted"
@@ -582,11 +583,6 @@ class DramawaveCandidateSelector:
                 "material_metadata_invalid",
                 "素材 %s 的基础信息不完整" % material_id,
             ) from None
-        if require_dramawave_product and product != DEFAULT_PRODUCT:
-            raise PoolCandidateRejection(
-                "material_product_mismatch",
-                "素材 %s 不属于Dramawave" % material_id,
-            )
         source_duration = 0.0
         if material_type == 1:
             if not allow_images:
@@ -624,15 +620,8 @@ class DramawaveCandidateSelector:
                     "素材 %s 的视频时长数据无效" % material_id,
                 ) from None
             if source_duration <= 0:
-                from features.material_duration import lookup, remember, missing
-                raw_url = row.get("material_url")
-                if missing(row.get("video_duration")):
-                    source_duration = lookup(material_id, raw_url) or 0.0
-            if source_duration <= 0:
                 try:
                     source_duration = _float(probe_source_duration(material_url), "video_duration")
-                    if source_duration > 0:
-                        remember(material_id, raw_url, source_duration)
                     if source_duration <= 0:
                         raise CandidateSelectionError("empty measured duration")
                 except (XPostError, OSError, CandidateSelectionError):
@@ -684,7 +673,6 @@ class DramawaveCandidateSelector:
         # the source system, but they do not remove an otherwise valid item.
 
         if moboreels:
-            from .moboreels import story_metadata
             from features.moboreels_library.macro_client import MoboreelsLinkError
             try:
                 drama = story_metadata(content_id)
@@ -693,107 +681,106 @@ class DramawaveCandidateSelector:
             material_language = drama["language"]
             drama_deploy_time = ""
         else:
-            drama_rows = self._pool_drama_rows(content_id, material_language)
-            if not drama_rows:
-                raise PoolCandidateRejection(
-                    "drama_mapping_missing",
-                    "drama mapping is missing",
-                )
+            with source_app_scope(row.get("source_app_id", 1479)):
+                drama_rows = self._pool_drama_rows(content_id, material_language)
+                if not drama_rows:
+                    raise PoolCandidateRejection(
+                        "drama_mapping_missing",
+                        "drama mapping is missing",
+                    )
 
-            canonical = {}
-            for drama in drama_rows:
-                try:
-                    mapped_content_id = _text(
-                        drama.get("content_id"), "drama content_id", limit=128
-                    )
-                    series_code = _text(
-                        drama.get("series_code"), "drama series_code", limit=128
-                    )
-                    mapped_language = (
-                        _required_drama_language(drama.get("language"))
-                        if use_drama_language else _text(
-                            drama.get("language"), "drama language", limit=32
+                canonical = {}
+                for drama in drama_rows:
+                    try:
+                        mapped_content_id = _text(
+                            drama.get("content_id"), "drama content_id", limit=128
                         )
+                        series_code = _text(
+                            drama.get("series_code"), "drama series_code", limit=128
+                        )
+                        mapped_language = (
+                            _required_drama_language(drama.get("language"))
+                            if use_drama_language else _text(
+                                drama.get("language"), "drama language", limit=32
+                            )
+                        )
+                        drama_name = _text(drama.get("drama_name"), "drama name", limit=500)
+                        raw_labels = _text(
+                            drama.get("drama_labels"), "drama labels", limit=4096
+                        )
+                        description = _text(
+                            drama.get("drama_description"),
+                            "drama description",
+                            limit=4096,
+                        )
+                    except PoolCandidateRejection:
+                        raise
+                    except CandidateSelectionError as exc:
+                        raise PoolCandidateRejection(
+                            "drama_mapping_invalid",
+                            "drama mapping is incomplete or invalid: %s" % exc,
+                        ) from None
+                    if (
+                        mapped_content_id != content_id
+                        or (not use_drama_language
+                            and mapped_language.casefold() != material_language.casefold())
+                    ):
+                        raise PoolCandidateRejection(
+                            "drama_mapping_invalid",
+                            "drama mapping identity does not match the material",
+                        )
+                    labels = [item.strip() for item in raw_labels.split(",") if item.strip()]
+                    if not labels:
+                        raise PoolCandidateRejection(
+                            "drama_mapping_invalid",
+                            "drama labels are incomplete",
+                        )
+                    canonical_key = (
+                        mapped_content_id,
+                        series_code,
+                        mapped_language.casefold(),
+                        drama_name,
+                        description,
                     )
-                    drama_name = _text(drama.get("drama_name"), "drama name", limit=500)
-                    raw_labels = _text(
-                        drama.get("drama_labels"), "drama labels", limit=4096
+                    mapped = canonical.setdefault(
+                        canonical_key,
+                        {
+                            "series_code": series_code,
+                            "language": mapped_language,
+                            "drama_name": drama_name,
+                            "labels": [],
+                            "description": description,
+                        },
                     )
-                    description = _text(
-                        drama.get("drama_description"),
-                        "drama description",
-                        limit=4096,
-                    )
-                except PoolCandidateRejection:
-                    raise
-                except CandidateSelectionError as exc:
+                    # Labels describe a drama; differences must not change its identity.
+                    # Preserve the first source row's tag order and append unseen labels.
+                    seen_labels = {label.casefold() for label in mapped["labels"]}
+                    for label in labels:
+                        if label.casefold() not in seen_labels:
+                            mapped["labels"].append(label)
+                            seen_labels.add(label.casefold())
+                if use_drama_language and len({item["language"] for item in canonical.values()}) > 1:
                     raise PoolCandidateRejection(
-                        "drama_mapping_invalid",
-                        "drama mapping is incomplete or invalid: %s" % exc,
-                    ) from None
-                if (
-                    mapped_content_id != content_id
-                    or (not use_drama_language
-                        and mapped_language.casefold() != material_language.casefold())
-                ):
-                    raise PoolCandidateRejection(
-                        "drama_mapping_invalid",
-                        "drama mapping identity does not match the material",
+                        "drama_language_ambiguous", "关联短剧存在多个语言，无法确定发布语言"
                     )
-                labels = [item.strip() for item in raw_labels.split(",") if item.strip()]
-                if not labels:
+                if len(canonical) != 1:
                     raise PoolCandidateRejection(
-                        "drama_mapping_invalid",
-                        "drama labels are incomplete",
+                        "drama_mapping_ambiguous",
+                        "drama mapping is ambiguous",
                     )
-                canonical_key = (
-                    mapped_content_id,
-                    series_code,
-                    mapped_language.casefold(),
-                    drama_name,
-                    description,
+                drama = next(iter(canonical.values()))
+                if use_drama_language:
+                    material_language = drama["language"]
+                drama_deploy_time = self._validate_drama_deploy_time(
+                    content_id,
+                    material_language,
+                    canonical_language=use_drama_language,
                 )
-                mapped = canonical.setdefault(
-                    canonical_key,
-                    {
-                        "series_code": series_code,
-                        "language": mapped_language,
-                        "drama_name": drama_name,
-                        "labels": [],
-                        "description": description,
-                    },
-                )
-                # Labels describe a drama; differences must not change its identity.
-                # Preserve the first source row's tag order and append unseen labels.
-                seen_labels = {label.casefold() for label in mapped["labels"]}
-                for label in labels:
-                    if label.casefold() not in seen_labels:
-                        mapped["labels"].append(label)
-                        seen_labels.add(label.casefold())
-            if use_drama_language and len({item["language"] for item in canonical.values()}) > 1:
-                raise PoolCandidateRejection(
-                    "drama_language_ambiguous", "关联短剧存在多个语言，无法确定发布语言"
-                )
-            if len(canonical) != 1:
-                raise PoolCandidateRejection(
-                    "drama_mapping_ambiguous",
-                    "drama mapping is ambiguous",
-                )
-            drama = next(iter(canonical.values()))
-            if use_drama_language:
-                material_language = drama["language"]
-            drama_deploy_time = self._validate_drama_deploy_time(
-                content_id,
-                material_language,
-                canonical_language=use_drama_language,
-            )
-
         return {
             "source_date": source_date,
             "material_key": key,
             "material_id": candidate_id,
             "media_kind": media_kind,
-            "source_provider": "moboreels" if moboreels else "dramawave",
             "source_duration": source_duration,
             "content_id": content_id,
             "material_url": material_url,
@@ -802,7 +789,7 @@ class DramawaveCandidateSelector:
             "drama_name": drama["drama_name"],
             "drama_deploy_time": drama_deploy_time,
             "tag": drama["labels"][0],
-            "drama_labels": list(drama["labels"]),
+            **({"source_provider": "moboreels"} if mobo_material else {}),
             "description": drama["description"],
             "spend": 0.0,
             "facebook_violation_count": normalized_counts["facebook_count"],
@@ -908,7 +895,6 @@ class DramawaveCandidateSelector:
             "material_language": material_language,
             "drama_name": drama_name,
             "tag": labels[0],
-            "drama_labels": list(labels),
             "description": description,
             "spend": _float(row.get("spend"), "spend"),
             "facebook_violation_count": normalized_counts["facebook_count"],
@@ -1262,18 +1248,20 @@ def select_manual_candidates(
     limit=50,
     schema=DEFAULT_SCHEMA,
     now=None,
+    moboreels=False,
 ):
     """Hydrate an exact manual batch without adding it to the material pool."""
-    return DramawaveCandidateSelector(
-        connection,
-        schema=schema,
-        now=now,
-    ).select_manual(
-        material_ids,
-        source_date,
-        limit=limit,
-    )
-
+    from .moboreels import source_policy
+    with source_policy(moboreels):
+        return DramawaveCandidateSelector(
+            connection,
+            schema=schema,
+            now=now,
+        ).select_manual(
+            material_ids,
+            source_date,
+            limit=limit,
+        )
 
 def select_auto_template_candidates(
     connection,

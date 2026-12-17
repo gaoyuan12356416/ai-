@@ -37,15 +37,16 @@ from features.x_accounts.language import (
 from features.x_posts.account_blockers import read_account_publish_blockers
 from features.x_posts.account_limits import MAX_PUBLISH_ACCOUNTS
 from features.x_posts import duration_policy
+from features import social_random_schedule as target_random
 from features.x_posts.media_limits import MAX_POST_VIDEO_BYTES, MAX_UPLOAD_SEGMENTS, video_byte_limit
 
 
 W2A_BASE_URL = "https://www.dramawavew2a.com/ads/101/2116/view"
 X_API_BASE_URL = "https://api.x.com"
-DEFAULT_PUBLIC_ROOT = "/mnt/data-disk/x-tag-publisher/s2l"
-DEFAULT_SHORT_BASE_URL = "https://gy.g2flow.com/s2l-tag"
+DEFAULT_PUBLIC_ROOT = "/mnt/data-disk/x-post-automation/s2l"
+DEFAULT_SHORT_BASE_URL = "https://gy.g2flow.com/s2l"
 DEFAULT_STORAGE_MOUNT_ROOT = "/mnt/data-disk"
-DEFAULT_STORAGE_ROOT = "/mnt/data-disk/x-tag-publisher"
+DEFAULT_STORAGE_ROOT = "/mnt/data-disk/x-post-automation"
 DEFAULT_MAX_MEDIA_BYTES = MAX_POST_VIDEO_BYTES
 DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_GIF_BYTES = 15 * 1024 * 1024
@@ -683,7 +684,7 @@ def _build_short_url(short_base_url, log_id):
         or parsed.port is not None
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.path.rstrip("/") != "/s2l-tag"
+        or parsed.path.rstrip("/") != "/s2l"
         or parsed.query
         or parsed.fragment
     ):
@@ -736,11 +737,13 @@ def _default_post_template(source_type):
 
 
 def _normalize_post_template(value, source_type):
+    if source_type == "drama" and "{{m_url}}" in str(value or ""):
+        raise XPostError("invalid_post_template", "剧集池没有 Moboreels 素材 story_id，请从素材发布入口使用 m_url", 400)
+    if "{{m_url}}" in str(value or "") and "{{url}}" in str(value or ""):
+        raise XPostError("invalid_post_template", "Moboreels 推广宏与旧 url 宏不能在同一模板混用", 400)
     source_type = _schedule_source_type(source_type)
     if value in (None, ""):
         value = _default_post_template(source_type)
-    if "{{m_url}}" in str(value or "") and (source_type == "drama" or "{{url}}" in str(value or "")):
-        raise XPostError("invalid_post_template", "Moboreels 链接宏仅用于素材，不能与 url 同时使用", 400)
     template = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
     if not template or len(template) > 2000:
         raise XPostError(
@@ -876,7 +879,7 @@ def _render_post_text(
 def build_post_text(short_url, drama_name, description, body_template=None, *, copy_contract_version=1, m_url=None):
     if copy_contract_version == 2:
         from features.x_video_publish.templates import render_caption
-        return render_caption(body_template, drama_name, description, short_url)
+        return render_caption(body_template, drama_name, description, short_url, m_url=m_url)
     if copy_contract_version != 1:
         raise XPostError("invalid_post_template", "Unknown copy contract version", 400)
     return _render_post_text(
@@ -894,6 +897,7 @@ def build_drama_episode_post_text(
     drama_name,
     description,
     body_template=None,
+    m_url=None,
 ):
     return _render_post_text(
         short_url,
@@ -901,6 +905,7 @@ def build_drama_episode_post_text(
         description,
         episode_number=sub_num,
         body_template=body_template,
+        m_url=m_url,
     )
 
 
@@ -2652,8 +2657,10 @@ def ensure_storage(db_path):
                     )
 
             conn.execute("CREATE TRIGGER IF NOT EXISTS trg_x_effect_parent_frozen BEFORE UPDATE OF reuse_context_json ON x_post_manual_run WHEN OLD.reuse_context_json<>NEW.reuse_context_json BEGIN SELECT RAISE(ABORT,'reuse policy immutable'); END")
-            from features.x_material_effects.window import install_queue_guard
-            install_queue_guard(conn)
+            conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_x_effect_account_dedupe BEFORE INSERT ON x_post_queue
+                WHEN EXISTS(SELECT 1 FROM x_post_manual_run m WHERE m.id=NEW.manual_run_id AND m.reuse_context_json<>'{}')
+                AND EXISTS(SELECT 1 FROM x_post_queue q WHERE q.material_key=NEW.material_key AND q.account_id=NEW.account_id)
+                BEGIN SELECT RAISE(ABORT,'effect material already used by account'); END""")
             schedule_config_columns = {
                 row[1]
                 for row in conn.execute(
@@ -2947,8 +2954,7 @@ def ensure_storage(db_path):
                 "SELECT q.material_key,COUNT(*) AS total FROM x_post_queue q "
                 "WHERE q.material_key<>'' AND NOT EXISTS("
                 "SELECT 1 FROM x_post_manual_run mr "
-                "WHERE mr.id=q.manual_run_id AND (mr.trigger_source='manual' "
-                "OR (mr.trigger_source='auto_template' AND mr.reuse_context_json<>'{}'))"
+                "WHERE mr.id=q.manual_run_id AND mr.trigger_source='manual'"
                 ") GROUP BY q.material_key HAVING COUNT(*)>1 LIMIT 1"
             ).fetchone()
             if duplicate_material:
@@ -3116,28 +3122,12 @@ def ensure_storage(db_path):
                 "ON x_post_manual_run("
                 "trigger_source,status,publish_mode,scheduled_at,created_at,id)"
             )
-            reservation_columns = {r[1] for r in conn.execute('PRAGMA table_info(x_post_manual_material_reservation)')}
-            if 'share_scope' not in reservation_columns:
-                conn.execute("ALTER TABLE x_post_manual_material_reservation ADD COLUMN share_scope TEXT NOT NULL DEFAULT ''")
-                conn.execute('DROP INDEX IF EXISTS ux_x_post_manual_reservation_active_material')
-            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_x_post_manual_reservation_active_material "
-                         "ON x_post_manual_material_reservation(material_key) WHERE state='active' AND share_scope=''")
-            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_x_post_manual_reservation_active_run "
-                         "ON x_post_manual_material_reservation(material_key,manual_run_id) WHERE state='active'")
-            conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_x_pool_reservation_conflict
-                BEFORE INSERT ON x_post_manual_material_reservation
-                WHEN (NEW.share_scope<>'' AND NOT EXISTS(SELECT 1 FROM x_post_manual_run m WHERE m.id=NEW.manual_run_id
-                    AND m.trigger_source='auto_template' AND json_extract(m.reuse_context_json,'$.pool_scope')=NEW.share_scope))
-                OR EXISTS(SELECT 1 FROM x_post_manual_material_reservation r
-                    JOIN x_post_manual_run prior ON prior.id=r.manual_run_id
-                    JOIN x_post_manual_run current ON current.id=NEW.manual_run_id
-                    WHERE r.material_key=NEW.material_key AND r.state='active'
-                    AND (NEW.share_scope='' OR r.share_scope<>NEW.share_scope OR prior.account_ids_json=current.account_ids_json))
-                BEGIN SELECT RAISE(ABORT,'x_post_manual_material_reservation pool conflict'); END""")
-            conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_x_pool_reservation_scope_immutable
-                BEFORE UPDATE OF share_scope ON x_post_manual_material_reservation
-                WHEN OLD.share_scope<>NEW.share_scope
-                BEGIN SELECT RAISE(ABORT,'pool reservation scope immutable'); END""")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "ux_x_post_manual_reservation_active_material "
+                "ON x_post_manual_material_reservation(material_key) "
+                "WHERE state='active'"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_x_post_manual_reservation_run "
                 "ON x_post_manual_material_reservation(manual_run_id,state,id)"
@@ -4542,11 +4532,6 @@ def ensure_storage(db_path):
                            NEW.manual_run_id IS NULL
                            OR r.manual_run_id<>NEW.manual_run_id
                        )
-                       AND NOT (r.share_scope<>'' AND EXISTS(SELECT 1 FROM x_post_manual_run current
-                           JOIN x_post_manual_run prior ON prior.id=r.manual_run_id
-                           WHERE current.id=NEW.manual_run_id AND current.trigger_source='auto_template'
-                           AND json_extract(current.reuse_context_json,'$.pool_scope')=r.share_scope
-                           AND current.account_ids_json<>prior.account_ids_json))
                 )
                 BEGIN
                     SELECT RAISE(
@@ -4573,11 +4558,6 @@ def ensure_storage(db_path):
                            NEW.manual_run_id IS NULL
                            OR r.manual_run_id<>NEW.manual_run_id
                        )
-                       AND NOT (r.share_scope<>'' AND EXISTS(SELECT 1 FROM x_post_manual_run current
-                           JOIN x_post_manual_run prior ON prior.id=r.manual_run_id
-                           WHERE current.id=NEW.manual_run_id AND current.trigger_source='auto_template'
-                           AND json_extract(current.reuse_context_json,'$.pool_scope')=r.share_scope
-                           AND current.account_ids_json<>prior.account_ids_json))
                 )
                 BEGIN
                     SELECT RAISE(
@@ -4626,9 +4606,12 @@ def ensure_storage(db_path):
             # media recheck may release an unbound candidate.
             from features.x_video_publish.core import ensure_core_schema
             ensure_core_schema(conn)
-            for name in ("schedule_policy", "planned_publish_at_utc"):
-                if name not in {r[1] for r in conn.execute("PRAGMA table_info(x_post_manual_run)")}:
-                    conn.execute("ALTER TABLE x_post_manual_run ADD COLUMN " + name + " TEXT NOT NULL DEFAULT ''")
+            target_random.ensure_schema(conn)
+            for table in ("x_post_schedule_run", "x_post_manual_run"):
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(" + table + ")")}
+                for name in ("schedule_policy", "planned_publish_at_utc"):
+                    if name not in columns:
+                        conn.execute("ALTER TABLE " + table + " ADD COLUMN " + name + " TEXT NOT NULL DEFAULT ''")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -5278,7 +5261,7 @@ class XPostStore:
         item["supported_macros"] = ["drama_name"]
         if item["source_type"] == "drama":
             item["supported_macros"].append("episode_number")
-        item["supported_macros"].extend(["desc", "url"])
+        item["supported_macros"].extend(["desc", "url", "m_url"])
         item["posts_per_day"] = (
             len(account_ids)
             * (
@@ -5336,6 +5319,9 @@ class XPostStore:
     ):
         config = self._schedule_config_item(config_row)
         normalized_date = _date_value(run_date, "run_date")
+        if target_random.is_active(conn, normalized_date):
+            plan = self._target_random_pool_plan(conn, config_row, normalized_date, timestamp)
+            return self._target_random_pool_item(plan) if plan else None
         if (
             not config["enabled"]
             or config["schedule_mode"] != "random"
@@ -5440,6 +5426,43 @@ class XPostStore:
         ).fetchone()
         return self._random_schedule_plan_item(row)
 
+    @staticmethod
+    def _target_random_pool_item(plan):
+        config = plan["config"]
+        return {**config, "run_date": plan["local_date"], "config_version": int(plan["config_version"]),
+                "schedule_policy": target_random.POLICY, "prepare_at": plan["prepare_at"],
+                "publish_times": sorted({time for target in plan["targets"] for time in target["times"]}),
+                "target_plans": [{"account_id": int(target["target_id"]), "publish_times": target["times"]} for target in plan["targets"]]}
+
+    def _target_random_pool_plan(self, conn, config_row, day, timestamp):
+        source = "x:pool:" + str(config_row["source_type"])
+        saved = target_random.get_day_plan(conn, source, day)
+        if saved:
+            return saved
+        current = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(BEIJING_TZ)
+        config = self._schedule_config_item(config_row, now=current)
+        if (day != current.date().isoformat() or not config["enabled"] or config["schedule_mode"] != "random"
+            or not config["random_effective_date"] or day < config["random_effective_date"]):
+            return None
+        previous_date = (current.date() - timedelta(days=1)).isoformat()
+        previous = target_random.get_day_plan(conn, source, previous_date)
+        others = conn.execute("SELECT * FROM x_post_schedule_config WHERE source_type<>? AND enabled=1", (config["source_type"],)).fetchall()
+        def times_for(account):
+            prior = next((target["times"] for target in (previous or {}).get("targets", []) if target["target_id"] == account), [])
+            forbidden = set()
+            for raw in others:
+                other = self._schedule_config_item(raw, now=current)
+                if int(account) not in other["account_ids"]:
+                    continue
+                if other["schedule_mode"] == "fixed":
+                    forbidden.update(other["publish_times"])
+                else:
+                    other_plan = target_random.get_day_plan(conn, "x:pool:" + other["source_type"], day)
+                    if other_plan:
+                        forbidden.update(time for target in other_plan["targets"] if target["target_id"] == account for time in target["times"])
+            return _generate_random_publish_times(config["random_daily_count"], previous_times=prior, forbidden_times=forbidden)
+        return target_random.ensure_day_plan(conn, source, day, config["version"], config, config["account_ids"], times_for, now=current)
+
     def ensure_random_schedule_plans(self, run_dates):
         if not isinstance(run_dates, list):
             raise XPostError(
@@ -5509,6 +5532,14 @@ class XPostStore:
                 item["random_daily_plans"] = [
                     self._random_schedule_plan_item(plan) for plan in plans
                 ]
+                for day in dates:
+                    if target_random.is_active(conn, day):
+                        item["random_daily_plans"] = [plan for plan in item["random_daily_plans"] if plan["run_date"] != day]
+                        target_plan = target_random.get_day_plan(conn, "x:pool:" + source_type, day)
+                        if target_plan:
+                            item["random_daily_plans"].append(self._target_random_pool_item(target_plan))
+                item["random_daily_plans"].sort(key=lambda plan: plan["run_date"])
+                item["preparation_schedule"] = "每天北京时间 00:00 开始备料"
         if item["schedule_mode"] == "random" and item["enabled"]:
             for plan in item["random_daily_plans"]:
                 for publish_time in plan["publish_times"]:
@@ -5924,6 +5955,11 @@ class XPostStore:
                                     )
                                 )
                             )
+                        for day in (current_time.date().isoformat(), tomorrow):
+                            frozen_targets = target_random.get_day_plan(conn, "x:pool:" + other_item["source_type"], day)
+                            for target in (frozen_targets or {}).get("targets", []):
+                                if int(target["target_id"]) in account_ids and set(target["times"]).intersection(publish_times):
+                                    raise XPostError("x_post_schedule_collision", "同一X账号不能与另一素材池已冻结的随机时间冲突", 409)
                     if (
                         schedule_mode == "fixed"
                         and other_accounts.intersection(account_ids)
@@ -5977,6 +6013,8 @@ class XPostStore:
                     "自动发布设置已被其他人修改，请刷新后重试",
                     409,
                 )
+            from .moboreels import freeze_schedule_actor
+            freeze_schedule_actor(conn, source_type, expected_version + 1, actor, body_template)
             if settings_changed:
                 conn.execute(
                     "DELETE FROM x_post_schedule_random_plan "
@@ -6097,17 +6135,47 @@ class XPostStore:
                     self._random_schedule_plan_item(row)
                 for row in random_plan_rows
             }
+            today = current.date().isoformat()
+            if target_random.is_active(conn, today):
+                for raw in configs:
+                    if raw["schedule_mode"] != "random" and not target_random.get_day_plan(conn, "x:pool:" + raw["source_type"], today):
+                        continue
+                    plan = self._target_random_pool_plan(conn, raw, today, timestamp)
+                    if not plan:
+                        continue
+                    config = plan["config"]
+                    grouped = {}
+                    for target in plan["targets"]:
+                        for slot in target["slots"]:
+                            grouped.setdefault(slot["publish_time"], []).append((target["target_id"], slot["ordinal"]))
+                    for publish_time, identities in sorted(grouped.items()):
+                        account_ids = [int(identity[0]) for identity in identities]
+                        key = "xpost:schedule:target_midnight_v1:%s:%s:%s" % (config["source_type"], today, publish_time.replace(":", ""))
+                        conn.execute(
+                            "INSERT OR IGNORE INTO x_post_schedule_run(slot_key,source_type,run_date,publish_time,timezone,config_version,account_ids_json,schedule_mode,body_template,random_template_enabled,status,expected_count,queued_count,created_at,updated_at,lease_heartbeat_at,duration_policy_version,schedule_policy,planned_publish_at_utc) "
+                            "VALUES(?,?,?,?,?,?,?,'random',?,?,'claimed',?,0,?,?,?,2,?,?)",
+                            (key, config["source_type"], today, publish_time, SCHEDULE_TIMEZONE, int(plan["config_version"]), json.dumps(account_ids, separators=(",", ":")),
+                             config["body_template"], int(config["random_template_enabled"]), len(account_ids), timestamp, timestamp, timestamp,
+                             target_random.POLICY, target_random.utc_at(today, publish_time)))
+                        native = conn.execute("SELECT id,schedule_policy FROM x_post_schedule_run WHERE source_type=? AND run_date=? AND publish_time=?", (config["source_type"], today, publish_time)).fetchone()
+                        if native and native["schedule_policy"] == target_random.POLICY:
+                            for account_id, ordinal in identities:
+                                target_random.bind_slot(conn, "x:pool:" + config["source_type"], today, account_id, ordinal, "x_post_schedule_run", native["id"])
             for run_date, publish_time in slots:
                 if planning_boundary and datetime.fromisoformat(run_date + "T" + publish_time + ":00").replace(tzinfo=BEIJING_TZ) <= planning_boundary:
                     continue
                 for row in configs:
                     config = self._schedule_config_item(row, now=current)
+                    if target_random.is_active(conn, run_date) and target_random.get_day_plan(conn, "x:pool:" + config["source_type"], run_date):
+                        continue
                     schedule_mode = config["schedule_mode"]
                     slot_config = config
                     if schedule_mode == "fixed":
                         if publish_time not in config["publish_times"]:
                             continue
                     else:
+                        if target_random.is_active(conn, run_date):
+                            continue
                         slot_config = random_plans.get(
                             (config["source_type"], run_date)
                         )
@@ -6178,6 +6246,7 @@ class XPostStore:
             stale_rows = [] if delegated else conn.execute(
                 "SELECT id,run_date,publish_time FROM x_post_schedule_run "
                 "WHERE run_date<? AND status NOT IN (?,?,?,?,?) "
+                "AND schedule_policy<>'target_midnight_v1' "
                 "AND NOT (status='claimed' AND queued_count=0) "
                 "AND COALESCE(NULLIF(lease_heartbeat_at,''),updated_at)<=? "
                 "AND NOT " + resumable_drama_route_sql + " "
@@ -6247,7 +6316,7 @@ class XPostStore:
                         *stale_run_ids,
                     ),
                 )
-            scope_clauses = ["run_date=?"]
+            scope_clauses = ["run_date=?", "schedule_policy='target_midnight_v1'"]
             scope_values = [current_run_date]
             for run_date, publish_time in slots:
                 if run_date == current_run_date:
@@ -6359,6 +6428,8 @@ class XPostStore:
             items.append(
                 {
                     "source_type": str(row["source_type"]),
+                    "schedule_policy": str(row["schedule_policy"]),
+                    "planned_publish_at_utc": str(row["planned_publish_at_utc"]),
                     "run_date": str(row["run_date"]),
                     "publish_time": str(row["publish_time"]),
                     "timezone": str(row["timezone"]),
@@ -6618,6 +6689,14 @@ class XPostStore:
                 payload.get("body_template"),
                 source_type,
             )
+        if source_type == "material" and payload.get("source_provider") == "moboreels":
+            if copy_contract_version == 2:
+                from features.x_video_publish.core import product_caption
+                if product_caption(result["body_template"], payload) != result["body_template"]:
+                    raise XPostError("x_video_material_changed", "Mobo 推广链接需要重新预览", 409)
+            else:
+                result["body_template"] = _normalize_post_template(
+                    result["body_template"].replace("{{url}}", "{{m_url}}"), source_type)
         requested_delivery_mode = str(
             payload.get("delivery_mode", DIRECT_DELIVERY_MODE) or ""
         ).strip().lower()
@@ -7839,7 +7918,7 @@ class XPostStore:
                 400,
             )
         build_drama_episode_post_text(
-            "https://gy.g2flow.com/s2l-tag/1.html",
+            "https://gy.g2flow.com/s2l/1.html",
             1,
             drama_name,
             description,
@@ -8024,6 +8103,46 @@ class XPostStore:
         with contextlib.closing(_connect(self.db_path)) as conn:
             return read_account_publish_blockers(conn, account_ids)
 
+    def drama_profile_scope(self, run_date, publish_time, config_version):
+        """Resolve the server-frozen full day scope, never a caller's wider list."""
+        run_date = _date_value(run_date, "run_date")
+        publish_time = _schedule_publish_time(publish_time)
+        config_version = _positive_int(config_version, "config_version")
+        with contextlib.closing(_connect(self.db_path)) as conn:
+            run = conn.execute("SELECT * FROM x_post_schedule_run WHERE source_type='drama' AND run_date=? AND publish_time=?", (run_date, publish_time)).fetchone()
+            if run is None:
+                config = conn.execute("SELECT * FROM x_post_schedule_config WHERE source_type='drama'", ()).fetchone()
+                if not config or int(config['version']) != config_version:
+                    raise XPostError('x_post_schedule_config_changed', '短剧画像计划配置已变化', 409)
+                return _schedule_account_ids(json.loads(config['account_ids_json']))
+            if int(run['config_version']) != config_version:
+                raise XPostError('x_post_schedule_config_changed', '短剧画像计划版本不一致', 409)
+            scope = _schedule_account_ids(json.loads(run['account_ids_json']))
+            if run['schedule_policy'] == target_random.POLICY:
+                day = target_random.get_day_plan(conn, 'x:pool:drama', run_date)
+                if not day or int(day['config_version']) != config_version:
+                    raise XPostError('x_post_schedule_config_changed', '短剧画像计划缺少冻结日范围', 409)
+                full_scope = _schedule_account_ids(day['config']['account_ids'])
+                if not _is_ordered_account_subset(scope, full_scope):
+                    raise XPostError('x_post_schedule_config_changed', '短剧任务不属于冻结日范围', 409)
+                scope = full_scope
+            return scope
+
+    def prepare_drama_profile_plan(self, run_date, publish_time, config_version,
+                                   accounts, snapshot, *, limit=1000):
+        from features.x_posts import drama_profile
+        scope = self.drama_profile_scope(run_date, publish_time, config_version)
+        timestamp = utc_now()
+        with contextlib.closing(_connect(self.db_path)) as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            key = drama_profile.freeze_assignments(conn, run_date=run_date,
+                config_version=config_version, configured_account_ids=scope,
+                accounts=accounts, snapshot=snapshot,
+                blocked_accounts=read_account_publish_blockers(conn, scope),
+                timestamp=timestamp, limit=limit)
+            conn.commit()
+        return key
+
     @staticmethod
     def _drama_assignment_candidates(
         conn,
@@ -8032,6 +8151,8 @@ class XPostStore:
         account_languages=None,
         premium_account_ids=None,
         configured_account_ids=None,
+        allow_reserved_successors=False,
+        profile_scope_key=None,
     ):
         account_ids = _schedule_account_ids(account_ids)
         configured_account_ids = _schedule_account_ids(
@@ -8110,11 +8231,25 @@ class XPostStore:
             # Every existing episode queue is a durable reservation, including
             # cancelled legacy rows without a log. Keep the bound account
             # occupied; never redraw its drama or advance its episode cursor.
-            episode_key = _drama_episode_key(
-                row["content_id"], row["next_sub_number"], row["replay_generation"])
-            if conn.execute("SELECT 1 FROM x_post_queue WHERE episode_key=? LIMIT 1",
-                    (episode_key,)).fetchone():
+            row = _row_dict(row)
+            next_number = int(row["next_sub_number"])
+            blocked = False
+            while next_number <= int(row["free_episode_count"]):
+                episode_key = _drama_episode_key(row["content_id"], next_number, row["replay_generation"])
+                reserved = conn.execute(
+                    "SELECT q.account_id,q.status,r.schedule_policy,COALESCE(l.unknown_outcome,0) AS unknown_outcome,COALESCE(l.status,'') AS log_status "
+                    "FROM x_post_queue q LEFT JOIN x_post_schedule_run r ON r.id=q.schedule_run_id LEFT JOIN x_post_publish_log l ON l.queue_id=q.id WHERE q.episode_key=? LIMIT 1", (episode_key,)).fetchone()
+                if not reserved:
+                    break
+                if (not allow_reserved_successors or reserved["schedule_policy"] != target_random.POLICY or int(reserved["account_id"]) != owner_id
+                    or reserved["status"] in {"failed", "canceled", "skipped"} or reserved["unknown_outcome"] or reserved["log_status"] in {"post_creating", "repost_creating", "failed"}):
+                    blocked = True
+                    break
+                next_number += 1
+            if blocked or next_number > int(row["free_episode_count"]):
                 continue
+            # Reservation cursor only: confirmed publication progress is untouched.
+            row["next_sub_number"] = next_number
             if not same_drama_language(
                 row["language"],
                 normalized_account_languages[owner_id],
@@ -8147,6 +8282,16 @@ class XPostStore:
             (unassigned_limit,),
         ).fetchall()
         selected_by_account = {}
+        profile_assignments = {}
+        if profile_scope_key is not None:
+            from features.x_posts import drama_profile
+            for assignment in drama_profile.load_assignments(conn, profile_scope_key):
+                pool = conn.execute("SELECT * FROM x_post_drama_pool WHERE id=? AND assigned_account_id=0 AND status IN ('pending','active') AND last_error_code IN ('','x_long_video_requires_premium') AND next_sub_number<=free_episode_count", (assignment['pool_item_id'],)).fetchone()
+                if pool is not None and drama_profile.assignment_matches(assignment, pool):
+                    profile_assignments[int(pool['id'])] = assignment
+            # Preserve the frozen candidate even if newer uploads push it
+            # outside today's scan window. Its identity was already audited.
+            unassigned_rows = [conn.execute('SELECT * FROM x_post_drama_pool WHERE id=?', (pool_id,)).fetchone() for pool_id in profile_assignments]
         remaining_accounts = list(free_account_ids)
         for row in unassigned_rows:
             if not remaining_accounts:
@@ -8165,6 +8310,11 @@ class XPostStore:
                 ),
                 None,
             )
+            if profile_scope_key is not None:
+                assignment = profile_assignments.get(int(row['id']))
+                account_id = int(assignment['account_id']) if assignment else None
+                if account_id not in remaining_accounts or not same_drama_language(row['language'], normalized_account_languages.get(account_id, '')):
+                    continue
             if account_id is None:
                 continue
             selected_by_account[account_id] = row
@@ -8178,6 +8328,9 @@ class XPostStore:
                 continue
             item = _row_dict(row)
             item["candidate_account_id"] = account_id
+            assignment = profile_assignments.get(int(item['id']))
+            if assignment:
+                item['channel_profile'] = json.loads(assignment['selection_json'])
             assignments.append(item)
         return assignments
 
@@ -8188,6 +8341,8 @@ class XPostStore:
         account_languages=None,
         premium_account_ids=None,
         configured_account_ids=None,
+        schedule_identity=None,
+        profile_scope_key=None,
     ):
         try:
             limit = int(limit)
@@ -8200,6 +8355,15 @@ class XPostStore:
                 400,
             )
         with contextlib.closing(_connect(self.db_path)) as conn:
+            allow_ahead = False
+            if schedule_identity is not None:
+                identity = schedule_identity if isinstance(schedule_identity, dict) else {}
+                frozen = conn.execute("SELECT * FROM x_post_schedule_run WHERE source_type='drama' AND run_date=? AND publish_time=?", (str(identity.get("run_date") or ""), str(identity.get("publish_time") or ""))).fetchone()
+                if (not frozen or int(frozen["config_version"]) != int(identity.get("version") or 0)
+                    or frozen["status"] != "claimed"
+                    or not set(account_ids or []).issubset(set(json.loads(frozen["account_ids_json"])))):
+                    raise XPostError("x_post_schedule_config_changed", "短剧提前准备计划与冻结任务不一致", 409)
+                allow_ahead = frozen['schedule_policy'] == target_random.POLICY
             if account_ids is not None:
                 return self._drama_assignment_candidates(
                     conn,
@@ -8208,6 +8372,8 @@ class XPostStore:
                     account_languages=account_languages,
                     premium_account_ids=premium_account_ids,
                     configured_account_ids=configured_account_ids,
+                    allow_reserved_successors=allow_ahead,
+                    profile_scope_key=profile_scope_key,
                 )
             rows = conn.execute(
                 "SELECT id,content_id,next_sub_number,created_at,"
@@ -9679,25 +9845,12 @@ class XPostStore:
         actor=None,
         random_template_enabled=False,
         duration_policy_version=2,
-        reuse_context=None,
         schedule_policy="",
         planned_publish_at_utc="",
+        reuse_context=None,
     ):
         reuse_context = dict(reuse_context or {})
-        from features.x_material_effects.reuse import freeze_context
-        reuse_context, share_scope = freeze_context(reuse_context)
-        if share_scope:
-            reuse_context['pool_scope'] = share_scope
         duration_policy_version = duration_policy.version({"duration_policy_version": duration_policy_version})
-        if schedule_policy:
-            if schedule_policy != "target_midnight_v1":
-                raise XPostError("invalid_request", "unsupported schedule policy", 400)
-            planned = datetime.fromisoformat(str(planned_publish_at_utc).replace("Z", "+00:00"))
-            if planned.tzinfo is None:
-                raise XPostError("invalid_request", "planned publish time requires timezone", 400)
-            planned_publish_at_utc = planned.astimezone(timezone.utc).isoformat(timespec="seconds")
-        elif planned_publish_at_utc:
-            raise XPostError("invalid_request", "planned time requires schedule policy", 400)
         random_template_enabled = _random_template_enabled(random_template_enabled)
         material_ids = _manual_material_ids([material_id])
         account_ids = _schedule_account_ids([account_id])
@@ -9741,6 +9894,16 @@ class XPostStore:
             - timedelta(days=1)
         ).isoformat()
         timestamp = utc_now()
+        if schedule_policy:
+            if schedule_policy != target_random.POLICY:
+                raise XPostError("invalid_request", "unknown schedule policy", 400)
+            try:
+                planned = datetime.fromisoformat(str(planned_publish_at_utc).replace("Z", "+00:00"))
+                if planned.tzinfo is None:
+                    raise ValueError("timezone required")
+                planned_publish_at_utc = planned.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (TypeError, ValueError):
+                raise XPostError("invalid_request", "planned publication time is invalid", 400) from None
         accounts_json = json.dumps(account_ids, separators=(",", ":"))
         materials_json = json.dumps(material_ids, separators=(",", ":"))
         idempotency_key = "xpost:auto-template:v1:%s" % hashlib.sha256(
@@ -9768,9 +9931,9 @@ class XPostStore:
                     and str(existing["body_template_sha256"])
                     == body_template_sha256
                     and bool(existing["random_template_enabled"]) == random_template_enabled
+                    and str(existing["actor_user_id"]) == actor_user_id
                     and str(existing["schedule_policy"]) == schedule_policy
                     and str(existing["planned_publish_at_utc"]) == planned_publish_at_utc
-                    and str(existing["actor_user_id"]) == actor_user_id
                     and json.loads(existing["reuse_context_json"] or "{}") == reuse_context
                 )
                 if not same:
@@ -9819,11 +9982,8 @@ class XPostStore:
             ).fetchone()
             if reuse_context:
                 from features.x_material_effects.reuse import local_conflict
-                in_pool = local_conflict(conn, material_key, account_ids[0], reuse_context=reuse_context)
+                in_pool = local_conflict(conn, material_key, account_ids[0])
                 already_used = False
-                if share_scope:
-                    from features.x_material_effects.reuse import reservation_conflict
-                    already_reserved = reservation_conflict(conn, material_key, account_ids[0], share_scope)
             if in_pool or already_used or already_reserved:
                 conn.rollback()
                 raise XPostError(
@@ -9838,8 +9998,8 @@ class XPostStore:
                     "template_ref,template_version,body_template_sha256,"
                     "run_date,source_date,account_ids_json,material_ids_json,"
                     "body_template,random_template_enabled,actor_user_id,actor_name,status,"
-                    "expected_count,created_at,updated_at,duration_policy_version,reuse_context_json"
-                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',1,?,?,?,?)",
+                    "expected_count,created_at,updated_at,duration_policy_version,schedule_policy,planned_publish_at_utc,reuse_context_json"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',1,?,?,?,?,?,?)",
                     (
                         idempotency_key,
                         AUTO_TEMPLATE_TRIGGER_SOURCE,
@@ -9858,18 +10018,17 @@ class XPostStore:
                         timestamp,
                         timestamp,
                         duration_policy_version,
+                        schedule_policy,
+                        planned_publish_at_utc,
                         json.dumps(reuse_context, sort_keys=True),
                     ),
                 )
                 run_id = int(cursor.lastrowid)
-                if schedule_policy:
-                    conn.execute("UPDATE x_post_manual_run SET schedule_policy=?,planned_publish_at_utc=? WHERE id=?",
-                                 (schedule_policy, planned_publish_at_utc, run_id))
                 conn.execute(
                     "INSERT INTO x_post_manual_material_reservation("
                     "manual_run_id,material_key,state,release_reason,"
-                    "created_at,updated_at,share_scope) VALUES(?,?,'active','',?,?,?)",
-                    (run_id, material_key, timestamp, timestamp, share_scope),
+                    "created_at,updated_at) VALUES(?,?,'active','',?,?)",
+                    (run_id, material_key, timestamp, timestamp),
                 )
             except sqlite3.IntegrityError as exc:
                 conn.rollback()
@@ -10157,19 +10316,8 @@ class XPostStore:
             ),
         }
 
-    def assert_target_random_due(self, queue_id, now=None):
-        with contextlib.closing(_connect(self.db_path)) as conn:
-            row = conn.execute("SELECT mr.schedule_policy,mr.planned_publish_at_utc FROM x_post_queue q JOIN x_post_manual_run mr ON mr.id=q.manual_run_id WHERE q.id=?", (int(queue_id),)).fetchone()
-        if row and row["schedule_policy"] == "target_midnight_v1":
-            planned = datetime.fromisoformat(row["planned_publish_at_utc"].replace("Z", "+00:00"))
-            if planned > (now or datetime.now(timezone.utc)):
-                raise XPostError("x_post_schedule_not_due", "尚未到频道冻结的发布时间", 409)
-        return True
-
-    def assert_auto_template_publishable(self, queue_id, log_id, *, check_time=True):
+    def assert_auto_template_publishable(self, queue_id, log_id):
         """Recheck the auto recovery fence while the account lock is held."""
-        if check_time:
-            self.assert_target_random_due(queue_id)
         queue_id = _positive_int(queue_id, "queue_id")
         log_id = _positive_int(log_id, "log_id")
         with contextlib.closing(_connect(self.db_path)) as conn:
@@ -10316,8 +10464,8 @@ class XPostStore:
         frozen = self.get_manual_run(run_id, trigger_source)
         reuse_context = frozen.get('reuse_context') or {}
         if reuse_context:
-            from features.x_material_effects.reuse import publisher_request
-            publisher_request('execution', **reuse_context, account_id=str(frozen['account_ids'][0]),
+            from features.x_material_effects.reuse import client
+            client('execution', **reuse_context, account_id=str(frozen['account_ids'][0]),
                 material_id=str(frozen['material_ids'][0]), external_task_key=frozen['external_task_key'])
         personal = None
         if int(frozen.get("copy_contract_version", 1)) == 2:
@@ -10539,7 +10687,7 @@ class XPostStore:
 
             if reuse_context:
                 from features.x_material_effects.reuse import local_conflict
-                if local_conflict(conn, material_ids[0], account_ids[0], reuse_context=reuse_context):
+                if local_conflict(conn, material_ids[0], account_ids[0]):
                     raise XPostError('x_post_auto_template_material_unavailable', '素材已被同账号使用或在途任务占用', 409)
             if trigger_source == AUTO_TEMPLATE_TRIGGER_SOURCE and not json.loads(run['reuse_context_json'] or '{}'):
                 material_placeholders = ",".join("?" for _item in material_ids)
@@ -10670,6 +10818,8 @@ class XPostStore:
         run_date = _date_value(run_date, "run_date")
         publish_time = _schedule_publish_time(publish_time)
         run_fields = (
+            "schedule_policy",
+            "planned_publish_at_utc",
             "duration_policy_version",
             "id",
             "slot_key",
@@ -12753,6 +12903,7 @@ class XPostStore:
         fifo_capacity_skips=None,
         material_language_capacities=None,
         account_languages=None,
+        drama_profile_scope_key=None,
     ):
         source_type = _schedule_source_type(source_type)
         run_date = _date_value(run_date, "run_date")
@@ -13399,6 +13550,8 @@ class XPostStore:
                     },
                     premium_account_ids=premium_account_ids,
                     configured_account_ids=account_ids,
+                    allow_reserved_successors=bool(existing and existing["schedule_policy"] == target_random.POLICY),
+                    profile_scope_key=drama_profile_scope_key,
                 )
                 expected_by_pool = {
                     int(item["id"]): item for item in assignments
@@ -13438,6 +13591,10 @@ class XPostStore:
                         or (
                             owner_id == 0
                             and account_id not in free_assignment_account_ids
+                        )
+                        or (
+                            owner_id == 0 and drama_profile_scope_key is not None
+                            and int(expected['candidate_account_id']) != account_id
                         )
                         or (
                             int(account_assignment["assigned_account_id"] or 0)
@@ -13712,6 +13869,9 @@ class XPostStore:
                             int(values["drama_pool_item_id"])
                         ]
                         if int(pool["assigned_account_id"] or 0) == 0:
+                            if drama_profile_scope_key is not None:
+                                conn.execute("UPDATE x_post_drama_profile_assignment SET queue_id=? WHERE scope_key=? AND pool_item_id=? AND replay_generation=? AND account_id=? AND queue_id IS NULL",
+                                    (int(cursor.lastrowid), drama_profile_scope_key, int(pool['id']), int(pool['replay_generation']), int(values['account_id'])))
                             assignment_cursor = conn.execute(
                                 "UPDATE x_post_drama_pool SET status='active',"
                                 "assigned_account_id=?,assigned_at=?,"
@@ -16545,19 +16705,38 @@ class XPostStore:
                     post_text=x_final(conn,row,post_text,short_url,self.db_path,story_product_url)
                 except Exception as story_error:
                     __import__('logging').getLogger(__name__).warning('story_copy.fallback %s',type(story_error).__name__)
-                if (self.db_path.resolve() == Path("/mnt/data-disk/x-tag-publisher/posts.sqlite3")
-                        and not (row["long_url"] and row["short_url"])):
-                    from features.x_tag_publish.caption_gate import caption_ready, enabled_for
-                    if not caption_ready(conn, row["queue_id"], post_text, enabled_for):
-                        # Roll back the speculative fallback receipt before the worker can observe it.
-                        conn.rollback()
-                        raise XPostError("x_post_schedule_not_due", "等待 AI 文案就绪，保留原任务稍后发布", 409)
                 conn.execute(
                     "UPDATE x_post_publish_log SET long_url=?,short_url=?,post_text=?,updated_at=? WHERE id=?",
                     (long_url, short_url, post_text, timestamp, log_id),
                 )
             conn.commit()
         return self.get_log(log_id)
+
+    @staticmethod
+    def _assert_scheduled_publishable(conn, queue, now=None):
+        if not queue:
+            raise XPostError("x_post_queue_not_found", "发布队列不存在", 404)
+        parent = None
+        for key, table in (("schedule_run_id", "x_post_schedule_run"), ("manual_run_id", "x_post_manual_run")):
+            if queue[key]:
+                parent = conn.execute("SELECT schedule_policy,planned_publish_at_utc FROM " + table + " WHERE id=?", (queue[key],)).fetchone()
+                break
+        if not parent or parent["schedule_policy"] != target_random.POLICY:
+            return
+        planned = datetime.fromisoformat(parent["planned_publish_at_utc"].replace("Z", "+00:00"))
+        current = now or datetime.now(timezone.utc)
+        if current < planned:
+            raise XPostError("x_post_schedule_not_due", "素材已备好，等待计划发布时间", 409)
+        if queue["source_type"] == "drama":
+            pool = conn.execute("SELECT next_sub_number FROM x_post_drama_pool WHERE id=? AND replay_generation=?", (queue["drama_pool_item_id"], queue["drama_replay_generation"])).fetchone()
+            if pool and int(queue["episode_number"]) > int(pool["next_sub_number"]):
+                raise XPostError("x_post_drama_previous_episode_pending", "前一集尚未确认发布，当前集等待后继续", 409)
+
+    def assert_scheduled_publishable(self, queue_id, now=None):
+        with contextlib.closing(_connect(self.db_path)) as conn:
+            queue = conn.execute("SELECT * FROM x_post_queue WHERE id=?", (_positive_int(queue_id, "queue_id"),)).fetchone()
+            self._assert_scheduled_publishable(conn, queue, now=now)
+        return True
 
     def mark_publishing(self, log_id):
         log_id = _positive_int(log_id, "log_id")
@@ -16575,6 +16754,7 @@ class XPostStore:
                 "SELECT * FROM x_post_queue WHERE id=?",
                 (row["queue_id"],),
             ).fetchone()
+            self._assert_scheduled_publishable(conn, queue)
             self._assert_drama_queue_assignment(conn, queue)
             relay_ledger = None
             if (
@@ -19462,6 +19642,7 @@ def publish_canary(
         raise XPostError("x_token_invalid", "Token失效，请重新登陆", 409)
     store = XPostStore(db_path)
     queue = store.get_queue(queue_id)
+    store.assert_scheduled_publishable(queue_id)
     relay_delivery = bool(
         queue.get("delivery_mode") == PREMIUM_RELAY_REPOST_MODE
     )
@@ -19492,11 +19673,6 @@ def publish_canary(
     confirmed_post_url = ""
     confirmed_media_id = ""
     try:
-        from .moboreels import assert_queue_publishable
-        try:
-            assert_queue_publishable(queue)
-        except Exception as exc:
-            raise XPostError("moboreels_drama_not_publishable", str(exc), 409) from None
         attribution_context = None
         if os.environ.get("X_POST_ATTRIBUTION_V2_ENABLED", "0") == "1":
             from features.x_posts.attribution import AttributionError, load_frozen, freeze, resolve_via_loopback, build_url
@@ -19515,19 +19691,24 @@ def publish_canary(
         prepare_link_after_probe = not bool(log["long_url"]) and (
             deferred_media_validation or expected_duration <= 0
         )
-        from .moboreels import contains_macro, resolve_x_url
-        m_url = None
-        if contains_macro(queue.get("body_template")):
-            try:
-                m_url = resolve_x_url(store.db_path, queue, log)
-            except Exception as exc:
-                raise XPostError("moboreels_link_unavailable", str(exc), 409) from None
         if log["long_url"]:
+            from .moboreels import assert_queue_publishable
+            try:
+                assert_queue_publishable(queue)
+            except Exception as exc:
+                raise XPostError("moboreels_drama_not_publishable", str(exc), 409) from None
             long_url = log["long_url"]
             short_url = log["short_url"]
             post_text = log["post_text"]
         else:
-            short_url = _build_short_url(short_base_url, log["id"])
+            from .moboreels import contains_macro, resolve_x_url
+            m_url = None
+            if contains_macro(queue.get("body_template")):
+                try:
+                    m_url = resolve_x_url(store.db_path, queue, log)
+                except Exception as exc:
+                    raise XPostError("moboreels_link_unavailable", str(exc), 409) from None
+            short_url = m_url or _build_short_url(short_base_url, log["id"])
             if queue.get("source_type") == "drama":
                 post_text = build_drama_episode_post_text(
                     short_url,
@@ -19535,6 +19716,7 @@ def publish_canary(
                     queue.get("drama_name"),
                     queue["description"],
                     queue.get("body_template"),
+                    m_url=m_url,
                 )
             else:
                 post_text = build_post_text(
@@ -19542,8 +19724,8 @@ def publish_canary(
                     queue.get("drama_name"),
                     queue["description"],
                     queue.get("body_template"),
-                    copy_contract_version=int(queue.get("copy_contract_version", 1)),
                     m_url=m_url,
+                    copy_contract_version=int(queue.get("copy_contract_version", 1)),
                 )
             if not prepare_link_after_probe:
                 long_url = build_url(attribution_context, log) if attribution_context else build_w2a_url(
@@ -19568,12 +19750,8 @@ def publish_canary(
         if not prepare_link_after_probe:
             if callable(storage_guard):
                 storage_guard()
-            write_short_redirect(
-                public_root,
-                log["id"],
-                long_url,
-                durable_storage=durable_storage,
-            )
+            if not short_url.startswith("https://ai.yingliangads.com/m/"):
+                write_short_redirect(public_root, log["id"], long_url, durable_storage=durable_storage)
         from features.x_posts.random_template import PreparedRandomTemplateMedia
         random_capability = bool(queue.get("random_template_enabled")) and isinstance(prepared_media, PreparedRandomTemplateMedia)
         if prepared_media is not None:
@@ -19722,12 +19900,8 @@ def publish_canary(
             post_text = log["post_text"]
             if callable(storage_guard):
                 storage_guard()
-            write_short_redirect(
-                public_root,
-                log["id"],
-                long_url,
-                durable_storage=durable_storage,
-            )
+            if not short_url.startswith("https://ai.yingliangads.com/m/"):
+                write_short_redirect(public_root, log["id"], long_url, durable_storage=durable_storage)
         if callable(storage_guard):
             storage_guard()
         claimed_log = store.mark_publishing(log["id"])
@@ -19746,6 +19920,7 @@ def publish_canary(
         if callable(storage_guard):
             storage_guard()
         store.mark_media_uploaded(log["id"], uploaded["media_id"])
+        from .moboreels import assert_queue_publishable
         try:
             assert_queue_publishable(queue)
         except Exception as exc:

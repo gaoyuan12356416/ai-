@@ -1,7 +1,7 @@
 """Explicit Moboreels source policy shared by the X and TikTok adapters.
 
-The policy is scoped to one frozen template. It never changes the legacy URL
-macro, nor treats a Moboreels story ID as an internal drama_info identifier.
+The trusted X selector resolves the generic URL macro for Mobo materials
+before execution. Never interpret a Mobo story as an internal drama_info ID.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -77,7 +77,11 @@ def freeze_url(actor, *, story_id, platform, account_id, task_id, material_id, p
 
 def freeze_schedule_actor(conn, source_type, version, actor, body_template):
     """Bind a newly saved schedule version to its authenticated creator."""
-    if not contains_macro(body_template):
+    # A generic material template may select Mobo later. Preserve its creator
+    # when available, without adding a new gate to unrelated schedules.
+    if not contains_macro(body_template) and not (
+            source_type == "material" and "{{url}}" in str(body_template)
+            and (actor or {}).get("tenant_key") and (actor or {}).get("user_id")):
         return
     frozen = {key: str((actor or {}).get(key) or '').strip()
               for key in ('tenant_key', 'user_id', 'name')}
