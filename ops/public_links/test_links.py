@@ -30,6 +30,20 @@ class Public(unittest.TestCase):
         self.db.execute("INSERT INTO meta VALUES('activate','1')")
         self.db.commit()
 
+    def test_corrected_mobo_route(self):
+        row,url=sample('2116')
+        m='https://ai.yingliangads.com/m/abc-123_DEF'
+        self.db.execute("INSERT INTO meta VALUES(?,?)",('mobo:'+row.identity,m))
+        self.db.commit()
+        routes=links.mobo_routes(self.db)
+        self.assertEqual(links.render(row,'101',routes),links.wrapper(m))
+        self.assertNotIn(b'dramawave',links.render(row,'101',routes))
+        for bad in (m+'?c=abc',m+'#tag',m+'/more',m.replace('ai.yingliangads.com','elsewhere.invalid')):
+            with self.assertRaises(ValueError):
+                links.render(row,'101',{row.identity:bad})
+        other,_=sample('2310')
+        self.assertEqual(links.render(other,'101',routes),links.wrapper(links.address('2310','101',other.dp)))
+
     def test_cross_platform(self):
         for site in ('2116','2250','2284','2310'):
             r,url=sample(site)

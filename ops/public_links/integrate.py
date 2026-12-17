@@ -136,8 +136,8 @@ def replace(path,body,model=None):
         Path(tmp).unlink(missing_ok=True)
 
 
-def prepare(folder,tag,root):
-    candidates=list(mappings(tag,root))
+def prepare(folder,tag,root,builder=mappings):
+    candidates=list(builder(tag,root))
     manifest={}
     for rel,body in candidates:
         path=root/rel
