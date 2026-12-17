@@ -13,7 +13,7 @@ async function environment({admin=false,accountPage=admin,draft=null}={}){
    addEventListener:(t,fn)=>{if(!handlers.has(t))handlers.set(t,[]);handlers.get(t).push(fn);},
    close:()=>{for(const fn of handlers.get('close')||[])fn({});n.remove();},remove:()=>{n.isConnected=false;nodes.delete(n.id);},
    appendChild:c=>{n.children.push(c);nodes.set(c.id,c);},
-   querySelectorAll:selector=> selector==='[data-xp-close]'?[]:[],querySelector:()=>null,
+   querySelectorAll:selector=> selector==='[data-xp-close]'?[]:[],querySelector:selector=>selector==='.xp-notice'?node('div'):null,
    click:()=>n.disabled?undefined:n.onclick?.({target:n,preventDefault:()=>{}}),
    closest:selector=>selector==='button'?n:null,
    dispatchEvent:event=>n['on'+event.type]?.({target:n}),
@@ -37,6 +37,7 @@ async function environment({admin=false,accountPage=admin,draft=null}={}){
    if(url==='/api/x-video-publish/languages')return response({items:[{value:'en',label:'English'}]});
    if(url==='/api/x-video-publish/draft')return response({draft});
    if(url.startsWith('/api/x-video-publish/materials?'))return response({items:materials,next_cursor:''});
+   if(url==='/api/x-video-publish/preflight'&&Object.values(data.material_schedules||{}).some(s=>s&&Date.parse(s)<=Date.now()))return response({message:'预约时间必须在未来'},400);
    if(url==='/api/x-video-publish/preflight')return response({preview_id:'preview-1',expires_at_utc:new Date(Date.now()+300000).toISOString(),items:data.pairs.map(p=>({...p,caption:p.caption_template,planned_at_utc:null,schedule_kind:'immediate'}))});
    if(url==='/api/x-video-publish/batches'&&data){batchCount++;if(failSubmit)throw new Error('network interrupted');return response({batch_id:'batch-1'});}
    if(url.startsWith('/api/x-video-publish/batches?'))return response({items:[]});
@@ -48,13 +49,72 @@ async function environment({admin=false,accountPage=admin,draft=null}={}){
  if(accountPage){const inline=[...read('x-account-list.html').matchAll(/<script>([\s\S]*?)<\/script>/g)].pop()[1];vm.runInContext(inline,context);}else vm.runInContext(read('x-video-publish.js'),context);
  await settle();
  const target=(dataset,checked=true)=>({dataset,checked,disabled:false,value:'',closest:()=>null});
- async function choose(){await nodes.get('xpChooseMaterials').click();await settle();for(const m of materials)nodes.get('xpMaterialChoices').onchange({target:target({pick:m.material_id})});nodes.get('xpUseMaterials').click();}
+ async function choose(){await nodes.get('xpChooseMaterials').click();await settle();await nodes.get('xpSearchMaterials').click();await settle();for(const m of materials)nodes.get('xpMaterialChoices').onchange({target:target({pick:m.material_id})});nodes.get('xpUseMaterials').click();}
  function candidate(id){nodes.get('xpCandidateAccounts').onchange({target:target({candidate:id})});}
  function pair(m,a,checked=true){nodes.get('xpPairRows').onchange({target:target({pairMaterial:m,pairAccount:a},checked)});}
  return {context,P:context.XVideoPublish,nodes,calls,posts,storage,choose,candidate,pair,materials,accounts,target,get batchCount(){return batchCount;},failSubmit:()=>failSubmit=true};
 }
 async function test(name,fn){try{await fn();results.push({name,pass:true});}catch(error){results.push({name,pass:false,error:error.stack});}}
 (async()=>{
+ await test('manual pasted caption replaces fixed link and localized title, can undo before preflight',async()=>{
+  const x=await environment();await x.choose();x.candidate('1');x.pair('101','1');x.pair('102','1');
+  const el=id=>x.nodes.get(id);
+  const old='📺 全話はこちら：https://gy.g2flow.com/s/1234?src=old！\n【日本語】🎬 おすすめ：前の作品\n#話題';
+  el('xpCaption').oninput({target:{value:old}});
+  assert.equal(el('xpLinkWarning').hidden,false);
+  assert.match(el('xpLinkWarning').innerHTML,/前の作品/);
+  el('xpFixOne').click();
+  assert.equal(el('xpCaption').value,'📺 全話はこちら：{url}！\n【日本語】🎬 おすすめ：{name}\n#話題');
+  assert.match(el('xpXPreview').innerHTML,/Drama A/);
+  assert.equal(x.posts.length,0);
+  el('xpUndoFix').click();
+  assert.equal(el('xpCaption').value,old);
+  assert.equal(x.accounts[0].caption_template,'default A {name} {url}');
+ });
+ await test('manual review flags other pairs and re-preflights repairs with a new idempotency key',async()=>{
+  const x=await environment();await x.choose();x.candidate('1');x.candidate('2');x.pair('101','1');x.pair('101','2');x.pair('102','1');
+  const el=id=>x.nodes.get(id);
+  const old='《A & B》 gy.g2flow.com/s2l/777.html #tag';
+  el('xpCaption').oninput({target:{value:old}});
+  el('xpCaptionPair').onchange({target:{value:'101::2'}});
+  el('xpCaption').oninput({target:{value:'Drama B (https://ai.yingliangads.com/m/ABC-789)'}});
+  el('xpCaptionPair').onchange({target:{value:'102::1'}});
+  assert.match(el('xpLinkWarning').innerHTML,/其他配对.*2 条/);
+  await el('xpReviewPublish').click();
+  assert.match(el('xpConfirmSubmit').textContent,/保留固定链接/);
+  assert.equal(x.batchCount,0);
+  await el('xpReviewFix').click();
+  const requests=x.posts.filter(p=>p.url.endsWith('/preflight')).map(p=>p.data);
+  assert.equal(requests.length,2);
+  assert.notEqual(requests[0].idempotency_key,requests[1].idempotency_key);
+  assert.equal(requests[0].pairs[0].caption_template,old);
+  assert.deepEqual(requests[1].pairs.map(p=>p.caption_template),['《{name}》 {url} #tag','{name} ({url})','default A {name} {url}']);
+  assert.equal(x.batchCount,0);
+ });
+ await test('manual guard preserves unrelated URLs, placeholders, ambiguous text, and callback state',async()=>{
+  const x=await environment();await x.choose();x.candidate('1');x.pair('101','1');x.pair('102','1');
+  const el=id=>x.nodes.get(id),edit=value=>el('xpCaption').oninput({target:{value}});
+  for (const v of ['{name} {desc} {url}','{{m_url}}','https://example.com/s/123','https://fake.gy.g2flow.com/s/23','https://gy.g2flow.com.evil.com/s/2','https://example.com/a?url=https://gy.g2flow.com/s/22']) {
+   edit(v);assert.equal(el('xpLinkWarning').hidden,true,v);
+  }
+  edit('Drama ABC #Drama https://example.com/news https://gy.g2flow.com/s2l-tag/1234.html.');
+  assert.match(el('xpLinkWarning').innerHTML,/未识别/);
+  el('xpFixOne').click();
+  assert.equal(el('xpCaption').value,'Drama ABC #Drama https://example.com/news {url}.');
+  edit('Drama Name: <旧剧> #test\nhttps://t.co/EXample {{m_url}}');
+  assert.doesNotMatch(el('xpLinkWarning').innerHTML,/<旧剧>/);
+  el('xpFixOne').click();
+  assert.equal(el('xpCaption').value,'Drama Name: {name} #test\n {{m_url}}');
+  edit('《A》《B》 {url} https://gy.g2flow.com/s/43');
+  el('xpFixOne').click();
+  assert.equal(el('xpCaption').value,'《A》《B》 {url} ');
+  edit('new text');
+  assert.equal(el('xpLinkWarning').hidden,true);
+  x.P.remember('batch',{idempotency_key:'pending',preview_id:'keep'});
+  await el('xpReviewPublish').click();
+  assert.equal(x.posts.length,0);
+  assert.equal(x.P.pending('batch').preview_id,'keep');
+ });
  await test('empty selection is blocked before preflight',async()=>{const x=await environment();await x.nodes.get('xpReviewPublish').click();assert.match(x.nodes.get('xpManualError').textContent,/至少选择/);assert.equal(x.posts.length,0);});
  await test('candidate selection never creates pairs and unassigned blocks submission',async()=>{const x=await environment();await x.choose();x.candidate('1');assert.match(x.nodes.get('xpFooterSummary').innerHTML,/帖子 <strong>0/);await x.nodes.get('xpReviewPublish').click();assert.match(x.nodes.get('xpManualError').textContent,/未分配/);});
  await test('A to two accounts plus B to one freezes exactly three independent captions',async()=>{const x=await environment();await x.choose();x.candidate('1');x.candidate('2');x.pair('101','1');x.pair('101','2');x.pair('102','1');x.nodes.get('xpCaption').oninput({target:{value:'Edited first'}});x.nodes.get('xpCaptionPair').onchange({target:{value:'101::2'}});x.nodes.get('xpCaption').oninput({target:{value:'Edited second'}});x.nodes.get('xpCaptionPair').onchange({target:{value:'101::1'}});assert.equal(x.nodes.get('xpCaption').value,'Edited first');await x.nodes.get('xpReviewPublish').click();const req=x.posts.find(x=>x.url.endsWith('/preflight')).data;assert.equal(req.pairs.length,3);assert.deepEqual(req.pairs.map(p=>p.caption_template),['Edited first','Edited second','default A {name} {url}']);assert.equal(new Set(req.pairs.map(p=>p.account_id)).size,2);});

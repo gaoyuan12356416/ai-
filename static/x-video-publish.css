@@ -11,3 +11,9 @@ html.xp-detail-open{overflow:hidden}
 .xp-detail-drawer .xp-task{background:#fff}
 .xp-detail-summary{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
 @media(max-width:600px){.xp-dialog.xp-detail-drawer{width:100%;border:0;border-radius:0}}
+.xp-link-warning{border:1px solid #f3ce83;border-left:4px solid #dc8c16;background:#fff9ea;color:#7a460e;line-height:1.6;overflow-wrap:anywhere}
+.xp-link-warning strong{display:block;margin-bottom:3px}
+.xp-link-warning .xp-actions{margin-top:10px}
+.xp-link-warning code{font-size:12px}
+.xp-link-warning.xp-link-fixed{background:#eef8f5;color:#156044;border-color:#a8dcca;border-left-color:#2c986c}
+#xpLinkWarning{margin:10px 0}
