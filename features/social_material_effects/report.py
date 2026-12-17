@@ -68,6 +68,8 @@ def query(params, actor, root=None, *, now=None):
             availability[source] = daily.source(db, source, conditions, args, start, end, details, grouped)
         if grouped:
             items, count = grouping.results(db, groups, page, size, sort, direction)
+            if 'drama' in groups:
+                resources.add_english_titles(items, root)
         else:
             items, count = daily.results(db, details, page, size, sort, direction)
     stamp = now or datetime.now(timezone.utc)
