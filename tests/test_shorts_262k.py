@@ -16,7 +16,7 @@ except ImportError:
 
 CFG = dict(title_template='{name}',caption_template='{desc}',ai_copy='general')
 MATERIAL = dict(id='42',macro_name='ชื่อเดิม',macro_desc='เรื่องเดิม')
-DRAFT = dict(id='shorts',title='เธอจะเลือกใคร?',description='เขากำลังจะกลับมา',hook='🎬 เธอจะรอไหม',question='ถ้าเป็นคุณล่ะ?',tags=['ละครสั้น','รักแท้'],keywords=['ละครสั้น','ความรัก'])
+DRAFT = dict(id='shorts',question='ถ้าเป็นคุณล่ะ?',tags=['ละครสั้น','รักแท้'],keywords=['ละครสั้น','ความรัก'])
 
 
 class Copy(unittest.TestCase):
@@ -24,7 +24,9 @@ class Copy(unittest.TestCase):
         with patch.object(copy.subprocess,'run',return_value=Mock(stdout=json.dumps(DRAFT))) as run:
             data=copy.generate(CFG,'262K',MATERIAL,'th')
         self.assertEqual(data['source'],'ai')
-        self.assertEqual(data['title'],'【262K】 '+DRAFT['title'])
+        self.assertEqual(data['title'],'【262K】👈The Key To Full Series Right Here!')
+        self.assertTrue(data['description'].startswith('🔍 【262K】\n\n💬 ถ้าเป็นคุณล่ะ?\n\n▶️'))
+        self.assertNotIn(MATERIAL['macro_desc'],data['description'])
         self.assertEqual(data['description'].count('262K'),2)
         self.assertNotIn('#Shorts',data['description'])
         request=json.loads(run.call_args.kwargs['input'])
@@ -32,12 +34,32 @@ class Copy(unittest.TestCase):
         self.assertNotIn('262K',str(request))
 
     def test_one_correction_for_invalid_output(self):
-        for invalid in ({},dict(DRAFT,id='bad'),dict(DRAFT,title='ก'*94),
-                        dict(DRAFT,description='【1234】'),dict(DRAFT,title='Hi 262K'),
-                        dict(DRAFT,description='HTTPS://example.org')):
+        for invalid in ({},dict(DRAFT,id='bad'),dict(DRAFT,question='ก'*201),
+                        dict(DRAFT,question='【1234】'),dict(DRAFT,question='Hi 262K'),
+                        dict(DRAFT,question='HTTPS://example.org'),dict(DRAFT,question='Synopsis\nQuestion?')):
             with self.subTest(invalid=invalid),patch.object(copy,'_draft',side_effect=[invalid,DRAFT]) as draft:
                 self.assertEqual(copy.generate(CFG,'262K',MATERIAL,'th')['source'],'ai')
                 self.assertEqual(draft.call_count,2)
+
+    def test_fixed_title_and_no_intro_for_old_templates_and_drafts(self):
+        old = dict(CFG, title_template='{name}',caption_template='【{code}】\n{desc}\n#Shorts')
+        stale = dict(DRAFT,title='former title',hook='former hook',description='former intro')
+        with patch.object(copy,'_draft',side_effect=[stale, {'error':'provider'}]):
+            for result in [copy.generate(old,'3ZDU',MATERIAL,'th'),
+                           copy.generate(old,'3ZDU',MATERIAL,'th'),
+                           copy.generate(dict(old,ai_copy='no'),'3ZDU',MATERIAL,'th'),
+                           copy.texts(old,'3ZDU',MATERIAL,preview=True,language='th')]:
+                self.assertEqual(result['title'],'【3ZDU】👈The Key To Full Series Right Here!')
+                blocks=result['description'].split('\n\n')
+                self.assertEqual(len(blocks),4)
+                self.assertEqual(blocks[0],'🔍 【3ZDU】')
+                self.assertTrue(blocks[1].startswith('💬 '))
+                self.assertIn('③ กรอกรหัส 3ZDU',blocks[2])
+                self.assertTrue(blocks[3].startswith('#'))
+                self.assertNotIn(MATERIAL['macro_desc'],result['description'])
+                self.assertNotIn('former',result['description'])
+                self.assertNotIn('#Shorts',result['description'])
+                self.assertTrue(result['tags'])
 
     def test_sanitized_fallback_and_explicit_template(self):
         with patch.object(copy.subprocess,'run',side_effect=subprocess.TimeoutExpired('secret',135)) as draft:

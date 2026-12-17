@@ -15,7 +15,7 @@ from features.drama_synthesis.youtube import YouTubeHTTPClient
 
 CFG=dict(title_template="{name}",caption_template="【{code}】\n{desc}\n#Shorts",ai_copy="general")
 MATERIAL=dict(macro_name="La ciudad sitiada",macro_desc="Hay una ciudad en el ático. Los vikingos la rodean.")
-DRAFT=dict(id="shorts",title="El misterio del ático",hook="🏰 Me quedan 72 horas.",description="La ciudad está en peligro.",
+DRAFT=dict(id="shorts",
            question="¿Salvarías la ciudad?",tags=["CiudadSitiada","FantasíaMedieval"],
            keywords=["dramas cortos","ciudad en miniatura","asedio vikingo","reino escondido"])
 
@@ -69,7 +69,9 @@ class Trends(unittest.TestCase):
             meta=yt.generate(CFG,"AB23",MATERIAL,"es")
         text=meta["description"]
         self.assertEqual(meta["source"],"ai")
-        self.assertTrue(text.startswith("🔍 【AB23】\n\n🏰"))
+        self.assertEqual(meta["title"],"【AB23】👈The Key To Full Series Right Here!")
+        self.assertTrue(text.startswith("🔍 【AB23】\n\n💬 ¿"))
+        self.assertNotIn("ciudad en el ático",text)
         self.assertIn("\n\n💬 ¿",text)
         self.assertIn("③ Ingresa el código AB23.",text)
         self.assertTrue(text.endswith("#DramasEnEspañol #DramasCortos #FantasíaMedieval"))
@@ -96,6 +98,8 @@ class Trends(unittest.TestCase):
                 self.assertIn("#FantasíaMedieval",meta["description"])
         for lang in trends.LOCALES:
             text=yt.texts(CFG,"DEMO",MATERIAL,language=lang)
+            self.assertEqual(text["title"],"【DEMO】👈The Key To Full Series Right Here!")
+            self.assertNotIn(MATERIAL["macro_desc"],text["description"])
             self.assertEqual(text["description"].count("DEMO"),2)
             self.assertNotRegex(text["description"],r"(?i)#shorts(?!\w)")
             self.assertTrue(text["description"].splitlines()[-1].startswith("#"))

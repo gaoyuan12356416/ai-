@@ -105,8 +105,8 @@ class Fixture:
             code='W9F3' if commit else 'DEMO'
             rows=[dict(channel_name=CHANNELS[int(cid)-1]['name'], language='en',
                        material_name='English · Cut 0'+cid, material_id=data.get('material_id',f'820023{cid}'),
-                       code=code, title=f'【{code}】The Last Train Home',
-                       description='🔍 【'+code+'】\n#Shorts #FromTheHeart',
+                       code=code, title=f'【{code}】👈The Key To Full Series Right Here!',
+                       description='🔍 【'+code+'】\n\n💬 What would you do next?\n\n▶️ Watch the rest on DramaWave\n① Tap the channel picture.\n② Open the first link.\n③ Enter code '+code+'.\n\n#FromTheHeart',
                        drama_name='The Last Train Home',content_id='example101', source_duration_seconds=483,
                        status='review' if commit else 'pending', scheduled_at=data['publish_at'],
                        task_id='test-task' if commit else '', has_task=commit,
@@ -244,6 +244,8 @@ def check(page, fixture, out):
     assert not fixture.runs and not fixture.polls
 
     click('edit')
+    expect(page.get_by_label('视频标题示例')).to_have_value('【DEMO】👈The Key To Full Series Right Here!')
+    expect(at('edit-form').locator('[name=caption_template], [data-action=macro]')).to_have_count(0)
     expect(at('summary')).to_contain_text('4 条')
     expect(automatic).to_be_checked()
     expect(field('model')).to_have_value('income')
@@ -302,7 +304,8 @@ def check(page, fixture, out):
     at('execute-form').locator('[type=submit]').click()
     expect(at('dialog-status')).to_contain_text('请勿重复操作')
     expect(at('preview')).to_contain_text('可执行 2 条')
-    expect(at('preview')).to_contain_text('当前显示备用文案')
+    expect(at('preview')).to_contain_text('当前显示备用互动问题')
+    expect(at('preview')).to_contain_text('【DEMO】👈The Key To Full Series Right Here!')
     shot('04  发布前预演')
     field('when').select_option('at')
     expect(at('preview')).to_be_hidden()

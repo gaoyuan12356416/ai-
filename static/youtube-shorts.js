@@ -20,7 +20,7 @@
   const poolHint='只从本模板素材池按频道画像选材。画像数据不足时按模板排序，没有符合条件的素材时跳过该频道。已预约的连载优先续发。';
   const poolTiming='每天到排期时间再选材，制作和上传需要时间，实际公开可能稍晚。';
   const covers = {auto:'YouTube 自动选帧',review:'AI 封面 · 人工审核'};
-  const writers = {general:'通用 AI 文案',no:'模板文案'};
+  const writers = {general:'AI 问题与标签',no:'预设问题与标签'};
   const tag = s=>`<span class="tag ${escape(s)}">${escape(states[s]||s||'—')}</span>`;
   const template = key=>templates.find(t=>String(t.id)===String(key));
   const profileLink = ch=>'https://ai.yingliangads.com/yt?af_adset_id='+encodeURIComponent(ch.channel_id);
@@ -573,11 +573,10 @@
         <div class="span" id="times"><div class="row apart"><strong>每日时间点</strong>${button('add-time','＋ 添加时间点')}</div><div class="row" id="slots"></div></div>
       </div><p id="pool-timing" hidden class="hint">${poolTiming}</p></section>
       <section class="box"><h2>发布文案</h2><div class="grid">
-        <label class="span">文案来源<select name="ai_copy">${opts(writers,c.ai_copy||'general')}</select></label>
-        <label class="span">标题模板<input name="title_template" value="${escape(c.title_template||'{name}')}" required></label>
-        <label class="span">说明模板<textarea rows="4" name="caption_template" required>${escape((c.caption_template||'{desc}').replace(/[#＃]shorts(?![\p{L}\p{N}_])/giu,'').trim()||'{desc}')}</textarea></label>
-        <div class="span row"><small>插入变量</small>${['name','desc','code','url'].map(k=>button('macro','{'+k+'}',k)).join('')}</div>
-      </div><p class="hint">标题自动加【四位码】前缀，说明首行自动加 🔍 【四位码】。自动补充同语种的互动问题、主页搜码步骤、话题标签和后台 Tags。优先匹配当地 YouTube 热搜，无合适热词时按剧情选词。AI 暂不可用时使用模板正文。</p></section></div>
+        <label class="span">互动问题与标签<select name="ai_copy">${opts(writers,c.ai_copy||'general')}</select></label>
+        <label class="span">视频标题示例<input readonly value="【DEMO】👈The Key To Full Series Right Here!"></label>
+        <div class="span"><strong>视频说明</strong><p class="hint">🔍 【四位码】　·　互动问题　·　主页搜码三步引导　·　话题标签</p></div>
+      </div><p class="hint">发布时将 DEMO 替换为本条追剧码。简介仅用于生成问题和匹配当地热搜词，不展示在视频说明里。AI 暂不可用时使用同语种备用问题，保留引导和后台 Tags。</p></section></div>
       <aside class="box summary"><h2>保存摘要</h2><dl id="summary"></dl><p id="save-error" class="warn" hidden></p>
         <button type="submit" class="primary">${edit?'保存新版本':'保存草稿'}</button>
         <small id="save-hint" class="hint" aria-live="polite"></small></aside></form>`;
@@ -617,8 +616,6 @@
     }
     function changed(){dirty=true;id('save-error').hidden=true;summary();}
     form.querySelectorAll('[data-level]').forEach(syncMetrics);
-    let focused=e.caption_template;
-    form.onfocusin=ev=>{if([e.title_template,e.caption_template].includes(ev.target))focused=ev.target;};
     form.oninput=ev=>{
       if(ev.target.closest('.pick'))return;
       if(ev.target.dataset.rule==='effect_channel')syncMetrics(ev.target.closest('[data-level]'));
@@ -627,9 +624,7 @@
     form.onclick=ev=>{
       const k=ev.target.dataset.action;
       if(k==='add-time'&&slots().length<24)addTime('');else if(k==='drop-time')ev.target.parentElement.remove();
-      else if(k==='macro'){
-        focused.setRangeText('{'+ev.target.dataset.key+'}',focused.selectionStart,focused.selectionEnd,'end');focused.focus();
-      }else return;
+      else return;
       changed();
     };
     form.onsubmit=async ev=>{
@@ -640,7 +635,7 @@
         if(!cfg.channel_ids.length)throw new Error('请选择至少一个频道。');
         if(e.schedule.value==='fixed'&&(!slots().length||new Set(slots()).size!==slots().length))throw new Error('至少选择一个时间点，且不能重复。');
         cfg.model=e.publish_type.value==='pool'?'pool':e.model.value;
-        for(const k of ['cover_mode','ai_copy','title_template','caption_template','drama_launch_window_days'])cfg[k]=e[k].value.trim();
+        for(const k of ['cover_mode','ai_copy','drama_launch_window_days'])cfg[k]=e[k].value.trim();
         for(const k of ['metric_window_days','material_window_days','cooldown_days'])cfg[k]=Number(e[k].value);
         for(const node of form.querySelectorAll('[data-level]')){
           const rule={};
@@ -847,7 +842,7 @@
         const result=await request(`/templates/${t.id}/preview`,b);
         status();
         const pending=result.rows.filter(r=>r.status==='pending').length,reserved=result.rows.filter(r=>r.status==='reserved').length;
-        const ai=c.ai_copy==='general'?'AI 于正式任务生成，当前显示备用文案。':'';
+        const ai=c.ai_copy==='general'?'当前显示备用互动问题，正式执行时由 AI 按剧情生成问题和标签。':'';
         preview.innerHTML=`<h3>预演结果 · 可执行 ${pending} 条 · 预留 ${reserved} 条 · 跳过 ${result.skipped} 条</h3>
           ${result.mode==='profile_pool'?`<p class="hint">${runModes.profile_pool} · 仅反映当前库存和画像，排期到点后重新匹配。</p>`:''}
           <p class="hint">${ai}DEMO 仅为占位，正式执行会分配四位码，并自动添加到标题开头、说明首行和片尾。</p>

@@ -88,10 +88,13 @@ def config_for(data):
     check(type(days) is int and 0 <= days <= 3650, '同剧冷却天数无效')
     check(cfg.setdefault('cover_mode', 'auto') in ('auto','review'), '封面模式无效')
     check(cfg.setdefault('ai_copy', 'no') in ('no','general'), '文案来源无效')
-    for key, default in [('title_template','{name}'), ('caption_template','{desc}')]:
-        value = cfg.setdefault(key,default)
-        check(isinstance(value,str) and value.strip() and len(value.encode()) <= 5000, '请填写有效的标题和说明')
-        check(not re.search(r'[{}<>]',re.sub(r'\{(?:code|name|desc|url)\}','',value)), '仅支持 {code}、{name}、{desc} 和 {url}')
+    return copy_settings(cfg)
+
+
+def copy_settings(cfg):
+    # Read old template versions without mutating their history or frozen job copy.
+    from .shorts_copy import TITLE_TEMPLATE, DESCRIPTION_PREFIX
+    cfg.update(title_template=TITLE_TEMPLATE, caption_template=DESCRIPTION_PREFIX)
     return cfg
 
 
@@ -155,7 +158,7 @@ def bind(c, body, ledger, target):
 
 def present(row):
     result = dict(row)
-    result['config'] = json.loads(result['config'])
+    result['config'] = copy_settings(json.loads(result['config']))
     result['enabled'] = bool(result['enabled'])
     return result
 
