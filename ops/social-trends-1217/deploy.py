@@ -236,7 +236,12 @@ def verify(group,action):
     for unit in OWNERS[group]:
         check(pid(unit)>1 and run("systemctl","is-active",unit)=="active",unit)
     if group=="bridge":
-        check("pid=%d,"%pid(LISTENER) in run("ss","-H","-ltnp","sport = :18851"),"RPC listen")
+        for _ in range(60):
+            if "pid=%d,"%pid(LISTENER) in run("ss","-H","-ltnp","sport = :18851"):
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError("RPC listen")
     print(group,action,"verified",len(manifest),{u:pid(u) for u in OWNERS[group]},flush=True)
 
 if __name__=="__main__":

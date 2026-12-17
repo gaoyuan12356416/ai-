@@ -254,6 +254,15 @@ class Shorts(unittest.TestCase):
                 source=context.checkpoint.call_args.args[1]
                 self.assertEqual(source['production']['profile_sha256'],hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest())
                 context.operation.assert_not_called()
+                from contextlib import nullcontext
+                context.checkpoint.side_effect=None
+                context.operation.return_value=nullcontext({"access_token":"fake"})
+                api.begin_resumable.side_effect=StopAtSource()
+                with self.assertRaises(StopAtSource):
+                    NodeExecutors.youtube_publish(node,d,d["artifact"],context)
+                self.assertTrue(d["request"]["tags"])
+                self.assertEqual(api.begin_resumable.call_args.kwargs["tags"],d["request"]["tags"])
+                self.assertEqual(context.operation.call_args.args[1]["tags"],d["request"]["tags"])
         self.assertNotIn('approved_cover',d['request'])
         prod=d['request']['production']
         self.assertEqual(prod['code'],batch['rows'][0]['code'])
@@ -274,8 +283,11 @@ class Shorts(unittest.TestCase):
         def begin(name,**details):
             return b.begin_operation(job,claim,dict(operation=name,details=details,account_resource=d['account_resource'],
                     operation_id='operation_'+name,request_sha256='a'*64))
+        with self.assertRaisesRegex(AdapterError, 'youtube_source_identity_changed'):
+            begin('youtube_begin_resumable',title=d['request']['title'],description=d['request']['description'],
+                  privacy_status='private',size=500,tags=['wrong'])
         begin('youtube_begin_resumable',title=d['request']['title'],description=d['request']['description'],
-              privacy_status='private',size=500)
+              privacy_status='private',size=500,tags=d['request']['tags'])
         b.checkpoint(job,claim,'youtube_session',dict(session_uri='https://www.googleapis.com/mock',size=500))
         info=dict(video_id='TEST1234567')
         b.checkpoint(job,claim,'youtube_upload',dict(info,state='submitted'))
