@@ -84,10 +84,10 @@ class Product(unittest.TestCase):
 
     def test_v1(self):
         candidate=fixtures.material_candidate({'source_date':'2026-01-01'},1,'501')
-        candidate.update(source_provider='moboreels',content_id='173651322',body_template='Go {{url}}')
+        candidate.update(source_provider='moboreels',content_id='173651322',body_template='{{drama_name}} {{desc}} Go {{url}}')
         row=self.f.legacy._queue_payload(candidate,run_date='2026-01-02',candidate_rank=1,require_compliance=True)
-        self.assertEqual(row['body_template'],'Go {{m_url}}')
-        self.assertEqual(candidate['body_template'],'Go {{url}}')
+        self.assertEqual(row['body_template'],'{{drama_name}} {{desc}} Go {{m_url}}')
+        self.assertEqual(candidate['body_template'],'{{drama_name}} {{desc}} Go {{url}}')
 
     def test_mixed(self):
         source=Mock()
