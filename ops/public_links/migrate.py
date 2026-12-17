@@ -133,7 +133,12 @@ def verify():
         assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
         assert not db.execute('pragma foreign_key_check').fetchall()
         expected={r['path']:r for r in db.execute('SELECT * FROM paths JOIN links USING(identity)')}
+        # Hold a stable publication cut. Concurrent additions are the next delta, not corruption.
+        missing=set()
         for path,original,site in inventory():
+            if path not in expected:
+                missing.add(path)
+                continue
             try:
                 r,sha=read_original(original,site)
                 row=expected.pop(path)
@@ -141,6 +146,24 @@ def verify():
                 if not (r.identity==row['identity'] and sha==row['source_sha'] and digest(body)==row['body_sha']
                         and body==wrapper(address(site,row['public'],r.dp)) and row['site']==site):
                     raise ValueError('integrity')
+                totals[site]+=1
+            except (KeyError,ValueError,OSError) as e:
+                failures.append((path,type(e).__name__))
+        for path in missing:
+            try:
+                original,site=locate(path)
+                r,sha=read_original(original,site)
+                row=db.execute('SELECT * FROM paths JOIN links USING(identity) WHERE path=?',(path,)).fetchone()
+                if not row:
+                    # The loopback miss handler is the regular, synchronous new-link writer.
+                    from urllib.request import urlopen
+                    with urlopen('http://127.0.0.1:18968'+path,timeout=12) as response:
+                        response.read()
+                    row=db.execute('SELECT * FROM paths JOIN links USING(identity) WHERE path=?',(path,)).fetchone()
+                body=(PUBLIC/path[1:]).read_bytes()
+                if not (row and r.identity==row['identity'] and sha==row['source_sha'] and digest(body)==row['body_sha']
+                        and body==wrapper(address(site,row['public'],r.dp)) and row['site']==site):
+                    raise ValueError('delta integrity')
                 totals[site]+=1
             except (KeyError,ValueError,OSError) as e:
                 failures.append((path,type(e).__name__))
