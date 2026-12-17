@@ -10,6 +10,7 @@ from . import shorts_store as db
 from .channel_pool import utc, iso, BJ
 from .pool_profiles import language
 from .shorts_copy import generate
+from .shorts_preflight import reconcile
 from .shorts_plan import execute, source_for
 from .templates import WorkflowError
 
@@ -149,7 +150,8 @@ def prepare(w,resolve):
             comment_template='',cover_source='auto' if auto else 'ai',publish_at=job['scheduled_at'],
             requirements='' if auto else ch.get('cover_requirements_template',''))
         w.create_task(actor,payload,shorts=job)
-        state,reason = 'queued',copy.get('reason','')
+        state = 'queued'
+        reason = copy.get('reason') or ('AI 生成文案' if copy.get('source')=='ai' else '模板文案')
     except Exception as exc:
         state = 'failed'
         reason = str(exc)[:200] if isinstance(exc,WorkflowError) else '准备失败，请核对素材与频道后重试'
@@ -192,6 +194,7 @@ class Planner:
                     if w.enabled and enabled():
                         if schedules:
                             plan(w,resolve,utc())
+                            reconcile(w)
                         elif prepare(w,resolve):
                             delay = .2
                 except Exception as exc:
