@@ -57,20 +57,35 @@ def readback(day):
             rows=query(sql)
             candidates=ids.fetch(site,(r.get('campaign_id') for r in rows))
             stats=Counter()
+            if site=='2284':
+                # The insight table stores the first 32 characters of long manual YT IDs.
+                with closing(ids.reader()) as db:
+                    for row in rows:
+                        key=str(row.get('campaign_id') or '')
+                        if key in candidates or len(key)!=32:continue
+                        match=db.execute("SELECT public FROM links WHERE site='2284' AND alias=? AND length(public)>32",(key,)).fetchone()
+                        if match:
+                            candidates[key]=ids.fetch(site,[match[0]])[match[0]]
             for row in rows:
                 key=row.get('campaign_id')
+                if key in ids.GENERIC.get(site,{}):
+                    stats['generic']+=1
+                    stats['generic_clicks']+=int(row.get('clicks') or 0)
+                    continue
                 if key not in candidates:continue
                 hit=candidates[key]
                 if str(row.get('campaign') or '') not in ids.BLANK:
                     if hit[0]!=key:stats['unexpected_name']+=1
                     continue
                 restored=ids.restore(dict(row,site_id=site,date=day),hit)
+                alias=site=='2284' and len(hit[0])>32 and hit[0][:32]==key
+                if alias:stats['storage_alias']+=1
                 if restored['campaign_id']!=hit[0] or (site=='2250' and restored['campaign']!=hit[1]) or (
                         site=='2310' and (restored['adset_id'],restored['ad_id'])!=hit[2:4]):
                     stats['unresolved']+=1
                     continue
                 stats['matched']+=1
-                stats['remapped']+=int(hit[0]!=key)
+                stats['remapped']+=int(hit[0]!=key and not alias)
                 if row.get('event'):
                     stats[row['event']]+=1
                     stats['tagged']+=int(str(row.get('tag') or '').startswith(('-tl2-','-yl2-')))
