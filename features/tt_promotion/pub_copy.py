@@ -192,6 +192,19 @@ def facts_key(facts):
     return hashlib.sha256(dump(reviewed).encode()).hexdigest()
 
 
+def localized_caption(facts, text):
+    from features.social_trends import adapt
+    # Manual edits, adopted drafts and receipts do not enter this formatter.
+    before = re.sub(r"(?:^|\s)(?:#[^\s#]+\s*)+$", "", text).rstrip()
+    existing = re.findall(r"#([^\s#]+)",text[len(before):])
+    result = adapt("tt", facts, existing)
+    if len(result["tags"]) < 2:
+        return text
+    suffix = " ".join("#"+t for t in result["tags"])
+    candidate = before + "\n" + suffix
+    return candidate if len(candidate.encode("utf-16-le"))<=4000 else text
+
+
 def submit(db, slot, channel, choice, config, manual, *, episode=None, adopted=None):
     if manual:
         state, body, source = "final", manual, "manual"
@@ -202,6 +215,10 @@ def submit(db, slot, channel, choice, config, manual, *, episode=None, adopted=N
     else:
         state, body, source = "final", config["caption_template"], "template"
     facts = draft_facts(slot, channel, choice, config, episode=episode)
+    if not manual and not adopted:
+        facts["tagged_template"] = localized_caption(facts, config["caption_template"])
+        if source == "template":
+            body = facts["tagged_template"]
     if adopted:
         facts["provenance"] = {**adopted, "overridden_by_manual": bool(manual)}
     db.execute(
@@ -221,7 +238,7 @@ def install(db):
 
 def fallback(db, slot, reason, *, table):
     db.execute(
-        f"""UPDATE {table} SET state='final',caption_body=json_extract(facts,'$.caption_template'),
+        f"""UPDATE {table} SET state='final',caption_body=coalesce(json_extract(facts,'$.tagged_template'),json_extract(facts,'$.caption_template')),
                source='template',reason=?,lease='' WHERE slot_key=? AND state<>'final'""",
         (reason, slot),
     )
@@ -316,7 +333,7 @@ def generate(facts):
         raise
     if len(drafts) != 1:
         raise ValueError("no_valid_draft")
-    return drafts[0]
+    return localized_caption(facts, drafts[0])
 
 
 def failure_reason(error):

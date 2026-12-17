@@ -88,7 +88,7 @@ def config_for(data):
     check(type(days) is int and 0 <= days <= 3650, '同剧冷却天数无效')
     check(cfg.setdefault('cover_mode', 'auto') in ('auto','review'), '封面模式无效')
     check(cfg.setdefault('ai_copy', 'no') in ('no','general'), '文案来源无效')
-    for key, default in [('title_template','{name}'), ('caption_template','{desc} #Shorts')]:
+    for key, default in [('title_template','{name}'), ('caption_template','{desc}')]:
         value = cfg.setdefault(key,default)
         check(isinstance(value,str) and value.strip() and len(value.encode()) <= 5000, '请填写有效的标题和说明')
         check(not re.search(r'[{}<>]',re.sub(r'\{(?:code|name|desc|url)\}','',value)), '仅支持 {code}、{name}、{desc} 和 {url}')

@@ -79,7 +79,7 @@ def public(row,cfg):
     out.update({k:meta.get(k,'') for k in ('material_name','drama_name','source_duration_seconds','drama_metrics','material_metrics','profile_score')})
     if meta:
         from .shorts_copy import texts
-        out.update(texts(cfg,'DEMO',{'macro_name':meta.get('drama_name') or '', 'macro_desc':meta.get('description') or ''},preview=True))
+        out.update(texts(cfg,'DEMO',{'macro_name':meta.get('drama_name') or '', 'macro_desc':meta.get('description') or ''},preview=True,language=row.get('language')))
         out['code']='DEMO'
     return out
 

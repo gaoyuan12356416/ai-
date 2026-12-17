@@ -16,7 +16,7 @@ except ImportError:
 
 CFG = dict(title_template='{name}',caption_template='{desc}',ai_copy='general')
 MATERIAL = dict(id='42',macro_name='ชื่อเดิม',macro_desc='เรื่องเดิม')
-DRAFT = dict(id='shorts',title='เธอจะเลือกใคร?',description='เปิดหน้าโปรไฟล์แล้วกดลิงก์แรก #Shorts')
+DRAFT = dict(id='shorts',title='เธอจะเลือกใคร?',description='เขากำลังจะกลับมา',hook='🎬 เธอจะรอไหม',question='ถ้าเป็นคุณล่ะ?',tags=['ละครสั้น','รักแท้'],keywords=['ละครสั้น','ความรัก'])
 
 
 class Copy(unittest.TestCase):
@@ -25,8 +25,8 @@ class Copy(unittest.TestCase):
             data=copy.generate(CFG,'262K',MATERIAL,'th')
         self.assertEqual(data['source'],'ai')
         self.assertEqual(data['title'],'【262K】 '+DRAFT['title'])
-        self.assertEqual(data['description'].count('262K'),1)
-        self.assertEqual(data['description'].count('#Shorts'),1)
+        self.assertEqual(data['description'].count('262K'),2)
+        self.assertNotIn('#Shorts',data['description'])
         request=json.loads(run.call_args.kwargs['input'])
         self.assertEqual((request['id'],request['language']),('shorts','th'))
         self.assertNotIn('262K',str(request))

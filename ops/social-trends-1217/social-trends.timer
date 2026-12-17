@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh due local drama trend feeds
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=60min
+RandomizedDelaySec=90s
+[Install]
+WantedBy=timers.target

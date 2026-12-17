@@ -541,6 +541,12 @@ def accept(c, batch, task, item):
     if item.get("_story_focus") and isinstance(angle, str) and len(angle) > 90:
         item = dict(item, angle=one_line(angle, None, "angle")[:89].rstrip() + "…")
     clean = validate(task, item, options)
+    # Freeze once, before the existing lease, final-receipt and duplicate checks.
+    from features.social_trends import adapt
+    selected = adapt("fb" if task["endpoint"] == "fb" else "x", task, clean["tags"])
+    if len(selected["tags"]) >= 2:
+        clean["tags"] = selected["tags"]
+        clean["tag_info"] = {key:selected[key] for key in ("source","market","matched","language")}
     plot = normalized(clean["opening"] + clean["turn"])
     digest = signature(plot)
     c.execute("BEGIN IMMEDIATE")

@@ -575,9 +575,9 @@
       <section class="box"><h2>发布文案</h2><div class="grid">
         <label class="span">文案来源<select name="ai_copy">${opts(writers,c.ai_copy||'general')}</select></label>
         <label class="span">标题模板<input name="title_template" value="${escape(c.title_template||'{name}')}" required></label>
-        <label class="span">说明模板<textarea rows="4" name="caption_template" required>${escape(c.caption_template||'{desc}\n#Shorts')}</textarea></label>
+        <label class="span">说明模板<textarea rows="4" name="caption_template" required>${escape((c.caption_template||'{desc}').replace(/[#＃]shorts(?![\p{L}\p{N}_])/giu,'').trim()||'{desc}')}</textarea></label>
         <div class="span row"><small>插入变量</small>${['name','desc','code','url'].map(k=>button('macro','{'+k+'}',k)).join('')}</div>
-      </div><p class="hint">标题自动加【四位码】前缀，说明首行自动加 🔍 【四位码】。AI 正式执行时按剧集语种生成，生成失败时使用模板。Shorts 说明中的网址不可点击。</p></section></div>
+      </div><p class="hint">标题自动加【四位码】前缀，说明首行自动加 🔍 【四位码】。自动补充同语种的互动问题、主页搜码步骤、话题标签和后台 Tags。优先匹配当地 YouTube 热搜，无合适热词时按剧情选词。AI 暂不可用时使用模板正文。</p></section></div>
       <aside class="box summary"><h2>保存摘要</h2><dl id="summary"></dl><p id="save-error" class="warn" hidden></p>
         <button type="submit" class="primary">${edit?'保存新版本':'保存草稿'}</button>
         <small id="save-hint" class="hint" aria-live="polite"></small></aside></form>`;
@@ -684,7 +684,7 @@
         title?`<b>${escape(title)}</b><small>${escape(r.content_id)}</small><small>${escape(episode)}素材 ${escape(r.material_id)} ${escape(r.material_name)}${r.source_duration_seconds?' · '+escape(r.source_duration_seconds)+'s':''}</small>${metricsHtml(r)}`:'—',
         release+(r.pool_trigger_at?`<small>计划选材 ${stamp(r.pool_trigger_at)}</small>`:''),
         `<span class="code">${escape(r.code||'—')}</span>`,
-        copy?`<strong>${escape(r.title)}</strong><pre>${escape(r.description)}</pre>`:'—',
+        copy?`<strong>${escape(r.title)}</strong><pre>${escape(r.description)}</pre>${r.tags?.length?`<small>后台 Tags · ${escape(r.tags.join(' · '))}</small>`:''}`:'—',
         `${tag(r.status)}<small>${escape(reason)}</small><div class="row">${actions.join('')}</div>`];
     }),'无匹配素材');
   }

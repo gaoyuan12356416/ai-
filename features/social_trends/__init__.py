@@ -103,17 +103,24 @@ def select(platform, language, title, plot, proposed=(), keywords=()):
         return [s.strip().lstrip("#") for s in words[:16] if isinstance(s,str) and
                 not re.search(r"[^\w \-\u0300-\u036f\u0e00-\u0e7f\u0900-\u097f\u0980-\u09ff\u064b-\u065f]",s.strip().lstrip("#"))
                 and local(hashtag(s.strip().lstrip("#")),lang)]
-    suggested = allowed(proposed)
-    phrases = allowed(keywords)
+    # Topic terms from other locales must not leak through a mixed-language draft.
+    foreign = {fold(t) for other,cfg in LOCALES.items() if other!=lang for t in cfg["terms"]}
+    foreign -= {fold(t) for t in info.get("terms",[])}
+    suggested = [s for s in allowed(proposed) if fold(s) not in foreign]
+    phrases = [s for s in allowed(keywords) if fold(s) not in foreign]
     eligible = {fold(t):t for t in formal+themes+suggested+phrases}
     # The unaccented spelling is metadata only.
     if lang=="fr":
-        eligible["dramaenfrancais"]="drama en français"
+        eligible.pop("dramaenfrancais",None)
+        suggested=[w for w in suggested if fold(w)!="dramaenfrancais"]
+        phrases=[w for w in phrases if fold(w)!="dramaenfrancais"]
     ranking, source = read_feed(platform,lang)
     picked = []
     for raw in ranking:
         term = raw.strip().lstrip("#")
         k = fold(term)
+        if k in foreign or (lang=="fr" and k=="dramaenfrancais"):
+            continue
         if k in eligible:
             picked.append(eligible[k])
         elif (len(k)>=4 and local(term,lang) and not k.isdigit() and
@@ -128,10 +135,13 @@ def select(platform, language, title, plot, proposed=(), keywords=()):
                 seen.add(k)
                 yield word
     ranked = list(unique(picked))
-    story = list(unique(suggested+themes+phrases))
+    story = list(unique(themes+suggested+phrases))
     base = list(unique(formal))
     first = ranked[:2] or (base[:1] if platform=="youtube" or not story else story[:1])
     special = [s for s in story if fold(s) not in {fold(w) for w in base+first}]
+    # When two topical queries lead, reserve the third slot for the video format.
+    if len(first)==2 and all(w in themes for w in first):
+        special=base+special
     public = list(unique(first+special+story+base))[:3]
     # Keep FB/X/TT captions short enough for existing platform-specific fitters.
     if platform=="x" and len(public)>2:

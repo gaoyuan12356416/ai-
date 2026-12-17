@@ -23,7 +23,7 @@ DISK = Path("/mnt/data-disk")
 TT_URL = "https://sourcevine.io/tools/tiktok-trending-hashtags/"
 X_URL = "https://trends24.in/"
 GT = "https://trends.google.com/trends/"
-TT_MARKETS = set("US GB CA AU MX DE FR IT ES JP KR ID TH BR VN PH MY TR".split())
+TT_MARKETS = set("US GB CA AU MX DE FR IT ES JP KR ID TH BR VN PH MY".split())
 PERIOD = {"x": 3300, "fb": 3*3600, "tt": 12*3600, "youtube": 22*3600}
 
 def get(session,url,**params):
@@ -142,6 +142,8 @@ def save(platform,lang,src,stamp,rows):
     data=dict(platform=platform,lang=lang,geo=LOCALES[lang]["geo"],as_of=stamp,refreshed=now,source=src,ranked=ranked)
     with tempfile.NamedTemporaryFile("w",encoding="utf8",dir=directory,delete=False) as out:
         json.dump(data,out,ensure_ascii=False)
+    # These files contain only aggregate rankings. TT uses a separate unprivileged reader.
+    os.chmod(out.name,0o644)
     os.replace(out.name,directory/(lang+".json"))
     return len(ranked)
 

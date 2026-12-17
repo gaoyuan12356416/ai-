@@ -1,0 +1,11 @@
+[Unit]
+Description=Local drama hashtag and search trend snapshots
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/story-copy/current
+ExecStart=/usr/bin/python3 -B -m features.social_trends.refresh
+Nice=10
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+UMask=0022
