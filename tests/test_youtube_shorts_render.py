@@ -1,6 +1,7 @@
 """Local media only. There is no publisher, Google client or routing dependency."""
 from pathlib import Path
 import io
+import array
 import os
 import shutil
 import subprocess
@@ -129,6 +130,23 @@ class TestShortsContract(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('SHORTS_MEDIA_TEST') and shutil.which('ffmpeg'), 'optional offline FFmpeg test')
 class TestShortsMedia(unittest.TestCase):
+    def test_gap_stays_in_place_and_guide_is_silent(self):
+        # Three seconds of noise with a one-second PTS gap in a four-second story.
+        with TemporaryDirectory() as tmp:
+            src, dst = Path(tmp)/'with-gap.mp4', Path(tmp)/'rendered.mp4'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=s=180x320:r=30:d=4',
+                            '-f','lavfi','-i','anoisesrc=d=3:r=48000:a=0.2:seed=3',
+                            '-af',r'asetpts=PTS+gte(T\,1)/TB','-c:a','aac','-c:v','libx264',str(src)],check=True)
+            renderer.render(src,dst,code='A7BC',language='fr',channel_id=CHANNEL,profile=profile())
+            pcm = array.array('h',subprocess.check_output(
+                ['ffmpeg','-v','error','-i',str(dst),'-vn','-ac','1','-ar','16000','-f','s16le','-']))
+            def peak(start,end):
+                return max(map(abs,pcm[round(start*16000):round(end*16000)]))
+            self.assertGreater(peak(.25,.75),1000)
+            self.assertLess(peak(1.2,1.8),30)
+            self.assertGreater(peak(3.6,3.9),1000)
+            self.assertLess(peak(4.1,13.7),30)
+
     def test_local_render(self):
         with TemporaryDirectory() as tmp:
             source, target = Path(tmp)/'in.mp4', Path(tmp)/'out.mp4'
@@ -144,6 +162,9 @@ class TestShortsMedia(unittest.TestCase):
                     meta = renderer.probe(target)
                     self.assertEqual((meta['width'],meta['height']), (720,1280))
                     self.assertAlmostEqual(meta['duration_ms'],desired,delta=35)
+                    decoded = subprocess.check_output(['ffmpeg','-v','error','-i',str(target),
+                        '-vn','-ac','1','-ar','8000','-f','s16le','-'])
+                    self.assertTrue(decoded and not any(decoded))
                     subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(target),'-f','null','-'],check=True)
 
 

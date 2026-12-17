@@ -208,20 +208,24 @@ def _filters(meta, video, audio, frames):
                 '[m]crop=720:1280:0:1280,scale=in_range=tv:out_range=full,format=gray[alpha]',
                 '[colour][alpha]alphamerge[art]',
                 '[bg][art]overlay=shortest=1:format=yuv420[painted]',
-                f'[3:v]{clock},format=yuva420p[type]',
+                f'[2:v]{clock},format=yuva420p[type]',
                 f'[painted][type]overlay=x=0:y={TEXT_TOP}:shortest=1:format=yuv420,'
                 f'fade=t=out:s={REMINDER+TAIL-skip-10}:n=10,{clock}[scene]',
                 ('[head][scene]concat=n=2:v=1:a=0' if prefix else '[scene]null') +
                 f',{clock},setsar=1,format=yuv420p[outv]']
-    program = (f"[0:{audio['index']}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad"
+    # Honor gaps before counting samples. Resetting PTS first pulled dialogue
+    # forward and moved missing time to the end of the story.
+    program = (f"[0:{audio['index']}]aresample=48000:async=1:first_pts=0:min_hard_comp=0.02"
                if audio else 'anullsrc=r=48000:cl=stereo')
-    fade = min(frames, 60)
-    filters += [f'{program},atrim=end_sample={frames*1600},asetpts=N/SR/TB,'
-                f'afade=t=out:ss={(frames-fade)*1600}:ns={fade*1600}:curve=hsin[program]',
-                f'[2:a]atrim=start_sample={skip*1600},asetpts=N/SR/TB,adelay={prefix*1600}S:all=1[score]',
-                '[program][score]amix=inputs=2:duration=longest:normalize=0,'
-                'alimiter=limit=0.84:attack=5:release=62:level=0:latency=1,'
-                f'apad,atrim=end_sample={(frames+TAIL)*1600},asetpts=N/SR/TB[outa]']
+    # De-click the cut over 60 ms. The appended guide has no soundtrack.
+    cut = frames * 1600
+    fade = min(cut, 2880)
+    filters.append(
+        f'{program},aformat=sample_fmts=fltp:channel_layouts=stereo,'
+        f'atrim=end_sample={cut},asetpts=N/SR/TB,'
+        f'afade=t=out:ss={cut-fade}:ns={fade}:curve=hsin,'
+        'alimiter=limit=0.84:attack=5:release=62:level=0:latency=1,'
+        f'apad=whole_len={cut+TAIL*1600},asetpts=N/SR/TB[outa]')
     return ';'.join(filters)
 
 
@@ -257,7 +261,7 @@ def render(source: Path, target: Path, *, code: str, language: str, heartbeat=No
         guide = ASSETS / 'guide-v3.mp4'
         command = [os.environ.get('PIPELINE_FFMPEG_BIN') or 'ffmpeg', '-v', 'error', '-nostdin', '-y',
                    '-threads', '2', '-t', f'{frames/FPS:.8f}', '-i', str(source),
-                   '-threads', '2', '-i', str(guide), '-i', str(ASSETS/'score.m4a'),
+                   '-threads', '2', '-i', str(guide),
                    '-threads', '2', '-f', 'image2pipe', '-framerate', '30', '-c:v', 'png', '-i', str(labels),
                    '-filter_complex_threads', '2', '-filter_complex', _filters(meta, video, audio, frames),
                    '-map', '[outv]', '-map', '[outa]', '-map_metadata', '-1', '-map_chapters', '-1',
