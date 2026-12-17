@@ -14,7 +14,8 @@ BASE = '0208b98acce772dbcb2b884330a55191c01f7805'
 DEST = {'main': Path('/root/drama_material_service/static'), 'web': Path('/usr/share/nginx/html')}
 ASSETS = ('ai-cut-effects.css', 'ai-cut-effects.js', 'x-material-effects.html')
 # These pages have separate release histories. Patch only their cached navigation URL.
-ENTRIES = ('index.html', 'social-analytics.html', 'moboreels-report.html')
+# The signed-in root redirects to the workbench, which loads its own navigation.
+ENTRIES = ('index.html', 'pipeline-monitor.html', 'social-analytics.html', 'moboreels-report.html')
 OLD_NAV = b'src="/quick-nav.js?v=eeb5b2123358"'
 
 
@@ -46,8 +47,12 @@ def plan():
             require(path.is_file() and not path.is_symlink(), path)
             old = path.read_bytes()
             if name in ASSETS:
+                if old == files[name]:
+                    continue
                 require(old == git('show', BASE+':static/'+name), 'Report changed: '+str(path))
                 new = files[name]
+            elif tag in old:
+                continue
             elif old.count(OLD_NAV) == 1:
                 new = old.replace(OLD_NAV, tag)
             else:
