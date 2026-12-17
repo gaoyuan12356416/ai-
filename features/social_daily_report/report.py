@@ -60,9 +60,15 @@ def incomplete_sources(report):
         missing = ["%s（%s）" % (safe_name(v.get("label") or site), safe_name(site))
                    for site, v in sources.items() if not _available(v)]
         failures.append(safe_name(value["name"]) + ("：" + "、".join(missing) if missing else ""))
-    if not failures and any(row.get("data_status") != "complete" for row in report["rows"]):
+    if not failures and any(row.get("data_status") != "complete" for row in _breakdown(report)):
         failures.append("人员归属数据")
     return failures
+
+
+def _breakdown(report):
+    yield from report["rows"]
+    if report.get("unassigned"):
+        yield report["unassigned"]
 
 
 def require_complete(report):
@@ -70,8 +76,9 @@ def require_complete(report):
     if incomplete_sources(report):
         raise ValueError("daily_report_sources_incomplete")
     required = ("revenue_cents", "refund_cents", "installs", "clicks", "views", "conversions", "published_count")
-    values = [report["totals"]] + report["rows"] + [v["totals"] for v in report["platforms"].values()]
-    values += [v for person in report["rows"] for v in person["platforms"].values()]
+    values = [report["totals"]] + [v["totals"] for v in report["platforms"].values()]
+    for person in _breakdown(report):
+        values.extend((person, *person["platforms"].values()))
     if any(row.get(key) is None for row in values for key in required):
         raise ValueError("daily_report_metrics_incomplete")
 
@@ -94,6 +101,11 @@ def blocks(report):
     if "unassigned_income" in tt:
         scope_text = ("Facebook、YouTube、X 统计后台已归属的内容和短链。TikTok 统计 2250 站点全部收入。"
                       "\n个人业绩只计已确认归属的收入；TikTok 通用短链及待归属收入见渠道汇总。")
+    if "daily_attribution" in report:
+        scope_text = ("Facebook、YouTube、X 统计后台已归属的内容和短链。TikTok 统计 2250 站点全部收入。"
+                      "\n离职员工的收入和效果计入待归属。")
+        if report["daily_attribution"]["tt_recipient"]:
+            scope_text += "TikTok 未匹配发布人的推荐收入归郜远。"
     if report.get("prepared_at"):
         collected = datetime.fromisoformat(report["prepared_at"]).astimezone(timezone(timedelta(hours=8)))
         scope_text += "\n数据采集完成：北京时间 " + collected.strftime("%m-%d %H:%M:%S")
@@ -110,9 +122,11 @@ def blocks(report):
     if split:
         result[0][0]["text"]["content"] += "\n" + split
     order = {"facebook": 0, "youtube": 1, "x": 2, "tiktok": 3}
-    for index, person in enumerate(report["rows"], 1):
-        text = "**%02d · %s**\n收入 **%s**　｜　成功发布 **%s 条**\n%s" % (
-            index, safe_name(person["name"]), money(person["revenue_cents"]),
+    for index, person in enumerate(_breakdown(report), 1):
+        title = ("待归属" if person is report.get("unassigned")
+                 else "%02d · %s" % (index, safe_name(person["name"])))
+        text = "**%s**\n收入 **%s**　｜　成功发布 **%s 条**\n%s" % (
+            title, money(person["revenue_cents"]),
             number(person["published_count"]), metrics_line(person))
         if split:
             text += "\n" + income_split(report, person)
@@ -124,6 +138,11 @@ def blocks(report):
                 text += " · Post %s / Repost %s" % (number(row["post_count"]), number(row["repost_count"]))
             if split:
                 text += "\n" + income_split(report, row, platform)
+            if platform == "tiktok" and person.get("tt_credit"):
+                credit = person["tt_credit"]
+                text += "\n其中新归属推荐收入 " + money(credit["revenue_cents"])
+                if split:
+                    text += "（" + income_split(report, credit, platform) + "）"
         result.append([{"tag": "hr"}, md(text)])
     channels = ["**渠道汇总**"]
     for platform, value in sorted(report["platforms"].items(), key=lambda item: order.get(item[0], 99)):
@@ -134,7 +153,8 @@ def blocks(report):
         if split:
             channels[-1] += "\n" + income_split(report, row, platform)
         if platform == "tiktok" and "unassigned_income" in value:
-            for key, label in (("assigned_income", "已归属发布人"), ("unassigned_income", "通用短链及待归属")):
+            pending_label = "待归属" if "daily_attribution" in report else "通用短链及待归属"
+            for key, label in (("assigned_income", "已归属发布人"), ("unassigned_income", pending_label)):
                 amount = value[key]
                 channels[-1] += "\n%s %s" % (label, money(amount["revenue_cents"]))
                 if split:

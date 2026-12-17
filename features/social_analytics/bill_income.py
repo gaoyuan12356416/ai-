@@ -11,7 +11,7 @@ def window(day):
     return int(start.timestamp()), int((start + timedelta(days=1)).timestamp())
 
 
-def by_campaign(day, site, *, provisional_purchases=False):
+def by_campaign(day, site, *, provisional_purchases=False, daily_featured=False):
     platform = SITES[site]
     start, stop = window(day)
     provenance = ("'adset_id',MIN(adset_id),'ad_id',MIN(ad_id)," if platform == "facebook" else "")
@@ -21,6 +21,11 @@ def by_campaign(day, site, *, provisional_purchases=False):
         provenance = """'campaign',MIN(campaign),
             'iap_usd_1e4',CAST(COALESCE(SUM(IF(event_name='af_purchase',event_revenue_usd,0)),0)*10000 AS SIGNED),
             'iaa_usd_1e4',CAST(COALESCE(SUM(IF(event_name='ad_revenue',event_revenue_usd,0)),0)*10000 AS SIGNED),"""
+        if daily_featured:
+            # A single campaign can carry both recommendation and search traffic.
+            provenance += """'featured_orders',SUM(IF(BINARY af_channel='Featured' AND event_name='af_purchase',1,0)),
+                'featured_iap',CAST(SUM(IF(BINARY af_channel='Featured' AND event_name='af_purchase',event_revenue_usd,0))*10000 AS SIGNED),
+                'featured_iaa',CAST(SUM(IF(BINARY af_channel='Featured' AND event_name='ad_revenue',event_revenue_usd,0))*10000 AS SIGNED),"""
     table = "ads_drama_bills_t0" if provisional_purchases else "ads_drama_bills"
     events = "event_name='af_purchase'" if provisional_purchases else "event_name IN ('af_purchase','ad_revenue')"
     return f"""SELECT HEX(JSON_OBJECT('date','{day}','site_id','{site}','platform','{platform}',

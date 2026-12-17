@@ -7,7 +7,7 @@ from .report import require_complete
 from features.social_analytics.bill_income import FIRST_DAY
 from scripts.post_daily_report import atomic_write
 
-PREPARED_VERSION = 2  # Includes TikTok site-wide income and separate unassigned income.
+PREPARED_VERSION = 3  # Daily owner rules and a separate, unranked unassigned breakdown.
 
 
 def save(state, day, chat_id, report):

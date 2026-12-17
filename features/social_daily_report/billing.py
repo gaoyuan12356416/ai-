@@ -23,6 +23,7 @@ def read_bills(app, day, *, tiktok_provisional=False):
     sql = """SELECT HEX(JSON_OBJECT(
       'id',id,'site_id',site_id,'campaign_id',campaign_id,'campaign',campaign,
       'adset_id',adset_id,'ad_id',ad_id,'event_name',event_name,'event_time',event_time,
+      'featured',IF(site_id='2250' AND BINARY af_channel='Featured',1,0),
       'revenue_cents',CAST(ROUND(event_revenue_usd*100) AS SIGNED),
       'positive_purchase',IF(site_id='2250',event_revenue_usd>0,ROUND(event_revenue_usd*100)>0),
       'user_key',IF(COALESCE(user_id,'')='',NULL,SHA2(user_id,256))))
@@ -53,10 +54,42 @@ class Bucket:
         if bill.get("positive_purchase", bill["revenue_cents"] > 0):
             self.users.add(bill["user_key"])
 
+    def merge(self, other):
+        self.revenue_cents += other.revenue_cents
+        self.iaa_cents += other.iaa_cents
+        self.orders += other.orders
+        self.users.update(other.users)
+
     def public(self):
         return dict(revenue_cents=self.revenue_cents, iap_cents=self.revenue_cents - self.iaa_cents,
                     iaa_cents=self.iaa_cents, conversions=len(self.users),
                     payment_orders=self.orders)
+
+
+def _split_tiktok(bill, featured, remaining):
+    """Split after site rounding, preserving each campaign's original cents."""
+    kind = bill["event_name"]
+    if kind == "af_purchase":
+        (featured if bill.get("featured") else remaining).add(bill)
+        return
+    field = "iaa" if kind == "ad_revenue" else "iap"
+    units = bill.get("featured_" + field, 0)
+    cents = bill["revenue_cents"]
+    if not units:
+        remaining.add(bill)
+        return
+    full = bill[field + "_usd_1e4"]
+    if units == full:
+        featured.add(bill)
+        return
+    share = (1 if units > 0 else -1) * ((abs(units) + 50) // 100)
+    # A site-level one-cent adjustment must not invent a negative residual.
+    if 0 < units < full:
+        share = min(share, cents)
+    elif full < units < 0:
+        share = max(share, cents)
+    featured.add(dict(bill, revenue_cents=share))
+    remaining.add(dict(bill, revenue_cents=cents - share))
 
 
 def aggregate(catalog, bills, day, ad_groups=()):
@@ -73,6 +106,7 @@ def aggregate(catalog, bills, day, ad_groups=()):
     owners, groups, platforms, sites = (defaultdict(Bucket) for _ in range(4))
     outside = defaultdict(Bucket)
     tt_unassigned, tt_attributed = Bucket(), Bucket()
+    tt_featured, tt_remaining = Bucket(), Bucket()
     tt_orders, tt_group_orders = Counter(), Counter()
     seen = set()
     for bill in bills:
@@ -87,7 +121,7 @@ def aggregate(catalog, bills, day, ad_groups=()):
         if bill.get("positive_purchase", bill["revenue_cents"] > 0) and not re.fullmatch(r"[a-fA-F0-9]{64}", bill.get("user_key") or ""):
             raise ValueError("billing_payer_missing")
         if site == "2250":
-            tt_orders[campaign_key(bill.get("campaign_id"), bill.get("campaign"))] += 1
+            tt_orders[campaign_key(bill.get("campaign_id"), bill.get("campaign")), bool(bill.get("featured"))] += 1
         seen.add(record_key)
     coverage = set()
     ads = []
@@ -95,7 +129,12 @@ def aggregate(catalog, bills, day, ad_groups=()):
         if row["date"] != day or row["site_id"] not in SITES or type(row["iaa_cents"]) is not int:
             raise ValueError("billing_record_invalid")
         if row["site_id"] == "2250" and row["purchase_events"]:
-            tt_group_orders[campaign_key(row.get("campaign_id"), row.get("campaign"))] += row["purchase_events"]
+            key = campaign_key(row.get("campaign_id"), row.get("campaign"))
+            count = row.get("featured_orders", 0)
+            if count:
+                tt_group_orders[key, True] += count
+            if row["purchase_events"] != count:
+                tt_group_orders[key, False] += row["purchase_events"] - count
             ads.append(dict(row, event_name="grouped_purchase_income", revenue_cents=row["iap_cents"]))
         if row["ad_events"] and (row["site_id"] != "2250" or day >= FIRST_DAY):
             coverage.add(row["site_id"])
@@ -128,6 +167,7 @@ def aggregate(catalog, bills, day, ad_groups=()):
                 reason = "outside_backend_frozen_source_ids"
         if reason:
             if site == "2250":
+                _split_tiktok(bill, tt_featured, tt_remaining)
                 for bucket in (tt_unassigned, total, platforms[platform], sites[site]):
                     bucket.add(bill)
                 continue
@@ -144,7 +184,8 @@ def aggregate(catalog, bills, day, ad_groups=()):
         raise ValueError("billing_reconciliation_failed")
     return dict(total=total, raw=raw, owners=owners, groups=groups, platforms=platforms,
                 sites=sites, outside=outside, iaa_sites=sorted(coverage),
-                tt_unassigned=tt_unassigned, tt_attributed=tt_attributed)
+                tt_unassigned=tt_unassigned, tt_attributed=tt_attributed,
+                tt_featured=tt_featured, tt_remaining=tt_remaining)
 
 
 def _patch(row, bucket):
@@ -294,7 +335,7 @@ def provisional_tiktok_purchases(app, day, ad_cents, insight):
         if not orders:
             pending = payers or (revenue and revenue != ad_cents)
             return [], [], observation if pending else None
-        groups = query_source_rows(app, by_campaign(day, "2250", provisional_purchases=True), MAX_BILLS)
+        groups = query_source_rows(app, by_campaign(day, "2250", provisional_purchases=True, daily_featured=True), MAX_BILLS)
         groups = allocate_tiktok_cents(groups)
         observation["t0_iap_cents"] = sum(row["iap_cents"] for row in groups)
         for row in orders:
@@ -325,7 +366,7 @@ def collect_financials(report, app, catalog):
             for site in SITES:
                 if day < FIRST_DAY and (site != "2250" or not (tt_settled or tt_observed)):
                     continue
-                groups = query_source_rows(app, by_campaign(day, site), MAX_BILLS)
+                groups = query_source_rows(app, by_campaign(day, site, daily_featured=True), MAX_BILLS)
                 if site == "2250":
                     from features.social_analytics.bill_income import allocate_tiktok_cents
                     groups = allocate_tiktok_cents(groups)
@@ -337,10 +378,14 @@ def collect_financials(report, app, catalog):
                         groups += purchases
                         provisional_used = bool(orders)
                 ad_groups.extend(groups)
-        report = apply(report, aggregate(catalog, bills, day, ad_groups))
+        financials = aggregate(catalog, bills, day, ad_groups)
+        report = apply(report, financials)
         if provisional_used:
             report["quality"]["billing"]["tiktok_purchase_source"] = "kunlunads_dev.ads_drama_bills_t0"
-        return pending_tiktok_purchases(report, pending) if pending is not None else report
+        if pending is not None:
+            return pending_tiktok_purchases(report, pending)
+        from .ownership import apply_rules
+        return apply_rules(report, financials, catalog)
     except Exception as exc:
         # Driver messages and SQL must not leak into Feishu or failure diagnostics.
         safe_codes = {
