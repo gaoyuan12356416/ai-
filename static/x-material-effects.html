@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
   <link rel="stylesheet" href="/social-analytics.css?v=20261020-facebook-v2">
   <link rel="stylesheet" href="/x-material-effects.css?v=20261130-groups">
-  <link rel="stylesheet" href="/ai-cut-effects.css?v=cuts1216a">
+  <link rel="stylesheet" href="/ai-cut-effects.css?v=4f4d0247cdd7">
 </head>
 <body>
   <div class="app">
@@ -18,9 +18,14 @@
     </aside>
     <main class="main analytics-main">
       <header class="topbar">
-        <div><h1>社媒素材效果</h1><p>查看 X 和 Facebook 的素材表现，点击素材 ID 查看关联帖子。</p></div>
+        <div>
+          <div class="effects-heading">
+            <h1>社媒素材效果</h1>
+            <a id="aiCutTab" class="text-button" href="/x-material-effects.html?view=ai_cuts" hidden>AI 素材社媒效果</a>
+          </div>
+          <p>查看 X 和 Facebook 的素材表现，点击素材 ID 查看关联帖子。</p>
+        </div>
         <div class="toolbar">
-          <a id="aiCutTab" href="/x-material-effects.html?view=ai_cuts" hidden>AI 素材社媒效果</a>
           <div class="user-card" id="userCard"></div>
           <button type="button" class="btn btn-secondary" id="authButton">登录</button>
           <button type="button" class="btn btn-secondary" id="refreshPage">刷新数据</button>
@@ -92,6 +97,6 @@
   <script src="/quick-nav.js?v=02cfbf8fe5b4"></script>
   <script src="/ui-topbar.js?v=db2d3427364e"></script>
   <script src="/x-material-effects.js?v=cuts1216a"></script>
-  <script src="/ai-cut-effects.js?v=cuts1216a"></script>
+  <script src="/ai-cut-effects.js?v=624d00fe1055"></script>
 </body>
 </html>

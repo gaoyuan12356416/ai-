@@ -20,64 +20,69 @@
   main.classList.add('cut-report');
   document.title = 'AI 素材社媒效果 · 数据报表';
   head.querySelector('h1').textContent = 'AI 素材社媒效果';
-  head.querySelector('p').textContent = 'MoboReels · 按实际发布时间比较 AI 制作与同期其他素材';
+  head.querySelector('p').textContent = 'MoboReels · 比较同期发布的 AI 剪辑与其他素材';
   const jump = $('aiCutTab');
   jump.href = '/x-material-effects.html';
   jump.textContent = '社媒素材效果';
-  jump.hidden = false;
   main.insertAdjacentHTML('beforeend', `
-    <form id="cutForm" class="cut-box">
-      <div class="cut-line">
-        <fieldset><legend>发布日期 · 北京时间</legend>
-          <input type="date" name="start" aria-label="发布开始日期" required><span>至</span>
-          <input type="date" name="end" aria-label="发布结束日期" required>
-        </fieldset>
-        <div class="cut-switch" id="cutDays">
-          <button type="button" data-span="1">今日</button><button type="button" data-span="-1">昨日</button>
-          <button type="button" data-span="7">近 7 天</button><button type="button" data-span="30">近 30 天</button>
-        </div>
-        <label>发布平台<select name="platform">${options(['all','x','fb'].map(k=>[k,names[k]]))}</select></label>
-        <label>语种<select name="lang"><option value="">全部语种</option></select></label>
-        <label>AI 制作批次<select name="batch"><option value="">全部批次</option></select></label>
+    <form id="cutForm" class="analytics-panel filter-panel effects-filters" aria-label="筛选与分组">
+      <fieldset class="cut-dates"><legend>发布日期（北京时间）</legend>
+        <input type="date" name="start" aria-label="发布开始日期" required><span>至</span>
+        <input type="date" name="end" aria-label="发布结束日期" required>
+      </fieldset>
+      <div id="cutDays" class="date-shortcuts" role="group" aria-label="快捷日期">
+        <button type="button" data-span="1">今日</button><button type="button" data-span="-1">昨日</button>
+        <button type="button" data-span="7">近 7 天</button><button type="button" data-span="30">近 30 天</button>
       </div>
-      <div class="cut-line">
-        <label>观察期<select name="age"><option value="0">发布至今</option><option value="1">发布首日</option>
-          <option value="3">前 3 个自然日</option><option value="7">前 7 个自然日</option></select></label>
-        <label>同期对照范围<select name="match"><option value="period">同一发布日期范围</option>
-          <option value="matched">同日、同平台、同语种</option>
-          <option value="story">同日、同平台、同语种、同剧</option></select></label>
-        <label>明细分组<select name="group">${options(Object.entries(dimensions))}</select></label>
-        <div class="cut-actions"><button class="cut-primary" type="submit">查询</button>
-        <button type="button" id="cutReset">重置</button></div>
+      <label>发布平台<select name="platform">${options(['all','x','fb'].map(k=>[k,names[k]]))}</select></label>
+      <label>语种<select name="lang"><option value="">全部语种</option></select></label>
+      <label>AI 制作批次<select name="batch"><option value="">全部批次</option></select></label>
+      <label>观察期<select name="age"><option value="0">发布至今</option><option value="1">发布首日</option>
+        <option value="3">前 3 个自然日</option><option value="7">前 7 个自然日</option></select></label>
+      <label class="cut-match">同期对照范围<select name="match"><option value="period">同一发布日期范围</option>
+        <option value="matched">同日、同平台、同语种</option>
+        <option value="story">同日、同平台、同语种、同剧</option></select></label>
+      <label>明细分组<select name="group">${options(Object.entries(dimensions))}</select></label>
+      <div class="cut-actions">
+        <button type="button" class="btn btn-secondary" id="cutReset">重置</button>
+        <button class="btn btn-primary" type="submit">查询</button>
       </div>
     </form>
-    <p id="cutStatus" role="status" aria-live="polite">正在读取已核验的发布记录…</p>
-    <div id="cutData" hidden>
-      <section class="cut-box cut-overview">
-        <div class="cut-title"><h2>同期对比</h2><span id="cutScope"></span>
-        <span class="cut-time" id="cutTime"></span></div>
-        <div class="cut-scroll" tabindex="0" aria-label="同期对比表"><table id="cutOverview"></table></div>
-        <div class="cut-foot"><p id="cutFresh"></p><p id="cutExclusions"></p>
+    <p id="cutStatus" class="analytics-message" role="status" aria-live="polite">正在读取已核验的发布记录…</p>
+    <div id="cutData" class="report-content" hidden>
+      <div class="scope-strip"><span id="cutScope"></span><span id="cutTime"></span></div>
+      <section class="kpi-grid" id="cutSummary" aria-label="AI 制作核心指标"></section>
+      <section class="analytics-panel cut-overview" aria-labelledby="cutCompareTitle">
+        <div class="chart-heading"><h2 id="cutCompareTitle">同期对比</h2><span id="cutFresh"></span></div>
+        <div class="analytics-table-scroll" tabindex="0" aria-label="同期对比表">
+          <table class="analytics-table" id="cutOverview"></table>
+          <table class="analytics-table" id="cutByMetric"></table>
+        </div>
+        <div class="cut-foot"><p id="cutExclusions"></p>
           <details><summary>统计口径与数据覆盖</summary>
             <ul><li>统计 MoboReels 发布短链能核验的 X、Facebook 帖子。按平台和帖子 ID 去重，素材按正式素材 ID 跨平台去重。AI 制作来自 Codex 入库批次和实测记录，其他素材指未归入这些批次的 Mobo 素材。</li>
             <li>按发布时间筛选，观察期从发布当天开始。固定天数只纳入观察期已结束且订单、广告已同步的帖子。严格对照仅保留两组均有发布的组合，按实际帖子计数，未作等权抽样。</li>
             <li>浏览、赞、评论取平台最近一次累计采样，固定观察期取末日最后一次采样。缺样不补零。X 与 Facebook 的浏览定义不同，建议分平台对比。有效点击排除自动流量，按短链计次。</li>
             <li>金额为美元。净充值为充值减退款。收入合计为净充值加广告收入，只取两者共同同步的已结束日期。充值单与净充值可比收入合计更早更新。订单和广告沿用 Mobo 来源日期，来源未明示时区。</li>
-            <li>推广码、剧目和推广人需唯一对应发布短链。共用或归属不明的金额不分摊。帖均与素材均值只使用对应指标有数据的帖子或素材。灰色覆盖数为样本帖数 / 全部帖数。缺失显示为 —，真实零值照常显示。</li>
+            <li>推广码、剧目和推广人需唯一对应发布短链。共用或归属不明的金额不分摊。均值只计有数据的帖子或素材。灰色数字表示有数据的帖子数 / 总帖数，素材均收按素材数计算。缺失显示为 —，真实零值照常显示。</li>
             <li id="cutSync"></li></ul>
           </details>
         </div>
       </section>
-      <section class="cut-box cut-details">
-        <div class="cut-title"><h2 id="cutDetailTitle">素材明细</h2>
-          <div id="cutKind" class="cut-switch"><button type="button" data-kind="ai">AI 制作</button>
+      <section class="analytics-panel cut-details" aria-labelledby="cutDetailTitle">
+        <div class="chart-heading"><h2 id="cutDetailTitle">素材明细</h2>
+          <div id="cutKind" class="date-shortcuts" role="group" aria-label="制作来源"><button type="button" data-kind="ai">AI 制作</button>
             <button type="button" data-kind="other">其他素材</button><button type="button" data-kind="both">全部</button></div>
-          <input type="search" id="cutSearch" aria-label="筛选明细" placeholder="查找素材 ID、剧名或批次">
-          <button id="cutExport" type="button">导出明细 CSV</button>
+          <div class="report-search"><input type="search" id="cutSearch" aria-label="筛选明细" placeholder="素材 ID、剧名或批次"></div>
+          <button class="btn btn-secondary btn-sm" id="cutExport" type="button">导出明细 CSV</button>
         </div>
-        <div class="cut-scroll" tabindex="0" aria-label="效果明细表"><table id="cutTable"></table></div>
-        <div class="cut-pager"><span id="cutCount"></span>
-        <button id="cutPrev" type="button">上一页</button><button id="cutNext" type="button">下一页</button></div>
+        <div class="analytics-table-scroll" tabindex="0" aria-label="效果明细表">
+          <table class="analytics-table" id="cutTable"></table>
+        </div>
+        <div class="report-pagination"><span id="cutCount" aria-live="polite"></span><div>
+          <button class="btn btn-secondary btn-sm" id="cutPrev" type="button">上一页</button>
+          <button class="btn btn-secondary btn-sm" id="cutNext" type="button">下一页</button>
+        </div></div>
       </section>
     </div>`);
   const form = $('cutForm');
@@ -103,21 +108,40 @@
     const coverage = count!=null && count<total ? `<small>${count} / ${total}</small>` : '';
     return `<td class="${r[k]==null?'cut-null':k==='revenue'?'cut-sum':''}">${numeric(k,r[k])}${coverage}</td>`;
   }
+  function summary(d) {
+    const ai = d.summary.ai;
+    const coverage = k => ai.posts ? `覆盖 ${fmt(ai.coverage[k],0)} / ${fmt(ai.posts,0)} 帖` : '暂无纳入对比的帖子';
+    const cards = [
+      ['AI 收入合计', 'revenue', coverage('revenue')],
+      ['AI 素材数', 'materials', `参与对比 ${fmt(ai.posts,0)} 帖`],
+      ['AI 有效点击', 'clicks', coverage('clicks')],
+      ['AI 充值单', 'orders', coverage('orders')],
+    ];
+    $('cutSummary').innerHTML = cards.map(([name, key, hint]) =>
+      `<div class="kpi-card"><span class="kpi-label">${name}</span>
+        <strong class="kpi-value">${numeric(key, ai[key])}</strong>
+        <span class="kpi-hint">${hint}</span></div>`).join('');
+  }
   function compare(d) {
     const a=d.summary.ai, b=d.summary.other;
+    summary(d);
     const row = (k,r) => `<tr class="cut-${k}"><th scope="row"><i></i>${names[k]}</th>${brief.map(f=>cell(r,f)).join('')}</tr>`;
     const delta = k => {
       if (!['views_per_post','revenue_per_post','revenue_per_material'].includes(k) || a[k]==null || !(b[k]>0)) return '';
       const v=(a[k]/b[k]-1)*100;
       return `<span class="${v>=0?'cut-up':'cut-down'}">${v>0?'+':''}${fmt(v,1)}%</span>`;
     };
-    $('cutOverview').innerHTML = `<thead><tr><th>制作来源</th>${brief.map(k=>`<th>${labels[k]}</th>`).join('')}</tr></thead>
+    $('cutOverview').innerHTML = `<thead><tr><th scope="col">制作来源</th>${brief.map(k=>`<th scope="col">${labels[k]}</th>`).join('')}</tr></thead>
       <tbody>${row('ai',a)}${row('other',b)}
-        <tr class="cut-delta"><th>AI 相对差异</th>${brief.map(k=>`<td>${delta(k)}</td>`).join('')}</tr></tbody>`;
+        <tr class="cut-delta"><th scope="row">AI 相对差异</th>${brief.map(k=>`<td>${delta(k)}</td>`).join('')}</tr></tbody>`;
+    // On small screens keep both cohorts and the difference in the same row.
+    $('cutByMetric').innerHTML = `<thead><tr><th scope="col">指标</th><th scope="col">AI 制作</th>
+      <th scope="col">其他素材</th><th scope="col">相对差异</th></tr></thead>
+      <tbody>${brief.map(k=>`<tr><th scope="row">${labels[k]}</th>${cell(a,k)}${cell(b,k)}<td>${delta(k)||'—'}</td></tr>`).join('')}</tbody>`;
     const scope=d.scope==='self'?'本人推广':'机构全部';
-    $('cutScope').textContent = `${scope} · ${names[d.platform]} · 美元`;
-    $('cutTime').textContent = '更新于 '+stamp(d.created)+' 北京时间';
-    $('cutFresh').textContent = `所选范围内 AI 已发 ${d.released} 条素材${d.batch_size==null?'':' / 该批入库 '+d.batch_size+' 条'}。订单至 ${d.orders_through||'待同步'}，广告至 ${d.ads_through||'待同步'}。收入合计${d.joint_through?'截至 '+d.joint_through:'暂无共同完整日'}。`;
+    $('cutScope').textContent = `${scope} · ${names[d.platform]} · 美元 · ${d.joint_through ? '收入截至 '+d.joint_through : '收入暂无共同完整日'}`;
+    $('cutTime').textContent = '更新于 '+stamp(d.created)+'（北京时间）';
+    $('cutFresh').textContent = `AI 已发布 ${d.released} 条素材${d.batch_size==null?'':' / 该批入库 '+d.batch_size+' 条'} · 订单${d.orders_through?'至 '+d.orders_through:'待同步'} · 广告${d.ads_through?'至 '+d.ads_through:'待同步'}`;
     const notes=[];
     if (d.pending) notes.push(`${d.pending} 帖观察期或同步尚未完成`);
     if (d.unpaired) notes.push(`${d.unpaired} 帖缺少同组对照，未纳入`);
@@ -130,12 +154,12 @@
   }
 
   const heading = r => r.title || (Object.hasOwn(names,r.key) ? names[r.key] : null) || r.key || names[r.kind];
-  const desc = r => [r.kind==='ai'?r.batch||'AI 制作':'其他素材',r.title?r.key:'',r.title?names[r.lang]||r.lang:'',r.platforms.map(k=>names[k]).join(' / ')].filter(Boolean).join(' · ');
+  const desc = r => [r.title?'ID '+r.key:'',r.kind==='ai'?r.batch||'AI 制作':'其他素材',r.title?names[r.lang]||r.lang:'',r.platforms.map(k=>names[k]).join(' / ')].filter(Boolean).join(' · ');
   function detail() {
     const d=state.data;
     if (!d) return;
     const word=$('cutSearch').value.trim().toLowerCase();
-    const columns=full.filter(k=>d.group!=='material'||k!=='materials');
+    const columns=['revenue',...full.filter(k=>k!=='revenue'&&(d.group!=='material'||k!=='materials'))];
     const rows=d.items.filter(r=>(state.kind==='both'||r.kind===state.kind)
       && [r.key,r.story,r.batch,heading(r),desc(r)].join(' ').toLowerCase().includes(word));
     const field=state.sort;
@@ -152,11 +176,12 @@
       <button type="button" data-sort="${k}">${labels[k]||dimensions[d.group]}</button></th>`;
     const body=part.map(r=>`<tr class="cut-${r.kind}">
       <th scope="row"><span title="${enc(heading(r))}"><i></i>${enc(heading(r))}</span>
-      <small>${enc(desc(r))}</small></th>${columns.map(k=>cell(r,k)).join('')}</tr>`).join('');
+      <small title="${enc(desc(r))}">${enc(desc(r))}</small></th>${columns.map(k=>cell(r,k)).join('')}</tr>`).join('');
     const empty=word?'明细中没有匹配结果':d.pending?'暂无完整观察期数据，可切换到「发布至今」查看进度。':
       d.unpaired?'暂无符合严格对照条件的帖子，可放宽对照范围。':'当前条件下暂无已核验帖子。';
     $('cutTable').innerHTML=`<thead><tr>${['key',...columns].map(th).join('')}</tr></thead>
-      <tbody>${body||`<tr><td class="cut-empty" colspan="${columns.length+1}">${empty}</td></tr>`}</tbody>`;
+      <tbody>${body||`<tr><td class="cut-empty" colspan="${columns.length+1}"><span>${empty}</span></td></tr>`}</tbody>`;
+    $('cutTable').parentElement.scrollTop=0;
     $('cutCount').textContent=`共 ${rows.length} 行 · 第 ${state.page} / ${pages} 页`;
     $('cutPrev').disabled=state.page<=1;
     $('cutNext').disabled=state.page>=pages;
@@ -186,9 +211,9 @@
     a.href=url; a.download=`AI素材社媒效果_${d.start}_${d.end}_${dimensions[d.group]}.csv`; a.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
-  function message(text,error=false){
+  function message(text,tone=''){
     $('cutStatus').textContent=text;
-    $('cutStatus').classList.toggle('cut-warn',error);
+    $('cutStatus').className='analytics-message '+tone;
   }
   const day=(base,ago)=>new Date(Date.parse(base+'T00:00:00Z')-ago*86400000).toISOString().slice(0,10);
   const today=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
@@ -228,28 +253,36 @@
       if(d.stale) warnings.push('快照更新延迟，请核对时间');
       if(d.delayed) warnings.push('财务数据同步延迟');
       if(d.scope==='self') warnings.push('仅显示本人可查看的推广数据');
-      message(warnings.join(' · '),d.stale||d.delayed);
+      message(warnings.join(' · '),d.stale||d.delayed?'warning':'');
       $('cutData').hidden=false;
     } catch(e) {
-      if(version===state.request) message(e.message,true);
+      if(version===state.request) message(e.message,'error');
     }
   }
   function apply() {
     if(!form.reportValidity()) return;
-    if(ctrl.end.value<ctrl.start.value) {message('结束日期不能早于开始日期。',true);return;}
+    if(ctrl.end.value<ctrl.start.value) {message('结束日期不能早于开始日期。','error');return;}
     void load(new URLSearchParams(new FormData(form)));
   }
   form.onsubmit=e=>{e.preventDefault();apply();};
   form.onchange=e=>{
     if(e.target.tagName==='SELECT') apply();
-    else { state.request++; $('cutData').hidden=true; message('日期已修改，点击查询更新报表。'); }
+    else {
+      state.request++;
+      $('cutData').hidden=true;
+      for (const button of $('cutDays').querySelectorAll('button')) button.setAttribute('aria-pressed','false');
+      message('日期已修改，点击查询更新报表。');
+    }
   };
   $('cutReset').onclick=()=>{state.kind='ai';state.sort='revenue';state.desc=true;void load(new URLSearchParams());};
   $('cutDays').onclick=e=>{if(e.target.dataset.span){preset(+e.target.dataset.span);apply();}};
   $('cutKind').onclick=e=>{if(e.target.dataset.kind){state.kind=e.target.dataset.kind;state.page=1;detail();}};
   $('cutTable').onclick=e=>{
     const k=e.target.dataset.sort;
-    if(k){state.desc=state.sort!==k||!state.desc;state.sort=k;state.page=1;detail();}
+    if(k){
+      state.desc=state.sort!==k||!state.desc;state.sort=k;state.page=1;detail();
+      $('cutTable').querySelector(`[data-sort="${k}"]`).focus({preventScroll:true});
+    }
   };
   $('cutSearch').oninput=()=>{state.page=1;detail();};
   $('cutExport').onclick=download;
@@ -262,10 +295,12 @@
     $('authButton').onclick=()=>UiTopbar.handleAuthAction({auth});
     try {
       const top=await fetch('/api/ui/topbar',{cache:'no-store',credentials:'same-origin'});
-      if(top.ok) auth=await top.json();
+      if(!top.ok) throw Error('topbar');
+      auth=await top.json();
       UiTopbar.render({...controls,auth});
+      jump.hidden = !(auth.user?.is_admin || auth.user?.permissions?.x_material_effects);
       void QuickNav.render({container:'#quickNav',auth,activeKey:'aiCutEffects'}).catch(()=>{$('quickNav').textContent='导航加载失败，请刷新重试。';});
-    } catch(e) { message('暂时无法加载登录状态。',true); }
+    } catch(e) { $('quickNav').textContent='暂时无法加载登录状态，请刷新重试。'; }
     const p=new URLSearchParams();
     for(const k of ['start','end','age','group','lang','platform','match','batch']) if(initial.has(k)) p.set(k,initial.get(k));
     await load(p);
