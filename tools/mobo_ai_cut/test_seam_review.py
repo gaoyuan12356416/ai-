@@ -62,11 +62,13 @@ class Review(unittest.TestCase):
             verdict(self.qa, mark)
 
     def test_merged_sample_edges_and_dialogue(self):
-        from audit import audio_windows
+        from audit import audio_filter, audio_windows
         from seam_review import local_asr
         windows = audio_windows(640, [31.8, 32.4, 301, 624.1])
         self.assertEqual([[round(s, 2) for s in pair] for pair in windows],
                          [[0, 33.7], [299.8, 302.3], [622.9, 640]])
+        self.assertEqual(audio_filter(windows),
+                         "aselect='between(t,0.00,33.70)+between(t,299.80,302.30)+between(t,622.90,640.00)',asetpts=N/SR/TB")
         self.assertEqual(local_asr(301, windows, [[1, 2, "early"], [34, 36, "middle"]]), ["middle"])
         speech = [[31, 35, "wrong window", [[31, 31.3, "wrong"], [34, 34.3, " window"]]]]
         self.assertEqual(local_asr(301, windows, speech), ["window"])

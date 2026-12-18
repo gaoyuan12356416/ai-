@@ -33,6 +33,11 @@ def audio_windows(duration, joins):
     return merged
 
 
+def audio_filter(segments):
+    spans = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in segments)
+    return f"aselect='{spans}',asetpts=N/SR/TB"
+
+
 def audit(n):
     data = json.load(open("cut%02d.json" % n))
     sp = data["spec"]
@@ -176,7 +181,7 @@ def audit(n):
             f,
             "-vn",
             "-af",
-            "aselect='" + "+".join("between(t,%.2f,%.2f)" % t for t in segments) + "',asetpts=N/SR/TB",
+            audio_filter(segments),
             "-ac",
             "1",
             "-ar",
