@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>VividDrama 短剧库 · AI 自动后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+  <link rel="stylesheet" href="/vividdrama-library.css?v=3620a">
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+    <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="refreshIcon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1.4 7M20 4v6h-6"/></symbol>
+    <symbol id="downIcon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="listIcon" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></symbol>
+    <symbol id="gridIcon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11M3 14h18"/></symbol>
+    <symbol id="filmIcon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m10 9 5 3-5 3zM6 4v16m12-16v16"/></symbol>
+    <symbol id="filterIcon" viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M10 18h4"/></symbol>
+    <symbol id="panelIcon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  </defs></svg>
+  <aside id="sidebar">
+    <a class="brand" href="/"><b>AI</b> AI 自动后台</a>
+    <nav id="quickNav" aria-label="功能导航"></nav>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div class="heading">
+        <button id="toggleNav" class="plain" type="button" aria-label="切换导航栏" title="切换导航栏"><svg><use href="#panelIcon"/></svg></button>
+        <h1>VividDrama 短剧库</h1><span class="product">3620</span>
+      </div>
+      <div class="top-actions">
+        <button id="showQueue" class="queue" type="button"><svg><use href="#downIcon"/></svg>下载中心<span id="queueCount" hidden></span></button>
+        <div class="user-card" id="userCard"></div><button id="authBtn" type="button">登录</button>
+      </div>
+    </header>
+    <div id="notice" class="notice" role="status"><span id="noticeText">正在读取剧库…</span><button id="retryLoad" hidden>重试</button></div>
+    <div id="workspace" hidden>
+      <section class="toolbar" aria-label="查找短剧">
+        <label class="searchbox"><svg><use href="#searchIcon"/></svg><input id="search" type="search" placeholder="搜剧名、简介、剧 ID 或系列码" aria-label="搜索剧名、简介、剧 ID 或系列码"><kbd>/</kbd></label>
+        <button id="openIds"><svg><use href="#gridIcon"/></svg>批量查剧<span id="idsCount"></span></button>
+        <button id="toggleFilters" aria-expanded="false" aria-controls="filters"><svg><use href="#filterIcon"/></svg>筛选<span id="filterCount"></span></button>
+        <button id="reset" class="plain" hidden>重置条件</button>
+        <div class="spacer"></div>
+        <span class="minor" id="syncTime"></span><button class="plain" id="reload"><svg><use href="#refreshIcon"/></svg>刷新</button>
+      </section>
+      <section id="filters" class="filters" hidden>
+        <label>语言 <select id="language"><option value="">全部语言</option></select></label>
+        <label>收录集数 <input id="minCount" type="number" min="1" placeholder="最少"></label>至<input id="maxCount" type="number" min="1" placeholder="最多" aria-label="最多集数">
+        <label>入库时间 <input id="dateFrom" type="date"></label>至<input id="dateTo" type="date" aria-label="最晚入库日期">
+      </section>
+      <div id="matchNote" hidden></div>
+      <div class="workspace">
+        <section class="catalog card" aria-label="剧目列表">
+          <div class="panelhead"><label class="check"><input type="checkbox" id="checkAll">全选结果 <span id="resultCount"></span></label>
+            <select id="sort" aria-label="排序"><option value="created">最新入库</option><option value="updated">最近更新</option><option value="count">集数最多</option><option value="name">剧名 A–Z</option></select>
+          </div>
+          <div id="list"></div>
+          <div class="rules">
+            <div class="spread"><strong id="markCount">勾选 0 部</strong><button class="plain" id="unmark">取消勾选</button></div>
+            <div class="line"><label>每部前 <input type="number" id="first" min="1" step="1" value="3"> 集</label>
+              <button id="addFirst" class="tinted">批量加入</button><button id="addAll">整剧加入</button></div>
+          </div>
+        </section>
+        <section class="studio card">
+          <div id="empty" class="empty" hidden>未找到匹配的剧目</div>
+          <div id="detail">
+            <div class="screen">
+              <div class="picture">
+                <video id="video" preload="none" controls playsinline crossorigin="anonymous" aria-label="分集预览"></video>
+                <button id="play" aria-label="播放本集"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+                <span id="playStatus" role="status" hidden></span>
+              </div>
+              <div class="transport"><button id="prev" aria-label="上一集">‹</button><span id="currentEp"></span><button id="next" aria-label="下一集">›</button></div>
+            </div>
+            <div class="story">
+              <div id="metadata"></div><h2 id="title"></h2>
+              <div id="synopsis"></div><button id="more" class="plain" hidden>展开简介</button>
+              <div class="divider"></div>
+              <div class="spread"><h3>分集预览 <span id="epCount"></span></h3>
+                <label class="check"><input type="checkbox" id="pickMode">点选多集</label></div>
+              <div id="episodes" role="group" aria-label="分集列表"></div>
+              <div class="legend"><span id="epHint">点击集号预览</span><span>✓ 已加入清单</span></div>
+              <div class="actions"><button id="pickCurrent" class="primary">加入本集</button><button id="pickAll">加入整剧</button><button id="pickRange">指定集数</button></div>
+              <div class="spread"><span id="pickedCount" class="minor"></span><button class="plain" id="clearDrama">移除本剧</button></div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <footer>
+        <div class="summary"><div class="summaryIcon"><svg><use href="#filmIcon"/></svg></div><div><strong id="summary" aria-live="polite"></strong><div id="summaryHint"></div></div></div>
+        <button id="review"><svg><use href="#listIcon"/></svg>查看清单</button>
+        <button id="start" class="primary"><svg><use href="#downIcon"/></svg>选择目录并下载</button>
+      </footer>
+    </div>
+  </main>
+  <dialog id="idsDialog" aria-labelledby="idsTitle"><div class="spread"><h2 id="idsTitle">批量查剧</h2><button data-close aria-label="关闭">×</button></div>
+    <p>从 Excel 粘贴剧 ID，支持换行、空格和逗号分隔。重复 ID 自动合并。</p>
+    <textarea id="idText" aria-label="剧 ID 列表" rows="7" placeholder="414&#10;425&#10;436"></textarea>
+    <div id="idInfo" role="status"></div><div class="end"><button id="idClear">清除剧单</button><button id="idApply" class="primary">查看匹配结果</button></div>
+  </dialog>
+  <dialog id="rangeDialog" aria-labelledby="rangeTitle"><div class="spread"><h2 id="rangeTitle">指定集数</h2><button data-close aria-label="关闭">×</button></div>
+    <p id="rangeDrama"></p>
+    <form id="rangeForm"><label>输入单集或连续范围<input id="range" required placeholder="例如 1-5, 8, 12-16" autocomplete="off"></label>
+      <div id="rangeError" role="alert"></div><div class="end"><button type="button" id="firstN">前 3 集</button><button class="primary">加入清单</button></div></form>
+  </dialog>
+  <dialog id="drawer" aria-labelledby="drawerTitle">
+    <div class="spread"><h2 id="drawerTitle"></h2><button data-close aria-label="关闭">×</button></div>
+    <div id="drawerInfo"></div><div id="drawerActions" class="line"></div>
+    <div id="tasks"></div>
+    <div id="drawerBottom" class="end"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <script src="/quick-nav.js?v=vivid3620a"></script>
+  <script src="/ui-topbar.js?v=20261112mobo1"></script>
+  <script src="/vividdrama-transfer.js?v=3620a"></script>
+  <script src="/vividdrama-library.js?v=3620a"></script>
+</body>
+</html>

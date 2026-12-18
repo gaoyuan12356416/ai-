@@ -42,7 +42,8 @@
      items:[{key:"moboreelsLibrary", label:"Moboreels 短剧库", order:10,
        href:"/moboreels-library.html", module:"moboreels_library", enabled:true},
        {key:"moboreelsRecommendations",label:"Moboreels 推荐剧单",order:20,href:"/moboreels-recommendations.html",module:"moboreels_library",enabled:true},
-       {key:"moboreelsMediaAccounts",label:"Moboreels 媒体账号报备",order:30,href:"/moboreels-media-accounts.html",module:"moboreels_library",enabled:true}]},
+      {key:"moboreelsMediaAccounts",label:"Moboreels 媒体账号报备",order:30,href:"/moboreels-media-accounts.html",module:"moboreels_library",enabled:true},
+      {key:"vividDramaLibrary",label:"VividDrama 短剧库",order:40,href:"/vividdrama-library.html",module:"vividdrama_library",enabled:true}]},
     {
       key: "pipeline_overview", label: "运行监测", order: 1,
       items: [{ key: "pipelineMonitor", label: "制作与发布监测", order: 1,
@@ -771,6 +772,15 @@
   function normalizeNavConfig(config) {
     if (!Array.isArray(config)) return null;
     const normalized = cloneNav(config);
+    if (!normalized.some(g => (g.items || []).some(i => i.key === "vividDramaLibrary"))) {
+      const source = DEFAULT_NAV.find(g => g.key === "partner_libraries");
+      let partner = normalized.find(g => g.key === source.key);
+      if (!partner) {
+        partner = {...source, items: []};
+        normalized.push(partner);
+      }
+      (partner.items ||= []).push({...source.items.find(i => i.key === "vividDramaLibrary")});
+    }
     const reports = consolidateReportNavigation(normalized);
     // DRAMA_PAY_RANK_NAV_V1
     if (!normalized.some(g => (g.items || []).some(i => i.key === "dramaPayRank"))) {

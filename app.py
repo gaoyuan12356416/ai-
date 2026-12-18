@@ -3653,6 +3653,7 @@ ADMIN_NAMES = [item.strip() for item in os.environ.get("DRAMA_ADMIN_NAMES", DEFA
 
 MODULE_PERMISSIONS = {
     "drama_pay_rank": "短剧付费 TOP100",
+    "vividdrama_library": "VividDrama 短剧库（3620）",
     "moboreels_library": "Moboreels 短剧库",
     "moboreels_report": "Moboreels 收益报表",
     "video_editing": "视频剪辑",
@@ -3744,6 +3745,7 @@ MODULE_PERMISSIONS = {
 
 DEFAULT_USER_PERMISSIONS = {
     "drama_pay_rank": False,
+    "vividdrama_library": False,
     "moboreels_library": False,
     "moboreels_report": False,
     "video_editing": False,
@@ -55996,6 +55998,7 @@ def delete_session(session_token):
 
 
 def load_navigation_config():
+    from features.vividdrama_library import ensure_navigation as ensure_vivid_navigation
     from features.drama_pay_rank.routes import ensure_navigation as ensure_drama_pay_navigation
     from features.moboreels_library.navigation import ensure_navigation as ensure_moboreels_navigation, ensure_report_navigation
     from features.socialkit_analytics.navigation import ensure_navigation as ensure_socialkit_navigation
@@ -56003,7 +56006,8 @@ def load_navigation_config():
         from features.fb_video_publish.navigation import ensure_navigation
         from features.x_video_publish.navigation import ensure_navigation as ensure_x_video_navigation
         from features.pipeline_dispatch.monitor import ensure_navigation as ensure_pipeline_navigation
-        return ensure_drama_pay_navigation(ensure_report_navigation(ensure_moboreels_navigation(ensure_socialkit_navigation(filter_navigation(ensure_pipeline_navigation(ensure_x_video_navigation(ensure_navigation(json.load(handle)))))))))
+        groups = ensure_drama_pay_navigation(ensure_report_navigation(ensure_moboreels_navigation(ensure_socialkit_navigation(filter_navigation(ensure_pipeline_navigation(ensure_x_video_navigation(ensure_navigation(json.load(handle)))))))))
+        return ensure_vivid_navigation(groups)
 
 
 def navigation_item_access(session, item_key, config):
@@ -94285,6 +94289,9 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
 
 
     def do_GET(self):
+        if urlparse(self.path).path.startswith("/api/vividdrama/"):
+            from features.vividdrama_library import dispatch
+            return dispatch(self, urlparse(self.path), globals())
         if urlparse(self.path).path == "/api/drama-pay-rank/list":
             from features.drama_pay_rank.routes import dispatch
             return dispatch(self, urlparse(self.path), globals())
@@ -94347,6 +94354,10 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path in {
+            "/vividdrama-library.html",
+            "/vividdrama-library.css",
+            "/vividdrama-library.js",
+            "/vividdrama-transfer.js",
             "/drama-pay-rank.html",
             "/drama-pay-rank.js",
             "/drama-pay-rank.css",
