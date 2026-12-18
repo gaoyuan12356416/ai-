@@ -150,6 +150,27 @@ class WorkerTests(TestCase):
         self.io.submit.assert_called_once()
         self.download.assert_called_once()
 
+    def test_picked_run_only_imports_the_requested_asset_and_keeps_its_receipt(self):
+        self.jobs.failed(self.jobs.claim_item(), 'fixture')
+        self.provider.list_assets.reset_mock()
+        selected = dict(id='11', guid='v2', name='chosen$916$#11.mp4')
+        self.jobs.start_picked(DRAMA, ACTOR, [selected], {'all': 50, '9:16': 26})
+        self.assertIsNone(self.jobs.claim_run())
+        self.io.submit.return_value = ('accepted', '777', '')
+        self.worker.process(self.jobs.claim_item())
+        self.assertEqual(self.download.call_args.args[1]['asset'], selected)
+        self.io.ensure_file.assert_called_once()
+        self.io.submit.assert_called_once()
+        self.io.formal.return_value = ('678', '777', '')
+        self.worker.process(self.jobs.claim_item(only_checking=True))
+        self.assertEqual(self.last()['items'][0]['material_id'], '678')
+        self.jobs.start_picked(DRAMA, ACTOR, [selected], {'all': 50})
+        self.assertEqual(self.last()['skipped'], 1)
+        self.assertIsNone(self.jobs.claim_item())
+        self.provider.list_assets.assert_not_called()
+        self.download.assert_called_once()
+        self.io.submit.assert_called_once()
+
     def test_filter_before_signing_and_deduplicate_across_selections(self):
         drama = dict(DRAMA, story_id='73183322')
         self.jobs.failed(self.jobs.claim_item(), 'fixture')

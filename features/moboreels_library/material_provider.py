@@ -207,7 +207,7 @@ class MoboBoost:
         return dict(agencyId=row['agencyId'], seriesId=int(story), projectType=2,
                     language=int(run['lang_id']), core=row['core'])
 
-    def list_assets(self, run):
+    def list_assets(self, run, *, thumbnails=None):
         context = self._find(run)
         info = self._request('getvideoinfo', context)
         rows = info.get('assetList')
@@ -221,6 +221,8 @@ class MoboBoost:
                 assets.append(dict(id='invalid-%d' % pos, name='第 %d 条素材' % pos,
                                    invalid='上游素材缺少 ID'))
                 continue
+            if thumbnails is not None:
+                thumbnails[str(row['id'])] = row.get('thumbnailUrl')
             assets.append(dict(id=str(row['id']), name=str(row.get('assetName') or row['id']),
                                asset_id=str(row.get('assetId') or ''), guid=str(row.get('assetGuid') or '')))
         with self.lock:

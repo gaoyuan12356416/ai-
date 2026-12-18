@@ -25,6 +25,8 @@ from .actors import resolve_actor
 from .content_tools import ContentTools
 from .media_accounts import MediaAccounts
 from .material_jobs import MaterialJobs
+from .material_picker import MaterialPicker, parse_keys
+from .material_provider import ProviderError, RateLimited, Unavailable
 
 
 def public_run(run):
@@ -60,6 +62,7 @@ class Application:
         self._media = None
         self._media_lock = threading.Lock()
         self._materials = None
+        self.picker = MaterialPicker()
         self._materials_lock = threading.Lock()
         if (settings.data_dir / 'media-accounts' / 'registrations.sqlite3').exists():
             self.media
@@ -97,30 +100,48 @@ class Application:
         resolve = re.fullmatch(r'/media-accounts/([0-9a-f]{64})/resolve', path)
         if resolve and method == 'POST':
             return 200, self.media.resolve(actor, resolve.group(1), body)
-        # The new UI uses /select so an old service cannot ignore the requested
-        # ratio and start an unfiltered download while a rollout is in flight.
-        materials = re.fullmatch(r'/dramas/([^/]{1,192})/materials(/select)?', path)
+        materials = re.fullmatch(r'/dramas/([^/]{1,192})/materials(?:/(choices|preview|picked|select))?', path)
         if materials and method in ('GET', 'POST'):
-            selecting = materials.group(2) is not None
-            if selecting and method != 'POST':
-                return 404, {'error': 'not_found', 'message': '接口不存在'}
-            story = unquote(materials.group(1))
+            story, action = unquote(materials.group(1)), materials.group(2)
             if not story.strip() or len(story) > 64 or '/' in story or any(ord(c) < 32 for c in story):
                 raise ValueError('剧目 ID 无效')
             lang = query.get('lang_id')
-            if method == 'GET':
+            if method == 'GET' and not action:
                 return 200, {'run': self.materials.latest(story, lang), 'reused': False}
             if body:
                 raise ValueError('素材归属由当前剧目和登录人确定')
-            if selecting and 'ratio' not in query:
-                return 400, {'error': 'invalid_ratio', 'message': '请选择素材画幅'}
-            drama = self.catalog.detail(story)
-            if not drama or str(drama['story_id']) != story:
-                return 404, {'error': 'not_found', 'message': '未找到该短剧'}
-            if lang is not None and str(lang) != str(drama.get('lang_id')):
-                return 409, {'error': 'language_changed', 'message': '剧目语种已变化，请刷新剧库后重试'}
+            # A stale client must never silently submit the entire story or ratio.
+            if method == 'POST' and action in (None, 'select'):
+                return 409, {'error': 'picker_required', 'message': '请刷新剧库后勾选要下载的素材'}
+            if (method, action) not in (('GET','choices'), ('POST','preview'), ('POST','picked')):
+                return 404, {'error': 'not_found', 'message': '接口不存在'}
+            if not str(lang or '').isdigit():
+                return 400, {'error':'language_missing', 'message':'请选择有效的剧目语种'}
             try:
-                return 202, self.materials.start(drama, actor, ratio=query.get('ratio', 'all'))
+                keys = parse_keys(query.get('keys'), single=action=='preview') if action != 'choices' else []
+                drama = self.catalog.detail(story)
+                if not drama or str(drama['story_id']) != story:
+                    return 404, {'error':'not_found', 'message':'未找到该短剧'}
+                if str(lang) != str(drama.get('lang_id')):
+                    return 409, {'error':'language_changed', 'message':'剧目语种已变化，请刷新剧库后重试'}
+                snapshot = self.picker.choices(drama, refresh=action=='choices' and query.get('refresh')=='1')
+                if action == 'preview':
+                    url = self.picker.preview(snapshot, keys[0], refresh=query.get('refresh')=='1')
+                    return 200, {'key':keys[0], 'url':url}
+                if action == 'picked':
+                    selected = self.picker.select(snapshot, keys)
+                    return 202, self.materials.start_picked(drama, actor, selected, snapshot['counts'])
+                states, can_add = self.materials.choice_states(drama, actor)
+                cards = [dict(card, **states.get(card['key'], {})) for card in snapshot['cards']]
+                return 200, {'story_id':story, 'lang_id':int(lang), 'choices':cards, 'can_add':can_add,
+                             'ratio_counts':snapshot['counts'], 'omitted':snapshot['omitted'],
+                             'run':self.materials.latest(story, lang)}
+            except RateLimited as exc:
+                return 429, {'error':'mobo_wait', 'message':str(exc), 'retry_after':exc.delay}
+            except Unavailable as exc:
+                return 409, {'error':'no_material', 'message':str(exc)}
+            except ProviderError as exc:
+                return 503, {'error':'mobo_unavailable', 'message':str(exc)}
             except PromotionError as exc:
                 return exc.status, {'error': exc.code, 'message': str(exc)}
         episodes = re.fullmatch(r'/dramas/([^/]{1,192})/episodes', path)

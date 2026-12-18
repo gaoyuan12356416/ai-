@@ -14,7 +14,8 @@ import sqlite3
 import time
 import uuid
 
-from .material_ratio import RATIOS, ratio_counts
+from .material_picker import asset_key
+from .material_ratio import RATIOS, asset_ratio, ratio_counts
 from .promotions import PromotionError, identity, now
 
 _SCHEMA = """
@@ -46,7 +47,8 @@ CREATE INDEX IF NOT EXISTS sources ON items(asset_id,state);
 # Additive defaults keep the original source snapshots, receipt links and files
 # usable for all runs queued before the ratio selector was deployed.
 _ADDITIONS = {
-    'runs': {'ratio': "TEXT NOT NULL DEFAULT 'all'", 'ratio_counts': "TEXT NOT NULL DEFAULT '{}'"},
+    'runs': {'ratio': "TEXT NOT NULL DEFAULT 'all'", 'ratio_counts': "TEXT NOT NULL DEFAULT '{}'",
+             'picked': 'INTEGER NOT NULL DEFAULT 0'},
     'items': {'transfer_retries': 'INTEGER NOT NULL DEFAULT 0'},
 }
 
@@ -130,6 +132,7 @@ class MaterialJobs:
         timestamp = time.time()
         counts = Counter(x['state'] for x in items)
         result = {k: run[k] for k in ('id', 'story_id', 'lang_id', 'ratio', 'status', 'error', 'updated_at')}
+        result['picked'] = bool(run['picked'])
         result['ratio_counts'] = json.loads(run['ratio_counts'])
         result.update(total=len(items), active=[
             {k: x[k] for k in ('name', 'received', 'total_bytes', 'stage')}
@@ -160,6 +163,7 @@ class MaterialJobs:
             result['items'] = []
             for x in items:
                 entry = {k: x[k] for k in ('name', 'state', 'error', 'material_id')}
+                entry['key'] = asset_key(run['story_id'], run['lang_id'], json.loads(x['asset']))
                 if x['state'] == 'queued' and (x['next_check'] or 0) <= timestamp:
                     entry['error'] = ''
                 result['items'].append(entry)
@@ -318,31 +322,98 @@ class MaterialJobs:
                              (run_id, self.institution)).fetchone()
             if not run:
                 raise ValueError('素材任务未处于读取清单阶段')
-            if ratio_counts is not None:
-                counts = {k: v for k, v in ratio_counts.items() if k in RATIOS and type(v) is int and v >= 0}
-                db.execute('UPDATE runs SET ratio_counts=? WHERE id=?', (json.dumps(counts), run_id))
-            for asset in rows:
-                if asset.get('invalid'):
-                    db.execute("""INSERT INTO items(run_id,asset_id,name,asset,state,error)
-                               VALUES (?,?,?,'{}','failed',?)""",
-                               (run_id, 'invalid-' + uuid.uuid4().hex, _safe(asset.get('name') or asset.get('id')),
-                                asset['invalid']))
-                    continue
-                key = str(asset['id'])
-                snapshot = json.dumps(asset, sort_keys=True, ensure_ascii=False)
-                item_id = db.execute("""INSERT INTO items(run_id,asset_id,name,asset,state)
-                                        VALUES (?,?,?,?,'queued')""",
-                                     (run_id, key, _safe(asset.get('name') or key), snapshot)).lastrowid
-                owner = db.execute("""SELECT i.* FROM items i JOIN runs r ON i.run_id=r.id
-                    WHERE r.institution=? AND r.story_id=? AND r.lang_id=? AND i.asset_id=?
-                      AND i.state IN ('ready','skipped','checking') AND i.asset=?
-                    ORDER BY i.id DESC LIMIT 1""",
-                    (self.institution, run['story_id'], run['lang_id'], key, snapshot)).fetchone()
-                if owner and (owner['state'] == 'checking' or asset.get('guid') or asset.get('asset_id')):
-                    if owner['pending_owner']:
-                        owner = db.execute('SELECT * FROM items WHERE id=?', (owner['pending_owner'],)).fetchone()
-                    self._follow(db, item_id, owner)
-            self._refresh(db, run_id)
+            self._add_assets(db, run, rows, ratio_counts)
+
+    def _add_assets(self, db, run, rows, ratio_counts):
+        run_id = run['id']
+        if ratio_counts is not None:
+            counts = {k: v for k, v in ratio_counts.items() if k in RATIOS and type(v) is int and v >= 0}
+            db.execute('UPDATE runs SET ratio_counts=? WHERE id=?', (json.dumps(counts), run_id))
+        for asset in rows:
+            if asset.get('invalid'):
+                db.execute("""INSERT INTO items(run_id,asset_id,name,asset,state,error)
+                           VALUES (?,?,?,'{}','failed',?)""",
+                           (run_id, 'invalid-' + uuid.uuid4().hex, _safe(asset.get('name') or asset.get('id')),
+                            asset['invalid']))
+                continue
+            key = str(asset['id'])
+            snapshot = json.dumps(asset, sort_keys=True, ensure_ascii=False)
+            item_id = db.execute("""INSERT INTO items(run_id,asset_id,name,asset,state)
+                                    VALUES (?,?,?,?,'queued')""",
+                                 (run_id, key, _safe(asset.get('name') or key), snapshot)).lastrowid
+            owner = db.execute("""SELECT i.* FROM items i JOIN runs r ON i.run_id=r.id
+                WHERE r.institution=? AND r.story_id=? AND r.lang_id=? AND i.asset_id=?
+                  AND i.state IN ('ready','skipped','checking') AND i.asset=?
+                ORDER BY i.id DESC LIMIT 1""",
+                (self.institution, run['story_id'], run['lang_id'], key, snapshot)).fetchone()
+            if owner and (owner['state'] == 'checking' or asset.get('guid') or asset.get('asset_id')):
+                if owner['pending_owner']:
+                    owner = db.execute('SELECT * FROM items WHERE id=?', (owner['pending_owner'],)).fetchone()
+                self._follow(db, item_id, owner)
+        self._refresh(db, run_id)
+
+    def choice_states(self, drama, actor):
+        """Return only the state for this source version, never another clicker's identity."""
+        story, lang = str(drama['story_id']), int(drama['lang_id'])
+        with self._db() as db:
+            db.execute('BEGIN')
+            active = db.execute("""SELECT * FROM runs WHERE institution=? AND story_id=? AND lang_id=?
+                                   AND status IN ('queued','listing','running')""",
+                                (self.institution, story, lang)).fetchone()
+            states = {}
+            for row in db.execute("""SELECT i.asset,i.state,i.material_id,i.run_id FROM items i
+                    JOIN runs r ON r.id=i.run_id WHERE r.institution=? AND r.story_id=? AND r.lang_id=?
+                    ORDER BY i.id DESC""", (self.institution, story, lang)):
+                key = asset_key(story, lang, json.loads(row['asset']))
+                if key not in states:
+                    states[key] = dict(state=row['state'], material_id=row['material_id'],
+                                       in_progress=bool(active and active['id'] == row['run_id']))
+            return states, not active or self._can_extend(active, actor)
+
+    @staticmethod
+    def _can_extend(run, actor):
+        original = json.loads(run['actor'])
+        return (run['picked'] and run['status'] == 'running' and
+                all(original.get(k) == actor.get(k) for k in ('tenant_key', 'user_id')))
+
+    def start_picked(self, drama, actor, assets, counts):
+        """Freeze exact provider records atomically. No intermediate 'queued' full-list run."""
+        _, tenant, user, name = identity(self.institution, actor)
+        story, lang = str(drama['story_id']), int(drama['lang_id'])
+        selected = [_asset(asset, i) for i, asset in enumerate(assets, 1)]
+        if (not selected or any(a.get('invalid') for a in selected) or
+                len({str(a['id']) for a in selected}) != len(selected)):
+            raise PromotionError('请重新选择素材', 'selection_invalid', 400)
+        ratios = {asset_ratio(a.get('name')) for a in selected}
+        ratio = next(iter(ratios)) if len(ratios) == 1 else 'all'
+        with self._db(True) as db:
+            run = db.execute("""SELECT * FROM runs WHERE institution=? AND story_id=? AND lang_id=?
+                                AND status IN ('queued','listing','running')""",
+                             (self.institution, story, lang)).fetchone()
+            if run:
+                if not self._can_extend(run, actor):
+                    raise PromotionError('该剧已有下载任务，请查看进度，完成后再提交', 'selection_busy', 409)
+                existing = {r['asset_id']: json.loads(r['asset']) for r in db.execute(
+                    'SELECT asset_id,asset FROM items WHERE run_id=?', (run['id'],))}
+                if any(str(a['id']) in existing and existing[str(a['id'])] != a for a in selected):
+                    raise PromotionError('素材版本已变化，请等待当前任务结束后重新选择', 'selection_changed', 409)
+                selected = [a for a in selected if str(a['id']) not in existing]
+                if not selected:
+                    return {'run': self._detail(db, run), 'reused': True, 'added': 0}
+                if ratio != run['ratio']:
+                    db.execute("UPDATE runs SET ratio='all' WHERE id=?", (run['id'],))
+                run_id = run['id']
+            else:
+                run_id = uuid.uuid4().hex
+                owner = json.dumps(dict(tenant_key=tenant, user_id=user, name=name))
+                db.execute("""INSERT INTO runs(id,institution,story_id,lang_id,story_name,actor,status,
+                                              updated_at,ratio,picked) VALUES (?,?,?,?,?,?,'running',?,?,1)""",
+                           (run_id, self.institution, story, lang, drama.get('story_name') or story,
+                            owner, now(), ratio))
+                run = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+            self._add_assets(db, run, selected, counts)
+            updated = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+            return {'run': self._detail(db, updated), 'reused': False, 'added': len(selected)}
 
     def has_pending(self):
         with self._db() as db:

@@ -22,6 +22,7 @@ else:
     from features.moboreels_library.service import Application
 
 from features.moboreels_library.material_jobs import MaterialJobs, _SCHEMA
+from features.moboreels_library.material_provider import RateLimited
 from features.moboreels_library.promotions import PromotionError
 from features.moboreels_library.settings import Settings
 
@@ -68,26 +69,106 @@ class MaterialQueueTests(unittest.TestCase):
         self.assertTrue(self.jobs.start(DRAMA, ACTOR)['reused'])
         self.assertEqual(1, self.latest()['total'])
 
-    def test_ratio_is_frozen_and_mixed_versions_of_the_ui_cannot_widen_it(self):
+    def picker_app(self):
         db = Mock()
         db.get_drama.return_value = DRAMA
         app = Application(self.settings, db=db, provider=Mock(), sync=SimpleNamespace(latest=lambda: {}),
                           promotions=Mock(), short_links=Mock(), reports=Mock())
+        app.picker.provider = Mock()
+        return app
 
-        def post(suffix='/select', **query):
-            return app.dispatch(dict(method='POST', path='/dramas/210046322/materials'+suffix,
-                                     actor=ACTOR, query=dict(lang_id='3', **query)))
+    def test_preview_list_and_filtered_subset_are_independent(self):
+        app = self.picker_app()
+        provider = app.picker.provider
+        route = '/dramas/210046322/materials/'
+        rows = [dict(asset(1), name='first$916$#x'), dict(asset(2), name='second$45$#x'), asset(3)]
+        def load(run, thumbnails):
+            thumbnails.update({1: 'https://asset-video.cdreader.com/a.png', 2: 'https://invalid.example/p.png'})
+            return rows + [asset(4), asset(4), dict(id=5, invalid='bad')]
 
-        for query in ({}, {'ratio': ''}, {'ratio': '1:1'}, {'ratio': 'all,other'}):
-            self.assertEqual(post(**query)[0], 400)
+        def send(action, keys='', lang='3', **query):
+            return app.dispatch(dict(method='GET' if action == 'choices' else 'POST', path=route+action,
+                                     actor=ACTOR, query=dict(lang_id=lang, keys=keys, **query)))
+
+        provider.list_assets.side_effect = load
+        status, data = send('choices')
+        self.assertEqual((status, data['can_add'], data['omitted']), (200, True, 3))
+        self.assertEqual(data['ratio_counts'], {'all':3, '9:16':1, '4:5':1, 'other':1})
+        a,b,c = [entry['key'] for entry in data['choices']]
+        self.assertTrue(data['choices'][0]['thumbnail'].endswith('/a.png'))
+        self.assertFalse(data['choices'][1]['thumbnail'])
+        self.assertNotIn('guid', json.dumps(data))
+        self.assertNotIn('version-', json.dumps(data))
+        provider.resolve.assert_not_called()
+        for key in ('', a+',', '*', a+','+b):
+            self.assertEqual(send('preview', key)[0], 400)
+        self.assertEqual(send('preview', 'f'*24)[0], 409)
+        provider.resolve.return_value = 'https://asset-video.cdreader.com/preview.mp4'
+        self.assertEqual(send('preview', a)[1]['url'], provider.resolve.return_value)
+        self.assertEqual(send('preview', a)[0], 200)
+        self.assertEqual(provider.resolve.call_count, 1)
+        self.assertEqual(provider.resolve.call_args.args[0]['asset'], rows[0])
+        provider.resolve.return_value = 'https://asset-video.cdreader.com.evil.invalid/preview.mp4'
+        self.assertEqual(send('preview', a, refresh='1')[0], 503)
+        provider.resolve.side_effect = RateLimited('later', 90)
+        self.assertEqual(send('preview', b)[1]['retry_after'], 90)
+        for bad in ('', 'x', a+',', '1', '*'):
+            self.assertEqual(send('picked', bad)[0], 400)
+        self.assertEqual(send('picked', b, lang='4')[0], 409)
+        self.assertEqual(send('picked', b+','+'f'*24)[0], 409)
+        self.assertIsNone(self.latest())
+        rows.reverse()
+        rows[2]['guid'] = 'new-version'
+        send('choices', refresh='1')
+        self.assertEqual(send('picked', a+','+b)[0], 409)
+        self.assertIsNone(self.latest())
+        status, data = send('picked', b+','+b)
+        self.assertEqual((status, data['added'], data['run']['picked'], data['run']['ratio']), (202, 1, True, '4:5'))
+        self.assertEqual([r['key'] for r in data['run']['items']], [b])
+        self.assertEqual(send('picked', b)[1]['added'], 0)
         self.assertIsNone(self.jobs.claim_run())
-        status, first = post(ratio='9:16')
-        self.assertEqual((status, first['run']['ratio']), (202, '9:16'))
-        self.assertTrue(post('', ratio='9:16')[1]['reused'])
-        for suffix, query in [('', {}), ('/select', {'ratio': '4:5'})]:
-            status, conflict = post(suffix, **query)
-            self.assertEqual((status, conflict['error']), (409, 'ratio_conflict'))
-            self.assertIn('9:16', conflict['message'])
+        first = self.jobs.claim_item()
+        self.assertEqual(first['asset'], rows[1])
+        self.assertTrue(send('choices')[1]['choices'][1]['in_progress'])
+        self.assertEqual(send('picked', c+','+b)[1]['added'], 1)
+        self.assertEqual(self.latest()['ratio'], 'all')
+        self.jobs.ready(first, '88', '99')
+        self.jobs.failed(self.jobs.claim_item(), 'interrupted')
+        self.assertIsNone(self.jobs.claim_item())
+        again = send('picked', b+','+c)[1]['run']
+        self.assertEqual((again['skipped'], again['queued']), (1, 1))
+        self.assertEqual(self.jobs.claim_item()['asset'], rows[0])
+
+    def test_concurrent_subset_clicks_preserve_owner_and_active_legacy_run(self):
+        with ThreadPoolExecutor(4) as pool:
+            clicks = list(pool.map(lambda n: self.jobs.start_picked(DRAMA, ACTOR, [asset(n)], {}), [1,2,1,2]))
+        self.assertEqual(len({c['run']['id'] for c in clicks}), 1)
+        self.assertEqual(sum(c['added'] for c in clicks), 2)
+        other = dict(ACTOR, user_id='B')
+        self.assertFalse(self.jobs.choice_states(DRAMA, other)[1])
+        with self.assertRaises(PromotionError):
+            self.jobs.start_picked(DRAMA, other, [asset(3)], {})
+        with self.assertRaises(PromotionError):
+            self.jobs.start_picked(DRAMA, ACTOR, [dict(asset(1), guid='v2')], {})
+        self.assertEqual(self.latest()['total'], 2)
+        for _ in range(2):
+            self.jobs.ready(self.jobs.claim_item(), '88', '99')
+        self.begin([asset(3)])
+        with self.assertRaises(PromotionError):
+            self.jobs.start_picked(DRAMA, ACTOR, [asset(4)], {})
+        self.assertEqual(self.latest()['total'], 1)
+        self.assertFalse(self.latest()['picked'])
+
+    def test_ratio_is_frozen_and_mixed_versions_of_the_ui_cannot_widen_it(self):
+        app = self.picker_app()
+        for suffix in ('', '/select'):
+            status, data = app.dispatch(dict(method='POST', path='/dramas/210046322/materials'+suffix,
+                                             actor=ACTOR, query=dict(lang_id='3', ratio='9:16')))
+            self.assertEqual((status, data['error']), (409, 'picker_required'))
+        self.assertIsNone(self.jobs.claim_run())
+        first = self.jobs.start(DRAMA, ACTOR, ratio='9:16')
+        with self.assertRaises(PromotionError):
+            self.jobs.start(DRAMA, ACTOR, ratio='4:5')
         run = self.jobs.claim_run()
         self.assertEqual((run['ratio'], run['id']), ('9:16', first['run']['id']))
         self.assertIsNone(self.jobs.claim_run())
@@ -100,12 +181,12 @@ class MaterialQueueTests(unittest.TestCase):
         self.assertEqual(item['run']['ratio_counts'], counts)
         self.assertEqual(item['asset'], asset(1))
         self.jobs.ready(item, '80', '90')
-        self.assertEqual(post('')[1]['run']['ratio'], 'all')
+        self.assertEqual(self.jobs.start(DRAMA, ACTOR)['run']['ratio'], 'all')
         run = self.jobs.claim_run()
         self.jobs.set_assets(run['id'], [asset(1), asset(2)])
         self.assertEqual(self.latest()['skipped'], 1)
         self.jobs.ready(self.jobs.claim_item(), '81', '91')
-        self.assertEqual(post('', ratio='other')[1]['run']['ratio'], 'other')
+        self.assertEqual(self.jobs.start(DRAMA, ACTOR, ratio='other')['run']['ratio'], 'other')
         self.jobs.set_assets(self.jobs.claim_run()['id'], [], ratio_counts=counts)
         self.assertEqual(self.latest()['status'], 'empty')
         self.assertEqual(self.latest()['ratio_counts'], counts)
@@ -382,19 +463,21 @@ class MaterialQueueTests(unittest.TestCase):
         self.assertIsNone(send()[1]['run'])
         with self.assertRaises(PromotionError):
             send('POST', actor={})
-        self.assertEqual(send('POST', '/dramas/0/materials')[0], 404)
+        self.assertEqual(send('GET', '/dramas/0/materials/choices', query={'lang_id':'3'})[0], 404)
         with self.assertRaises(ValueError):
             send('POST', body={'user_id': 'attacker'})
-        self.assertEqual(send('POST', query={'lang_id': '4'})[0], 409)
-        status, created = send('POST', query={'lang_id': '3', 'user_id': 'attacker'})
+        self.assertEqual(send('GET', route+'/choices', query={'lang_id': '4'})[0], 409)
+        app.picker.provider = Mock()
+        app.picker.provider.list_assets.return_value = [dict(asset(1), assetUrl='https://cdn.invalid/private')]
+        key = send('GET', route+'/choices', query={'lang_id':'3'})[1]['choices'][0]['key']
+        status, created = send('POST', route+'/picked', query={'lang_id': '3', 'user_id': 'attacker', 'keys': key})
         self.assertEqual(status, 202)
         self.assertIsNone(send(query={'lang_id': '4'})[1]['run'])
         self.assertFalse(created['reused'])
-        run = self.jobs.claim_run()
-        self.assertEqual(run['actor'], ACTOR)
-        self.assertEqual(run['lang_id'], DRAMA['lang_id'])
-        self.jobs.set_assets(run['id'], [dict(asset(1), assetUrl='https://cdn.invalid/private')])
+        self.assertIsNone(self.jobs.claim_run())
         item = self.jobs.claim_item()
+        self.assertEqual(item['run']['actor'], ACTOR)
+        self.assertEqual(item['run']['lang_id'], DRAMA['lang_id'])
         self.assertNotIn('assetUrl', item['asset'])
         self.jobs.mark_submitting(item, dict(content_sign='frozen-signature', url='https://private'))
         self.jobs.checking(item, 'private-receipt', '异常 https://secret.invalid/ token=secret')

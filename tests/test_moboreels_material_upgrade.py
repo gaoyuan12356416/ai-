@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from ops.mobo_materials import picker_release as picker
 from ops.mobo_materials import upgrade as up
 
 
@@ -108,6 +109,22 @@ class UpgradeTest(unittest.TestCase):
     def deploy(self):
         up.stage(self.record, self.source, "candidate", self.old)
         up.transition(self.record, self.old, self.new, False)
+
+    def test_picker_switch_keeps_live_importer_and_its_exact_items(self):
+        state = up.manifest(self.old)
+        state['commit'] = picker.BASE_COMMIT
+        (self.old.parent / "manifest.json").write_text(json.dumps(state))
+        (self.source / up.base.PACKAGE / "material_picker.py").write_text("# picker")
+        picker.stage(self.record, self.source, "candidate", self.old)
+        self.execute("UPDATE items SET stage='uploading' WHERE id=2")
+        picker.transition(self.record, self.old, self.new)
+        self.assertEqual(self.events, [("term", 654), ("start", up.base.LIB)])
+        self.execute("UPDATE items SET state='ready' WHERE id=2")
+        picker.transition(self.record, self.new, self.old, rollback=True)
+        self.assertEqual(self.events, [("term", 654), ("start", up.base.LIB)] * 2)
+        self.assertTrue(up.base.pending(up.JOBS, "SELECT 1 FROM items WHERE id=2 AND state='ready'"))
+        self.assertTrue(up.base.pending(up.JOBS, "SELECT 1 FROM items WHERE id=1 AND claim='claim1'"))
+        up.verify(self.old)
 
     def test_checkpoint_handoff_and_live_receipts_survive_rollback(self):
         self.deploy()

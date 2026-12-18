@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://video-cdn3.cdreader.com">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232457ff'/%3E%3Cpath d='M20 18h24v8H20zm0 12h24v8H20zm0 12h16v8H20z' fill='white'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-  <link rel="stylesheet" href="/moboreels-library.css?v=26d04d93d33e">
+  <link rel="stylesheet" href="/moboreels-library.css?v=7e5c72fe9c20">
   <link rel="stylesheet" href="/moboreels-tools.css?v=f3d4e8e09942">
 </head>
 <body>
@@ -68,18 +68,58 @@
       <div><span id="materialContext" class="eyebrow"></span><h2 id="materialTitle"></h2></div>
       <button class="icon-btn" type="button" data-close="materialDialog" aria-label="关闭素材下载">×</button>
     </div>
-    <div class="dialog-body">
-      <p class="material-destination">自定义素材库 <span aria-hidden="true">→</span> <strong>社媒moboreel</strong></p>
-      <fieldset id="materialRatios" aria-describedby="materialRatioNote" disabled>
-        <legend>下载画幅</legend>
-        <div class="material-choices">
-          <label><input type="radio" name="materialRatio" value="all" checked><span>全部<small></small></span></label>
-          <label><input type="radio" name="materialRatio" value="9:16"><span>9:16<small></small></span></label>
-          <label><input type="radio" name="materialRatio" value="4:5"><span>4:5<small></small></span></label>
-          <label><input type="radio" name="materialRatio" value="other"><span>其他<small></small></span></label>
+    <div class="picker-nav">
+      <div class="picker-tabs" role="group" aria-label="素材下载">
+        <button id="choiceTab" type="button" aria-pressed="true" aria-controls="choicePanel">选择素材</button>
+        <button id="taskTab" type="button" aria-pressed="false" aria-controls="taskPanel">下载进度</button>
+      </div>
+      <span class="material-destination">自定义素材库 <span aria-hidden="true">→</span> <strong>社媒moboreel</strong></span>
+    </div>
+    <div id="choicePanel" class="picker-layout">
+      <section class="picker-browse" aria-label="投放素材">
+        <fieldset id="materialRatios" disabled>
+          <legend>画幅</legend>
+          <div class="material-choices">
+            <label><input type="radio" name="materialRatio" value="all" checked><span>全部<small></small></span></label>
+            <label><input type="radio" name="materialRatio" value="9:16"><span>9:16<small></small></span></label>
+            <label><input type="radio" name="materialRatio" value="4:5"><span>4:5<small></small></span></label>
+            <label><input type="radio" name="materialRatio" value="other"><span>其他<small></small></span></label>
+          </div>
+        </fieldset>
+        <div class="picker-tools">
+          <label><input id="pickAll" type="checkbox">全选当前画幅</label>
+          <button id="pickedOnly" type="button" aria-pressed="false">只看已选</button>
+          <button id="clearPicked" type="button">清空</button>
+          <button id="reloadChoices" type="button">刷新清单</button>
         </div>
-        <p id="materialRatioNote" class="muted"></p>
-      </fieldset>
+        <p id="choiceNote" class="picker-note" role="status" hidden></p>
+        <div id="choiceGrid" class="choice-grid" aria-label="素材列表" aria-busy="false"></div>
+      </section>
+      <section id="choicePreview" class="picker-preview" aria-label="视频预览">
+        <div class="preview-toolbar">
+          <strong>视频预览</strong>
+          <span id="previewIndex"></span>
+          <button id="previewPrev" type="button" aria-label="上一条">上一条</button>
+          <button id="previewNext" type="button" aria-label="下一条">下一条</button>
+        </div>
+        <div class="preview-stage">
+          <video id="assetPlayer" playsinline preload="none" controls controlslist="nodownload" hidden></video>
+          <img id="previewPoster" alt="" referrerpolicy="no-referrer" hidden>
+          <button id="previewPlay" type="button" aria-label="播放当前素材" hidden>
+            <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M7 4 L21 12 L7 20 Z" fill="currentColor"/></svg>
+          </button>
+          <span id="previewMessage" role="status"></span>
+        </div>
+        <div class="preview-details">
+          <div class="preview-actions">
+            <span id="previewRatio"></span>
+            <button id="previewPick" class="btn mini" type="button" disabled>选中此条</button>
+          </div>
+          <div id="previewName"></div>
+        </div>
+      </section>
+    </div>
+    <div id="taskPanel" class="dialog-body" hidden>
       <div id="materialSummary" role="status"></div>
       <p id="materialError" class="error-text" role="alert" hidden></p>
       <div id="materialIssues"></div>
@@ -89,15 +129,15 @@
       </details>
     </div>
     <div class="material-footer">
-      <span id="materialHint" class="muted"></span>
-      <button id="materialRefresh" class="btn" type="button">刷新进度</button>
-      <button id="materialStart" class="btn btn-primary" type="button" hidden>开始下载</button>
+      <span id="materialHint" class="muted" role="status"></span>
+      <button id="materialRefresh" class="btn" type="button" hidden>刷新进度</button>
+      <button id="materialStart" class="btn btn-primary" type="button" disabled>下载所选（0）</button>
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/quick-nav.js?v=eeb5b2123358"></script>
   <script src="/ui-topbar.js?v=20261112mobo1"></script>
-  <script src="/moboreels-library.js?v=a3629db91ed1"></script>
+  <script src="/moboreels-library.js?v=7d4d3f129f13"></script>
   <script src="/moboreels-tools.js?v=1528ce9f04b1"></script>
 </body>
 </html>
