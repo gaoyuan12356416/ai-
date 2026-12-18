@@ -3,6 +3,7 @@
 from pathlib import Path
 import datetime as dt
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -105,9 +106,14 @@ def call(prompt, images=(), *, stage, unit=""):
                     f.is_file() and ROOT in f.parents and f.stat().st_size <= 5242880, "invalid frame sheet"
                 )
                 args.extend(["-i", str(f)])
-            cmd = subprocess.run(
-                args + ["-"], input=req.encode(), capture_output=True, env=env, cwd=WORK, timeout=720
-            )
+            try:
+                cmd = subprocess.run(
+                    args + ["-"], input=req.encode(), capture_output=True, env=env, cwd=WORK, timeout=720
+                )
+            except subprocess.TimeoutExpired as exc:
+                record_usage(stage, model, "timeout", exc.output)
+                raise
+            record_usage(stage, model, "error" if cmd.returncode else "ok", cmd.stdout)
             for raw in cmd.stdout.splitlines():
                 try:
                     event = json.loads(raw)
@@ -141,6 +147,14 @@ def call(prompt, images=(), *, stage, unit=""):
             print("mobo-editor", stage, model, EFFORT, rec.get("thread", "--"), flush=True)
             return result
     raise RuntimeError("no AI result")
+
+
+def record_usage(stage, model, outcome, stdout):
+    try:
+        from codex_meter import record
+        record("mobo", stage, model, outcome, stdout=stdout)
+    except Exception as error:
+        logging.warning("Mobo usage unavailable: %s", type(error).__name__)
 
 
 def selection(d, pool):

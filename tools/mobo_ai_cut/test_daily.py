@@ -49,6 +49,7 @@ class EditingTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temp,
             patch.object(ed, "WORK", Path(temp)),
+            patch.object(ed, "record_usage"),
             patch.object(ed.subprocess, "run", side_effect=done),
         ):
             for stage in ("selection", "cut", "refine", "review", "recap"):
@@ -65,6 +66,7 @@ class EditingTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temp,
             patch.object(ed, "WORK", Path(temp)),
             patch.object(ed.time, "sleep"),
+            patch.object(ed, "record_usage"),
             patch.object(ed.subprocess, "run", return_value=busy) as run,
         ):
             with self.assertRaises(ed.EditorBusy):
