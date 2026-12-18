@@ -1,0 +1,328 @@
+"""Durable batch snapshots. Editor jobs and material receipts keep their native identities."""
+
+import hashlib
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from ai_video_editing.runtime import check, packed, owner
+from .sources import LANGUAGE_NAMES
+
+TZ = timezone(timedelta(hours=8))
+
+
+def now():
+    return datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def ident(prefix):
+    return prefix + uuid.uuid4().hex
+
+
+def access(actor, row):
+    check(
+        row is not None and (row["owner"] == owner(actor) or actor["admin"]), "not_found", "未找到记录", 404
+    )
+    return row
+
+
+def normalize(data):
+    config = {
+        k: data.get(k)
+        for k in (
+            "product_id",
+            "catalog",
+            "languages",
+            "free_only",
+            "distribution",
+            "style",
+            "mode",
+            "variants",
+            "min_seconds",
+            "max_seconds",
+            "intake",
+            "enabled",
+        )
+    }
+    config["name"] = str(data.get("name") or "").strip()
+    check(
+        0 < len(config["name"]) <= 100 and type(config["product_id"]) is int,
+        "template",
+        "请填写模板名称并选择素材产品",
+    )
+    for k, options in [
+        ("catalog", ("dramawave", "moboreels")),
+        ("distribution", ("total", "each")),
+        ("style", ("hook", "long")),
+        ("mode", ("independent", "variant", "mixed")),
+        ("intake", ("auto", "review")),
+    ]:
+        check(config[k] in options, "config", "请检查剧库、分配、剪辑及入库方式")
+    check(
+        type(config["enabled"]) is bool and type(config["free_only"]) is bool,
+        "switch",
+        "请检查模板状态及免费集选项",
+    )
+    langs = config["languages"]
+    check(
+        isinstance(langs, list) and all(isinstance(x, str) and x in LANGUAGE_NAMES for x in langs),
+        "language",
+        "请选择支持的语言",
+    )
+    config["languages"] = list(dict.fromkeys(langs))
+    if config["mode"] == "independent":
+        config["variants"] = 1
+    check(
+        type(config["variants"]) is int and 1 <= config["variants"] <= 5,
+        "variants",
+        "每套剪法支持 1 到 5 个版本",
+    )
+    low, high = (600, 1200) if config["style"] == "long" else (10, 600)
+    a, b = config["min_seconds"], config["max_seconds"]
+    check(
+        type(a) is int and type(b) is int and low <= a <= b <= high,
+        "duration",
+        f"请填写 {low} 到 {high} 秒内的时长范围",
+    )
+    return config
+
+
+class Store:
+    def __init__(self, path, sources):
+        self.path, self.sources = Path(path), sources
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.db() as db:
+            db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY,owner TEXT NOT NULL, config TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS drafts(token TEXT PRIMARY KEY,owner TEXT NOT NULL,expires REAL NOT NULL,
+                template TEXT NOT NULL,items TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, owner TEXT NOT NULL, actor TEXT NOT NULL,
+                config TEXT NOT NULL,created TEXT NOT NULL, op TEXT NOT NULL,digest TEXT NOT NULL,
+                token TEXT UNIQUE NOT NULL, UNIQUE(owner,op));
+            CREATE TABLE IF NOT EXISTS targets(id TEXT PRIMARY KEY,batch TEXT NOT NULL REFERENCES batches(id),
+                target TEXT NOT NULL,state TEXT NOT NULL DEFAULT '{}', stage TEXT NOT NULL DEFAULT '排队中',
+                progress INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '', next_at REAL NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS target_batch ON targets(batch);
+            CREATE INDEX IF NOT EXISTS target_queue ON targets(done,next_at);
+            CREATE TABLE IF NOT EXISTS outputs(id TEXT PRIMARY KEY,target TEXT NOT NULL REFERENCES targets(id),
+                output TEXT NOT NULL, intake TEXT NOT NULL DEFAULT '',intake_error TEXT NOT NULL DEFAULT '',
+                next_at REAL NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS out_target ON outputs(target);
+            CREATE INDEX IF NOT EXISTS out_pending ON outputs(intake,next_at);
+            CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE,created TEXT NOT NULL);
+            INSERT OR IGNORE INTO schedules VALUES('daily-mobo','mobo-ai-cut.timer',datetime('now','+8 hours'));
+            """)
+
+    @contextmanager
+    def db(self, write=False):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    def templates(self, actor):
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT config FROM templates WHERE (owner=? OR ?) ORDER BY rowid DESC",
+                (owner(actor), actor["admin"]),
+            )
+            return [json.loads(r[0]) for r in rows]
+
+    def save(self, actor, data):
+        config = normalize(data)
+        tid = data.get("id")
+        if tid:
+            with self.db() as db:
+                prior = json.loads(
+                    access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())[
+                        "config"
+                    ]
+                )
+            if not config["enabled"] and all(prior[k] == v for k, v in config.items() if k != "enabled"):
+                product = dict(name=prior["product_name"])
+            else:
+                product = self.sources.product(actor, config["product_id"])
+        else:
+            product = self.sources.product(actor, config["product_id"])
+        with self.db(True) as db:
+            if tid:
+                old = access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())
+                prior = json.loads(old["config"])
+                check(data.get("version") == prior["version"], "version", "模板已更新，请刷新后再编辑", 409)
+                who, name, version = old["owner"], prior["owner"], prior["version"] + 1
+            else:
+                tid, who, name, version = ident("tpl_"), owner(actor), actor["name"], 1
+            config.update(
+                id=tid,
+                version=version,
+                owner=name,
+                updated_at=now(),
+                product_name=product["name"],
+                daily=False,
+                can_edit=True,
+            )
+            db.execute(
+                "INSERT INTO templates VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config",
+                (tid, who, packed(config)),
+            )
+        return config
+
+    def _template(self, db, actor, tid, version):
+        config = json.loads(
+            access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())["config"]
+        )
+        check(
+            config["enabled"] and config["version"] == version,
+            "template_changed",
+            "模板已停用或变更，请重新预览",
+            409,
+        )
+        return config
+
+    def preview(self, actor, data):
+        with self.db() as db:
+            config = self._template(db, actor, data.get("template_id"), data.get("version"))
+        self.sources.product(actor, config["product_id"])
+        items = self.sources.preview(config, data.get("kind"), data.get("rows"))
+        token = ident("pre_")
+        with self.db(True) as db:
+            db.execute("DELETE FROM drafts WHERE expires<?", (time.time(),))
+            db.execute(
+                "INSERT INTO drafts VALUES(?,?,?,?,?)",
+                (token, owner(actor), time.time() + 3600, packed(config), packed(items)),
+            )
+        return dict(
+            token=token,
+            items=[
+                dict(
+                    {k: v for k, v in item.items() if k != "source_key"},
+                    episodes=len(item.get("episodes", [])),
+                )
+                for item in items
+            ],
+        )
+
+    def create(self, actor, data):
+        op, token, items = data.get("operation_id"), data.get("token"), data.get("items")
+        check(
+            isinstance(op, str)
+            and 1 <= len(op) <= 160
+            and isinstance(token, str)
+            and isinstance(items, list)
+            and items,
+            "submit",
+            "请先预览并确认数量",
+        )
+        digest = hashlib.sha256(packed([token, items]).encode()).hexdigest()
+        who = owner(actor)
+        with self.db(True) as db:
+            old = db.execute(
+                "SELECT * FROM batches WHERE owner=? AND (op=? OR token=?)", (who, op, token)
+            ).fetchone()
+            if old:
+                check(old["digest"] == digest, "conflict", "该预览已提交，数量变更请重新预览", 409)
+                return dict(id=old["id"])
+            draft = db.execute("SELECT * FROM drafts WHERE token=? AND owner=?", (token, who)).fetchone()
+            check(draft and draft["expires"] > time.time(), "expired", "请重新预览剧集范围和数量", 409)
+            config = json.loads(draft["template"])
+            self._template(db, actor, config["id"], config["version"])
+            valid = {v["key"]: v for v in json.loads(draft["items"]) if not v["error"]}
+            bid = ident("cb_")
+            db.execute(
+                "INSERT INTO batches VALUES(?,?,?,?,?,?,?,?)",
+                (bid, who, packed(actor), packed(config), now(), op, digest, token),
+            )
+            seen = set()
+            for v in items:
+                check(
+                    isinstance(v, dict) and type(v.get("count")) is int and v["count"] >= 0,
+                    "count",
+                    "请检查每行制作数量",
+                )
+                if v["count"] == 0:
+                    continue
+                row = valid.pop(v.get("key"), None)
+                check(row, "invalid_target", "请勿重复选择或添加未预览的剧目")
+                signature = (row["content_id"], row["language"])
+                check(
+                    signature not in seen, "duplicate", "多行匹配到同一剧目版本，请合并数量或将重复行设为 0"
+                )
+                seen.add(signature)
+                target = dict(
+                    row, input_id=row["id"], key=row["source_key"], id=ident("t_"), count=v["count"]
+                )
+                db.execute(
+                    "INSERT INTO targets(id,batch,target) VALUES(?,?,?)",
+                    (target["id"], bid, packed(target)),
+                )
+            check(seen, "empty", "请至少选择一条可制作的剧目")
+            db.execute("DELETE FROM drafts WHERE token=?", (token,))
+            return dict(id=bid)
+
+    def change(self, actor, bid, action, data):
+        with self.db(True) as db:
+            access(actor, db.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone())
+            if action == "retry" and data.get("target_id"):
+                cur = db.execute(
+                    """UPDATE targets SET done=0,retry=1,error='',stage='等待重试',next_at=0,failures=0
+                                  WHERE batch=? AND id=? AND done=1 AND error<>''""",
+                    (bid, data["target_id"]),
+                )
+                check(cur.rowcount, "state", "该剧当前没有可重试的剪辑失败项", 409)
+                return dict(count=1)
+            ids = data.get("ids")
+            check(
+                isinstance(ids, list) and ids and all(isinstance(x, str) for x in ids),
+                "ids",
+                "请先选择成片",
+            )
+            count = 0
+            for tid in set(ids):
+                row = db.execute(
+                    "SELECT o.* FROM outputs o JOIN targets t ON t.id=o.target WHERE t.batch=? AND o.id=?",
+                    (bid, tid),
+                ).fetchone()
+                if not row:
+                    continue
+                if (
+                    action == "approve"
+                    and row["intake"] == "review"
+                    or action == "retry"
+                    and row["intake"] == "failed"
+                ):
+                    count += db.execute(
+                        "UPDATE outputs SET intake='pending',intake_error='',failures=0,next_at=0 WHERE id=?",
+                        (tid,),
+                    ).rowcount
+                elif action == "retry" and row["intake"] == "sent":
+                    count += db.execute(
+                        "UPDATE ai_youtube_final_material SET state='queued',copy_failures=0,next_at=0,error='' "
+                        "WHERE task_id=? AND state='failed'",
+                        (tid,),
+                    ).rowcount
+            check(count, "state", "所选成片当前没有可操作项，请刷新状态", 409)
+            return dict(count=count)
+
+    def media(self, actor, tid):
+        with self.db() as db:
+            row = access(
+                actor,
+                db.execute(
+                    "SELECT b.owner,b.actor,o.output FROM outputs o JOIN targets t ON t.id=o.target "
+                    "JOIN batches b ON b.id=t.batch WHERE o.id=?",
+                    (tid,),
+                ).fetchone(),
+            )
+            check(json.loads(row["output"])["status"] == "ready", "media", "成片尚未就绪", 409)
+            return json.loads(row["actor"])

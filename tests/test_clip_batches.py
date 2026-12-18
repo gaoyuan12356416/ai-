@@ -1,0 +1,213 @@
+"""Exercise HTTP contracts with real receipts and isolated SQLite, never a live submission."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "features"))
+from ai_video_editing.runtime import Runtime, Fault, packed
+from clip_batches.api import api
+from clip_batches.store import Store
+from clip_batches.processing import Coordinator
+from clip_batches.sources import Sources
+
+
+class Batches(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        catalog = SimpleNamespace(platform=SimpleNamespace(DB_NAME="fake"))
+        self.src = Sources(catalog)
+        self.src.products = lambda actor: [dict(id=1479, name="Dramawave", catalog="dramawave")]
+        self.src._lookup = lambda cat, kind, ids, languages=(): {
+            i: [
+                dict(
+                    cid="AA" + str(j),
+                    title="Test",
+                    language=lang,
+                    free=2,
+                    episodes="1,2,3",
+                    app="app",
+                    country="US",
+                )
+                for j, lang in enumerate(["en", "en", "pt", "es"])
+            ]
+            for i in ids
+        }
+        self.store = Store(root / "db", self.src)
+        self.rt = Runtime(root / "rt")
+        self.co = Coordinator(self.store, self.rt, Mock())
+        self.actor = dict(
+            tenant_key="A", user_id="user1", admin=False, email="test@example.org", name="Tester"
+        )
+        self.other = dict(self.actor, tenant_key="B")
+        self.cfg = dict(
+            name="海外素材",
+            enabled=True,
+            catalog="dramawave",
+            product_id=1479,
+            free_only=True,
+            languages=[],
+            style="hook",
+            min_seconds=30,
+            max_seconds=180,
+            distribution="total",
+            mode="independent",
+            variants=1,
+            intake="review",
+        )
+
+    def call(self, path, data=None, actor=None):
+        return api(self.store, actor or self.actor, "GET" if data is None else "POST", path, data or {})
+
+    def draft(self, **opts):
+        self.tpl = self.call("/templates", dict(self.cfg, **opts))
+        result = self.call(
+            "/preview",
+            dict(template_id=self.tpl["id"], version=1, kind="resource", rows=[dict(id="RES_2", count=30)]),
+        )
+        self.assertTrue(all(v["episodes"] == 2 for v in result["items"]))
+        self.req = dict(
+            operation_id="order_1",
+            token=result["token"],
+            items=[dict(key=v["key"], count=v["count"]) for v in result["items"]],
+        )
+        return result["items"]
+
+    def test_distribution_versions_and_replay(self):
+        self.assertEqual([v["count"] for v in self.draft()], [5, 5, 10, 10])
+        with self.assertRaises(Fault):
+            self.call("/batches", self.req, self.other)
+        bid = self.call("/batches", self.req)["id"]
+        self.assertEqual(bid, self.call("/batches", self.req)["id"])
+        self.req["items"][0]["count"] = 50
+        with self.assertRaises(Fault):
+            self.call("/batches", self.req)
+        self.call("/templates", dict(self.tpl, enabled=False))
+        self.assertTrue(self.call("/batches/" + bid)["template"]["enabled"])
+        self.assertEqual(self.call("/batches/" + bid)["total"], 30)
+        self.assertEqual(self.call("/batches", actor=self.other)["items"], [])
+        with self.assertRaises(Fault):
+            self.call("/batches/" + bid, actor=self.other)
+        with self.assertRaises(Fault):
+            self.call("/batches/daily-20261218", actor=self.other)
+        with self.assertRaises(Fault):
+            self.call("/templates", self.tpl)
+
+    def test_change_requires_fresh_preview(self):
+        self.assertEqual([v["count"] for v in self.draft(distribution="each")], [15, 15, 30, 30])
+        self.call("/templates", dict(self.tpl, intake="auto"))
+        with self.assertRaises(Fault):
+            self.call("/batches", self.req)
+        self.assertFalse(self.call("/batches")["items"])
+
+    def finish_one(self, intake):
+        self.draft(intake=intake)
+        self.req["items"] = [dict(self.req["items"][0], count=1)]
+        self.path = "/batches/" + self.call("/batches", self.req)["id"]
+        self.src.verify_range = lambda config, t: t["episodes"]
+        self.tid = "at_" + "0" * 32
+        self.co.engine.step = Mock(
+            return_value=dict(
+                state={},
+                stage="已剪完",
+                progress=100,
+                done=True,
+                error="",
+                outputs=[dict(task_id=self.tid, script="a", status="ready", segments="第1集")],
+            )
+        )
+        self.assertTrue(self.co.step())
+        self.assertFalse(self.co.step())
+        self.assertEqual(self.call(self.path)["finished"], 1)
+        with self.assertRaises(Fault):
+            self.store.media(self.other, self.tid)
+
+    def test_review_and_unknown_receipt(self):
+        self.finish_one("review")
+        self.assertFalse(self.co.prepare())
+        self.assertEqual(self.call(self.path)["review"], 1)
+        with self.assertRaises(Fault):
+            self.call(self.path + "/approve", dict(ids=[self.tid]), self.other)
+        self.call(self.path + "/approve", dict(ids=[self.tid]))
+        with self.assertRaises(Fault):
+            self.call(self.path + "/approve", dict(ids=[self.tid]))
+        self.simulate_intake()
+
+    def test_auto_no_double_write(self):
+        self.finish_one("auto")
+        self.assertEqual(self.call(self.path)["pending_intake"], 1)
+        self.simulate_intake()
+
+    def test_pending_render_survives_later_selection_failure(self):
+        self.finish_one("review")
+        with self.store.db(True) as db:
+            db.execute("UPDATE targets SET failures=1,error='next page failed'")
+            db.execute(
+                "UPDATE outputs SET intake='', output=?",
+                (packed(dict(task_id=self.tid, script="a", status="running")),),
+            )
+        self.assertEqual(self.call(self.path)["status"], "running")
+        self.co.stop.set()
+        with patch(
+            "clip_batches.processing._outputs",
+            return_value=[dict(task_id=self.tid, script="a", status="ready")],
+        ):
+            self.co.reconcile_renders()
+        self.assertEqual(self.call(self.path)["review"], 1)
+        self.assertFalse(self.co.prepare())
+
+    def simulate_intake(self):
+        io = self.co.workflow.io
+        t = self.co.engine.step.call_args.args[2]
+        item = dict(version=1, sha256="1" * 64, width=720, height=1280, duration_ms=56000)
+        assoc = dict(product=t["catalog"], source_key=t["key"])
+        io.request.return_value = dict(app_id=1479)
+        io.formal.return_value = ("", "", "")
+        io.submit.return_value = ("unknown", "", "待核对")
+        with patch("clip_batches.processing.delivery.frozen_task", return_value=(item, {})), patch(
+            "clip_batches.processing.delivery.association", return_value=assoc
+        ), patch("clip_batches.processing.resolve_drama", return_value=dict(assoc, product_id=3214)), patch(
+            "clip_batches.processing.output_storage.record", return_value={}
+        ), patch(
+            "clip_batches.processing.output_storage.file_size", return_value=123
+        ):
+            self.assertTrue(self.co.prepare())
+            self.assertFalse(self.co.prepare())
+            self.assertEqual(io.request.call_args.args[1]["product_id"], 1479)
+            self.assertEqual(io.request.call_args.args[1]["target_name"], "Dramawave")
+            self.assertEqual(io.request.return_value["category"], "fine cut")
+            self.assertTrue(self.co.workflow.tick())
+            receipt = self.call(self.path)
+            self.assertEqual((receipt["unknown"], receipt["stored"], receipt["finished"]), (1, 0, 1))
+            with self.assertRaises(Fault):
+                self.call(self.path + "/retry", dict(ids=[self.tid]))
+            with self.store.db(True) as db:
+                db.execute("UPDATE ai_youtube_final_material SET next_at=0")
+            io.formal.return_value = ("42", "138", "")
+            self.assertTrue(self.co.workflow.tick())
+            self.assertEqual(io.submit.call_count, 1)
+            self.assertEqual(self.call(self.path)["status"], "ready")
+            self.assertEqual(self.call(self.path)["stored"], 1)
+
+    def test_related_failure_is_local(self):
+        self.finish_one("auto")
+        self.co.enroll = Mock(side_effect=Fault("denied", "产品受限", 403))
+        self.assertTrue(self.co.prepare())
+        item = self.call(self.path)
+        self.assertEqual((item["finished"], item["intake_failed"]), (1, 1))
+        self.assertEqual(self.call(self.path + "/retry", dict(ids=[self.tid])), dict(count=1))
+        self.assertFalse(self.co.step())
+        self.assertEqual(self.call(self.path)["pending_intake"], 1)
+
+    def test_free_unknown_excluded(self):
+        items = self.src._versions(
+            self.cfg,
+            [dict(cid="1", app="app", country="US", language="en", free=None, title="A", episodes="1,2")],
+        )
+        self.assertTrue(items[0]["error"])
+        self.assertEqual(items[0]["episodes"], [])

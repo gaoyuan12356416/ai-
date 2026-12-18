@@ -137,7 +137,8 @@ class MaterialIO:
         if not rows:
             return "", "", ""
         criteria = {
-            "product": PRODUCTS[item["drama"]["product"]][1], "type": 2, "is_delete": 0,
+            "product": item["drama"].get("target_name") or PRODUCTS[item["drama"]["product"]][1],
+            "type": 2, "is_delete": 0,
             "data_source_id": request["content_id"], "url": request["url"],
             "name": request["name"], "category": request["category"],
             "user_id": request["user_id"], "initiator": request["initiator"],

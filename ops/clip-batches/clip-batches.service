@@ -1,0 +1,28 @@
+[Unit]
+Description=AI advertising clip templates, production and receipt monitor
+After=network-online.target ai-video-editing.service
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/clip-batches/current
+EnvironmentFile=/root/drama_material_service/.env
+Environment=AI_VIDEO_EDITING_ROOT=/mnt/data-disk/ai-video-editing
+Environment=TMPDIR=/mnt/data-disk/clip-batches/state
+Environment=AI_VIDEO_EDITING_CODEX_BIN=/usr/bin/codex
+Environment=AI_VIDEO_EDITING_CODEX_HOME=/root/.codex
+Environment=AI_VIDEO_EDITING_VISION_MODEL=gpt-6.3-astra
+Environment=AI_VIDEO_EDITING_FALLBACK_MODEL=gpt-6-sol
+EnvironmentFile=-/etc/ai-video-editing/runtime.env
+ExecStart=/usr/bin/python3 -B -m clip_batches.server
+UMask=0077
+Restart=on-failure
+RestartSec=8
+KillMode=mixed
+TimeoutStopSec=infinity
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

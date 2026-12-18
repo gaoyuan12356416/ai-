@@ -1,0 +1,724 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const BASE = '/api/clip-batches';
+  const api = (path, body) => request(BASE + path, body);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[c]);
+  const badge = (text, tone = '') => `<span class="badge ${tone}">${esc(text)}</span>`;
+  const note = text => text ? `<div class="error">${esc(text)}</div>` : '';
+  const empty = (title, detail = '') => `<div class="empty"><strong>${esc(title)}</strong>${esc(detail)}</div>`;
+  const link = id => '#task/' + encodeURIComponent(id);
+  const urlFor = id => '/batches/' + encodeURIComponent(id);
+  const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels'};
+  const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
+  const styleNames = {hook: '爆点引流', long: '连贯剧情'};
+  const statuses = {
+    running: ['制作中', 'blue'], pending: ['等待中', ''], ready: ['已完成', 'green'],
+    partial: ['部分完成', 'amber'], failed: ['失败', 'red'], review: ['待审核', 'amber']
+  };
+  const receipts = {
+    review: ['待审核', 'amber'], pending: ['入库处理中', 'blue'], stored: ['已入库', 'green'],
+    unknown: ['回执待核对', 'amber'], failed: ['入库失败', 'red']
+  };
+  const state = {
+    auth: null, options: null, view: '', batchId: '', items: [], batch: null, seq: 0,
+    edit: null, order: null, preview: null, selected: new Set(), busy: false,
+    pending: [], expanded: new Map(), optionsError: ''
+  };
+
+  async function request(path, body) {
+    const write = body !== undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), path === BASE + '/preview' ? 320000 : 60000);
+    try {
+      const res = await fetch(path, {
+        method: write ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
+        headers: write ? {'Content-Type': 'application/json'} : {Accept: 'application/json'},
+        signal: controller.signal, body: write ? JSON.stringify(body) : undefined
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        const err = new Error(data?.message || data?.error || `请求未完成（HTTP ${res.status}）`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('请求超时，请检查网络或稍后再试');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function message(id, text) {
+    $(id).textContent = text || '';
+    $(id).hidden = !text;
+  }
+  let toastTimer;
+  function toast(text) {
+    message('toast', text);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => message('toast', ''), 3800);
+  }
+  function choices(list) {
+    return list.map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
+  }
+  function language(code) {
+    return state.options?.languages.find(l => l.id === code)?.name || code || '语言未知';
+  }
+  function timeRange(t) {
+    return t.max_seconds == null ? `正文超过 ${t.min_seconds} 秒` : `${t.min_seconds}–${t.max_seconds} 秒`;
+  }
+  function rules(t) {
+    if (!t) return '';
+    const values = [
+      '产品 ' + (t.product_name || t.product_id), '剧库 ' + catalogNames[t.catalog], t.free_only ? '仅免费集' : '全部可用集',
+      styleNames[t.style], modeNames[t.mode], timeRange(t), t.intake === 'review' ? '人工审核' : '自动入库'
+    ];
+    return '<div class="config">' + values.filter(Boolean).map(v => `<span>${esc(v)}</span>`).join('') + '</div>';
+  }
+  function status(b) {
+    return b.unavailable ? badge('数据暂不可用', 'amber') : badge(...(statuses[b.status] || ['待核对', 'amber']));
+  }
+  function meter(done, total, extra) {
+    return `<div class="stack"><div class="progress-label"><span>已剪辑 <strong>${esc(done)} / ${esc(total)}</strong></span>
+      <span class="meta">${esc(extra)}</span></div><progress aria-label="剪辑进度" max="${Number(total) || 1}" value="${Number(done) || 0}"></progress></div>`;
+  }
+  function mediaUrl(url) {
+    if (!url) return '';
+    try {
+      const u = new URL(url, location.origin);
+      return u.protocol === 'https:' || u.origin === location.origin ? esc(u.href) : '';
+    } catch (_) { return ''; }
+  }
+
+  function templateCard(t, index) {
+    const active = t.enabled == null ? badge('调度待核对', 'amber') : t.enabled ? badge('已启用', 'green') : badge('已停用');
+    const version = t.daily ? '原计划 · 只读' : `版本 ${t.version}`;
+    const lang = t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
+    const button = (action, label, cls = '') =>
+      `<button type="button" data-action="${action}" data-index="${index}" class="${cls}">${label}</button>`;
+    const dailyLink = t.latest_id ? `<a href="${link(t.latest_id)}" class="button">查看最近批次</a>` : '<a href="#tasks">查看制作任务</a>';
+    const actions = t.daily ? dailyLink : t.can_edit === false ? '' :
+      button('edit', '编辑') + button('copy', '复制') + button('toggle', t.enabled ? '停用' : '启用') +
+      (t.enabled ? button('order', '发起剪辑', 'primary') : '');
+    return `<article class="card ${t.daily ? 'daily' : ''}">
+      <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
+      <div class="tags">${badge('产品 ' + (t.product_name || t.product_id), 'blue')}${badge('剧库 ' + catalogNames[t.catalog])}
+        ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}</div>
+      <dl>
+        <dt>制作数量</dt><dd>${t.daily ? '每日 50 条' : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
+        <dt>语言范围</dt><dd>${esc(lang)}</dd>
+        <dt>剪辑规则</dt><dd>${esc(styleNames[t.style])} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
+        ${t.daily ? `<dt>自动运行</dt><dd>${esc(t.schedule)}</dd>` : ''}
+      </dl>
+      <small>${[t.owner, version, t.updated_at].filter(Boolean).map(esc).join(' · ')}</small>
+      <footer>${actions}</footer></article>`;
+  }
+
+  function batchCard(b) {
+    const progress = b.unavailable ? '进度 —' : meter(b.finished, b.total, `入库 ${b.stored ?? '—'}`);
+    const alerts = [['待审核', b.review], ['待核对', b.unknown], ['入库失败', b.intake_failed], ['剪辑失败', b.failed], ['缺口', b.shortage]];
+    return `<a href="${link(b.id)}" class="batch">
+      <div class="stack"><h3>${esc(b.name)}</h3><small>${[b.created_at, b.owner].filter(Boolean).map(esc).join(' · ')}</small></div>
+      ${progress}<div class="stack"><div class="tags">${status(b)}${b.daily ? badge('每日自动') : ''}</div>
+      <small>${esc(b.stage)}</small>${alerts.some(([,n])=>n) ? `<small class="amber">${alerts.filter(([,n])=>n).map(([s,n])=>s+' '+esc(n)).join(' · ')}</small>` : ''}</div>
+      <span class="blue">查看详情 ›</span></a>`;
+  }
+
+  function matches(query, fields) {
+    return !query || fields.some(v => String(v ?? '').toLowerCase().includes(query));
+  }
+  function showList() {
+    const isTemplates = state.view === 'templates';
+    const filter = $('filter').value, word = $('search').value.trim().toLowerCase();
+    const entries = state.items.map((item, index) => {
+      const key = isTemplates ? (item.enabled ? 'on' : item.enabled === false ? 'off' : '') : item.status;
+      if (filter && (filter === 'daily' ? !item.daily : filter !== key)) return '';
+      if (!matches(word, [item.name, item.owner, item.id, item.product_name, item.created_at])) return '';
+      return isTemplates ? templateCard(item, index) : batchCard(item);
+    }).filter(Boolean);
+    $('resultCount').textContent = `共 ${entries.length} ${isTemplates ? '个模板' : '个批次'}`;
+    $('entries').className = isTemplates ? 'cards' : 'batches';
+    $('entries').innerHTML = entries.join('') || (filter || word ? empty('没有符合条件的结果', '换个关键词或筛选条件试试。')
+      : isTemplates ? empty('还没有剪辑模板', '新建模板，保存后可以按剧 ID 或资源 ID 批量发起剪辑。')
+        : empty('还没有制作任务', '选择一个剪辑任务模板，填入 ID 和制作条数。'));
+  }
+
+  function batchSummary(b) {
+    const stats = [
+      ['目标条数', b.total], ['已剪辑', b.finished, 'blue'], ['独立剪法', b.scripts],
+      ['已入库', b.stored, 'green'], ['待审核', b.review], ['入库处理中', b.pending_intake],
+      ['回执待核对', b.unknown, 'amber'], ['入库失败', b.intake_failed, 'red'],
+      ['剪辑失败', b.failed, 'red'], ['缺口', b.shortage, 'amber']
+    ];
+    return `<section class="summary">
+      <div class="bar"><h2>${esc(b.name)}</h2>${b.daily ? badge('每日自动 · 只读') : ''}${status(b)}</div>
+      <div>${rules(b.template)}<div class="meta">${[b.created_at, b.owner, '批次 '+b.id].filter(Boolean).map(esc).join(' · ')}</div></div>
+      <div class="stats">${stats.map(([label,n,tone]) => `<div class="stat"><small>${label}</small><strong class="${n && tone || ''}">${b.unavailable ? '—' : esc(n ?? '—')}</strong></div>`).join('')}</div>
+      <p>${esc(b.stage)}</p>
+      ${b.daily && !b.unavailable && (b.rejected || b.no_video) ? `<small>候选剧退回 ${esc(b.rejected)} 部，缺少片源 ${esc(b.no_video)} 部。由原任务补选，不计入剪辑失败。</small>` : ''}
+      ${b.unknown ? '<small class="amber">回执待核对的成片将核实原入库结果，避免重复上传。</small>' : ''}
+      ${note(b.error)}
+    </section>`;
+  }
+  function outputHtml(o, i, k, scriptNumber) {
+    const canReview = !state.batch.daily && o.intake === 'review';
+    const preview = mediaUrl(o.url), download = mediaUrl(o.download_url);
+    const check = canReview ? `<input type="checkbox" data-check="${esc(o.id)}" ${state.selected.has(o.id) ? 'checked' : ''}>` : '';
+    const stateText = o.status === 'ready' ? badge('已剪辑', 'green') : o.status === 'failed' ? badge('剪辑失败', 'red') : badge('制作中', 'blue');
+    return `<div class="output">
+      <div class="stack"><label class="${canReview ? 'check' : ''}">${check}成片 ${k+1}</label>
+      <small>剪法 ${scriptNumber}${o.duration_ms > 0 ? ' · ' + Math.round(o.duration_ms / 1000) + ' 秒' : ''}</small></div>
+      <div class="stack"><div class="tags">${stateText}</div>${note(o.error)}</div>
+      <div class="stack"><div class="tags">${receipts[o.intake] ? badge(...receipts[o.intake]) : '—'}</div>
+        ${o.material_id ? `<small>素材 ID ${esc(o.material_id)}</small>` : ''}${note(o.intake_error)}</div>
+      <div class="actions">
+        ${preview ? `<button type="button" data-play="${i},${k}">预览</button>` : ''}
+        ${download ? `<a href="${download}" download target="_blank" rel="noopener noreferrer" class="button">下载</a>` : ''}
+        ${!state.batch.daily && o.intake === 'failed' ? `<button type="button" data-retry-output="${i},${k}">重试入库</button>` : ''}
+      </div>
+      ${o.segments ? `<details class="output-info" data-key="o:${esc(o.id)}" ${state.expanded.get('o:'+o.id) ? 'open' : ''}><summary>来源片段</summary><p>${esc(o.segments)}</p></details>` : ''}
+    </div>`;
+  }
+  function targetHtml(t, i) {
+    const outputs = t.outputs || [];
+    const scripts = new Map([...new Set(outputs.map(o=>o.script))].map((key, n)=>[key,n+1]));
+    const resource = t.input_id && t.input_id !== t.content_id ? ' · 资源 ID ' + esc(t.input_id) : '';
+    const open = state.expanded.get('t:'+t.id) ?? state.batch.targets.length === 1;
+    const alerts = outputs.filter(o => o.intake === 'review').length;
+    return `<details class="target" data-key="t:${esc(t.id)}" ${open ? 'open' : ''}>
+      <summary>
+        <div class="stack"><strong>${esc(t.title || t.content_id)}</strong>
+        <small>${esc(language(t.language))} · 剧 ID ${esc(t.content_id || '—')}${resource}</small></div>
+        ${meter(t.finished, t.count, t.progress == null ? '' : `阶段进度约 ${t.progress}%`)}
+        <div class="stack"><span>${esc(t.stage)}</span>
+          ${alerts ? `<small class="amber">待审核 ${alerts} 条</small>` : ''}${note(t.error)}</div>
+      </summary>
+      <section class="target-body">
+        ${!state.batch.daily && t.can_retry ? `<div class="bar"><button type="button" data-retry-target="${i}">重试该剧失败项</button></div>` : ''}
+        ${outputs.map((o,k)=>outputHtml(o,i,k,scripts.get(o.script))).join('') || '<small>暂无成片结果</small>'}
+      </section>
+    </details>`;
+  }
+  function visibleTargets() {
+    const word = $('targetSearch').value.trim().toLowerCase(), filter = $('targetFilter').value;
+    return state.batch.targets.map((t, i) => ({t, i})).filter(({t}) => {
+      const outputs = t.outputs || [];
+      if (!matches(word, [t.title, t.content_id, t.input_id, t.language, language(t.language), ...outputs.map(o=>o.material_id)])) return false;
+      if (filter === 'review') return outputs.some(o=>o.intake==='review');
+      if (filter === 'error') return t.error || t.can_retry || outputs.some(o=>o.status==='failed' || ['failed','unknown'].includes(o.intake));
+      return filter !== 'finished' || t.finished;
+    });
+  }
+  function reviewable() {
+    return visibleTargets().flatMap(({t})=>(t.outputs || []).filter(o=>o.intake==='review').map(o=>o.id));
+  }
+  function showChecks() {
+    const ids = reviewable();
+    const count = ids.filter(id => state.selected.has(id)).length;
+    $('reviewBar').hidden = !!state.batch.daily || !ids.length;
+    $('checkAll').checked = !!ids.length && count === ids.length;
+    $('checkAll').indeterminate = !!count && count < ids.length;
+    $('approve').textContent = `确认入库（${count}）`;
+    $('approve').disabled = state.busy || !count;
+    document.querySelectorAll('#targets [data-check]').forEach(input => {
+      input.checked = state.selected.has(input.dataset.check);
+    });
+  }
+
+  function showTargets() {
+    if (!state.batch) return;
+    const list = visibleTargets();
+    $('targetControls').hidden = !state.batch.targets.length;
+    $('targetCount').textContent = `共 ${list.length} 个剧目版本`;
+    $('targets').innerHTML = list.map(({t,i})=>targetHtml(t,i)).join('') ||
+      empty(state.batch.unavailable ? '任务明细暂不可用' : state.batch.targets.length ? '没有匹配的剧目' : '暂无剧目明细');
+    $('expand').disabled = !list.length;
+    $('expand').textContent = document.querySelector('.target:not([open])') ? '全部展开' : '全部收起';
+    showChecks();
+  }
+  function showBatch(b) {
+    state.batch = b;
+    b.targets ||= [];
+    $('summary').innerHTML = batchSummary(b);
+    showTargets();
+  }
+
+  async function loadData() {
+    state.loading = true;
+    const seq = ++state.seq, templates = state.view === 'templates';
+    const path = templates ? '/templates' : state.batchId ? urlFor(state.batchId) : '/batches';
+    try {
+      const data = await api(path);
+      if (seq !== state.seq) return;
+      if (state.batchId) showBatch(data);
+      else {
+        state.items = data.items || [];
+        showList();
+      }
+      const time = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+      $('updated').textContent = `每 5 秒刷新 · ${time} 更新`;
+      message('notice', data.warning || (templates && state.optionsError));
+    } catch (err) {
+      if (seq !== state.seq) return;
+      if (err.status === 401 || err.status === 403) {
+        $('workspace').hidden = true;
+        message('gate', err.status === 401 ? '登录已失效，请刷新后重新登录。' : err.message);
+        return;
+      }
+      message('notice', '刷新失败，' + err.message);
+      if (!state.batch && !state.items.length) $(state.batchId ? 'summary' : 'entries').innerHTML = empty('未取得数据', '请稍后刷新。');
+    } finally {
+      if (seq === state.seq) state.loading = false;
+    }
+  }
+  function activeKey() { return state.view === 'templates' ? 'clipTemplates' : 'clipBatches'; }
+  function route() {
+    const hash = location.hash.slice(1);
+    const isTemplates = !hash || hash === 'templates';
+    state.view = isTemplates ? 'templates' : 'tasks';
+    state.batchId = hash.startsWith('task/') ? decodeURIComponent(hash.slice(5)) : '';
+    state.items = [];
+    state.batch = null;
+    state.expanded.clear();
+    state.selected.clear();
+    $('toggleNav').setAttribute('aria-expanded','false');
+    $('quickNav').classList.remove('open');
+    window.QuickNav.setActive('#quickNav', activeKey());
+    $('templatesTab').removeAttribute('aria-current');
+    $('tasksTab').removeAttribute('aria-current');
+    $(state.view+'Tab').setAttribute('aria-current','page');
+    $('search').value = $('targetSearch').value = $('targetFilter').value = '';
+    $('search').placeholder = isTemplates ? '搜索模板名、产品或创建人' : '搜索批次、模板名、日期或创建人';
+    $('filter').innerHTML = choices([['', '全部状态'], ['daily','每日自动'], ...(isTemplates ?
+      [['on','已启用'], ['off','已停用']] : Object.entries(statuses).map(([k,v])=>[k,v[0]]))]);
+    $('resultCount').textContent = '';
+    $('live').hidden = isTemplates;
+    $('updated').textContent = '正在读取…';
+    $('create').hidden = !isTemplates;
+    $('returnTemplates').hidden = isTemplates;
+    $('list').hidden = !!state.batchId;
+    $('detail').hidden = !state.batchId;
+    $('targetControls').hidden = true;
+    $('targets').replaceChildren();
+    $(state.batchId ? 'summary' : 'entries').innerHTML = empty('正在读取…');
+    message('notice','');
+    window.scrollTo(0,0);
+    loadData();
+  }
+
+  function refreshMode(useDefault = true) {
+    const independent = $('mode').value === 'independent';
+    $('variants').disabled = independent;
+    $('variants').min = 1;
+    if (independent) $('variants').value = 1;
+    else if (useDefault) $('variants').value = $('mode').value === 'variant' ? 5 : 2;
+    $('modeHint').textContent = independent ? '每条使用不同选段。可用剪法不足时显示缺口。' :
+      '同一剪法可生成多个画面版本。制作条数为最终成片数，包含所有版本。';
+  }
+  function duration(t) {
+    const longer = $('style').value === 'long';
+    for (const key of ['minSeconds','maxSeconds']) {
+      $(key).min = longer ? 600 : 10;
+      $(key).max = longer ? 1200 : 600;
+    }
+    $('minSeconds').value = t?.min_seconds ?? (longer ? 600 : 60);
+    $('maxSeconds').value = t?.max_seconds ?? (longer ? 1200 : 180);
+  }
+  function languageHint() {
+    const count = $('languages').querySelectorAll('[aria-pressed=true]').length;
+    $('languageHint').textContent = count ? `已选 ${count} 种语言` : '未指定语言，将匹配所有可用语言。';
+  }
+  function setProduct() {
+    const p = state.options.products.find(item => item.id === Number($('product').value));
+    if (p) $('catalog').value = p.catalog;
+  }
+  async function loadOptions() {
+    if (state.options) return state.options;
+    try {
+      state.options = await api('/options');
+      state.optionsError = '';
+      return state.options;
+    } catch (e) {
+      state.optionsError = '无法获取产品和语言选项。' + e.message;
+      throw e;
+    }
+  }
+  async function editTemplate(t, copy) {
+    const {products, languages} = await loadOptions();
+    $('templateForm').reset();
+    $('editorTitle').textContent = copy ? '复制剪辑任务模板' : t ? '编辑剪辑任务模板' : '新建剪辑任务模板';
+    state.edit = t && !copy ? t : null;
+    $('product').innerHTML = choices([['', products.length ? '选择成片入库产品' : '暂无可用产品'],
+      ...products.map(p => [p.id, `${p.name}（${p.id}）`])]);
+    $('languages').innerHTML = languages.map(l => `<button type="button" data-lang="${esc(l.id)}"
+      aria-pressed="${!!t?.languages?.includes(l.id)}">${esc(l.name)}</button>`).join('');
+    $('name').value = t ? t.name + (copy ? ' 副本' : '') : '';
+    if (t) {
+      $('product').value = t.product_id;
+      $('catalog').value = t.catalog;
+      $('episodes').value = t.free_only ? 'free' : 'all';
+      for (const key of ['distribution','mode','variants','style','intake']) $(key).value = t[key];
+      $('enabled').checked = t.enabled;
+    }
+    duration(t);
+    refreshMode(!t);
+    languageHint();
+    message('editorError', products.length ? '' : '当前账号没有可用素材产品，请核对产品权限。');
+    $('editor').showModal();
+    $('editor').scrollTop = 0;
+    $('name').focus();
+  }
+  function templatePayload() {
+    const p = state.options.products.find(item => item.id === Number($('product').value));
+    if (!p) throw new Error('请选择素材产品。');
+    if (!$('name').value.trim()) throw new Error('请输入模板名称。');
+    if ($('minSeconds').valueAsNumber > $('maxSeconds').valueAsNumber) throw new Error('最短时长不能超过最长时长。');
+    return {
+      ...(state.edit ? {id: state.edit.id, version: state.edit.version} : {}),
+      name: $('name').value.trim(), product_id: p.id, catalog: $('catalog').value,
+      free_only: $('episodes').value === 'free', distribution: $('distribution').value,
+      languages: [...$('languages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
+      mode: $('mode').value, variants: $('variants').valueAsNumber, style: $('style').value,
+      min_seconds: $('minSeconds').valueAsNumber, max_seconds: $('maxSeconds').valueAsNumber,
+      intake: $('intake').value, enabled: $('enabled').checked
+    };
+  }
+
+  function resetPreview() {
+    state.preview = null;
+    $('preview').replaceChildren();
+    $('resolve').classList.add('primary');
+    $('submit').hidden = true;
+    $('quantity').textContent = '';
+    message('orderError','');
+    $('rows').placeholder = $('kind').value === 'drama' ? '123456  20\n123457  30' : 'XEY468  20\nXEY463  30';
+  }
+  function openOrder(t) {
+    state.order = t;
+    $('kind').value = 'drama';
+    $('rows').value = '';
+    $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t)}
+      <small>${t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配'} · ${t.languages?.length ? t.languages.map(x=>esc(language(x))).join('、') : '全部语言'}</small>`;
+    resetPreview();
+    $('order').showModal();
+    $('order').scrollTop = 0;
+    $('rows').focus();
+  }
+  function parseRows() {
+    const rows = [], warnings = [], seen = new Set(), dupes = new Set();
+    $('rows').value.split(/\r?\n/).forEach((line,i) => {
+      if (!line.trim()) return;
+      const cols = line.trim().split(/[\s,，]+/);
+      const [id, count] = cols;
+      if (cols.length !== 2 || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id) ||
+        !/^\d+$/.test(count) || !Number.isSafeInteger(+count) || +count <= 0) {
+        warnings.push(`第 ${i+1} 行格式错误，请填写 ID 和正整数条数。`);
+      } else if (seen.has(id)) {
+        dupes.add(id);
+        warnings.push(`第 ${i+1} 行 ID ${id} 重复，请合并数量。该 ID 暂不提交。`);
+      } else {
+        rows.push({id, count:+count});
+        seen.add(id);
+      }
+    });
+    const valid = rows.filter(x => !dupes.has(x.id));
+    if (!valid.length) throw new Error(warnings.join('\n') || '请填写至少一行 ID 和制作条数。');
+    return {rows:valid, warnings};
+  }
+  function readItems() {
+    const items = [];
+    for (const field of $('preview').querySelectorAll('[data-count]')) {
+      const count = field.valueAsNumber;
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error('制作条数应为非负整数。');
+      if (count) items.push({key:field.dataset.count, count});
+    }
+    if (!items.length) throw new Error('请至少分配 1 条素材。');
+    return items;
+  }
+  function updateQuantity() {
+    try {
+      const items = readItems(), sum = items.reduce((a,b)=>a+b.count,0);
+      const diff = sum - state.preview.initial;
+      $('quantity').textContent = `${items.length} 个版本，共 ${sum} 条${diff ? '（调整 '+(diff>0 ? '+' : '')+diff+' 条）' : ''}`;
+      $('submit').disabled = false;
+    } catch (err) {
+      $('quantity').textContent = err.message;
+      $('submit').disabled = true;
+    }
+  }
+  async function preview() {
+    resetPreview();
+    const {rows, warnings} = parseRows();
+    const {id: template_id, version} = state.order;
+    const kind = $('kind').value;
+    $('preview').innerHTML = '<p class="meta" role="status">正在核对各语言版本和候选集数。多资源、多语言预览可能需要几分钟。</p>';
+    const result = await api('/preview', {template_id, version, kind, rows})
+      .finally(() => $('preview').replaceChildren());
+    const valid = result.items.filter(t=>!t.error && t.key);
+    const byLanguage = new Set();
+    const body = result.items.map(t => {
+      const unavailable = t.error || !t.key;
+      const group = JSON.stringify([t.id,t.language]);
+      const duplicate = !unavailable && byLanguage.has(group);
+      if (!unavailable) byLanguage.add(group);
+      const episodeCount = Array.isArray(t.episodes) ? t.episodes.length : t.episodes;
+      return `<tr>
+        <td data-label="输入 ID">${esc(t.id)}</td>
+        <td data-label="剧名与剧 ID">${esc(t.title || '—')}<small>${esc(t.content_id)}</small>${note(t.error)}</td>
+        <td data-label="语言">${t.language ? esc(language(t.language)) : '—'}${duplicate ? '<small class="amber">同语言多版本</small>' : ''}</td>
+        <td data-label="候选集数">${esc(episodeCount ?? '—')}</td>
+        <td data-label="制作条数">${unavailable ? '跳过' : `<input type="number" aria-label="${esc(t.content_id)} 制作条数" data-count="${esc(t.key)}" min="0" step="1" value="${esc(t.count)}">`}</td>
+      </tr>`;
+    }).join('');
+    state.preview = {token:result.token, initial:valid.reduce((sum,t)=>sum+t.count,0)};
+    $('preview').innerHTML = `<div class="stack"><h3>核对制作数量</h3>
+      <small>可调整各版本条数，填 0 则跳过。制作前会复核每集片源和免费范围。</small>
+      ${note(warnings.join('\n'))}
+      <table><thead><tr><th>输入 ID</th><th>剧名与剧 ID</th><th>语言</th><th>候选集数</th><th>制作条数</th></tr></thead>
+      <tbody>${body}</tbody></table></div>`;
+    $('resolve').classList.remove('primary');
+    $('submit').hidden = !valid.length || !result.token;
+    updateQuantity();
+    $('preview').scrollIntoView({block:'nearest'});
+  }
+
+  // Hold the original request when the server may have accepted it. The same
+  // operation ID confirms the receipt on retry, even across page refreshes.
+  function pendingKey() {
+    const u = state.auth.user;
+    return ['clip-batch', u.tenant_key, u.user_id].join(':');
+  }
+  function pendingOrder(order, done = false) {
+    if (order) {
+      const id = order.request.operation_id;
+      if (done) state.pending = state.pending.filter(v => v.request.operation_id !== id);
+      else if (!state.pending.some(v => v.request.operation_id === id)) state.pending.push(order);
+    }
+    try {
+      if (state.pending.length) sessionStorage.setItem(pendingKey(), JSON.stringify(state.pending));
+      else sessionStorage.removeItem(pendingKey());
+    } catch (_) { /* Keep the in-memory copy if browser storage is unavailable. */ }
+    $('pending').hidden = !state.pending.length;
+    const first = state.pending[0];
+    if (first) {
+      const count = first.request.items.reduce((n,item)=>n+item.count,0);
+      $('pendingText').textContent = `有 ${state.pending.length} 笔提交待核对。重试「${first.name}」${count} 条，如果原请求已受理将返回同一批次。`;
+    }
+  }
+  async function submit(order) {
+    pendingOrder(order);
+    try {
+      const result = await api('/batches', order.request);
+      if (!result.id) throw new Error('未取得有效批次编号');
+      pendingOrder(order,true);
+      $('order').close();
+      location.hash = link(result.id);
+      toast('剪辑任务已创建。');
+    } catch (err) {
+      if ([400,404,409,422].includes(err.status)) {
+        pendingOrder(order,true);
+        throw err;
+      }
+      $('order').close();
+      throw new Error(err.message + '。请按原请求重试，避免重复制作。');
+    }
+  }
+  async function submitPreview() {
+    const items = readItems(), token = state.preview.token;
+    return submit({name:state.order.name, request:{token, items, operation_id:crypto.randomUUID()}});
+  }
+
+  async function run(button, action) {
+    if (state.busy) return;
+    state.busy = true;
+    const dialog = button?.closest('dialog');
+    const id = dialog ? dialog.id + 'Error' : 'notice';
+    const text = button.textContent;
+    const locked = [...(dialog ? dialog.querySelectorAll('button:enabled, select:enabled, input:enabled, textarea:enabled') : [button])];
+    for (const field of locked) field.disabled = true;
+    message(id, '');
+    button.textContent = '处理中…';
+    try {
+      await action();
+    } catch (err) {
+      message(dialog && !dialog.open ? 'notice' : id, err.message || '操作未完成，请稍后重试。');
+    } finally {
+      button.textContent = text;
+      for (const field of locked) field.disabled = false;
+      state.busy = false;
+      if ($('order').open && state.preview) updateQuantity();
+      if (state.batch) showChecks();
+    }
+  }
+
+  function bindTemplates() {
+    $('create').onclick = e => run(e.currentTarget, ()=>editTemplate(null, false));
+    $('entries').onclick = e => {
+      const button = e.target.closest('button[data-action]');
+      if (!button) return;
+      const t = state.items[+button.dataset.index];
+      if (!t || t.daily) return;
+      const action = button.dataset.action;
+      if (action === 'order') return openOrder(t);
+      run(button, async () => {
+        if (action === 'toggle') {
+          await api('/templates', {...t, enabled: !t.enabled});
+          await loadData();
+          toast(t.enabled ? '模板已停用。已提交的任务继续制作。' : '模板已启用。');
+        } else await editTemplate(t, action === 'copy');
+      });
+    };
+    $('product').onchange = setProduct;
+    $('mode').onchange = refreshMode;
+    $('style').onchange = () => duration();
+    $('languages').onclick = e => {
+      const btn = e.target.closest('button[data-lang]');
+      if (btn) btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));
+      languageHint();
+    };
+    $('allLanguages').onclick = () => {
+      $('languages').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+      languageHint();
+    };
+    $('templateForm').onsubmit = e => {
+      e.preventDefault();
+      run($('save'), async () => {
+        await api('/templates', templatePayload());
+        $('editor').close();
+        $('search').value = $('filter').value = '';
+        await loadData();
+        toast('模板已保存。');
+      });
+    };
+    $('rows').oninput = $('kind').onchange = resetPreview;
+    $('preview').oninput = updateQuantity;
+    $('resolve').onclick = () => run($('resolve'), preview);
+    $('submit').onclick = () => run($('submit'), submitPreview);
+    $('recover').onclick = () => run($('recover'), ()=>submit(state.pending[0]));
+  }
+
+  function play(t, o) {
+    $('playerTitle').textContent = t.title || t.content_id;
+    $('sourceInfo').textContent = [language(t.language), '剧 ID '+t.content_id,
+      o.material_id ? '素材 ID '+o.material_id : ''].filter(Boolean).join(' · ') + (o.segments ? '\n'+o.segments : '');
+    message('playerError','');
+    $('video').src = o.url;
+    $('player').showModal();
+  }
+  async function changeBatch(action, data) {
+    const id = state.batchId;
+    const result = await api(urlFor(id) + '/' + action, data);
+    if (id !== state.batchId) return;
+    if (action === 'approve') state.selected.clear();
+    await loadData();
+    toast((action === 'approve' ? '已提交入库 ' : '已提交重试 ') + result.count + ' 项。');
+  }
+  function bindTasks() {
+    $('targetSearch').oninput = $('targetFilter').onchange = showTargets;
+    $('expand').onclick = () => {
+      const expand = !!document.querySelector('.target:not([open])');
+      document.querySelectorAll('.target').forEach(el => { el.open = expand; });
+      $('expand').textContent = expand ? '全部收起' : '全部展开';
+    };
+    $('targets').addEventListener('toggle', e => {
+      const el = e.target;
+      if (el.dataset.key && el.isConnected) {
+        state.expanded.set(el.dataset.key, el.open);
+        $('expand').textContent = document.querySelector('.target:not([open])') ? '全部展开' : '全部收起';
+      }
+    }, true);
+    $('targets').onchange = e => {
+      const id = e.target.dataset.check;
+      if (!id) return;
+      if (e.target.checked) state.selected.add(id);
+      else state.selected.delete(id);
+      showChecks();
+    };
+    $('checkAll').onchange = e => {
+      reviewable().forEach(id => e.target.checked ? state.selected.add(id) : state.selected.delete(id));
+      showChecks();
+    };
+    $('approve').onclick = e => {
+      const ids = reviewable().filter(id=>state.selected.has(id));
+      if (!ids.length || state.batch.daily) return;
+      run(e.currentTarget, ()=>changeBatch('approve',{ids}));
+    };
+    $('targets').onclick = e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      const d = btn.dataset;
+      if (d.play || d.retryOutput) {
+        const [i,k] = (d.play || d.retryOutput).split(',');
+        const t = state.batch.targets[i], o = t.outputs[k];
+        if (d.play) play(t,o);
+        else if (!state.batch.daily) run(btn, ()=>changeBatch('retry',{ids:[o.id]}));
+      } else if (d.retryTarget && !state.batch.daily) {
+        const target_id = state.batch.targets[d.retryTarget].id;
+        run(btn, ()=>changeBatch('retry',{target_id}));
+      }
+    };
+    $('player').onclose = () => {
+      $('video').pause();
+      $('video').removeAttribute('src');
+      $('video').load();
+    };
+    $('video').onerror = () => {
+      if ($('player').open) message('playerError','预览载入失败，请刷新任务后重试或下载成片。');
+    };
+  }
+
+  async function init() {
+    try { state.auth = await request('/api/ui/topbar'); }
+    catch (e) {
+      state.auth = {authenticated:false};
+      message('gate', '未能取得登录状态，请刷新页面。' + e.message);
+    }
+    const auth = state.auth;
+    window.UiTopbar.render({auth, userCard:'#userCard', authButton:'#authButton', refreshButton:'#refreshPage'});
+    $('authButton').onclick = () => window.UiTopbar.handleAuthAction({auth});
+    $('toggleNav').onclick = () => $('toggleNav').setAttribute('aria-expanded',String($('quickNav').classList.toggle('open')));
+    window.QuickNav.render({container:'#quickNav', auth,
+      activeKey: !location.hash || location.hash === '#templates' ? 'clipTemplates' : 'clipBatches'})
+      .then(()=>window.QuickNav.setActive('#quickNav',activeKey()));
+    if (!auth.authenticated) {
+      if (!$('gate').textContent.includes('未能')) message('gate', '请先使用飞书登录，再查看剪辑模板与制作任务。');
+      return;
+    }
+    if (!auth.user?.is_admin && !auth.user?.permissions?.video_editing) {
+      message('gate','当前账号暂无视频剪辑权限，请联系管理员。');
+      return;
+    }
+    $('gate').hidden = true;
+    $('workspace').hidden = false;
+    bindTemplates();
+    bindTasks();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(pendingKey()) || 'null');
+      if (Array.isArray(saved)) {
+        state.pending = saved.filter(o=>o?.request?.operation_id && Array.isArray(o.request.items));
+        pendingOrder();
+      }
+    } catch (_) { /* No recoverable draft in this session. */ }
+    document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+    document.querySelectorAll('dialog').forEach(d=>d.oncancel=e=>{if(state.busy)e.preventDefault();});
+    $('filter').onchange = $('search').oninput = showList;
+    $('refreshData').onclick = () => run($('refreshData'),loadData);
+    window.addEventListener('hashchange', route);
+    route();
+    loadOptions().then(()=>{
+      if (state.batch) showTargets();
+      else if (state.items.length) showList();
+    }).catch(e=>{if (state.view === 'templates') message('notice',state.optionsError);});
+    function poll() {
+      if (!state.busy && !document.hidden && !$('workspace').hidden && state.view === 'tasks' && !state.loading) loadData();
+    }
+    setInterval(poll,5000);
+    document.addEventListener('visibilitychange', poll);
+  }
+  init();
+})();

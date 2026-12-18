@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>AI 投放素材剪辑 · AI 后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css">
+  <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
+  <script defer src="/quick-nav.js?v=20261218-clip"></script>
+  <script defer src="/ui-topbar.js"></script>
+  <script defer src="/clip-batches.js?v=20261218-1"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">AI</div>
+      <div><strong>AI自动后台</strong><span>ai.yingliangads.com</span></div>
+      <button type="button" id="toggleNav" aria-expanded="false" aria-controls="quickNav">后台导航</button>
+    </div>
+    <nav id="quickNav" class="nav" aria-label="后台导航"></nav>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div>
+        <div class="crumb">视频剪辑</div>
+        <h1>AI 投放素材剪辑</h1>
+      </div>
+      <div class="top-actions">
+        <div id="userCard" class="user-card"></div>
+        <button id="refreshPage" type="button">刷新页面</button>
+        <button id="authButton" type="button">登录</button>
+      </div>
+    </header>
+    <div id="gate" class="empty" role="status">正在读取登录状态…</div>
+    <div id="workspace" hidden>
+      <nav class="tabs" aria-label="视频剪辑">
+        <a id="templatesTab" href="#templates">剪辑任务模板</a>
+        <a id="tasksTab" href="#tasks">制作任务</a>
+        <div class="refresh" id="live" hidden>
+          <span id="updated"></span>
+          <button type="button" class="link" id="refreshData">刷新数据</button>
+        </div>
+      </nav>
+      <div class="notice" role="alert" id="notice" hidden></div>
+      <div class="notice" role="status" id="pending" hidden>
+        <span id="pendingText"></span>
+        <button type="button" id="recover">按原请求重试</button>
+      </div>
+      <section id="list">
+        <div class="bar">
+          <div class="actions">
+            <input id="search" type="search" autocomplete="off" aria-label="搜索">
+            <select id="filter" aria-label="筛选状态"></select>
+          </div>
+          <div class="actions">
+            <span class="meta" id="resultCount"></span>
+            <button class="primary" id="create" type="button">＋ 新建模板</button>
+            <a class="button" href="#templates" id="returnTemplates" hidden>从模板发起剪辑</a>
+          </div>
+        </div>
+        <div id="entries"></div>
+      </section>
+      <section id="detail" hidden>
+        <a href="#tasks" class="back">‹ 返回制作任务</a>
+        <div id="summary"></div>
+        <div id="targetControls" hidden>
+          <div class="bar">
+            <div class="actions">
+              <input type="search" id="targetSearch" placeholder="搜索剧名、ID、语言或素材 ID" aria-label="搜索剧目或素材">
+              <select id="targetFilter" aria-label="筛选剧目">
+                <option value="">全部剧目</option>
+                <option value="review">有待审核成片</option>
+                <option value="error">有异常或缺口</option>
+                <option value="finished">有成片</option>
+              </select>
+            </div>
+            <div class="actions">
+              <span class="meta" id="targetCount"></span>
+              <button type="button" id="expand">全部展开</button>
+            </div>
+          </div>
+          <div class="bar review-bar" id="reviewBar" hidden>
+            <label class="check"><input type="checkbox" id="checkAll">选择当前筛选下的待审核成片</label>
+            <button type="button" class="primary" id="approve" disabled>确认入库</button>
+          </div>
+        </div>
+        <div id="targets"></div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="editor" aria-labelledby="editorTitle">
+    <form id="templateForm">
+      <div class="dialog-head">
+        <h2 id="editorTitle">新建剪辑任务模板</h2>
+        <button type="button" data-close aria-label="关闭" class="close">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field"><label for="name">模板名称</label><input id="name" required maxlength="100" placeholder="例如 DramaWave · 免费集 · 多语言" autocomplete="off"></div>
+        <fieldset class="grid">
+          <legend>取片与数量</legend>
+          <label class="field">素材产品<select required id="product"></select></label>
+          <label class="field">来源剧库<select id="catalog" required>
+            <option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option>
+          </select></label>
+          <label class="field">剧集范围<select id="episodes">
+            <option value="free">仅免费集</option><option value="all">全部可用集</option>
+          </select></label>
+          <label class="field">资源 ID 的数量分配<select id="distribution">
+            <option value="total">按资源总量分配</option><option value="each">每种语言各做指定数量</option>
+          </select></label>
+          <div class="field full">
+            <div class="bar"><span>目标语言</span><button class="link" id="allLanguages" type="button">清空选择</button></div>
+            <div id="languages" class="languages" role="group" aria-label="目标语言"></div>
+            <small id="languageHint"></small>
+          </div>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>剪辑与入库</legend>
+          <label class="field">剪辑方式<select id="mode">
+            <option value="independent">独立剪辑</option><option value="variant">裂变剪辑</option><option value="mixed">混合剪辑</option>
+          </select></label>
+          <label class="field">每套剪法的版本数<input id="variants" type="number" required min="1" max="5" step="1" value="1"></label>
+          <small class="full" id="modeHint"></small>
+          <label class="field">剪辑策略<select id="style">
+            <option value="hook">爆点引流</option><option value="long">连贯剧情</option>
+          </select></label>
+          <div class="field">
+            <span>目标时长（秒）</span>
+            <div class="duration"><input required type="number" id="minSeconds" min="1" aria-label="最短时长（秒）"><span>至</span><input required type="number" id="maxSeconds" min="1" aria-label="最长时长（秒）"></div>
+          </div>
+          <label class="field full">入库方式<select id="intake">
+            <option value="auto">自动入库 · 成片检查通过后自动写入所选产品</option>
+            <option value="review">人工审核 · 预览并勾选后批量入库</option>
+          </select></label>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="enabled" checked>启用模板</label>
+      </div>
+      <div class="dialog-foot">
+        <div role="alert" class="error" id="editorError"></div>
+        <button type="button" data-close>取消</button>
+        <button class="primary" type="submit" id="save">保存模板</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="order" aria-labelledby="orderTitle">
+    <div class="dialog-head">
+      <h2 id="orderTitle">发起剪辑</h2>
+      <button type="button" class="close" data-close aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body">
+      <div id="orderConfig"></div>
+      <label class="field" for="kind">ID 类型
+        <select id="kind"><option value="drama">剧 ID · 单个语言版本</option><option value="resource">资源 ID · 关联语言版本</option></select>
+      </label>
+      <label class="field" for="rows">ID 和制作条数
+        <textarea id="rows" rows="4" spellcheck="false" aria-describedby="pasteHint"></textarea>
+        <small id="pasteHint">每行一个 ID 和对应条数，支持用空格、逗号或制表符分隔。可直接粘贴表格中的两列。</small>
+      </label>
+      <div id="preview"></div>
+    </div>
+    <div class="dialog-foot">
+      <div class="error" id="orderError" role="alert"></div>
+      <span id="quantity" aria-live="polite"></span>
+      <button type="button" id="resolve" class="primary">预览分配</button>
+      <button type="button" id="submit" hidden class="primary">确认制作</button>
+    </div>
+  </dialog>
+
+  <dialog id="player" aria-labelledby="playerTitle">
+    <div class="dialog-head">
+      <h2 id="playerTitle">成片预览</h2>
+      <button type="button" data-close aria-label="关闭" class="close">×</button>
+    </div>
+    <video controls playsinline preload="metadata" id="video"></video>
+    <div class="dialog-body">
+      <div class="error" role="alert" id="playerError"></div>
+      <div id="sourceInfo"></div>
+    </div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
