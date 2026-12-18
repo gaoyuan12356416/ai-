@@ -282,6 +282,8 @@ def render(data):
     print("占比\tToken\t项目\t缺用量记录 / 未匹配业务回执")
     for item in data["projects"]:
         pct = f"{item['percent']:.2f}%" if item["percent"] is not None else "—"
+        if item["tokens"] and item["percent"] < 0.01:
+            pct = f"{item['percent']:.4f}%" if item["percent"] else "<0.0001%"
         tokens = f"{item['tokens']:,}" if item["tokens"] is not None else "—"
         print(f"{pct}\t{tokens}\t{item['project']}\t{item['unknown']} / {item['unmatched_receipts']}")
     print("按已记录的输入加输出统计。缓存与推理不重复相加。— 表示无可计量记录。")
