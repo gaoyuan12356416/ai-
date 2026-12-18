@@ -1,12 +1,12 @@
 """Bounded manual worker using existing prepare-only GPU and Graph transports."""
 from __future__ import annotations
 
-import hashlib
 import json
 import random
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -14,24 +14,37 @@ from features.fb_auto_posts.publisher import GraphResult
 from .core import DomainError
 from . import moboreels
 from . import dw_assets
-from .links import publish_link, short_url, validate_long_url
+from .links import BASE_URL, publish_link, short_url, validate_long_url
 
 
-def public_link_readback(url, expected_sha):
-    """Read only our immutable wrapper, never follow the W2A redirect."""
+def _read_wrapper(session, url, label):
+    with session.get(url, timeout=(5, 15), allow_redirects=False, stream=True) as response:
+        if response.status_code != 200:
+            raise DomainError("short_link_public_unavailable", f"短链{label}读回失败，尚未发布", 503)
+        body = bytearray()
+        for chunk in response.iter_content(16384):
+            body.extend(chunk)
+            if len(body) > 1024 * 1024:
+                raise DomainError("short_link_public_mismatch", f"短链{label}内容过大，尚未发布", 503)
+        return body
+
+
+def public_link_readback(ledger_id, content_id):
+    """Compare the public response with the registered projection of the same frozen file."""
+    url = short_url(ledger_id)
     session = requests.Session()
     session.trust_env = False
     try:
-        with session.get(url, timeout=(5, 15), allow_redirects=False, stream=True) as response:
-            body = bytearray()
-            if response.status_code != 200:
-                raise DomainError("short_link_public_unavailable", "短链公网读回失败，尚未发布", 503)
-            for chunk in response.iter_content(16384):
-                body.extend(chunk)
-                if len(body) > 1024 * 1024:
-                    raise DomainError("short_link_public_mismatch", "短链公网内容过大，尚未发布", 503)
-            if hashlib.sha256(body).hexdigest() != expected_sha:
-                raise DomainError("short_link_public_mismatch", "短链公网内容与冻结文件不一致", 503)
+        # ai-public-links materialize() re-reads the immutable source and binds its
+        # SHA and the public ID to this path. A collision may have changed the ID.
+        expected = _read_wrapper(session, "http://127.0.0.1:18968" + urlsplit(url).path, "脱敏服务")
+        targets = re.findall(rb'<link\s+rel="canonical"\s+href="([^"]+)"', expected, re.I)
+        pattern = re.escape(BASE_URL.encode()) + rb'\?af_c_id=[0-9a-f]{32}&amp;af_dp=([A-Za-z0-9_-]{1,128})'
+        target = re.fullmatch(pattern, targets[0]) if len(targets) == 1 else None
+        if not target or target[1].decode() != str(content_id):
+            raise DomainError("short_link_public_mismatch", "短链脱敏目标与冻结剧集或归因格式不一致", 503)
+        if _read_wrapper(session, url, "公网") != expected:
+            raise DomainError("short_link_public_mismatch", "短链公网内容与登记的脱敏页面不一致", 503)
     except requests.RequestException:
         raise DomainError("short_link_public_unavailable", "短链公网读回暂不可用", 503) from None
     finally:
@@ -170,7 +183,7 @@ class Worker:
             result = self.link_writer(self.short_link_root, task["ledger_id"], task["long_url"], owner_user=self.short_link_owner)
             if result["short_url"] != task["short_url"] or result["long_url"] != task["long_url"]:
                 raise DomainError("short_link_identity_mismatch", "短链写入身份不一致", 409)
-            self.readback(task["short_url"], result["sha256"])
+            self.readback(task["ledger_id"], task["content_id"])
             return self.store.finish_stage(task, "link", result)
         except Exception as exc:
             safe = exc if hasattr(exc, "code") else DomainError("short_link_unavailable", "短链写入暂不可用", 503)
