@@ -46,6 +46,8 @@ class FakeServer:
             self.owner.usage_accounts.append(self.account)
             if self.account == "original":
                 return self.owner.original_limits
+            if self.account == "backup2":
+                return self.owner.backup2_limits
             if len(self.owner.readbacks) > 1:
                 return self.owner.readbacks.pop(0)
             return self.owner.readbacks[0]
@@ -94,6 +96,146 @@ class AccountWatchTests(unittest.TestCase):
         watch.state.update(active="original", phase="fallback_complete")
         watch.save()
         return watch
+
+    def enroll_backup2(self):
+        watch = self.watch()
+        self.backup2_limits = limits(20, 1)
+        m.atomic_json(watch.home("backup2") / "auth.json", auth("backup2"))
+        watch.register_backup2()
+        self.usage_accounts.clear()
+        return self.watch()
+
+    def test_enrollment_rejects_duplicate_unknown_and_replacement_logins(self):
+        watch = self.start_on_original()
+        live = (self.active / "auth.json").read_bytes()
+        for account in ("new", "original", "backup2"):
+            self.backup2_limits = {}
+            m.atomic_json(watch.home("backup2") / "auth.json", auth(account))
+            with self.assertRaises(ValueError):
+                watch.register_backup2()
+            self.assertNotIn("backup2", self.watch().state["identities"])
+        watch = self.enroll_backup2()
+        self.assertEqual(watch.state["active"], "original")
+        with self.assertRaises(ValueError):
+            watch.register_backup2()
+        self.assertEqual(live, (self.active / "auth.json").read_bytes())
+        self.assertEqual(self.reset_calls, [])
+
+    def test_backup2_is_cold_until_both_empty_then_yields_to_either_recovery(self):
+        watch = self.enroll_backup2()
+        self.readbacks = [limits(92, 1)]
+        self.original_limits = limits(79, 1)
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.original_limits = limits(100, 1)
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertNotIn("backup2", self.usage_accounts)
+        self.readbacks = [limits(100, 1)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "backup2")
+        self.assertEqual(self.usage_accounts[-3:], ["new", "original", "backup2"])
+        self.assertEqual(m.read_json(self.active / "auth.json"), auth("backup2"))
+        live = auth("backup2")
+        live["last_refresh"] = "latest"
+        m.atomic_json(self.active / "auth.json", live)
+        watch = self.watch()
+        watch.tick()
+        self.assertEqual(watch.state["lastEvent"]["event"], "backup2_active")
+        self.assertEqual(watch.state["lastUsage"]["remainingPercent"], 80)
+        self.original_limits = limits(99.9, 1)
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.assertEqual(m.read_json(watch.home("backup2") / "auth.json"), live)
+        self.original_limits = limits(100, 1)
+        watch.tick()
+        self.assertEqual(watch.state["active"], "backup2")
+        self.readbacks = [limits(99.9, 1)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_recovery_from_backup2_follows_weekly_threshold_and_short_window(self):
+        self.start_on_original()
+        watch = self.enroll_backup2()
+        self.original_limits = limits(100)
+        blocked = limits(15, 1)
+        blocked["rateLimits"]["secondary"] = {"usedPercent": 100, "windowDurationMins": 300}
+        self.readbacks = [blocked]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "backup2")
+        self.original_limits = limits(15)
+        self.readbacks = [limits(90, 1)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "original")
+        self.original_limits = limits(100)
+        self.readbacks = [blocked]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "backup2")
+        self.original_limits = limits(15)
+        self.readbacks = [limits(89.9, 1)]
+        watch.tick()
+        self.assertEqual(watch.state["active"], "new")
+        self.assertEqual(self.usage_accounts[-1], "new")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_no_switch_or_reset_based_on_unknown_or_wrong_backup(self):
+        self.start_on_original()
+        watch = self.enroll_backup2()
+        zero = limits(100, 3)
+        for account in ("new", "original", "backup2"):
+            self.readbacks = [{} if account == "new" else zero]
+            self.original_limits = {} if account == "original" else zero
+            self.backup2_limits = {} if account == "backup2" else limits(10)
+            watch.tick()
+            self.assertEqual(watch.state["active"], "original")
+            self.assertEqual(watch.state["lastEvent"]["event"], "usage_unknown")
+            self.assertEqual(watch.state["lastEvent"]["account"], account)
+        m.atomic_json(watch.home("backup2") / "auth.json", auth("other"))
+        with self.assertRaises(ValueError):
+            watch.tick()
+        self.assertEqual(m.read_json(self.active / "auth.json"), auth("original"))
+        self.assertEqual(self.reset_calls, [])
+
+    def test_interrupted_handoff_to_backup2_respects_lock_and_reconciles_live_identity(self):
+        self.start_on_original()
+        watch = self.enroll_backup2()
+        self.original_limits = limits(100)
+        self.readbacks = [limits(100, 1)]
+        with patch.object(m, "credential_switch_window", side_effect=m.Deferred("busy")):
+            with self.assertRaises(m.Deferred):
+                watch.tick()
+        self.assertEqual(m.read_json(self.active / "auth.json"), auth("original"))
+        with patch.object(watch, "finish_switch", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                watch.tick()
+        self.assertEqual(self.watch().state["pendingSwitch"]["to"], "backup2")
+        watch = self.watch()
+        watch.tick()
+        self.assertNotIn("pendingSwitch", watch.state)
+        self.assertEqual(watch.state["active"], "backup2")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_reset_requires_three_zeros_and_retains_same_request_across_backup2(self):
+        watch = self.enroll_backup2()
+        self.original_limits = self.backup2_limits = limits(100, 4)
+        self.readbacks = [limits(100, 1)]
+        self.reset_results = [TimeoutError("lost response"), "alreadyRedeemed"]
+        with self.assertRaises(TimeoutError):
+            watch.tick()
+        self.backup2_limits = limits(30, 4)
+        watch = self.watch()
+        watch.tick()
+        self.assertEqual(watch.state["active"], "backup2")
+        watch.tick()
+        self.assertEqual(len(self.reset_calls), 1)
+        self.backup2_limits = limits(100, 4)
+        self.readbacks = [limits(100, 0), limits(0, 0)]
+        watch.tick()
+        self.assertEqual(self.reset_homes, [self.active, watch.home("new")])
+        self.assertEqual(self.reset_calls, [self.reset_calls[0]] * 2)
+        self.assertNotIn("pendingReset", watch.state)
+        self.assertEqual(watch.state["active"], "new")
 
     def test_short_window_does_not_replace_weekly_remaining(self):
         result = limits(15)

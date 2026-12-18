@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use both Codex accounts' allowance before redeeming a new-account reset.
+"""Use the primary and registered backup allowances before a primary reset.
 
 Only official app-server account methods are used. No inference is started.
 Running Codex sessions are never interrupted or logged out.
@@ -369,6 +369,21 @@ class Watch:
             self.state["phase"] = "fallback_complete"
             self.event("new_login_registered", usage=summary)
 
+    def register_backup2(self):
+        """Enroll an isolated login without touching the live credential."""
+        identities = self.state["identities"]
+        if "new" not in identities or "backup2" in identities:
+            raise ValueError("expected an existing primary and an unregistered second backup")
+        home = self.home("backup2")
+        identity = auth_identity(read_json(home / "auth.json"))
+        if identity in identities.values():
+            raise ValueError("second backup duplicates an existing account")
+        summary = summarize_usage(self.usage(home, identity))
+        if summary["remainingPercent"] is None:
+            raise ValueError("second backup allowance is unknown")
+        identities["backup2"] = identity
+        self.event("backup2_registered", usage=summary)
+
     def verify_reset(self, summary):
         """Use restored new-account quota while retaining any unconfirmed charge."""
         pending = self.state.get("pendingReset")
@@ -383,12 +398,12 @@ class Watch:
             # receipt, even if usable quota and a lower credit balance are visible.
             before, now = pending.get("creditsBefore"), summary["resetCredits"]
             if not pending.get("recoveryObserved") and before is not None and now is not None and now < before:
-                if self.state["active"] == "original" and self.primary_ready(summary):
+                if self.state["active"] != "new" and self.primary_ready(summary):
                     self.switch("new", "new_quota_available_after_request", summary)
                     return True
                 pending["recoveryObserved"] = True
             return False
-        if self.state["active"] == "original":
+        if self.state["active"] != "new":
             if not self.primary_ready(summary):
                 # A confirmed reset receipt must not bypass weekly preference.
                 # If the fallback is also empty, tick can still use this quota.
@@ -403,6 +418,8 @@ class Watch:
         return True
 
     def reset_new(self, home, usage, summary):
+        no_credit = ("all_exhausted_no_credit" if "backup2" in self.state["identities"]
+                     else "both_exhausted_no_credit")
         pending = self.state.get("pendingReset")
         if pending and pending.get("outcome") in RESET_ACCEPTED:
             if pending["outcome"] == "alreadyRedeemed" and pending.get("recoveryObserved"):
@@ -416,7 +433,7 @@ class Watch:
         if not pending and (count is None or count == 0):
             if count == 0:
                 self.state.pop("resetNotEligibleAt", None)
-            self.event("reset_credit_count_unknown" if count is None else "both_exhausted_no_credit",
+            self.event("reset_credit_count_unknown" if count is None else no_credit,
                        account="new", usage=summary)
             return
         credit = choose_credit(usage)
@@ -451,10 +468,21 @@ class Watch:
         elif outcome in RESET_DECLINED:
             self.state.pop("pendingReset", None)
             self.state["resetNotEligibleAt"] = usage_signature
-            self.event("both_exhausted_no_credit" if outcome == "noCredit" else "reset_not_yet_eligible",
+            self.event(no_credit if outcome == "noCredit" else "reset_not_yet_eligible",
                        account="new", usage=summary)
         else:
             self.event("reset_outcome_unknown", account="new")
+
+    def read_allowance(self, account):
+        # Only the live copy has the latest refresh token for the active account.
+        active = self.state["active"] == account
+        home = self.active_home if active else self.home(account)
+        usage = self.usage(home, self.expected(account))
+        summary = summarize_usage(usage)
+        if active:
+            self.state["lastUsage"] = {"account": account, "at": int(time.time()), **summary}
+            self.save()
+        return usage, summary
 
     def tick(self):
         self.reconcile_switch()
@@ -462,64 +490,76 @@ class Watch:
             self.register_new_login()
             return
         active = self.state["active"]
-        if active == "original":
-            # Check the preferred account first, even if the fallback still
-            # has quota or its login has stopped working.
-            new_home = self.home("new")
-            try:
-                new_usage = self.usage(new_home, self.expected("new"))
-            except (RpcError, OSError, ValueError, TimeoutError):
-                new_usage = {}
-            new_summary = summarize_usage(new_usage)
-            if self.verify_reset(new_summary):
-                return
-            if self.primary_ready(new_summary):
-                self.state.pop("resetNotEligibleAt", None)
-                self.switch("new", "new_quota_available", new_summary)
-                return
-        usage = self.usage(self.active_home, self.expected(active))
-        current = summarize_usage(usage)
-        self.state["lastUsage"] = {"account": active, "at": int(time.time()), **current}
-        self.save()
-        remaining = current["remainingPercent"]
-        if remaining is None:
+        new_home = self.active_home if active == "new" else self.home("new")
+        try:
+            new_usage, new_summary = self.read_allowance("new")
+        except (RpcError, OSError, ValueError, TimeoutError):
+            if active == "new":
+                raise
+            new_usage, new_summary = {}, summarize_usage({})
+        remaining = new_summary["remainingPercent"]
+        if active == "new" and remaining is None:
             self.event("usage_unknown", account=active)
             return
+        if self.verify_reset(new_summary) and (active != "new" or self.primary_ready(new_summary)):
+            return
         if active == "new":
-            if self.verify_reset(current) and self.primary_ready(current):
-                return
-            weekly = current["weeklyRemainingPercent"]
+            weekly = new_summary["weeklyRemainingPercent"]
             if remaining > 0 and weekly is None:
-                self.event("weekly_usage_unknown", account="new", usage=current)
+                self.event("weekly_usage_unknown", account="new", usage=new_summary)
                 return
             if remaining > 0 and weekly >= self.state["thresholdPercent"]:
                 self.state.pop("resetNotEligibleAt", None)
-                self.event("new_account_healthy", usage=current)
+                self.event("new_account_healthy", usage=new_summary)
                 return
-            new_home = self.active_home
-            new_usage, new_summary = usage, current
-            original = summarize_usage(self.usage(self.home("original"), self.expected("original")))
-            if original["remainingPercent"] is None:
-                self.event("usage_unknown", account="original")
-                return
-            if original["remainingPercent"] > 0:
-                self.switch("original", "new_below_threshold", original)
-                return
-        else:
-            if new_summary["remainingPercent"] is None:
-                self.event("usage_unknown", account="new")
-                return
-            if remaining > 0:
-                self.event("fallback_active", usage=current, primaryUsage=new_summary)
-                return
-        if new_summary["remainingPercent"] > 0:
+        elif self.primary_ready(new_summary):
             self.state.pop("resetNotEligibleAt", None)
-            if active == "original":
+            self.switch("new", "new_quota_available", new_summary)
+            return
+
+        try:
+            _, original = self.read_allowance("original")
+        except (RpcError, OSError, ValueError, TimeoutError):
+            if active != "backup2":
+                raise
+            original = summarize_usage({})
+        fallback = original["remainingPercent"]
+        if fallback is None and not (active == "backup2" and (remaining or 0) > 0):
+            self.event("usage_unknown", account="original")
+            return
+        if fallback is not None and fallback > 0:
+            if active != "original":
+                reason = "new_below_threshold" if active == "new" else "original_quota_available"
+                self.switch("original", reason, original)
+            elif remaining is None:
+                self.event("usage_unknown", account="new")
+            else:
+                self.event("fallback_active", usage=original, primaryUsage=new_summary)
+            return
+        if remaining is None:
+            self.event("usage_unknown", account="new")
+            return
+        if remaining > 0:
+            self.state.pop("resetNotEligibleAt", None)
+            if active != "new":
                 self.switch("new", "new_quota_available", new_summary)
             else:
                 self.event("new_quota_available", usage=new_summary)
             return
-        # Both accounts reported zero in this tick; a retry still belongs to the new account.
+
+        # Only consult backup2 when both higher-priority accounts reported zero this tick.
+        if "backup2" in self.state["identities"]:
+            _, backup = self.read_allowance("backup2")
+            if backup["remainingPercent"] is None:
+                self.event("usage_unknown", account="backup2")
+                return
+            if backup["remainingPercent"] > 0:
+                if active == "backup2":
+                    self.event("backup2_active", usage=backup, primaryUsage=new_summary, originalUsage=original)
+                else:
+                    self.switch("backup2", "primary_and_original_exhausted", backup)
+                return
+        # All registered allowances are zero. Even a retry belongs only to the primary.
         self.reset_new(new_home, new_usage, new_summary)
 
 
@@ -527,7 +567,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("/mnt/data-disk/codex-accounts"))
     parser.add_argument("--active-home", type=Path, default=Path("/root/.codex"))
-    parser.add_argument("command", choices=("init", "tick", "status", "return-original"))
+    parser.add_argument("command", choices=("init", "tick", "status", "register-backup2", "return-original"))
     args = parser.parse_args()
     import fcntl
     args.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -551,6 +591,7 @@ def main():
         watch = Watch(args.root, args.active_home)
         if args.command == "status":
             safe = {k: v for k, v in watch.state.items() if k != "identities"}
+            safe["backup2Registered"] = "backup2" in watch.state["identities"]
             if "pendingReset" in safe:
                 safe["pendingReset"] = {k: v for k, v in safe["pendingReset"].items() if k != "creditId"}
             print(json.dumps(safe, ensure_ascii=False, indent=2))
@@ -558,6 +599,8 @@ def main():
         try:
             if args.command == "tick":
                 watch.tick()
+            elif args.command == "register-backup2":
+                watch.register_backup2()
             elif watch.state["active"] != "original":
                 watch.switch("original", "operator_return_original")
         except Deferred as exc:
