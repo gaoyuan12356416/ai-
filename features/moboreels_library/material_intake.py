@@ -260,10 +260,12 @@ class MaterialIntake:
         if not existing:
             expected.update(name=req["name"], initiator=req["initiator"])
         row = rows[0]
+        # The Mobo custom library requires country on the request but can
+        # store an empty string. A populated conflicting country is an error.
         if (len(rows) != 1 or not _positive(row.get("id")) or not _positive(row.get("initiator"))
                 or any(str(row.get(k)) != str(v) for k, v in expected.items())
                 or str(row.get("language")).lower().replace("_", "-") != req["language"]
-                or str(row.get("country")).upper() != req["country"]):
+                or str(row.get("country")).upper() not in ("", req["country"])):
             return "", "", "同签名素材的产品、剧目或归属不符，已停止重复提交"
         mid = str(row["id"])
         if receipt_id and not _positive(receipt_id):

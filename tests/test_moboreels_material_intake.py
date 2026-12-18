@@ -156,6 +156,15 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("sensitive", error)
         self.http.post.assert_called_once()
 
+    def test_mobo_empty_country_still_requires_language_and_exact_receipt(self):
+        row = dict(self.row, country="")
+        self.db._read.side_effect = [[row], [self.link], [dict(row, country="XX")],
+                                     [dict(row, language="")], [row], [dict(self.link, source_id=404)]]
+        self.assertEqual(self.io.formal(self.req, "71"), ("89", "71", ""))
+        for _ in range(3):
+            self.assertTrue(self.io.formal(self.req, "71")[2])
+        self.http.post.assert_not_called()
+
     def test_formal_readback_distinguishes_receipt_from_material_and_other_operator(self):
         self.db._read.side_effect = [[self.row], [self.link]]
         self.assertEqual(self.io.formal(self.req, receipt_id="71"), ("89", "71", ""))
