@@ -61,3 +61,35 @@ def render(template, material, field, *, allow_unresolved=False):
     if size > limit:
         raise WorkflowError('text_too_long', '替换后的%s超过 %d %s' % ({'title':'标题','description':'描述','comment':'首评'}[field], limit, '字节' if field == 'description' else '字符'))
     return value
+
+
+def global_title_template(template, material):
+    """Fit a global-pool title without trimming the localized name or editing shared copy."""
+    # Link, code and other macros have independent validation and attribution contracts.
+    if not isinstance(template, str) or TOKENS.findall(template) != ['{name}']:
+        return template
+    try:
+        render(template, material, 'title')
+        return template
+    except WorkflowError as exc:
+        if exc.code != 'text_too_long':
+            raise
+    name = str(material['macro_name']).strip()
+    if len(name) > 100:
+        raise WorkflowError('title_manual_required',
+                            '剧名本身超过 100 字符，请在「YouTube 自动发布」手动填写精简标题', 409)
+
+    prefix, _, suffix = template.partition('{name}')
+    # Keep a complete phrase, never a partial word. Only use seasonal copy when
+    # that theme is already part of the selected channel's prefix.
+    compact = re.split(r'[：:|｜·—–]', prefix, maxsplit=1)[0].strip()
+    for keyword, short in (('noël', '🎄 Sélection de Noël'), ('świąteczny', '🎄 Świąteczne hity'),
+                           ('christmas', '🎄 Christmas Picks')):
+        if ('🎄' in prefix or '🎅' in prefix) and keyword in prefix.casefold():
+            compact = short
+            break
+    if compact:
+        candidate = compact + ' | {name}' + suffix
+        if len(candidate.replace('{name}', name).strip()) <= 100:
+            return candidate
+    return '{name}'

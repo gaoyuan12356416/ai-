@@ -151,7 +151,7 @@
         ${r.reason?`<span class="yg-warning">${esc(r.reason)}</span>`:''}</div>
         <div><span class="badge badge-${r.group==='published'?'green':r.reason?'amber':'blue'}">${esc(r.label)}</span>
         <small>${r.published_at?'公开 '+esc(time(r.published_at)):r.publish_at?'计划 '+esc(time(r.publish_at)):''}</small></div>
-        <div class="yp-actions">${jump}${video}${r.queued?`<button type="button" class="yg-link yg-pin" data-pin="${r.id}" aria-pressed="${Boolean(r.pinned)}">${r.pinned?'取消置顶':'置顶'}</button>
+        <div class="yp-actions">${jump}${video}${r.can_requeue?`<button type="button" class="yg-link" data-requeue="${r.id}">重新校验并入池</button>`:''}${r.queued?`<button type="button" class="yg-link yg-pin" data-pin="${r.id}" aria-pressed="${Boolean(r.pinned)}">${r.pinned?'取消置顶':'置顶'}</button>
         <button class="yg-link" data-up="${r.id}" ${canMove(-1)?'':'disabled'}>上移</button>
         <button class="yg-link" data-down="${r.id}" ${canMove(1)?'':'disabled'}>下移</button><button class="yg-link yg-warning" data-remove="${r.id}">移除</button>`:''}</div>
         </article>`;
@@ -220,7 +220,7 @@
       lock(true);
       try {
         await api('/global-pool/'+action,{method:'POST',body:JSON.stringify({...body,expected_version:action==='settings'?editVersion:data.pool.version})});
-        if (dirty && action!=='settings' && editVersion===data.pool.version) editVersion++;
+        if (dirty && action!=='settings' && action!=='items' && editVersion===data.pool.version) editVersion++;
         if (body.direction==='pin') page=1;
         await read(action==='settings',text);
         if (body.direction==='pin') $('tabs').scrollIntoView({block:'nearest'});
@@ -314,7 +314,14 @@
         if (key) {tab=key;page=1;void read();}
       };
       $('list').onclick=e=>{
-        const {remove,up,down,pin}=e.target.dataset;
+        const {remove,up,down,pin,requeue}=e.target.dataset;
+        if (requeue) {
+          const row=data.items.find(r=>r.id===Number(requeue) && r.can_requeue);
+          if (row && window.confirm(`重新校验素材 ${row.material_id} 并排到队尾？会保留原入池人，按当前规则重新分配频道和时间。`)) {
+            void change('items',{retry_item_id:row.id},`素材 ${row.material_id} 已重新入池，按当前计划分配。`);
+          }
+          return;
+        }
         if (pin) {
           const pinned=e.target.getAttribute('aria-pressed')==='true';
           void change('move',{item_id:Number(pin),direction:pinned?'unpin':'pin'},

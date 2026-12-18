@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .images import decode_cover
 from . import channel_removal, production
-from .templates import DEFAULT_DESCRIPTION, WorkflowError, has_link_source, long_url, render
+from .templates import DEFAULT_DESCRIPTION, WorkflowError, global_title_template, has_link_source, long_url, render
 from features.moboreels_library.macro_client import contains_macro, resolve_m_url, MoboreelsLinkError
 from .channel_pool import ChannelPool
 from .channel_templates import ChannelTemplateStore
@@ -481,6 +481,11 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
         if request['comment_template'] and not channel.get('comment_eligible'):raise WorkflowError('comment_scope_required','该频道尚未获得首评权限',409)
         # Validate all syntax/required fields before allocating a short link.
         for field in ('title','description','comment'):render(request[field+'_template'],material,field,allow_unresolved=True)
+        # Keep the submitted request and its idempotency digest intact. Only the
+        # effective template frozen on this new global-pool preparation can change.
+        effective = request
+        if pool_claim and pool_claim['global_pool']:
+            effective = dict(request, title_template=global_title_template(request['title_template'], material))
         cover_source=request['cover_source']; requirements=str(request['requirements'] or '').strip()
         automatic=bool(shorts and cover_source=='auto')
         if not automatic and cover_source not in ('local','ai'):raise WorkflowError('cover_source_required','请选择封面来源')
@@ -501,7 +506,7 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             material['long_url']=long_url(material)
         preflight=dict(material,macro_url='{url}',macro_m_url='https://ai.yingliangads.com/m/0000000000000000',macro_m_code='{{m_code}}')
         for field in ('title','description','comment'):
-            render(request[field+'_template'],preflight,field)
+            render(effective[field+'_template'],preflight,field)
         if needs_url:
             if self.attribution_links is not None:
                 material=self.attribution_links.prepare(material,channel,actor,task_id)
@@ -513,10 +518,10 @@ CREATE TABLE IF NOT EXISTS youtube_auto_notification(
             except MoboreelsLinkError as exc:
                 raise WorkflowError('moboreels_link_unavailable', str(exc), 409) from None
             material.update(macro_m_url=link['short_url'], macro_m_code=link.get('koc_code'), moboreels_promotion=link)
-        resolved={field:render(request[field+'_template'],material,field) for field in ('title','description','comment')}
+        resolved={field:render(effective[field+'_template'],material,field) for field in ('title','description','comment')}
         created=now()
         body=dict(resolved,id=task_id,operation_id=op,material=material,channel=channel,creator=dict(actor),request=request,
-                  title_template=request['title_template'],description_template=request['description_template'],comment_template=request['comment_template'],
+                  title_template=effective['title_template'],description_template=request['description_template'],comment_template=request['comment_template'],
                   cover_source=cover_source,requirements=requirements,reference_cover=None,created_at=created,updated_at=created,current_version=1,versions=[],publish_id=None,error={},phase='cover',notification={},
                   publish_at=publish_at,schedule_version=0,schedule_state='pending' if publish_at else 'none',schedule_control=None)
         if shorts:

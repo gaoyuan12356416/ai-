@@ -1,13 +1,15 @@
 """Tenant-wide supply, one destination per material. Shares the channel queue's slot and task identity."""
 from datetime import datetime, timedelta
 import json
+import logging
 import secrets
 
-from .channel_pool import BJ, HHMM, classify, iso, utc, release_claims
+from .channel_pool import BJ, HHMM, classify, fingerprint, iso, utc, release_claims
 from .channel_removal import removal_states
+from .pool_history import content
 from .pool_titles import PoolTitles
 from .pool_profiles import profile_meta, SCHEMA as PROFILE_SCHEMA
-from .templates import WorkflowError
+from .templates import WorkflowError, global_title_template
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS youtube_global_pool(
@@ -81,6 +83,18 @@ def stage(row):
     return group,label
 
 
+def requeueable(c, item_id):
+    """An unbound failure only. Never revive superseded rows, leases or task receipts."""
+    return c.execute("""SELECT 1 FROM youtube_channel_pool_item i
+        WHERE i.id=? AND i.global_pool=1 AND i.state='failed' AND i.preparation_id IS NULL
+          AND i.slot IS NULL AND i.claim IS NULL AND i.lease_until=0 AND i.request IS NULL
+          AND NOT EXISTS (SELECT 1 FROM youtube_channel_pool_slot s WHERE s.item_id=i.id)
+          AND NOT EXISTS (SELECT 1 FROM youtube_channel_pool_item other
+              WHERE other.tenant=i.tenant AND other.global_pool=1 AND other.material_id=i.material_id
+              AND (other.id>i.id OR other.state IN ('pending','creating','bound')))""",
+        (item_id,)).fetchone() is not None
+
+
 class GlobalPool:
     def __init__(self,workflow):
         self.w = workflow
@@ -130,11 +144,46 @@ class GlobalPool:
                     item['task_id'] = row['preparation_id']
                     if group=='failed':
                         item['reason'] = item['reason'] or row['error_message'] or row['prep_error'] or ''
+                        item['can_requeue'] = row['state']=='failed' and requeueable(c, row['id'])
                 if group=='published':
                     item.update(video_id=row['video_id'],published_at=row['video_published_at_utc'])
                 items.append(item)
         self.titles.enrich(items)
         return dict(pool=config,plans=plans,counts=counts,items=items,page=page,profile_meta=meta)
+
+    def requeue(self, actor, item_id):
+        """Recheck the original material outside the write lock and return it to the tail."""
+        if type(item_id) is not int or not 0 < item_id < 2**63:
+            raise WorkflowError('invalid_item', '请选择一条准备失败的素材')
+
+        def load(c):
+            row = c.execute("SELECT * FROM youtube_channel_pool_item WHERE id=? AND global_pool=1",
+                            (item_id,)).fetchone()
+            self.w._allowed(actor, row)
+            if not requeueable(c, item_id):
+                raise WorkflowError('retry_changed', '该素材已重新入池、已有任务或状态已变化，请刷新队列', 409)
+            return row
+
+        with self.w.db() as c:
+            original = load(c)
+        material = self.w.source.get(original['material_id'])
+        with self.w.db(True) as c:
+            row = load(c)
+            if not content(row['content_id']) or fingerprint(material) != row['fingerprint']:
+                raise WorkflowError('material_changed', '素材文件或归属已改变，请通过「批量添加 ID」重新核对素材', 409)
+            # The next assignment may pick another channel. Preparation always
+            # repeats validation using that channel's frozen template and live history.
+            template = c.execute("SELECT title_template FROM youtube_channel_template WHERE tenant=? AND channel_id=?",
+                                 (row['tenant'],row['channel_id'])).fetchone()
+            global_title_template((template and template[0]) or '{name}', material)
+            c.execute("""UPDATE youtube_channel_pool_item SET state='pending',channel_id='',channel_name='',
+                         reason='',assignment='',pin_order=0,name=?,position=(
+                            SELECT coalesce(max(position),0)+1 FROM youtube_channel_pool_item
+                            WHERE tenant=? AND global_pool=1 AND state='pending')
+                         WHERE id=?""", (material['name'],row['tenant'],item_id))
+        logging.info('YouTube global requeue item=%s material=%s actor=%s previous=%s',
+                     item_id, row['material_id'], actor['user_id'], row['reason'][:240])
+        return dict(ok=True,accepted=1,item_id=item_id,material_id=row['material_id'])
 
     def change(self,actor,action,data):
         tenant,owner = self.w._actor(actor)
@@ -142,6 +191,10 @@ class GlobalPool:
         w = self.w
         if action=='items/preview':
             return w.pools.preview(actor,key,data)
+        # Use the same /items route as ordinary admission, including both the
+        # channel list and publishing permissions checked by the main dispatcher.
+        if action=='items' and 'retry_item_id' in data:
+            return self.requeue(actor, data['retry_item_id'])
         if action=='settings':
             channels = data.get('channels')
             if not isinstance(channels,list) or not all(isinstance(x,str) and x for x in channels):

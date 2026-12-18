@@ -9,7 +9,7 @@ import test_youtube_channel_pool as support
 from features.youtube_auto_publish.global_pool import random_times, upcoming_slots
 from features.youtube_auto_publish.pool_titles import catalog_titles
 from features.youtube_auto_publish.pool_profiles import attribution, details, refresh, language
-from features.youtube_auto_publish.templates import WorkflowError
+from features.youtube_auto_publish.templates import WorkflowError, global_title_template, render
 
 
 def portrait(bp=5200,cents=2000):
@@ -71,6 +71,108 @@ class GlobalTests(unittest.TestCase):
                       (self.channels[ch],json.dumps(portrait(bp,cents))))
             c.execute("INSERT OR REPLACE INTO youtube_pool_classification VALUES('a','en',?,0)",
                       (json.dumps(dict(audience='women',themes=['love'],matchable=True)),))
+
+    def test_global_title_lengths_and_macro_protection(self):
+        for prefix, length, expected in (
+            ('🎄Les Incontournables de Noël：Nos Meilleures Sélections | ⭐ ',42,64),
+            ('🎄Świąteczny Specjal：⭐POLECANE SERIALE | ',76,96),
+            ('🎄Świąteczny Specjal：⭐POLECANE SERIALE | ',62,82),
+            ('🎄Świąteczny Specjal：⭐POLECANE SERIALE | ',64,84),
+            ('🎅 Christmas Dramas You Can\'t Miss：⭐ Exclusive Drama World | ',42,62),
+            ('À voir：Les meilleures séries | ',82,91),
+            ('⭐ ',98,100), ('⭐ ',99,99), ('Drama | ',100,100)):
+            m = dict(macro_name='剧' * length)
+            template = prefix + '{name}'
+            selected = global_title_template(template,m)
+            title = render(selected,m,'title')
+            self.assertEqual(len(title),expected, (prefix, title))
+            self.assertTrue(title.endswith(m['macro_name']))
+            if expected == 100 and length == 98:
+                self.assertEqual(selected, template)
+        for template in ['{name} {url}', '{{m_code}} {name}', '{desc}', 'custom title']:
+            self.assertEqual(global_title_template(template,dict(macro_name='x'*100)),template)
+        with self.assertRaises(WorkflowError) as missing:
+            global_title_template('Only {name}', {})
+        self.assertEqual(missing.exception.code,'macro_source_missing')
+
+    def test_original_request_and_channel_template_survive_global_fallback(self):
+        template = '🎄Świąteczny Specjal：⭐POLECANE SERIALE | {name}'
+        self.case.save_template('1', title_template=template)
+        self.configure(channels=self.channels[:1])
+        original = self.case.catalog.get
+        self.case.catalog.get=lambda mid,**kw:dict(original(mid,**kw),macro_name='Ż'*76)
+        self.add('1')
+        self.post('enable')
+        self.case.planner.tick()
+        task, = self.case.tasks()
+        self.assertEqual(task['title'], '🎄 Świąteczne hity | ' + 'Ż'*76)
+        self.assertEqual(task['request']['title_template'],template)
+        self.assertEqual(task['title_template'],'🎄 Świąteczne hity | {name}')
+        self.assertEqual(self.w.get_channel_template(self.actor,'1')['template']['title_template'],template)
+        self.assertEqual(task['description'],'Watch Introduction')
+        self.assertEqual(task['comment'],'Hello')
+        with self.assertRaises(WorkflowError) as manual:
+            self.w.create_task(self.actor,dict(task['request'],operation_id='manual-original-1234'))
+        self.assertEqual(manual.exception.code,'text_too_long')
+
+    def test_requeue_revalidates_owner_source_and_title_then_returns_one_row(self):
+        original = self.case.catalog.get
+        self.case.catalog.get=lambda mid,**kw:dict(original(mid,**kw),macro_name='🎬'*101)
+        self.add('10')
+        self.post('enable')
+        self.case.planner.tick()
+        failed, = self.listing('failed')['items']
+        self.assertTrue(failed['can_requeue'])
+        self.assertIn('手动',failed['reason'])
+        self.assertFalse(self.listing('failed',self.case.other)['items'][0].get('can_requeue'))
+        self.assertEqual(self.case.tasks(),[])
+        retry=dict(retry_item_id=failed['id'])
+        for actor in [self.case.other,dict(self.actor,tenant_key='other',role='admin')]:
+            with self.assertRaises(WorkflowError) as denied:
+                self.pool.change(actor,'items',retry)
+            self.assertEqual(denied.exception.status,404)
+        with self.assertRaises(WorkflowError) as long:
+            self.post('items',**retry)
+        self.assertEqual(long.exception.code,'title_manual_required')
+        self.case.catalog.get=original
+        self.case.catalog.changed.add('10')
+        with self.assertRaises(WorkflowError) as changed:
+            self.post('items',**retry)
+        self.assertEqual(changed.exception.code,'material_changed')
+        self.case.catalog.changed.clear()
+        self.add('2')
+        def admit(_):
+            try:
+                return self.pool.change(dict(self.case.other,role='admin'),'items',retry)['accepted']
+            except WorkflowError as e:
+                return e.code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(admit,range(2)),[1,'retry_changed'])
+        pending=self.listing('pending')['items']
+        self.assertEqual([r['material_id'] for r in pending],['2','10'])
+        self.assertEqual(pending[-1]['id'],failed['id'])
+        self.assertFalse(pending[-1]['channel_id'])
+        self.assertFalse(pending[-1]['publish_at'])
+        self.assertEqual(self.listing('failed')['counts']['failed'],0)
+        self.case.planner.tick()
+        self.assertEqual([t['creator']['user_id'] for t in self.case.tasks()],['ada','ada'])
+        with self.assertRaises(WorkflowError):
+            self.post('items',**retry)
+
+    def test_requeue_never_revives_replaced_or_occupied_material(self):
+        self.add('1','2')
+        with self.w.db(True) as c:
+            c.execute("UPDATE youtube_channel_pool_item SET state='failed',reason='old failure'")
+            c.execute("UPDATE youtube_channel_pool_item SET claim='leased',lease_until=1 WHERE material_id='2'")
+        self.add('1')
+        self.post('enable')
+        self.case.planner.tick()
+        self.assertEqual(len(self.case.tasks()),1)
+        for row in self.listing('failed')['items']:
+            self.assertFalse(row['can_requeue'])
+            with self.assertRaises(WorkflowError):
+                self.post('items',retry_item_id=row['id'])
+        self.assertEqual(self.listing()['counts']['all'],3)
 
     def test_match_two_channels_per_drama_and_ownership(self):
         self.seed()
