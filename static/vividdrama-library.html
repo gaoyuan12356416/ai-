@@ -115,18 +115,18 @@
     <div class="spread"><h2 id="linkTitle">导出下载链接</h2><button data-close aria-label="关闭">×</button></div>
     <p id="linkScope"></p>
     <div class="formats">
-      <button id="linkTxt" data-format="txt" class="primary">导出 TXT<small>每行一个直链，文件名由下载器决定</small></button>
+      <button id="linkTxt" data-format="txt" class="primary">导出 TXT<small>每行一个链接，按剧名、剧 ID 和集号命名</small></button>
       <button id="linkCsv" data-format="csv">导出 CSV<small>含下载文件名、原文件名和链接，适合用 Excel 核对</small></button>
       <button id="linkAria2" data-format="aria2">导出 aria2 清单<small>用 aria2 导入，按剧分文件夹，沿用网页下载的命名规则</small></button>
     </div>
     <div id="linkResult" role="status"></div>
     <details id="linkFailures" hidden><summary>查看未导出项</summary><ul></ul></details>
-    <p class="minor">仅生成链接文档，不下载视频。文档含资源直链，请仅在获授权的团队内使用。</p>
+    <p class="minor">仅生成链接文档，不下载视频。链接 7 天有效，过期请重新导出，请仅在获授权的团队内使用。</p>
   </dialog>
   <div id="toast" role="status" hidden></div>
   <script src="/quick-nav.js?v=vivid3620a"></script>
   <script src="/ui-topbar.js?v=20261112mobo1"></script>
-  <script src="/vividdrama-transfer.js?v=3620names"></script>
-  <script src="/vividdrama-library.js?v=3620names"></script>
+  <script src="/vividdrama-transfer.js?v=3620signed1"></script>
+  <script src="/vividdrama-library.js?v=3620signed1"></script>
 </body>
 </html>

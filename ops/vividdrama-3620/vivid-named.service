@@ -1,0 +1,16 @@
+[Unit]
+Description=VividDrama named link signer
+After=network.target
+
+[Service]
+User=vivid-named
+ExecStart=/usr/bin/python3.9 -IB /opt/vivid-named/named.py
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

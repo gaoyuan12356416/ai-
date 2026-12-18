@@ -93,9 +93,10 @@ class Site(BaseHTTPRequestHandler):
         if u.path=="/api/ui/topbar":
             result=dict(enabled=True,authenticated=True,user=dict(name="测试剪辑",permissions={"vividdrama_library":True}))
         elif u.path=="/api/vividdrama/catalog":result=dict(items=CAT,as_of=int(time.time()))
-        elif u.path=="/api/vividdrama/sources":
+        elif u.path in ("/api/vividdrama/sources","/api/vividdrama/export"):
             ids=parse_qs(u.query)["ids"][0].split(",")
             if export_mode:
+                assert u.path=="/api/vividdrama/export"
                 export_calls.append(ids)
                 if len(ids)>64:return self.reply(b"{}","application/json",400)
                 if export_mode=="revoked" and len(ids)<64:return self.reply(b"{}","application/json",403)

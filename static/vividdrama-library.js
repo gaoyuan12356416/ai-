@@ -43,8 +43,8 @@
       if (!sourceTimer) sourceTimer=setTimeout(flushSources,15);
     });
   }
-  async function readSources(ids,signal) {
-    const data=await api("/api/vividdrama/sources?ids="+ids.join(","),signal);
+  async function readSources(ids,signal,exporting=false) {
+    const data=await api("/api/vividdrama/"+(exporting?"export":"sources")+"?ids="+ids.join(","),signal);
     return new Map(data.items.map(r=>[r.id,r]));
   }
   function matchesEpisode(r,episode) {
@@ -416,7 +416,7 @@
         result.textContent="正在获取链接 "+i+" / "+rows.length;
         let index;
         try {
-          index=await readSources(batch.map(p=>p.ep.id),signal);
+          index=await readSources(batch.map(p=>p.ep.id),signal,true);
         } catch (err) {
           if (signal.aborted || [401,403].includes(err.status)) throw err;
           for (const p of batch) bad.push({...p,reason:"读取失败，请重试"});
