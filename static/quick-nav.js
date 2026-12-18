@@ -1,5 +1,54 @@
 (function () {
+  const TAG_PUBLISH_ITEMS = [
+    { key: "xTagAutoPublishTemplates", label: "标签画像自动发布",
+      description: "按频道标签收入画像选择剧目和素材", kind: "page",
+      href: "/x-tag-auto-publish-templates.html", module: "x_accounts",
+      adminOnly: false, enabled: true, order: 25 },
+    { key: "xTagMaterialPool", label: "标签画像素材池",
+      description: "维护按频道标签画像分配的独立素材池", kind: "page",
+      href: "/x-tag-material-pool.html", module: "x_accounts",
+      adminOnly: false, enabled: true, order: 26 },
+  ];
+  const TAG_PAGE_ACTIVE_KEYS = {
+    "/x-tag-auto-publish-templates.html": "xTagAutoPublishTemplates",
+    "/x-tag-auto-publish-template.html": "xTagAutoPublishTemplates",
+    "/x-tag-auto-publish-runs.html": "xTagAutoPublishTemplates",
+    "/x-tag-material-pool.html": "xTagMaterialPool",
+  };
+  const INDEPENDENT_REPORTS = [
+    {
+      key: "socialkitAnalytics", label: "SocialKit 效果报表", order: 30,
+      description: "按平台、产品、账号和剧目查看每日发布与收入",
+      kind: "page", href: "/socialkit-analytics.html", module: "socialkit_analytics", enabled: true,
+    },
+    {
+      key: "xMaterialEffects", label: "社媒素材效果", order: 40,
+      description: "按数据日期查看 X 和 Facebook 素材浏览、互动与收入",
+      kind: "page", href: "/x-material-effects.html", module: "x_material_effects", enabled: true,
+    },
+  ];
+  const RETIRED_X_KEYS = new Set(["xAutoPublishTemplates", "xAutoPublishRuns", "xPostMaterialPool"]);
+  const RETIRED_X_PAGES = new Set([
+    "/x-auto-publish-templates.html", "/x-auto-publish-template.html",
+    "/x-auto-publish-runs.html", "/x-post-material-pool.html",
+  ]);
+  function retiredXItem(item) {
+    if (!item) return false;
+    const path = String(item.href || "").split(/[?#]/, 1)[0];
+    return RETIRED_X_KEYS.has(item.key) || RETIRED_X_KEYS.has(item.view) || RETIRED_X_PAGES.has(path);
+  }
   const DEFAULT_NAV = [
+    {key:"partner_libraries", label:"合作方剧库", order:16, enabled:true,
+     items:[{key:"moboreelsLibrary", label:"Moboreels 短剧库", order:10,
+       href:"/moboreels-library.html", module:"moboreels_library", enabled:true},
+       {key:"moboreelsRecommendations",label:"Moboreels 推荐剧单",order:20,href:"/moboreels-recommendations.html",module:"moboreels_library",enabled:true},
+       {key:"moboreelsMediaAccounts",label:"Moboreels 媒体账号报备",order:30,href:"/moboreels-media-accounts.html",module:"moboreels_library",enabled:true}]},
+    {
+      key: "pipeline_overview", label: "运行监测", order: 1,
+      items: [{ key: "pipelineMonitor", label: "制作与发布监测", order: 1,
+        description: "任务进度、服务器容量与制作发布效率", kind: "page",
+        href: "/pipeline-monitor.html", enabled: true }],
+    },
     {
       key: "video_editing", label: "视频剪辑", order: 15, module: "video_editing",
       items: [{ key: "videoEditing", label: "视频剪辑工作台", order: 10,
@@ -84,6 +133,16 @@
           module: "ad_control_center",
           enabled: true,
           order: 70,
+        },
+        {
+          key: "fbPostAdDelete",
+          label: "Meta 剧集广告删除",
+          description: "按产品和剧 ID 删除 Creative、Ad、Video",
+          kind: "page",
+          href: "/fb-post-ad-delete.html",
+          module: "ad_control_center",
+          enabled: true,
+          order: 80,
         },
       ],
     },
@@ -173,51 +232,50 @@
       key: "tiktok_platform",
       label: "TikTok 社媒",
       order: 35,
-      module: "tt_posts",
       items: [
         {
-          key: "ttAccountSettings",
-          label: "TT 个号管理",
-          description: "维护每个 TikTok 个号的隐私、互动和内容披露设置",
+          key: "ttAccounts",
+          label: "TikTok 账号授权",
+          description: "登录并管理归属当前后台用户的 TikTok 账号",
           kind: "page",
-          href: "/tt-account-settings.html",
-          module: "tt_posts",
+          href: "/tt-accounts.html",
+          module: "tt_accounts",
           adminOnly: false,
           enabled: true,
-          order: 10,
+          order: 1,
         },
         {
-          key: "ttPostPool",
-          label: "TT Post发布池",
-          description: "选择账号、素材和发布时间，确认后加入安全发布队列",
+          key: "ttManualPublish",
+          label: "TikTok 手动发布",
+          description: "为本人授权的账号选择素材并手动发布",
           kind: "page",
-          href: "/tt-post-pool.html",
-          module: "tt_posts",
+          href: "/tt-manual-publish.html",
+          module: "tt_accounts",
           adminOnly: false,
           enabled: true,
-          order: 20,
+          order: 2,
         },
         {
-          key: "ttAutoPublishTemplates",
-          label: "TT 自动发布模板",
-          description: "创建、复制、启停和手动执行自动选材发布模板",
+          key: "ttPromotionChannels",
+          label: "频道管理（新版）",
+          description: "查看 DramaWave TT 频道收入画像和排期，独立管理频道设置",
           kind: "page",
-          href: "/tt-auto-publish-templates.html",
-          module: "tt_posts",
+          href: "/tt-promotion-channels.html",
+          module: "tt_promotion_channels",
           adminOnly: false,
           enabled: true,
-          order: 30,
+          order: 5,
         },
         {
-          key: "ttAutoPublishRuns",
-          label: "TT 发布日志",
-          description: "统一查看素材池发布与自动发布任务、状态和结果",
+          key: "ttPromotionAuto",
+          label: "自动发布（新版）",
+          description: "按频道收入画像预演、排期并查看发布回执",
           kind: "page",
-          href: "/tt-publish-logs.html",
-          module: "tt_posts",
+          href: "/tt-promotion-auto.html",
+          module: "tt_promotion_auto",
           adminOnly: false,
           enabled: true,
-          order: 40,
+          order: 6,
         },
       ],
     },
@@ -225,7 +283,6 @@
       key: "facebook_platform",
       label: "Facebook 社媒",
       order: 38,
-      module: "fb_page_posts",
       items: [
         {
           key: "fbAutoPublishTemplates",
@@ -257,6 +314,7 @@
       order: 40,
       module: "x_accounts",
       items: [
+        ...TAG_PUBLISH_ITEMS,
         {
           key: "xAccounts",
           label: "X账号授权",
@@ -279,42 +337,9 @@
           order: 20,
         },
         {
-          key: "xAutoPublishTemplates",
-          label: "X Post 自动发布模板",
-          description: "维护独立的选材、文案和发布时间模板",
-          kind: "page",
-          href: "/x-auto-publish-templates.html",
-          module: "x_accounts",
-          adminOnly: false,
-          enabled: true,
-          order: 21,
-        },
-        {
-          key: "xAutoPublishRuns",
-          label: "X Post 自动发布记录",
-          description: "查看模板运行、账号任务和最终发布结果",
-          kind: "page",
-          href: "/x-auto-publish-runs.html",
-          module: "x_accounts",
-          adminOnly: false,
-          enabled: true,
-          order: 22,
-        },
-        {
-          key: "xPostMaterialPool",
-          label: "Post素材池",
-          description: "维护定时发布使用的自定义素材",
-          kind: "page",
-          href: "/x-post-material-pool.html",
-          module: "x_accounts",
-          adminOnly: false,
-          enabled: true,
-          order: 30,
-        },
-        {
           key: "xPostDramaPool",
           label: "Post短剧池",
-          description: "按短剧免费集数顺序维护和发布Post",
+          description: "按频道标签画像分配新剧并顺序续发",
           kind: "page",
           href: "/x-post-drama-pool.html",
           module: "x_accounts",
@@ -339,7 +364,6 @@
       key: "youtube_platform",
       label: "YouTube 社媒",
       order: 45,
-      module: "youtube_auto_publish",
       items: [
         {
           key: "youtubeAutoPublish",
@@ -352,6 +376,16 @@
           order: 10,
         },
         {
+          key: "youtubeShorts",
+          label: "Shorts 自动发布",
+          description: "按频道选材、生成追剧码并定时发布短视频",
+          kind: "page",
+          href: "/youtube-shorts.html",
+          module: "youtube_shorts",
+          enabled: true,
+          order: 15,
+        },
+        {
           key: "youtubeChannelList",
           label: "YouTube 频道列表",
           description: "查看频道信息并配置共用发布文案模板",
@@ -360,6 +394,30 @@
           module: "youtube_auto_publish",
           enabled: true,
           order: 20,
+        },
+      ],
+    },
+    {
+      key: "social_reports",
+      label: "数据报表",
+      order: 50,
+      module: "social_analytics",
+      items: [
+        {
+          key: "socialAnalytics",
+          label: "社媒效果分析",
+          description: "按人员、渠道和剧目分析发布、点击、安装及付费转化",
+          kind: "page",
+          href: "/social-analytics.html",
+          module: "social_analytics",
+          enabled: true,
+          order: 10,
+        },
+        {
+          key: "aiImageDaily", label: "AI 图片素材日报",
+          description: "查看三产品 AI 图片产出、投放效果及历史日报",
+          kind: "page", href: "/ai-image-daily.html",
+          module: "social_analytics", enabled: true, order: 20,
         },
       ],
     },
@@ -413,7 +471,7 @@
     },
   ];
 
-  const CONFIG_CACHE_KEY = "quickNavConfigCache:v5";
+  const CONFIG_CACHE_KEY = "quickNavConfigCache:v6";
   const CONFIG_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const AUTH_CACHE_KEY = "dramaAdminAuthCache";
   let navCache = null;
@@ -527,6 +585,7 @@
     if (item.enabled === false) return false;
     if (item.adminOnly && !(user && user.is_admin)) return false;
     if (item.module && !userCan(auth, item.module)) return false;
+    if (item.requiredModules && !item.requiredModules.every(key => userCan(auth, key))) return false;
     return true;
   }
 
@@ -535,25 +594,28 @@
   }
 
   const INTERNAL_VIEW_HREFS = {
+    pipelineMonitor: "/pipeline-monitor.html",
     videoEditing: "/video-editing.html",
     videoEditingAi: "/video-editing-ai.html",
     tasks: "/drama-synthesis.html",
     screenshots: "/screenshots.html",
     adMaterials: "/ad-material-tasks.html",
     voiceoverTasks: "/voiceover-drama.html",
-    ttAccountSettings: "/tt-account-settings.html",
-    ttPostPool: "/tt-post-pool.html",
-    ttAutoPublishTemplates: "/tt-auto-publish-templates.html",
-    ttAutoPublishRuns: "/tt-publish-logs.html",
     fbAutoPublishTemplates: "/fb-auto-publish-templates.html?v=20260820-list-only-v2",
     fbAutoPublishRuns: "/fb-auto-publish-runs.html",
+    ttAccounts: "/tt-accounts.html",
     xAccounts: "/x-accounts.html",
     xAccountList: "/x-account-list.html",
-    xAutoPublishTemplates: "/x-auto-publish-templates.html",
-    xAutoPublishRuns: "/x-auto-publish-runs.html",
-    xPostMaterialPool: "/x-post-material-pool.html",
+    xVideoPublish: "/x-video-publish.html",
+    xVideoPublishRecords: "/x-video-publish.html?view=records",
+    xTagAutoPublishTemplates: "/x-tag-auto-publish-templates.html",
+    xTagMaterialPool: "/x-tag-material-pool.html",
     xPostDramaPool: "/x-post-drama-pool.html",
     xPostLogs: "/x-post-logs.html",
+    socialAnalytics: "/social-analytics.html",
+    socialkitAnalytics: "/socialkit-analytics.html",
+    xMaterialEffects: "/x-material-effects.html",
+    aiCutEffects: "/x-material-effects.html?view=ai_cuts",
     adControl: "/ad-control.html",
     adControlRules: "/ad-control-rules.html",
     adControlPools: "/ad-control-account-pools.html",
@@ -561,11 +623,41 @@
     adControlRun: "/ad-control-run.html",
     adControlTokens: "/ad-control-tokens.html",
     adControlLogs: "/ad-control-logs.html",
+    fbPostAdDelete: "/fb-post-ad-delete.html",
     settings: "/settings.html",
     navigation: "/navigation.html",
     users: "/users.html",
     logs: "/logs.html",
   };
+
+  // These entries still authorize legacy API requests in navigation.json.
+  // Apply this rule only when projecting that configuration into sidebar links.
+  const RETIRED_SHORTCUTS = new Map([
+    ["youtubeAnalytics", "/youtube-analytics.html"],
+    ["ttAccountSettings", "/tt-account-settings.html"],
+    ["ttPostPool", "/tt-post-pool.html"],
+    ["ttAutoPublishTemplates", "/tt-auto-publish-templates.html"],
+    ["ttAutoPublishRuns", "/tt-publish-logs.html"],
+  ]);
+  const retiredShortcutPaths = new Set([
+    ...RETIRED_SHORTCUTS.values(),
+    "/tt-auto-publish-template.html",
+    "/tt-auto-publish-runs.html",
+  ]);
+
+  function retiredShortcut(item) {
+    if (RETIRED_SHORTCUTS.has(item.key) || RETIRED_SHORTCUTS.has(item.view)) return true;
+    const href = navItemHref(item);
+    if (!href || href === "#") return false;
+    try {
+      const target = new URL(href, window.location.href);
+      if (target.origin !== window.location.origin) return false;
+      if (target.hash && RETIRED_SHORTCUTS.has(target.hash.slice(1))) return true;
+      return !href.startsWith("#") && retiredShortcutPaths.has(target.pathname);
+    } catch {
+      return false;
+    }
+  }
 
   function navItemHref(item) {
     const key = item.view || item.key;
@@ -576,9 +668,117 @@
     return JSON.parse(JSON.stringify(Array.isArray(config) ? config : []));
   }
 
+  // The source configuration also authorizes API requests. Project its group
+  // and item permissions onto individual links when combining sidebar groups.
+  function inheritNavAccess(item, group, skipModule = false) {
+    if (group.enabled === false) item.enabled = false;
+    if (group.adminOnly) item.adminOnly = true;
+    if (!skipModule && group.module && group.module !== item.module) {
+      item.requiredModules = [...new Set([...(item.requiredModules || []), group.module])];
+    }
+  }
+
+  function consolidateReportNavigation(groups) {
+    const defaults = DEFAULT_NAV.find(group => group.key === "social_reports");
+    let reports = groups.find(group => group.key === defaults.key);
+    if (!reports) {
+      reports = cloneNav([defaults])[0];
+      groups.push(reports);
+    }
+    reports.label = defaults.label;
+    if (!Array.isArray(reports.items)) reports.items = [];
+    const sourceReports = { ...reports };
+    const oldMixedAcl = sourceReports.module && (sourceReports.module !== "social_analytics" ||
+      reports.items.some(item => item.module && item.module !== "social_analytics"));
+    const oldX = groups.find(group => group.key === "x_platform");
+    const oldSocialKit = groups.find(group => group.key === "socialkit_reports");
+
+    // A saved link in the destination takes precedence over a legacy duplicate.
+    const sources = [reports, ...groups.filter(group => group !== reports)];
+    for (const definition of INDEPENDENT_REPORTS) {
+      let saved;
+      for (const group of sources) {
+        group.items = (group.items || []).filter(item => {
+          if (item.key !== definition.key && item.view !== definition.key &&
+              String(item.href || "").split(/[?#]/, 1)[0] !== definition.href) return true;
+          if (!saved) {
+            saved = { ...definition, ...item, key: definition.key, href: definition.href };
+            // The dedicated report module is always required, including for old aliases.
+            if (saved.module !== definition.module) {
+              inheritNavAccess(saved, { module: definition.module });
+            }
+            inheritNavAccess(saved, group, group.key === "x_platform" && definition.key === "xMaterialEffects");
+          }
+          return false;
+        });
+      }
+      const entry = saved || { ...definition };
+      if (entry.key === "xMaterialEffects" && entry.label === "X 素材效果") entry.label = definition.label;
+      if (entry.key === "xMaterialEffects" && ["查看 X 素材累计浏览、互动与收入", "查看 X 和 Facebook 素材累计浏览、互动与收入"].includes(entry.description)) {
+        entry.description = definition.description;
+      }
+      if (!saved && definition.key === "xMaterialEffects" && oldX) inheritNavAccess(entry, oldX, true);
+      if (!saved && definition.key === "socialkitAnalytics") {
+        if (oldSocialKit) inheritNavAccess(entry, oldSocialKit);
+        else if (!oldMixedAcl) inheritNavAccess(entry, sourceReports, true);
+      }
+      reports.items.push(entry);
+    }
+    // Existing data reports keep their former group AND item restrictions.
+    for (const item of reports.items) {
+      if (!INDEPENDENT_REPORTS.some(report => report.key === item.key)) inheritNavAccess(item, sourceReports);
+    }
+    delete reports.module;
+    const analytics = reports.items.find(item => item.key === "socialAnalytics");
+    if (analytics) analytics.label = "社媒效果分析";
+    if (!reports.items.some(item => item.key === "aiImageDaily")) {
+      const daily = { ...defaults.items.find(item => item.key === "aiImageDaily") };
+      inheritNavAccess(daily, sourceReports);
+      reports.items.push(daily);
+    }
+    // Older releases could create a second group when the main one was absent.
+    for (const group of groups) {
+      if (!["socialkit_reports", "drama_reports", "moboreels_reports"].includes(group.key)) continue;
+      for (const item of group.items || []) {
+        if (reports.items.some(existing => existing.key === item.key)) continue;
+        inheritNavAccess(item, group);
+        reports.items.push(item);
+      }
+      group.items = [];
+    }
+    // Two views of the same report, with Mobo financial permission required on the AI tab.
+    const effects = reports.items.find(item => item.key === "xMaterialEffects");
+    if (effects) {
+      reports.items = reports.items.filter(item => item.key !== "aiCutEffects" && item.view !== "aiCutEffects");
+      reports.items.push({
+        ...effects, key: "aiCutEffects", view: "aiCutEffects", label: "AI 素材社媒效果",
+        description: "同期比较 MoboReels 的 AI 剪辑和其他素材", order: Number(effects.order || 40) + 1,
+        href: INTERNAL_VIEW_HREFS.aiCutEffects,
+        requiredModules: [...new Set([...(effects.requiredModules || []), "moboreels_report"])],
+      });
+    }
+    return reports;
+  }
+
   function normalizeNavConfig(config) {
     if (!Array.isArray(config)) return null;
     const normalized = cloneNav(config);
+    const reports = consolidateReportNavigation(normalized);
+    // DRAMA_PAY_RANK_NAV_V1
+    if (!normalized.some(g => (g.items || []).some(i => i.key === "dramaPayRank"))) {
+      const rankItem = {key:"dramaPayRank", label:"短剧付费 TOP100", kind:"page",
+        href:"/drama-pay-rank.html", module:"drama_pay_rank", enabled:true, order:5};
+      // In stored navigation this report inherits the data group's original ACL.
+      const sourceGroup = config.find(group => group.key === "social_reports");
+      if (sourceGroup) inheritNavAccess(rankItem, sourceGroup);
+      reports.items.push(rankItem);
+    }
+    if (!normalized.some(group => (group.items || []).some(item => item.key === "pipelineMonitor"))) {
+      normalized.unshift({ key: "pipeline_overview", label: "运行监测", order: 1,
+        items: [{ key: "pipelineMonitor", label: "制作与发布监测", order: 1,
+          description: "任务进度、服务器容量与制作发布效率", kind: "page",
+          href: "/pipeline-monitor.html", enabled: true }] });
+    }
     const editorDefault = DEFAULT_NAV.find(group => group.key === "video_editing");
     const missingEditorItems = editorDefault.items.filter(entry => !normalized.some(group =>
       Array.isArray(group?.items) && group.items.some(item => item?.key === entry.key)));
@@ -591,6 +791,27 @@
       if (!Array.isArray(editorGroup.items)) editorGroup.items = [];
       editorGroup.items.push(...missingEditorItems.map(item => ({...item})));
     }
+    // Migrate both saved server navigation and cached legacy navigation.
+    let assetItem;
+    normalized.forEach(group => {
+      group.items = (group.items || []).filter(item => {
+        if (item.key !== "fbPostAdDelete") return true;
+        assetItem = item;
+        return false;
+      });
+    });
+    let assetGroup = normalized.find(group => group.key === "meta_asset_delete");
+    if (!assetGroup) {
+      assetGroup = { key: "meta_asset_delete", label: "Meta 广告清理", order: 6, module: "fb_ad_asset_delete", items: [] };
+      normalized.push(assetGroup);
+    }
+    assetGroup.module = "fb_ad_asset_delete";
+    assetGroup.items.push(Object.assign({}, assetItem || {}, {
+      key: "fbPostAdDelete", label: "Meta 剧集广告删除", kind: "page",
+      description: "按产品和剧 ID 删除 Creative、Ad、Video",
+      href: "/fb-post-ad-delete.html", module: "fb_ad_asset_delete", order: 10,
+      enabled: !assetItem || assetItem.enabled !== false,
+    }));
     let tiktokPlatform = normalized.find(group => group && group.key === "tiktok_platform");
     if (!tiktokPlatform) {
       tiktokPlatform = {
@@ -603,72 +824,17 @@
       normalized.push(tiktokPlatform);
     }
     if (!Array.isArray(tiktokPlatform.items)) tiktokPlatform.items = [];
-    const ttAccountSettingsExists = tiktokPlatform.items.some(
-      item => item && item.key === "ttAccountSettings"
-    );
-    if (!ttAccountSettingsExists) {
-      tiktokPlatform.items.push({
-        key: "ttAccountSettings",
-        label: "TT 个号管理",
-        description: "维护每个 TikTok 个号的隐私、互动和内容披露设置",
-        kind: "page",
-        href: "/tt-account-settings.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 10,
-      });
+    // Each TikTok feature has its own permission; preserve old item gates.
+    if (tiktokPlatform.module === "tt_posts") {
+      tiktokPlatform.items.forEach(item => { if (!item.module) item.module = "tt_posts"; });
+      delete tiktokPlatform.module;
     }
-    const ttPostPoolExists = tiktokPlatform.items.some(item => item && item.key === "ttPostPool");
-    if (!ttPostPoolExists) {
+    if (!tiktokPlatform.items.some(item => item && item.key === "ttAccounts")) {
       tiktokPlatform.items.push({
-        key: "ttPostPool",
-        label: "TT Post发布池",
-        description: "选择账号、素材和发布时间，确认后加入安全发布队列",
-        kind: "page",
-        href: "/tt-post-pool.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 20,
-      });
-    }
-    const ttPostPool = tiktokPlatform.items.find(
-      item => item && item.key === "ttPostPool"
-    );
-    if (ttPostPool && Number(ttPostPool.order || 0) <= 10) {
-      ttPostPool.order = 20;
-    }
-    const ttAutoPublishTemplatesExists = tiktokPlatform.items.some(
-      item => item && item.key === "ttAutoPublishTemplates"
-    );
-    if (!ttAutoPublishTemplatesExists) {
-      tiktokPlatform.items.push({
-        key: "ttAutoPublishTemplates",
-        label: "TT 自动发布模板",
-        description: "创建、复制、启停和手动执行自动选材发布模板",
-        kind: "page",
-        href: "/tt-auto-publish-templates.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 30,
-      });
-    }
-    const ttAutoPublishRunsExists = tiktokPlatform.items.some(
-      item => item && item.key === "ttAutoPublishRuns"
-    );
-    if (!ttAutoPublishRunsExists) {
-      tiktokPlatform.items.push({
-        key: "ttAutoPublishRuns",
-        label: "TT 发布日志",
-        description: "统一查看素材池发布与自动发布任务、状态和结果",
-        kind: "page",
-        href: "/tt-publish-logs.html",
-        module: "tt_posts",
-        adminOnly: false,
-        enabled: true,
-        order: 40,
+        key: "ttAccounts", label: "TikTok 账号授权", kind: "page",
+        description: "登录并管理归属当前后台用户的 TikTok 账号",
+        href: "/tt-accounts.html", module: "tt_accounts", order: 1,
+        enabled: true, adminOnly: false,
       });
     }
     const xPlatform = normalized.find(group => group && group.key === "x_platform");
@@ -678,12 +844,18 @@
         key: "facebook_platform",
         label: "Facebook 社媒",
         order: 38,
-        module: "fb_page_posts",
         items: [],
       };
       normalized.push(facebookPlatform);
     }
     if (!Array.isArray(facebookPlatform.items)) facebookPlatform.items = [];
+    // FB_VIDEO_PUBLISH_NAVIGATION_V1
+    delete facebookPlatform.module;
+    const fbVideoItems = [{"key": "fbPageManagement", "label": "Page 管理", "description": "设置 Page 剧语言和发布文案", "kind": "page", "href": "/fb-pages.html", "module": "fb_video_publish", "adminOnly": false, "enabled": true, "order": 30}, {"key": "fbVideoPublish", "label": "视频批量发布", "description": "按剧语言匹配素材与 Page", "kind": "page", "href": "/fb-video-publish.html", "module": "fb_video_publish", "adminOnly": false, "enabled": true, "order": 40}, {"key": "fbVideoPublishRecords", "label": "批量发布记录", "description": "查看批次、冻结文案和发布结果", "kind": "page", "href": "/fb-video-publish-records.html", "module": "fb_video_publish", "adminOnly": false, "enabled": true, "order": 50}];
+    fbVideoItems.push({key: "fbPostMaterialPool", label: "FB Post 素材池", description: "按语言分配素材到 Page 组定时发布", kind: "page", href: "/fb-post-material-pool.html", module: "fb_video_publish", adminOnly: false, enabled: true, order: 45});
+    fbVideoItems.forEach(item => {
+      if (!facebookPlatform.items.some(existing => existing && existing.key === item.key)) facebookPlatform.items.push(item);
+    });
     if (!facebookPlatform.items.some(item => item && item.key === "fbAutoPublishTemplates")) {
       facebookPlatform.items.push({
         key: "fbAutoPublishTemplates",
@@ -712,58 +884,30 @@
     }
     if (xPlatform) {
       if (!Array.isArray(xPlatform.items)) xPlatform.items = [];
-      const xAutoPublishTemplatesExists = xPlatform.items.some(
-        item => item && item.key === "xAutoPublishTemplates"
-      );
-      if (!xAutoPublishTemplatesExists) {
-        xPlatform.items.push({
-          key: "xAutoPublishTemplates",
-          label: "X Post 自动发布模板",
-          description: "维护独立的选材、文案和发布时间模板",
-          kind: "page",
-          href: "/x-auto-publish-templates.html",
-          module: "x_accounts",
-          adminOnly: false,
-          enabled: true,
-          order: 21,
-        });
-      }
-      const xAutoPublishRunsExists = xPlatform.items.some(
-        item => item && item.key === "xAutoPublishRuns"
-      );
-      if (!xAutoPublishRunsExists) {
-        xPlatform.items.push({
-          key: "xAutoPublishRuns",
-          label: "X Post 自动发布记录",
-          description: "查看模板运行、账号任务和最终发布结果",
-          kind: "page",
-          href: "/x-auto-publish-runs.html",
-          module: "x_accounts",
-          adminOnly: false,
-          enabled: true,
-          order: 22,
-        });
-      }
-      const exists = xPlatform.items.some(item => item && item.key === "xPostMaterialPool");
-      if (!exists) {
-        xPlatform.items.push({
-          key: "xPostMaterialPool",
-          label: "Post素材池",
-          description: "维护定时发布使用的自定义素材",
-          kind: "page",
-          href: "/x-post-material-pool.html",
-          module: "x_accounts",
-          adminOnly: false,
-          enabled: true,
-          order: 30,
-        });
-      }
+      TAG_PUBLISH_ITEMS.forEach(item => {
+        if (!xPlatform.items.some(existing => existing && existing.key === item.key)) {
+          xPlatform.items.push({ ...item });
+        }
+      });
+      [
+        { key: "xVideoPublish", label: "手动发布", description: "全部账号选材、配对与定时发布", href: "/x-video-publish.html", order: 23 },
+        { key: "xVideoPublishRecords", label: "手动发布记录", description: "查看手动、素材池和 Excel 发布批次", href: "/x-video-publish.html?view=records", order: 24 },
+      ].forEach(item => {
+        if (!xPlatform.items.some(existing => existing && existing.key === item.key)) {
+          xPlatform.items.push({ ...item, kind: "page", module: "x_accounts", adminOnly: false, enabled: true });
+        }
+      });
+      xPlatform.items.forEach(item => {
+        if (["xAccountList", "xVideoPublish", "xVideoPublishRecords"].includes(item?.key)) {
+          item.module = "x_accounts"; item.adminOnly = false;
+        }
+      });
       const dramaPoolExists = xPlatform.items.some(item => item && item.key === "xPostDramaPool");
       if (!dramaPoolExists) {
         xPlatform.items.push({
           key: "xPostDramaPool",
           label: "Post短剧池",
-          description: "按短剧免费集数顺序维护和发布Post",
+          description: "按频道标签画像分配新剧并顺序续发",
           kind: "page",
           href: "/x-post-drama-pool.html",
           module: "x_accounts",
@@ -775,7 +919,16 @@
       const postLogs = xPlatform.items.find(item => item && item.key === "xPostLogs");
       if (postLogs && Number(postLogs.order || 0) <= 40) postLogs.order = 50;
     }
-    return normalized;
+    // Apply after the Meta cleanup migration so legacy saved/cached navigation
+    // cannot resurrect retired groups or remove the independent cleanup page.
+    const retiredGroups = new Set(["ad_control", "ad_control_v3", "ad_material", "ad_material_test"]);
+    const retiredModules = new Set(["ad_control_center", "ad_control_v3", "ad_material_tasks", "ad_material_test"]);
+    return normalized
+      .filter(group => !retiredGroups.has(group.key) && !retiredModules.has(group.module) &&
+        (!["socialkit_reports", "drama_reports", "moboreels_reports"].includes(group.key) || group.items.length))
+      .map(group => Object.assign({}, group, {
+        items: (group.items || []).filter(item => !retiredModules.has(item.module) && !retiredXItem(item)),
+      }));
   }
 
   function readStoredConfig() {
@@ -845,7 +998,7 @@
       navCache = config;
       writeStoredConfig(config);
     } catch (error) {
-      navCache = readStoredConfig() || cloneNav(DEFAULT_NAV);
+      navCache = readStoredConfig() || normalizeNavConfig(DEFAULT_NAV);
     }
     return navCache;
   }
@@ -874,13 +1027,20 @@
   function buildNavHtml(config, options) {
     return sortItems(config).map(group => {
       if (!visibleFor(options.auth || {}, group)) return "";
-      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item));
+      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredShortcut(item));
       if (!items.length) return "";
+      // The global pool inherits the channel list's existing module and visibility.
+      const source = items.findIndex(item => item.key === "youtubeChannelList");
+      if (source >= 0 && !items.some(item => item.key === "youtubeGlobalPool")) {
+        items.splice(source+1,0,{key:"youtubeGlobalPool",kind:"page",label:"全局素材池",
+          description:"按频道画像分配并预约发布",href:"/youtube-channels.html?pool=global"});
+      }
       return renderGroup(group, items, options.activeKey);
     }).join("");
   }
 
   function setActive(container, activeKey) {
+    activeKey = TAG_PAGE_ACTIVE_KEYS[window.location.pathname] || activeKey;
     const root = typeof container === "string" ? document.querySelector(container) : container;
     if (!root) return;
     root.querySelectorAll(".nav-item").forEach(item => {
@@ -926,7 +1086,7 @@
     injectStyle();
     container.classList.add("quick-nav-root");
     const initialOptions = renderOptions(options);
-    const initialConfig = navCache || readStoredConfig() || DEFAULT_NAV;
+    const initialConfig = navCache || readStoredConfig() || normalizeNavConfig(DEFAULT_NAV);
     container.innerHTML = buildNavHtml(initialConfig, initialOptions);
     setActive(container, initialOptions.activeKey);
     bindEvents(container, initialConfig, initialOptions);
