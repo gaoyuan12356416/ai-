@@ -1,12 +1,13 @@
 """Release the FB manual readback worker alone. Roll back code only."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 
 # Same FB owner, drain and scheduler tools as the material-duration release.
 import deploy_fb_candidate_queue as deploy
@@ -58,14 +59,61 @@ def other_files(root):
             and str(f.relative_to(root)) not in (FILE, TEST)}
 
 
-def switch(folder, rollback):
+def fb_handoffs():
+    # An idle HTTP owner can still have publishers between RPCs. Media already
+    # handed to a render node keeps its lease and durable completion channel.
+    with closing(sqlite3.connect(deploy.drain.DISPATCH_DB.as_uri() + '?mode=ro', uri=True)) as db:
+        return db.execute("""SELECT count(*) FROM pipeline_job
+            WHERE channel='fb' AND status IN ('running','legacy_running') AND
+              (stage='publish' OR COALESCE(json_extract(payload_json,'$.kind'),'')<>'fb_prepare')""").fetchone()[0]
+
+
+@contextmanager
+def drain_handoffs(folder, action, timeout=300):
+    drain = deploy.drain
+    config = drain.configuration()
+    enabled = 'fb' in config['enabled_channels']
+    preparation_only = 'fb' in config.get('preparation_only_channels', [])
+    audit = folder / (action + '-fb-admission.json')
+    state = dict(enabled=enabled, preparation_only=preparation_only, version=config['version'])
+    save(audit, state)
+    if enabled:
+        drain.fb_enabled(False)
+    try:
+        deadline = time.monotonic() + timeout
+        while fb_handoffs():
+            if time.monotonic() >= deadline:
+                raise RuntimeError('FB handoffs still running, preserving the active release')
+            time.sleep(1)
+        if 'fb' in drain.configuration()['enabled_channels']:
+            raise RuntimeError('FB admission changed during drain')
+        yield
+    finally:
+        if enabled and 'fb' not in drain.configuration()['enabled_channels']:
+            drain.fb_enabled(True, preparation_only=preparation_only)
+        current = drain.configuration()
+        save(audit, dict(state, final_enabled='fb' in current['enabled_channels'],
+                         final_preparation_only='fb' in current.get('preparation_only_channels', [])))
+
+
+def verify_release(folder, rollback):
     info = json.loads((folder / 'manifest.json').read_text())
-    assert run('git', '-C', deploy.SOURCE, 'rev-parse', 'HEAD') == info['commit']
+    # A tooling-only descendant can operate this release without changing its worker.
+    head = run('git', '-C', deploy.SOURCE, 'rev-parse', 'HEAD')
+    assert run('git', '-C', deploy.SOURCE, 'branch', '-r', '--contains', head)
+    assert not run('git', '-C', deploy.SOURCE, 'status', '--porcelain', '--untracked-files=no')
+    run('git', '-C', deploy.SOURCE, 'merge-base', '--is-ancestor', info['commit'], head)
+    assert deploy.digest(info['commit'], FILE) == info['files'][FILE][1] == deploy.digest(head, FILE)
     old, new = (Path(info[k]) for k in (('candidate', 'previous') if rollback else ('previous', 'candidate')))
-    action = 'rollback' if rollback else 'apply'
     assert deploy.LINK.resolve() == old, 'later release present'
     assert [sha(Path(info[k]) / FILE) for k in ('previous', 'candidate')] == info['files'][FILE]
     assert other_files(old) == other_files(new), 'concurrent FB release change'
+    return info, old, new
+
+
+def switch(folder, rollback):
+    info, old, new = verify_release(folder, rollback)
+    action = 'rollback' if rollback else 'apply'
     before, after = (folder / (action + '-schedulers-' + k + '.json') for k in ('before', 'after'))
     run(sys.executable, deploy.HEALTH, 'snapshot', '--lane', 'fb', '--output', before)
     pid = run('systemctl', 'show', deploy.UNIT, '-p', 'MainPID', '--value')
@@ -90,7 +138,7 @@ def switch(folder, rollback):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['stage', 'apply', 'rollback'])
+    parser.add_argument('action', choices=['stage', 'apply', 'rollback', 'check-rollback'])
     parser.add_argument('folder', type=Path)
     args = parser.parse_args()
     dest = args.folder.resolve()
@@ -98,5 +146,10 @@ if __name__ == '__main__':
         'findmnt', '-rn', '-o', 'UUID', '--mountpoint', '/mnt/data-disk') == '3e8ac4e8-7770-456d-9e89-2ec5dd405fa8'
     if args.action == 'stage':
         stage(dest)
+    elif args.action == 'check-rollback':
+        info, old, new = verify_release(dest, True)
+        print('verified rollback paths', old, new, 'active FB handoffs', fb_handoffs())
     else:
-        switch(dest, args.action == 'rollback')
+        verify_release(dest, args.action == 'rollback')
+        with drain_handoffs(dest, args.action):
+            switch(dest, args.action == 'rollback')
