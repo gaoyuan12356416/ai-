@@ -55,7 +55,18 @@ def local_asr(t, windows, lines):
     for a, b in windows:
         if a <= t <= b:
             lo, hi = offset + max(0, t - 1.2 - a), offset + min(b, t + 1.3) - a
-            return [x[2] for x in lines if x[0] < hi and x[1] > lo]
+            result = []
+            for x in lines:
+                if x[0] >= hi or x[1] <= lo:
+                    continue
+                # Speech recognition can group words from several nonadjacent windows.
+                if len(x) > 3 and x[3]:
+                    text = "".join(w for s, e, w in x[3] if lo <= (s + e) / 2 < hi).strip()
+                else:
+                    text = x[2] if x[0] >= offset and x[1] <= offset + b - a else ""
+                if text:
+                    result.append(text)
+            return result
         offset += b - a
     return []
 

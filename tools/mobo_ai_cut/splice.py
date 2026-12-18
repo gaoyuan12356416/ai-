@@ -141,7 +141,7 @@ def tail(i, ss, count, name, img):
             "-filter_complex_threads",
             "2",
             "-filter_complex",
-            "[0:v]trim=end_frame=1,scale=2160:3840:flags=bicubic,zoompan=z='1.02+on*0.00072':x='iw/2-iw/zoom/2':y='ih*.34-ih*.34/zoom':d=%s:s=1080x1920:fps=25,setsar=1,format=yuv420p[b];[1:v]format=rgba,fade=t=in:st=0:d=0.26:alpha=1[u];[b][u]overlay=0:0:shortest=1[out]"
+            "[0:v]trim=end_frame=1,scale=2160:3840:flags=bicubic,zoompan=z='1+on*0.00072':x='iw/2-iw/zoom/2':y='ih*.34-ih*.34/zoom':d=%s:s=1080x1920:fps=25,setsar=1,format=yuv420p[b];[1:v]format=rgba,fade=t=in:st=0:d=0.26:alpha=1[u];[b][u]overlay=0:0:shortest=1[out]"
             % count,
             "-map",
             "[out]",

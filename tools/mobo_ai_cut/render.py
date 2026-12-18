@@ -46,7 +46,7 @@ def render(row, cut, root, folder, tag, num):
     key = int(sha(row["sid"] + cut["angle"])[:8], 16)
     tone = key % 4
     stamps = timeline(cut)
-    ep, start, stop = cut["body"][-1]
+    ep, _, stop = cut["body"][-1]
     spec = dict(
         n=1,
         rank=1,
@@ -59,7 +59,9 @@ def render(row, cut, root, folder, tag, num):
         hook=cut["hook"],
         close=cut["close"],
         desc=cut["angle"],
-        end=[ep, max(start, stop - 0.54)],
+        # The out point is exclusive. Start the card on the displayed reaction,
+        # never on an earlier expression or a subtitle which already cleared.
+        end=[ep, (round(stop * 25) - 1) / 25],
         list=stamps,
         structure=cut["structure"],
         transition=cut["transition"],

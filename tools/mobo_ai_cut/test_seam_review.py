@@ -68,6 +68,8 @@ class Review(unittest.TestCase):
         self.assertEqual([[round(s, 2) for s in pair] for pair in windows],
                          [[0, 33.7], [299.8, 302.3], [622.9, 640]])
         self.assertEqual(local_asr(301, windows, [[1, 2, "early"], [34, 36, "middle"]]), ["middle"])
+        speech = [[31, 35, "wrong window", [[31, 31.3, "wrong"], [34, 34.3, " window"]]]]
+        self.assertEqual(local_asr(301, windows, speech), ["window"])
 
     def test_full_flow_returns_feedback_and_checks_file(self):
         with TemporaryDirectory() as tmp:
