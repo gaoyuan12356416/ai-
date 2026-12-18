@@ -36,6 +36,26 @@
 .material-dialog .dialog-head h2 { font-size:17px; line-height:1.4; }
 .material-destination { margin:0 0 20px; color:#526782; }
 .material-destination strong { color:var(--text); }
+#materialRatios { min-width:0; border:0; padding:0; margin:0; }
+#materialRatios legend { font-weight:700; padding:0; }
+.material-choices { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin:9px 0 6px; }
+.material-choices label { position:relative; }
+.material-choices input { position:absolute; opacity:0; margin:0; min-height:0; height:1px; width:1px; }
+.material-choices span { display:flex; align-items:center; justify-content:center; gap:6px; border:1px solid var(--line); border-radius:9px; min-height:40px; font-weight:700; color:#526782; cursor:pointer; }
+.material-choices small { font-weight:400; font-size:12px; }
+.material-choices small:empty { display:none; }
+.material-choices label:hover input:enabled + span { border-color:#8daaff; }
+.material-choices input:checked + span { color:#2351d6; background:#f2f6ff; border-color:#5279ff; }
+.material-choices input:focus-visible + span { outline:2px solid #658cff; outline-offset:2px; }
+.material-choices input:disabled + span { cursor:default; }
+.material-choices input:disabled:not(:checked) + span { color:#75849d; background:#fafbfe; }
+#materialRatioNote { font-size:12px; margin:8px 0 0; }
+#materialSummary:not(:empty) { margin-top:18px; padding-top:18px; border-top:1px solid var(--line); }
+.material-scope { color:#526782; margin-right:auto; }
+.material-queue { display:flex; gap:12px; margin-top:12px; flex-wrap:wrap; font-size:12px; color:#526782; }
+.material-wait { margin:12px 0 0; background:#fff7e6; color:#885400; padding:10px 12px; border-radius:9px; line-height:1.65; }
+.material-wait p { margin:0; }
+.material-wait p + p { margin-top:3px; }
 .material-progress, .material-transfer>div, .material-footer { display:flex; align-items:center; gap:10px; justify-content:space-between; }
 .material-progress, .material-counts, .material-transfer { font-variant-numeric:tabular-nums; }
 .material-dialog progress { margin-top:10px; display:block; }
@@ -73,6 +93,8 @@
   .material-footer { padding:14px 18px; }
   .material-footer .muted:not(:empty) { width:100%; }
   .material-dialog .dialog-head h2 { font-size:15px; }
+  .material-choices span { flex-direction:column; gap:3px; padding:7px 0; }
+  .material-progress { gap:6px; flex-wrap:wrap; }
   .material-transfer>div { align-items:start; flex-direction:column; gap:4px; }
   .material-name { max-width:100%; }
 }

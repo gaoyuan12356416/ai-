@@ -97,8 +97,13 @@ class Application:
         resolve = re.fullmatch(r'/media-accounts/([0-9a-f]{64})/resolve', path)
         if resolve and method == 'POST':
             return 200, self.media.resolve(actor, resolve.group(1), body)
-        materials = re.fullmatch(r'/dramas/([^/]{1,192})/materials', path)
+        # The new UI uses /select so an old service cannot ignore the requested
+        # ratio and start an unfiltered download while a rollout is in flight.
+        materials = re.fullmatch(r'/dramas/([^/]{1,192})/materials(/select)?', path)
         if materials and method in ('GET', 'POST'):
+            selecting = materials.group(2) is not None
+            if selecting and method != 'POST':
+                return 404, {'error': 'not_found', 'message': '接口不存在'}
             story = unquote(materials.group(1))
             if not story.strip() or len(story) > 64 or '/' in story or any(ord(c) < 32 for c in story):
                 raise ValueError('剧目 ID 无效')
@@ -107,12 +112,17 @@ class Application:
                 return 200, {'run': self.materials.latest(story, lang), 'reused': False}
             if body:
                 raise ValueError('素材归属由当前剧目和登录人确定')
+            if selecting and 'ratio' not in query:
+                return 400, {'error': 'invalid_ratio', 'message': '请选择素材画幅'}
             drama = self.catalog.detail(story)
             if not drama or str(drama['story_id']) != story:
                 return 404, {'error': 'not_found', 'message': '未找到该短剧'}
             if lang is not None and str(lang) != str(drama.get('lang_id')):
                 return 409, {'error': 'language_changed', 'message': '剧目语种已变化，请刷新剧库后重试'}
-            return 202, self.materials.start(drama, actor)
+            try:
+                return 202, self.materials.start(drama, actor, ratio=query.get('ratio', 'all'))
+            except PromotionError as exc:
+                return exc.status, {'error': exc.code, 'message': str(exc)}
         episodes = re.fullmatch(r'/dramas/([^/]{1,192})/episodes', path)
         if episodes and method == 'GET':
             story = unquote(episodes.group(1))

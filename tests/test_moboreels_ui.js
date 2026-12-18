@@ -29,10 +29,14 @@ function pageHarness() {
     const item=Object.assign(eventTarget(), {
       id,value:id==="statusFilter"?"1":id==="pageSize"?"50":"",textContent:"",disabled:false,open:false,dataset:{},buttons:[],htmlWrites:0,
       classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},
-      querySelectorAll(selector){return selector==='[data-action="promotion"]'?this.buttons:[];},
+      querySelectorAll(selector){return selector==='[data-action="promotion"]'?this.buttons:selector==="input"?this.inputs:[];},
       setAttribute(){},showModal(){this.open=true;},close(){this.open=false;this.emit("close");}
     });
     Object.defineProperty(item,"innerHTML",{get(){return html;},set(value){html=value;this.htmlWrites++;}});
+    if(id==="materialRatios")item.inputs=["all","9:16","4:5","other"].map(value=>{
+      const count={textContent:""};
+      return {value,count,labels:[{querySelector:()=>count}]};
+    });
     elements.set(id,item);
     return item;
   }
@@ -176,44 +180,103 @@ async function testMaterials() {
   const materialCalls=()=>page.requests.filter(r=>r.url.includes("/materials"));
   const dialog=page.element("materialDialog");
   const summary=page.element("materialSummary");
+  const start=page.element("materialStart");
+  const choices=page.element("materialRatios");
+  const select=value=>choices.inputs.forEach(input=>input.checked=input.value===value);
+  const selected=()=>choices.inputs.find(input=>input.checked).value;
+  const getLatest=()=>{
+    const call=materialCalls().at(-1);
+    assert.equal(call.url,"/api/moboreels/dramas/210046322/materials?lang_id=3");
+    assert.equal(call.options.method,undefined);
+    return call;
+  };
+  const submit=ratio=>{
+    start.emit("click");
+    const call=materialCalls().at(-1);
+    assert.equal(call.url,"/api/moboreels/dramas/210046322/materials/select?lang_id=3&ratio="+encodeURIComponent(ratio));
+    assert.equal(call.options.body,"{}");
+    assert.equal(call.options.method,"POST");
+    return call;
+  };
+  const refresh=()=>{page.element("materialRefresh").emit("click");return getLatest();};
   assert.match(page.element("dramaRows").innerHTML,/素材下载/);
   click("materials");
+  getLatest().reply({run:null});
+  await flush();
+  assert.equal(materialCalls().length,1,"opening the chooser never starts a task");
+  assert.equal(selected(),"all");
+  assert.equal(choices.disabled,false);
+  assert.ok(choices.inputs.every(input=>!input.count.textContent),"unknown counts stay blank");
+  select("9:16");
+  const first=submit("9:16");
   dialog.close();
   click("materials");
-  assert.equal(materialCalls().length,1,"a pending POST is never repeated by reopening");
-  const start=materialCalls()[0];
-  assert.equal(start.url,"/api/moboreels/dramas/210046322/materials?lang_id=3");
-  assert.equal(start.options.body,"{}");
-  assert.equal(start.options.method,"POST");
-  start.reply({run},202);
+  assert.equal(materialCalls().length,2,"a pending POST is never repeated by reopening");
+  const ratio_counts={all:50,"9:16":26,"4:5":24,other:0};
+  first.reply({run:{...run,status:"queued",ratio:"9:16",total:0,ready:0,skipped:0,failed:0,active:[],items:[]}},202);
   await flush();
-  assert.match(summary.innerHTML,/33/);
+  assert.equal(choices.disabled,true);
+  assert.equal(selected(),"9:16");
+  assert.equal(start.hidden,true);
+  start.emit("click");
+  assert.equal(materialCalls().length,2);
+  assert.match(summary.innerHTML,/排队中/);
+  assert.doesNotMatch(summary.innerHTML,/等待重试/);
+  refresh().reply({run:{...run,ratio:"9:16",total:26,ready:5,skipped:3,queued:16,ratio_counts}});
+  await flush();
+  assert.match(summary.innerHTML,/本批 · 9:16/);
+  assert.match(summary.innerHTML,/排队中 16 条/);
+  assert.doesNotMatch(summary.innerHTML,/等待重试/);
+  assert.deepEqual(choices.inputs.map(x=>x.count.textContent),["50 条","26 条","24 条","0 条"]);
   assert.match(summary.innerHTML,/2.5 MB \/ 5.0 MB/);
   assert.ok(!summary.innerHTML.includes("<img"));
   assert.match(page.element("materialIssues").innerHTML,/登录已失效&lt;script&gt;/);
+  refresh().reply({run:{...run,ratio:"9:16",total:26,ready:5,skipped:3,queued:16,waiting:1,retry_after:33,
+    active:[{stage:"waiting"}],error:"Mobo 限流<script>",ratio_counts}});
+  await flush();
+  assert.match(summary.innerHTML,/等待重试 1 条/);
+  assert.match(summary.innerHTML,/33 秒后自动重试/);
+  assert.match(summary.innerHTML,/Mobo 限流&lt;script&gt;/);
+  assert.equal(page.element("materialError").hidden,true);
+  assert.equal(choices.disabled,true);
   dialog.close();
   click("materials");
-  assert.equal(materialCalls().length,2);
-  assert.equal(materialCalls()[1].options.method,undefined,"an active run is only read");
-  materialCalls()[1].reply({run:{...run,status:"partial",ready:36,active:[]}});
+  getLatest().reply({run:{...run,status:"partial",ratio:"9:16",ratio_counts,ready:12,total:26,active:[]}});
   await flush();
-  assert.equal(page.element("materialStart").hidden,false);
-  page.element("materialStart").emit("click");
-  assert.equal(materialCalls()[2].options.method,"POST");
-  materialCalls()[2].fail(new Error("offline"));
+  assert.equal(choices.disabled,false);
+  assert.equal(start.hidden,false);
+  select("4:5");
+  submit("4:5").fail(new Error("offline"));
   await flush();
   assert.match(page.element("materialError").textContent,/待确认/);
-  assert.equal(page.element("materialStart").hidden,true);
-  page.element("materialRefresh").emit("click");
-  assert.equal(materialCalls()[3].options.method,undefined);
-  materialCalls()[3].reply({run:{...run,status:"completed",ready:1,skipped:49,failed:0,active:[],
+  assert.equal(start.hidden,true);
+  refresh().reply({run:{...run,status:"completed",ratio:"4:5",total:24,ready:1,skipped:23,failed:0,active:[],
     items:[{name:"file",state:"ready",material_id:"12345"}]}});
   await flush();
   assert.match(page.element("materialIds").innerHTML,/ID 12345/);
   dialog.close();
   click("material-status");
-  assert.equal(materialCalls()[4].options.method,undefined,"viewing a finished run cannot start another download");
-  materialCalls()[4].reply({error:"permission_denied"},403);
+  getLatest().reply({run:{...run,ratio:"4:5",status:"completed"}});
+  await flush();
+  assert.equal(start.hidden,true,"progress badge is read-only");
+  assert.equal(selected(),"4:5");
+  assert.equal(choices.disabled,true);
+  dialog.close();
+  click("materials");
+  getLatest().reply({run:{...run,status:"completed",ratio:"4:5",ratio_counts}});
+  await flush();
+  assert.equal(selected(),"all","a fresh download defaults to all sizes");
+  submit("all").reply({run:{...run,status:"empty",total:0,ratio:"all"}});
+  await flush();
+  select("other");
+  submit("other").reply({error:"ratio_conflict",message:"已有人选择其他画幅"},409);
+  await flush();
+  getLatest().reply({run:{...run,status:"running",ratio:"9:16"}});
+  await flush();
+  assert.equal(selected(),"9:16","a conflict should display the active scope without another POST");
+  assert.equal(choices.disabled,true);
+  assert.equal(page.element("materialError").hidden,true);
+  refresh().reply({error:"permission_denied"},403);
   await flush();
   assert.equal(dialog.open,false);
   assert.equal(page.timers.size,0,"permission changes stop all polling");

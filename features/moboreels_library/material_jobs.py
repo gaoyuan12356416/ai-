@@ -7,12 +7,14 @@ from collections import Counter
 from contextlib import contextmanager
 from functools import wraps
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
 import time
 import uuid
 
+from .material_ratio import RATIOS, ratio_counts
 from .promotions import PromotionError, identity, now
 
 _SCHEMA = """
@@ -41,6 +43,13 @@ CREATE INDEX IF NOT EXISTS signed ON items(signature);
 CREATE INDEX IF NOT EXISTS sources ON items(asset_id,state);
 """
 
+# Additive defaults keep the original source snapshots, receipt links and files
+# usable for all runs queued before the ratio selector was deployed.
+_ADDITIONS = {
+    'runs': {'ratio': "TEXT NOT NULL DEFAULT 'all'", 'ratio_counts': "TEXT NOT NULL DEFAULT '{}'"},
+    'items': {'transfer_retries': 'INTEGER NOT NULL DEFAULT 0'},
+}
+
 
 def _safe(text):
     # Worker errors must be display messages, never upstream responses.
@@ -61,7 +70,7 @@ def _asset(asset, pos):
 
 
 def _save_result(method):
-    """Retry local claim-guarded updates only; never repeat the network call."""
+    """Retry idempotent local updates only; never repeat the network call."""
     @wraps(method)
     def save(*args, **kwargs):
         for attempt in range(3):
@@ -84,9 +93,20 @@ class MaterialJobs:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = self.root / 'jobs.sqlite3'
         self.institution = str(settings.institution_user_id)
+        self._initialize()
+
+    @_save_result
+    def _initialize(self):
         with self._db() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(_SCHEMA)
+            # Read schema under the writer lock: worker and API can start together.
+            db.execute('BEGIN IMMEDIATE')
+            for table, columns in _ADDITIONS.items():
+                present = {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}
+                for name, declaration in columns.items():
+                    if name not in present:
+                        db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
 
     @contextmanager
     def _db(self, write=False):
@@ -103,25 +123,46 @@ class MaterialJobs:
 
     @staticmethod
     def _run(row):
-        return dict(row, actor=json.loads(row['actor']))
+        return dict(row, actor=json.loads(row['actor']), ratio_counts=json.loads(row['ratio_counts']))
 
     @staticmethod
     def _project(run, items, details=True):
+        timestamp = time.time()
         counts = Counter(x['state'] for x in items)
-        result = {k: run[k] for k in ('id', 'story_id', 'lang_id', 'status', 'error', 'updated_at')}
+        result = {k: run[k] for k in ('id', 'story_id', 'lang_id', 'ratio', 'status', 'error', 'updated_at')}
+        result['ratio_counts'] = json.loads(run['ratio_counts'])
         result.update(total=len(items), active=[
             {k: x[k] for k in ('name', 'received', 'total_bytes', 'stage')}
             for x in items if x['state'] == 'downloading'
         ])
-        waiting = [x for x in items if x['state'] == 'queued' and x['stage'] == 'waiting']
+        # A retry deadline can pass while all download slots are busy. The row
+        # then belongs to the normal queue even if its last stage is 'waiting'.
+        waiting = [x for x in items if x['state'] == 'queued' and (x['next_check'] or 0) > timestamp]
         result['waiting'] = len(waiting)
+        result['queued'] = counts['queued'] - len(waiting)
+        result['retry_after'] = 0
         if waiting:
-            result['error'] = f"{len(waiting)} 条素材等待重试。{waiting[0]['error']}"
-            result['active'].append({k: waiting[0][k] for k in ('name', 'received', 'total_bytes', 'stage', 'error')})
+            first = min(waiting, key=lambda x: x['next_check'])
+            result['retry_after'] = math.ceil(first['next_check'] - timestamp)
+            result['error'] = f"{len(waiting)} 条素材等待重试。{first['error']}"
+            result['active'].append({k: first[k] for k in ('name', 'received', 'total_bytes', 'stage', 'error')})
+        elif run['status'] == 'queued':
+            result['retry_after'] = max(0, math.ceil(run['last_claim'] - timestamp))
+            if not result['retry_after']:
+                result['error'] = ''
         for state in ('ready', 'skipped', 'failed', 'checking'):
             result[state] = counts[state]
         if details:
-            result['items'] = [{k: x[k] for k in ('name', 'state', 'error', 'material_id')} for x in items]
+            # Old all-ratio jobs already contain the complete source list. Do
+            # not infer a full distribution from a filtered subset.
+            if not result['ratio_counts'] and run['ratio'] == 'all' and items:
+                result['ratio_counts'] = ratio_counts(items)
+            result['items'] = []
+            for x in items:
+                entry = {k: x[k] for k in ('name', 'state', 'error', 'material_id')}
+                if x['state'] == 'queued' and (x['next_check'] or 0) <= timestamp:
+                    entry['error'] = ''
+                result['items'].append(entry)
         return result
 
     def _detail(self, db, run):
@@ -145,7 +186,7 @@ class MaterialJobs:
                 return {}
             groups = {r['id']: [] for r in rows}
             keys = ','.join('?' for _ in groups)
-            for item in db.execute(f"""SELECT run_id,state,name,received,total_bytes,stage,error
+            for item in db.execute(f"""SELECT run_id,state,name,received,total_bytes,stage,error,next_check
                                      FROM items WHERE run_id IN ({keys})""", list(groups)):
                 groups[item['run_id']].append(item)
             return {(r['story_id'], r['lang_id']): self._project(r, groups[r['id']], False) for r in rows}
@@ -158,8 +199,10 @@ class MaterialJobs:
                              (self.institution, str(story_id), lang_id, lang_id)).fetchone()
             return self._detail(db, run)
 
-    def start(self, drama, actor):
+    def start(self, drama, actor, ratio='all'):
         _, tenant, user, name = identity(self.institution, actor)
+        if not isinstance(ratio, str) or ratio not in RATIOS:
+            raise PromotionError('请选全部、9:16、4:5 或其他画幅', 'invalid_ratio', 400)
         story, lang = str(drama['story_id']), int(drama.get('lang_id') or 0)
         if lang <= 0:
             raise PromotionError('当前剧目缺少语种，无法匹配投放素材', 'language_missing', 409)
@@ -168,12 +211,16 @@ class MaterialJobs:
                               AND status IN ('queued','listing','running')""",
                              (self.institution, story, lang)).fetchone()
             if run:
+                if run['ratio'] != ratio:
+                    label = {'all': '全部画幅', 'other': '其他画幅'}.get(run['ratio'], run['ratio'])
+                    raise PromotionError(f'当前剧目正在下载「{label}」素材，请在任务完成后切换画幅',
+                                         'ratio_conflict', 409)
                 return {'run': self._detail(db, run), 'reused': True}
             run_id = uuid.uuid4().hex
             owner = json.dumps(dict(tenant_key=tenant, user_id=user, name=name))
-            db.execute("""INSERT INTO runs(id,institution,story_id,lang_id,story_name,actor,status,updated_at)
-                          VALUES (?,?,?,?,?,?,'queued',?)""",
-                       (run_id, self.institution, story, lang, drama.get('story_name') or story, owner, now()))
+            db.execute("""INSERT INTO runs(id,institution,story_id,lang_id,story_name,actor,status,updated_at,ratio)
+                          VALUES (?,?,?,?,?,?,'queued',?,?)""",
+                       (run_id, self.institution, story, lang, drama.get('story_name') or story, owner, now(), ratio))
             return {'run': self._detail(db, db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()),
                     'reused': False}
 
@@ -182,7 +229,7 @@ class MaterialJobs:
         with self._db(True) as db:
             db.execute("""UPDATE runs SET status='queued',updated_at=?
                           WHERE institution=? AND status='listing'""", (now(), self.institution))
-            db.execute("""UPDATE items SET state='queued',claim=NULL,stage=''
+            db.execute("""UPDATE items SET state='queued',claim=NULL,stage='resuming'
                           WHERE state='downloading' AND run_id IN (SELECT id FROM runs WHERE institution=?)""",
                        (self.institution,))
             # A crash anywhere across POST is a read-only reconciliation, even
@@ -253,7 +300,7 @@ class MaterialJobs:
             db.execute("""UPDATE items SET state='skipped',claim=NULL,material_id=?,receipt_id=?
                           WHERE id=?""", (owner['material_id'], owner['receipt_id'], item_id))
 
-    def set_assets(self, run_id, assets):
+    def set_assets(self, run_id, assets, ratio_counts=None):
         rows, seen = [], {}
         for pos, source in enumerate(assets, 1):
             asset = _asset(source, pos)
@@ -271,6 +318,9 @@ class MaterialJobs:
                              (run_id, self.institution)).fetchone()
             if not run:
                 raise ValueError('素材任务未处于读取清单阶段')
+            if ratio_counts is not None:
+                counts = {k: v for k, v in ratio_counts.items() if k in RATIOS and type(v) is int and v >= 0}
+                db.execute('UPDATE runs SET ratio_counts=? WHERE id=?', (json.dumps(counts), run_id))
             for asset in rows:
                 if asset.get('invalid'):
                     db.execute("""INSERT INTO items(run_id,asset_id,name,asset,state,error)
@@ -302,11 +352,12 @@ class MaterialJobs:
 
     def claim_item(self, only_checking=False):
         with self._db(True) as db:
-            # Avoid making each new title wait behind all files of a previous large run.
+            # Preserve partial transfers after restart, then rotate among titles.
             row = db.execute("""SELECT i.* FROM items i JOIN runs r ON r.id=i.run_id
                 WHERE r.institution=? AND i.state IN (?,'checking') AND i.claim IS NULL
                     AND i.pending_owner IS NULL AND COALESCE(i.next_check,0)<=?
-                ORDER BY r.last_claim,i.state,i.id LIMIT 1""",
+                ORDER BY (i.state='queued' AND i.received>0) DESC, (i.stage='resuming') DESC,
+                         r.last_claim,i.state,i.id LIMIT 1""",
                 (self.institution, 'checking' if only_checking else 'queued', time.time())).fetchone()
             if not row:
                 return None
@@ -323,12 +374,13 @@ class MaterialJobs:
                         asset=json.loads(row['asset']), request=json.loads(row['request'] or '{}'))
 
     @_save_result
-    def defer(self, item, error, delay=60):
+    def defer(self, item, error, delay=60, *, transfer_retry=False):
         """Back off one pre-submission download; never requeue a possible POST."""
         with self._db(True) as db:
-            updated = db.execute("""UPDATE items SET state='queued',stage='waiting',claim=NULL,next_check=?,error=?
+            updated = db.execute("""UPDATE items SET state='queued',stage='waiting',claim=NULL,next_check=?,error=?,
+                                    transfer_retries=transfer_retries+?
                                     WHERE id=? AND claim=? AND state='downloading'""",
-                                 (time.time() + delay, _safe(error), item['id'], item['claim']))
+                                 (time.time() + delay, _safe(error), int(bool(transfer_retry)), item['id'], item['claim']))
             if updated.rowcount:
                 self._refresh(db, item['run_id'])
 

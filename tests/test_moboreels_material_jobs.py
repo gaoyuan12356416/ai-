@@ -1,5 +1,6 @@
 """No network, no production files. Exercise durable import and request identity."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -20,7 +21,7 @@ except ImportError:
 else:
     from features.moboreels_library.service import Application
 
-from features.moboreels_library.material_jobs import MaterialJobs
+from features.moboreels_library.material_jobs import MaterialJobs, _SCHEMA
 from features.moboreels_library.promotions import PromotionError
 from features.moboreels_library.settings import Settings
 
@@ -66,6 +67,107 @@ class MaterialQueueTests(unittest.TestCase):
         self.assertEqual(1, sum(bool(c) for c in claims))
         self.assertTrue(self.jobs.start(DRAMA, ACTOR)['reused'])
         self.assertEqual(1, self.latest()['total'])
+
+    def test_ratio_is_frozen_and_mixed_versions_of_the_ui_cannot_widen_it(self):
+        db = Mock()
+        db.get_drama.return_value = DRAMA
+        app = Application(self.settings, db=db, provider=Mock(), sync=SimpleNamespace(latest=lambda: {}),
+                          promotions=Mock(), short_links=Mock(), reports=Mock())
+
+        def post(suffix='/select', **query):
+            return app.dispatch(dict(method='POST', path='/dramas/210046322/materials'+suffix,
+                                     actor=ACTOR, query=dict(lang_id='3', **query)))
+
+        for query in ({}, {'ratio': ''}, {'ratio': '1:1'}, {'ratio': 'all,other'}):
+            self.assertEqual(post(**query)[0], 400)
+        self.assertIsNone(self.jobs.claim_run())
+        status, first = post(ratio='9:16')
+        self.assertEqual((status, first['run']['ratio']), (202, '9:16'))
+        self.assertTrue(post('', ratio='9:16')[1]['reused'])
+        for suffix, query in [('', {}), ('/select', {'ratio': '4:5'})]:
+            status, conflict = post(suffix, **query)
+            self.assertEqual((status, conflict['error']), (409, 'ratio_conflict'))
+            self.assertIn('9:16', conflict['message'])
+        run = self.jobs.claim_run()
+        self.assertEqual((run['ratio'], run['id']), ('9:16', first['run']['id']))
+        self.assertIsNone(self.jobs.claim_run())
+        counts = {'all': 50, '9:16': 1, '4:5': 45, 'other': 4}
+        self.jobs.set_assets(run['id'], [asset(1)], ratio_counts=counts)
+        detail = self.latest()
+        self.assertEqual((detail['total'], detail['ratio_counts']), (1, counts))
+        self.assertEqual(self.jobs.summaries([DRAMA])[(DRAMA['story_id'], 3)]['ratio_counts'], counts)
+        item = self.jobs.claim_item()
+        self.assertEqual(item['run']['ratio_counts'], counts)
+        self.assertEqual(item['asset'], asset(1))
+        self.jobs.ready(item, '80', '90')
+        self.assertEqual(post('')[1]['run']['ratio'], 'all')
+        run = self.jobs.claim_run()
+        self.jobs.set_assets(run['id'], [asset(1), asset(2)])
+        self.assertEqual(self.latest()['skipped'], 1)
+        self.jobs.ready(self.jobs.claim_item(), '81', '91')
+        self.assertEqual(post('', ratio='other')[1]['run']['ratio'], 'other')
+        self.jobs.set_assets(self.jobs.claim_run()['id'], [], ratio_counts=counts)
+        self.assertEqual(self.latest()['status'], 'empty')
+        self.assertEqual(self.latest()['ratio_counts'], counts)
+
+    def test_concurrent_schema_upgrade_preserves_old_runs_and_prioritizes_inflight_files(self):
+        self.settings.data_dir /= 'legacy'
+        base = self.settings.data_dir / 'material-import'
+        base.mkdir(parents=True)
+        with closing(sqlite3.connect(base / 'jobs.sqlite3')) as db, db:
+            db.executescript(_SCHEMA)
+            db.execute("""INSERT INTO runs(id,institution,story_id,lang_id,story_name,actor,status,updated_at)
+                          VALUES ('prior','institution',?,3,'film',?,'running','old')""",
+                       (DRAMA['story_id'], json.dumps(ACTOR)))
+            for n, state in enumerate(('queued', 'ready', 'failed', 'downloading', 'downloading'), 1):
+                source = dict(asset(n), name=f'x${"916" if n < 4 else "45"}$#{n}#.mp4')
+                db.execute("""INSERT INTO items(run_id,asset_id,name,asset,state,received,stage,next_check,
+                             error,material_id,receipt_id) VALUES ('prior',?,?,?,?,?,?,?,?,?,?)""",
+                           (str(n), source['name'], json.dumps(source, sort_keys=True), state, 500 if n == 5 else 0,
+                            'waiting' if n == 1 else '', 1 if n == 1 else None,
+                            '上游限流' if n == 1 else '', '22' if n == 2 else '', '44' if n == 2 else ''))
+        with ThreadPoolExecutor(2) as pool:
+            self.jobs, other = list(pool.map(MaterialJobs, [self.settings, self.settings]))
+        before = other.latest(DRAMA['story_id'])
+        self.assertEqual(before['ratio'], 'all')
+        self.assertEqual(before['ratio_counts'], {'all': 5, '9:16': 3, '4:5': 2, 'other': 0})
+        self.assertEqual((before['waiting'], before['queued'], before['retry_after']), (0, 1, 0))
+        self.assertNotIn('上游限流', json.dumps(before, ensure_ascii=False))
+        self.assertEqual(len(before['active']), 2)
+        self.jobs.recover()
+        with other._db() as db:
+            self.assertEqual(db.execute("SELECT receipt_id FROM items WHERE state='ready'").fetchone()[0], '44')
+        for n in (5, 4, 1):
+            claimed = self.jobs.claim_item()
+            self.assertEqual(claimed['asset_id'], str(n))
+            self.assertEqual(claimed['transfer_retries'], 0)
+            self.jobs.ready(claimed, f'9{n}')
+        self.assertIsNone(self.jobs.claim_item())
+        self.assertEqual((self.latest()['status'], self.latest()['failed']), ('partial', 1))
+
+    def test_queued_and_delayed_are_disjoint_and_only_transfer_failures_increment_retries(self):
+        self.begin([asset(1), asset(2), asset(3)])
+        transfer, throttled = self.jobs.claim_item(), self.jobs.claim_item()
+        with patch('time.time', return_value=1000):
+            self.jobs.defer(transfer, '传输中断', delay=40, transfer_retry=True)
+            self.jobs.defer(transfer, '迟到的回调', delay=50, transfer_retry=True)
+            self.jobs.defer(throttled, '请求限流', delay=20)
+            run = self.latest()
+            self.assertEqual((run['waiting'], run['queued'], run['retry_after']), (2, 1, 20))
+            self.assertIn('请求限流', run['error'])
+        with patch('time.time', return_value=1020.2):
+            run = self.latest()
+            self.assertEqual((run['waiting'], run['queued'], run['retry_after']), (1, 2, 20))
+            self.assertIn('传输中断', run['error'])
+            self.assertNotIn('请求限流', json.dumps(run, ensure_ascii=False))
+            self.assertEqual(self.jobs.claim_item()['transfer_retries'], 0)
+        with patch('time.time', return_value=1040):
+            run = self.jobs.summaries([DRAMA])[(DRAMA['story_id'], 3)]
+            self.assertEqual((run['waiting'], run['queued'], run['retry_after'], run['error']), (0, 2, 0, ''))
+            remaining = self.jobs.claim_item()
+            self.assertEqual(remaining['transfer_retries'], 1)
+            self.jobs.defer(remaining, '登录失效', delay=0)
+            self.assertEqual(self.jobs.claim_item()['transfer_retries'], 1)
 
     def test_retry_adds_new_and_failed_only_in_same_language(self):
         self.begin([asset(i) for i in range(1, 51)])

@@ -5,6 +5,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from features.moboreels_library.material_jobs import MaterialJobs
+from features.moboreels_library.material_download import TransferInterrupted
+from features.moboreels_library.material_ratio import asset_ratio, ratio_counts, select_assets
 from features.moboreels_library.material_provider import (
     LoginNeeded, MoboBoost, ProviderError, RateLimited, Unavailable,
 )
@@ -61,6 +63,38 @@ class SourceTests(TestCase):
                 self.provider._request('getasseturl', {})
         self.provider._send.assert_called_once()
 
+    def test_address_backoff_honors_server_and_allows_listing_while_waiting(self):
+        self.provider.session.headers['Authorization'] = 'fixture'
+        self.provider._send = Mock(side_effect=[dict(code=429, _retry=180),
+            dict(code=200, data={'list': []}), dict(code=429), dict(code=200, data={'id':'99'})])
+        with patch('features.moboreels_library.material_provider.time.monotonic') as clock:
+            clock.return_value = 1000.
+            with self.assertRaises(RateLimited) as limit:
+                self.provider._request('getasseturl', {})
+            self.assertEqual(limit.exception.delay, 180)
+            self.assertFalse(self.provider.can_download())
+            self.assertTrue(self.provider.can_list())
+            self.assertEqual(self.provider._request('getlistpc', {}), {'list': []})
+            clock.return_value = 1181.
+            with self.assertRaises(RateLimited) as limit:
+                self.provider._request('getasseturl', {})
+            self.assertEqual(limit.exception.delay, 190)
+            clock.return_value = 1373.
+            self.assertTrue(self.provider.can_download())
+            self.provider._request('getasseturl', {})
+            self.assertEqual(self.provider.asset_backoff, 0)
+
+    def test_ratio_tokens_are_not_arbitrary_numbers_in_the_title(self):
+        self.assertEqual(asset_ratio('916-story-$XEY60166$45$#5830572#自动化扩尺寸-IAP.mp4'), '4:5')
+        self.assertEqual(asset_ratio('45-EN-$XEY60166$916$#4892329#IAP.mp4'), '9:16')
+        self.assertEqual(asset_ratio('episode-916-$XEY450916$11$#45916#.mp4'), 'other')
+        self.assertEqual(asset_ratio('other-916.mp4'), 'other')
+        items = [dict(name='v$916$#1#'),dict(name='x$45$#2#'),dict(name='other')]
+        self.assertEqual(ratio_counts(items), {'all':3, '9:16':1, '4:5':1, 'other':1})
+        self.assertEqual(select_assets(items, 'other'), items[-1:])
+        with self.assertRaises(ValueError):
+            select_assets(items, 'invalid')
+
     def test_reauthenticate_once_and_reject_unknown_account(self):
         with patch.object(Path, 'read_text', return_value='{"email":"sample","password":"test"}'):
             self.provider.session.headers['Authorization'] = 'fixture'
@@ -115,6 +149,40 @@ class WorkerTests(TestCase):
         self.assertIsNone(self.jobs.claim_item())
         self.io.submit.assert_called_once()
         self.download.assert_called_once()
+
+    def test_filter_before_signing_and_deduplicate_across_selections(self):
+        drama = dict(DRAMA, story_id='73183322')
+        self.jobs.failed(self.jobs.claim_item(), 'fixture')
+        self.provider.list_assets.return_value = [
+            dict(id=str(i), name='EN-$XEY60166$%s$#%d#IAP.mp4' % ('916' if i < 26 else '45',i),
+                 guid='g%d' % i) for i in range(50)]
+        for ratio, count, skips in [('9:16',26,0), ('all',50,26), ('4:5',24,24), ('other',0,0)]:
+            self.jobs.start(drama, ACTOR, ratio=ratio)
+            self.worker.list_run(self.jobs.claim_run())
+            current = self.jobs.latest('73183322',3)
+            self.assertEqual((current['ratio'],current['total'],current['skipped']), (ratio,count,skips))
+            self.assertEqual(current['ratio_counts'], {'all':50,'9:16':26,'4:5':24,'other':0})
+            while True:
+                item = self.jobs.claim_item()
+                if not item:
+                    break
+                if ratio != 'all':
+                    self.assertEqual(asset_ratio(item['name']), ratio)
+                self.jobs.ready(item, '123'+item['asset_id'])
+        self.provider.resolve.assert_not_called()
+
+    def test_transient_failure_keeps_prefix_then_retries_with_bound(self):
+        self.download.side_effect = TransferInterrupted('传输中断')
+        for n in range(3):
+            item = self.jobs.claim_item()
+            self.assertEqual(item['transfer_retries'], n)
+            self.worker.process(item)
+            if n < 2:
+                self.assertEqual(self.last()['waiting'],1)
+                with self.jobs._db(True) as db:
+                    db.execute('UPDATE items SET next_check=0')
+        self.assertEqual(self.last()['failed'],1)
+        self.io.submit.assert_not_called()
 
     def test_remote_disconnect_keeps_submission_claim(self):
         self.io.submit.side_effect = ConnectionError()

@@ -1,7 +1,10 @@
 """Read the MoboBoost web catalog as the configured company account."""
 import json
+import logging
+import math
 import threading
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,7 +24,23 @@ class LoginNeeded(ProviderError):
 
 
 class RateLimited(ProviderError):
-    pass
+    def __init__(self, message, delay=95):
+        super().__init__(message)
+        self.delay = max(1, int(delay))
+
+
+def retry_after(header):
+    """Support either delay-seconds or an HTTP date. Never retry before it."""
+    raw = str(header or '').strip()
+    if raw.isascii() and raw.isdigit() and len(raw) <= 10:
+        return int(raw)
+    try:
+        return max(0, math.ceil(parsedate_to_datetime(raw).timestamp() - time.time()))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+LOG = logging.getLogger(__name__)
 
 
 class MoboBoost:
@@ -38,6 +57,8 @@ class MoboBoost:
         self.lock = threading.RLock()
         self.next_call = 0.
         self.resume_at = 0.
+        self.next_asset = 0.
+        self.asset_backoff = 0
         self.login_retry = 0.
         self.context = {}
 
@@ -52,7 +73,7 @@ class MoboBoost:
         if response.status_code in (401, 403):
             return {'code': response.status_code}
         if response.status_code == 429:
-            return {'code': 429}
+            return {'code': 429, '_retry': retry_after(response.headers.get('Retry-After'))}
         if response.status_code in (500, 502, 503, 504):
             raise requests.RequestException('MoboBoost 暂不可用')
         if response.status_code != 200:
@@ -60,7 +81,29 @@ class MoboBoost:
         body = response.json()
         if not isinstance(body, dict):
             raise ProviderError('MoboBoost 返回内容格式异常')
+        body['_retry'] = retry_after(response.headers.get('Retry-After'))
         return body
+
+    def can_list(self):
+        return time.monotonic() >= self.login_retry
+
+    def can_download(self):
+        return self.can_list() and time.monotonic() >= max(self.resume_at, self.next_asset)
+
+    def _limit(self, operation, reply):
+        # A 429 on the signed URL endpoint must not mark the rest of the
+        # inventory as failed or prevent catalog queries and receipt checks.
+        delay = max(95, reply.get('_retry', 0))
+        if operation == 'getasseturl':
+            self.asset_backoff = min(4, self.asset_backoff + 1)
+            delay = max(delay, 95 * 2 ** (self.asset_backoff - 1))
+            self.resume_at = time.monotonic() + delay
+            message = 'MoboBoost 暂时限制获取下载地址，稍后自动继续'
+        else:
+            self.login_retry = time.monotonic() + delay
+            message = 'MoboBoost 暂时限制请求频率，稍后自动继续'
+        LOG.warning('MoboBoost 429 operation=%s retry_after=%ds', operation, delay)
+        raise RateLimited(message, delay)
 
     def _login(self):
         self.session.headers.pop('Authorization', None)
@@ -75,8 +118,7 @@ class MoboBoost:
         except (requests.RequestException, ProviderError, ValueError):
             raise LoginNeeded('MoboBoost 登录暂时不可用，请稍后重试') from None
         if str(reply.get('code')) == '429' or str(reply.get('statusCode')) == '429':
-            self.resume_at = time.monotonic() + 90
-            raise RateLimited('MoboBoost 登录请求过于频繁，稍后自动继续')
+            self._limit('login', reply)
         token = reply.get('accessToken')
         if (str(reply.get('statusCode')) != '1' or not isinstance(token, str) or not token.strip()
                 or str(reply.get('account', '')).casefold() != cfg['email'].casefold()):
@@ -85,8 +127,9 @@ class MoboBoost:
 
     def _request(self, operation, payload):
         with self.lock:
-            if time.monotonic() < self.resume_at:
-                raise RateLimited('MoboBoost 限制了下载速度，稍后自动继续')
+            if operation == 'getasseturl' and time.monotonic() < self.resume_at:
+                raise RateLimited('MoboBoost 正在限制获取下载地址，稍后自动继续',
+                                  math.ceil(self.resume_at - time.monotonic()))
             if time.monotonic() < self.login_retry:
                 raise LoginNeeded('公司账号暂时无法登录，请检查 MoboBoost 验证，稍后自动继续')
             renewed = False
@@ -98,6 +141,12 @@ class MoboBoost:
                         self.login_retry = time.monotonic() + 300
                         raise
                 try:
+                    if operation == 'getasseturl':
+                        # Space the two slots on a cold start or an expired link.
+                        delay = self.next_asset - time.monotonic()
+                        if delay > 0:
+                            time.sleep(delay)
+                        self.next_asset = time.monotonic() + 5
                     reply = self._send(self.PREFIX + operation, payload)
                 except (requests.RequestException, ValueError):
                     if attempt == 2:
@@ -106,8 +155,7 @@ class MoboBoost:
                     continue
                 code = str(reply.get('code'))
                 if code == '429':
-                    self.resume_at = time.monotonic() + 90
-                    raise RateLimited('MoboBoost 限制了下载速度，稍后自动继续')
+                    self._limit(operation, reply)
                 if code in ('401', '403') and not renewed:
                     self.session.headers.pop('Authorization', None)
                     renewed = True
@@ -118,6 +166,8 @@ class MoboBoost:
                     raise LoginNeeded('MoboBoost 登录已失效或无素材访问权限，请核对公司账号')
                 if code != '200' or not isinstance(reply.get('data'), dict):
                     raise ProviderError('MoboBoost 未返回有效的素材信息，请稍后重试')
+                if operation == 'getasseturl':
+                    self.asset_backoff = 0
                 return reply['data']
         raise ProviderError('MoboBoost 响应超时或异常，请稍后重试')
 

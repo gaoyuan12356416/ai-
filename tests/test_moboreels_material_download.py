@@ -111,7 +111,8 @@ class MaterialDownloadTest(unittest.TestCase):
                                 Reply(DATA[start:], start=start))
         self.assertEqual(path.read_bytes(), DATA)
         self.assertEqual(self.session.get.call_count, 3)
-        self.assertEqual(self.session.get.call_args.args[0], URL+"3")
+        self.assertEqual(self.session.get.call_args.args[0], URL+"2")
+        self.assertEqual(self.resolve.call_count, 2)
         self.assertEqual(self.session.get.call_args.kwargs["headers"]["Range"], f"bytes={start}-")
 
     def test_ignored_range_is_replaced_not_appended(self):
@@ -146,8 +147,17 @@ class MaterialDownloadTest(unittest.TestCase):
         with self.assertRaises(files.DownloadError) as error:
             self.fetch(*[requests.Timeout(URL) for _ in range(3)])
         self.assertNotIn("sign", str(error.exception))
-        self.assertEqual(self.resolve.call_count, 3)
+        self.resolve.assert_called_once()
         self.probe.assert_not_called()
+
+    def test_cdn_retry_after_does_not_request_another_link(self):
+        r = Reply(status=429)
+        r.headers['Retry-After'] = '215'
+        with self.assertRaises(files.RateLimited) as error:
+            self.fetch(r)
+        self.assertEqual(error.exception.delay, 215)
+        self.assertEqual(self.session.get.call_count, 1)
+        self.resolve.assert_called_once()
 
     def test_stop_before_resolution_and_bad_cache(self):
         self.stopping.return_value = True

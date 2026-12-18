@@ -4,11 +4,13 @@ import logging
 import os
 import signal
 import threading
+import time
 
-from .material_download import cleanup, download, DownloadError
+from .material_download import cleanup, download, DownloadError, TransferInterrupted
 from .material_intake import IntakeError, MaterialIntake
 from .material_jobs import MaterialJobs
 from .material_provider import LoginNeeded, MoboBoost, ProviderError, RateLimited, Unavailable
+from .material_ratio import ratio_counts, select_assets
 from .settings import Settings
 
 LOG = logging.getLogger(__name__)
@@ -22,6 +24,7 @@ class Importer:
         self.stop = threading.Event()
         self.owners = {}
         self.owners_lock = threading.Lock()
+        self.download_after = 0.
 
     def _owner(self, run):
         with self.owners_lock:
@@ -36,9 +39,10 @@ class Importer:
         try:
             self._owner(run)
             assets = self.provider.list_assets(run)
-            self.jobs.set_assets(run['id'], assets)
+            chosen = select_assets(assets, run.get('ratio', 'all'))
+            self.jobs.set_assets(run['id'], chosen, ratio_counts=ratio_counts(assets))
         except (LoginNeeded, RateLimited) as exc:
-            self.jobs.defer_run(run['id'], str(exc), 300 if isinstance(exc, LoginNeeded) else 95)
+            self.jobs.defer_run(run['id'], str(exc), 300 if isinstance(exc, LoginNeeded) else exc.delay)
         except Unavailable as exc:
             self.jobs.fail_run(run['id'], str(exc), 'unavailable')
         except (ProviderError, IntakeError) as exc:
@@ -113,7 +117,16 @@ class Importer:
                 self.jobs.defer(item, '传输中断，稍后自动继续')
             # On service shutdown the next flock holder recovers the claim.
         except (LoginNeeded, RateLimited) as exc:
-            self.jobs.defer(item, str(exc), 300 if isinstance(exc, LoginNeeded) else 95)
+            delay = 300 if isinstance(exc, LoginNeeded) else exc.delay
+            self.download_after = max(self.download_after, time.monotonic() + delay)
+            self.jobs.defer(item, str(exc), delay)
+        except TransferInterrupted as exc:
+            retries = item.get('transfer_retries', 0)
+            if retries < 2:
+                self.jobs.defer(item, str(exc) + '，稍后自动续传',
+                                delay=(60, 300)[retries], transfer_retry=True)
+            else:
+                self.jobs.failed(item, str(exc) + '，可再次补齐')
         except Exception as exc:
             LOG.warning('Material %s: %s', item['id'], type(exc).__name__)
             if item['state'] == 'checking':
@@ -142,7 +155,7 @@ class Importer:
                     if checking and checking.done():
                         checking.result()
                         checking = None
-                    if not listing:
+                    if not listing and self.provider.can_list():
                         pending = self.jobs.claim_run()
                         if pending:
                             listing = pool.submit(self.list_run, pending)
@@ -150,7 +163,8 @@ class Importer:
                         pending = self.jobs.claim_item(only_checking=True)
                         if pending:
                             checking = pool.submit(self.process, pending)
-                    while len(inflight) < 2 and not self.stop.is_set():
+                    while (len(inflight) < 2 and not self.stop.is_set()
+                           and time.monotonic() >= self.download_after and self.provider.can_download()):
                         pending = self.jobs.claim_item()
                         if not pending:
                             break

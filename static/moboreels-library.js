@@ -90,23 +90,28 @@
     return {label:run.status === "queued" ? "等待开始" : stage,kind:"running",active,progress,detail};
   }
   const MATERIAL_RUNNING = new Set(["queued","listing","running"]);
+  const MATERIAL_RATIOS = {all:"全部", "9:16":"9:16", "4:5":"4:5", other:"其他"};
   function materialModel(run) {
     const total=number(run.total), ready=number(run.ready), skipped=number(run.skipped);
-    const failed=number(run.failed), checking=number(run.checking);
+    const failed=number(run.failed), checking=number(run.checking), queued=number(run.queued);
+    const waiting=number(run.waiting), retry=Math.ceil(number(run.retry_after));
     const working=MATERIAL_RUNNING.has(run.status);
-    const label={
-      queued:"排队中", listing:"正在获取素材", running:"处理中", completed:"已全部入库",
+    const active=(run.active||[]).filter(file=>file.stage!=="waiting");
+    const paused=working && !active.length && (waiting>0 || retry>0);
+    const label=paused ? "等待重试" : {
+      queued:"排队中", listing:"正在获取素材", running:queued&&!active.length?"排队中":"处理中", completed:"已全部入库",
       partial:"部分失败", failed:"任务失败", empty:"暂无素材", unavailable:"暂不可下载", checking:"等待核对"
     }[run.status] || "状态待确认";
-    const kind=working?"running":run.status==="completed"?"success":
+    const kind=paused?"warning":working?"running":run.status==="completed"?"success":
       ["partial","failed"].includes(run.status)?"error":checking?"warning":"";
-    return {total,ready,skipped,failed,checking,working,label,kind,done:ready+skipped};
+    const scope=Object.hasOwn(MATERIAL_RATIOS,run.ratio)?MATERIAL_RATIOS[run.ratio]:"全部";
+    return {total,ready,skipped,failed,checking,working,queued,waiting,retry,active,scope,label,kind,done:ready+skipped};
   }
   function materialStatus(run) {
     if (!run) return "";
     const m=materialModel(run);
-    const label=m.total ? `${m.label} · ${count(m.done)}/${count(m.total)}` : m.label;
-    return `<span class="badge ${m.kind}">${escapeHtml(label)} ›</span>`;
+    const result=m.total ? ` · ${count(m.done)}/${count(m.total)}` : "";
+    return `<span class="badge ${m.kind}">${m.scope} · ${escapeHtml(m.label)}${result} ›</span>`;
   }
   function materialBytes(bytes) {
     const n=number(bytes);
@@ -124,11 +129,20 @@
   function materialSummary(run) {
     const m=materialModel(run);
     const totals=[["新入库",m.ready],["已存在",m.skipped],["失败",m.failed],["待核对",m.checking]];
+    const queue=[];
+    if(m.queued)queue.push(`<span>排队中 ${count(m.queued)} 条</span>`);
+    if(m.waiting)queue.push(`<span>等待重试 ${count(m.waiting)} 条</span>`);
+    const reason=String(run.error||"").replace(/^\d+ 条素材等待重试。/,"");
+    const waitNote=m.working && (m.waiting || m.retry || reason)
+      ? `<div class="material-wait">${reason ? `<p>${escapeHtml(reason)}</p>` : ""}
+        <p>${m.retry ? `约 ${count(m.retry)} 秒后自动重试。` : "后台会自动继续，无需重新提交。"}</p></div>` : "";
     return `<div class="material-progress"><span class="badge ${m.kind}">${escapeHtml(m.label)}</span>
+      <span class="material-scope">${m.working || run.status==="checking" ? "本批" : "上次"} · ${m.scope==="全部" || m.scope==="其他" ? m.scope+"画幅" : m.scope}</span>
       ${m.total ? `<span>已入库 <strong>${count(m.done)}</strong> / ${count(m.total)} 条</span>` : ""}</div>
       ${m.total ? `<progress aria-label="素材入库进度" max="${m.total}" value="${m.done}"></progress>
       <div class="material-counts">${totals.map(([title,n])=>`<div>${title}<strong>${count(n)}</strong></div>`).join("")}</div>` : ""}
-      ${(run.active||[]).map(materialTransfer).join("")}`;
+      ${queue.length ? `<div class="material-queue">${queue.join("")}</div>` : ""}
+      ${waitNote}${m.active.map(materialTransfer).join("")}`;
   }
   function materialIssues(run) {
     const issues=(run.items||[]).filter(item=>["failed","checking"].includes(item.state));
@@ -142,7 +156,7 @@
   function renderRow(row, index=0) {
     const id = escapeHtml(row.story_id), original = safeUrl(row.img_src), image = coverUrl(original), shown = Number(row.is_show) === 1;
     const cover = image ? `<span class="cover-state" aria-hidden="true">加载中</span><img src="${escapeHtml(image)}"${image !== original ? ` data-original-src="${escapeHtml(original)}"` : ""} alt="${escapeHtml(text(row.story_name))}封面" loading="${index < 8 ? "eager" : "lazy"}" width="43" height="60" decoding="async" referrerpolicy="no-referrer">` : "暂无封面";
-    return `<tr><td><div class="drama-cell"><div class="cover-wrap">${cover}</div><div><a class="drama-name" href="#" data-action="detail" data-story-id="${id}">${escapeHtml(text(row.story_name))}</a><span class="story-id">ID ${id}</span></div></div></td><td class="nowrap">${escapeHtml(language(row.lang_id))}</td><td>${escapeHtml(text(row.local_type_text || {1:"本土剧",2:"译制剧",4:"动态漫"}[row.local_type]))}<span class="cell-sub">${escapeHtml(text(row.audio_type_text || {1:"原声剧",2:"配音剧"}[row.audio_type]))}</span></td><td class="nowrap">${escapeHtml(fee(row.payepisfrom))}</td><td><span class="badge ${shown ? "success" : ""}">${shown ? "上架" : "下架 / 隐藏"}</span></td><td class="nowrap">${escapeHtml(text(row.source_publish_time || row.publish_time))}</td><td><div class="row-actions"><button class="btn mini" type="button" data-action="detail" data-story-id="${id}">详情</button><button class="btn mini" type="button" data-action="episodes" data-story-id="${id}">获取剧集地址</button><button class="btn mini material-download" type="button" data-action="materials" data-story-id="${id}" title="下载当前语种全部投放视频，自动入库到社媒moboreel">素材下载</button><button class="btn mini ${shown ? "btn-primary" : ""}" type="button" data-action="promotion" data-story-id="${id}">${promotionButton(row)}</button></div><button type="button" class="material-status" data-action="material-status" data-story-id="${id}" title="查看素材下载详情">${materialStatus(row.material_run)}</button></td></tr>`;
+    return `<tr><td><div class="drama-cell"><div class="cover-wrap">${cover}</div><div><a class="drama-name" href="#" data-action="detail" data-story-id="${id}">${escapeHtml(text(row.story_name))}</a><span class="story-id">ID ${id}</span></div></div></td><td class="nowrap">${escapeHtml(language(row.lang_id))}</td><td>${escapeHtml(text(row.local_type_text || {1:"本土剧",2:"译制剧",4:"动态漫"}[row.local_type]))}<span class="cell-sub">${escapeHtml(text(row.audio_type_text || {1:"原声剧",2:"配音剧"}[row.audio_type]))}</span></td><td class="nowrap">${escapeHtml(fee(row.payepisfrom))}</td><td><span class="badge ${shown ? "success" : ""}">${shown ? "上架" : "下架 / 隐藏"}</span></td><td class="nowrap">${escapeHtml(text(row.source_publish_time || row.publish_time))}</td><td><div class="row-actions"><button class="btn mini" type="button" data-action="detail" data-story-id="${id}">详情</button><button class="btn mini" type="button" data-action="episodes" data-story-id="${id}">获取剧集地址</button><button class="btn mini material-download" type="button" data-action="materials" data-story-id="${id}" title="选择当前语种的投放素材画幅，自动入库到社媒moboreel">素材下载</button><button class="btn mini ${shown ? "btn-primary" : ""}" type="button" data-action="promotion" data-story-id="${id}">${promotionButton(row)}</button></div><button type="button" class="material-status" data-action="material-status" data-story-id="${id}" title="查看素材下载详情">${materialStatus(row.material_run)}</button></td></tr>`;
   }
   function field(label, value) { return `<div class="detail-field"><span>${escapeHtml(label)}</span>${escapeHtml(text(value))}</div>`; }
   function detailHtml(row) {
@@ -209,7 +223,7 @@
 
   async function boot() {
     const doc = root.document, byId = id => doc.getElementById(id);
-    const ids = ["quickNav","userCard","loginBtn","syncBtn","syncStatus","lastSuccess","syncUpdated","syncProgressWrap","syncProgress","syncProgressText","syncCounts","syncError","accessNotice","resultCount","refreshBtn","copyRecentStories","copyRecentResources","recentCopyStatus","recentCopyManual","filterForm","filterFields","searchInput","languageFilter","statusFilter","typeFilter","audioFilter","resetFiltersBtn","listError","dramaRows","pageSize","pageSummary","pageNumber","prevPage","nextPage","detailDialog","detailTitle","detailBody","promotionDialog","promotionTitle","promotionBody","materialDialog","materialContext","materialTitle","materialSummary","materialError","materialIssues","materialRecords","materialIds","materialHint","materialRefresh","materialStart","toast"];
+    const ids = ["quickNav","userCard","loginBtn","syncBtn","syncStatus","lastSuccess","syncUpdated","syncProgressWrap","syncProgress","syncProgressText","syncCounts","syncError","accessNotice","resultCount","refreshBtn","copyRecentStories","copyRecentResources","recentCopyStatus","recentCopyManual","filterForm","filterFields","searchInput","languageFilter","statusFilter","typeFilter","audioFilter","resetFiltersBtn","listError","dramaRows","pageSize","pageSummary","pageNumber","prevPage","nextPage","detailDialog","detailTitle","detailBody","promotionDialog","promotionTitle","promotionBody","materialDialog","materialContext","materialTitle","materialRatios","materialRatioNote","materialSummary","materialError","materialIssues","materialRecords","materialIds","materialHint","materialRefresh","materialStart","toast"];
     const el = Object.fromEntries(ids.map(id => [id,byId(id)]));
     const requestedStory = new URLSearchParams(root.location.search).get("story_id");
     if (requestedStory) { el.searchInput.value = requestedStory.slice(0,64); el.statusFilter.value = ""; }
@@ -314,9 +328,24 @@
       }
     }
 
-    // A row click starts a task. All polling, opening a status badge and restoring a tab are read-only.
+    // Opening a row never submits. Only the explicit start action can download a selected ratio.
     const materialRequests=new Set(), materialTimers=new Map();
-    let materialRow=null;
+    const materialChoices=Array.from(el.materialRatios.querySelectorAll("input"));
+    let materialRow=null, canStartMaterial=false;
+    function setMaterialScope(run, locked) {
+      const counts=run?.ratio_counts;
+      const scope=Object.hasOwn(MATERIAL_RATIOS,run?.ratio)?run.ratio:"all";
+      let counted=false;
+      for(const input of materialChoices) {
+        if(locked)input.checked=input.value===scope;
+        const n=counts?.[input.value], known=Number.isInteger(n) && n>=0;
+        input.labels[0].querySelector("small").textContent=known?`${count(n)} 条`:"";
+        counted=counted || known;
+      }
+      el.materialRatios.disabled=locked;
+      el.materialRatioNote.textContent=(counted?"条数来自最近一次素材清单。":"")+
+        (MATERIAL_RUNNING.has(run?.status)?"任务进行中，画幅已锁定。":!canStartMaterial?"":"开始时会重新检查素材，自动跳过已入库的视频。");
+    }
     function stopMaterialPolling() {
       materialTimers.forEach(timer=>clearTimeout(timer));
       materialTimers.clear();
@@ -345,7 +374,8 @@
       if(!materialVisible(id))return;
       const run=row.material_run, busy=materialRequests.has(id), working=MATERIAL_RUNNING.has(run?.status);
       el.materialSummary.innerHTML=run?materialSummary(run):busy?'<p class="muted">正在获取任务状态…</p>':"";
-      el.materialError.textContent=error || run?.error || "";
+      setMaterialScope(run,working || !canStartMaterial);
+      el.materialError.textContent=error || (!working && run?.error) || "";
       el.materialError.hidden=!el.materialError.textContent;
       el.materialIssues.innerHTML=run?materialIssues(run):"";
       const confirmed=(run?.items||[]).filter(x=>x.material_id && ["ready","skipped"].includes(x.state));
@@ -355,10 +385,11 @@
         run?.checking?"待核对的素材会继续查询原回执。":
         run?.updated_at?`更新于 ${formatUTC(run.updated_at)}`:run||error?"":"暂无下载记录。";
       el.materialRefresh.disabled=busy;
-      el.materialStart.hidden=working || busy || !!error;
-      el.materialStart.textContent=run && (run.failed || run.ready || run.skipped || run.checking)?"补齐新增和失败项":"素材下载";
+      el.materialStart.hidden=!canStartMaterial || working || busy || !!error;
+      el.materialRefresh.hidden=!run && !error && canStartMaterial;
     }
-    async function readMaterial(row, submit) {
+    async function readMaterial(row, ratio) {
+      const submit=!!ratio;
       const id=String(row.story_id);
       if(!state.allowed || materialRequests.has(id))return;
       clearTimeout(materialTimers.get(id));
@@ -367,12 +398,20 @@
       if(materialVisible(id)) {
         el.materialRefresh.disabled=true;
         el.materialStart.disabled=true;
-        if(submit)el.materialHint.textContent="正在提交下载任务…";
+        if(submit){el.materialRatios.disabled=true;el.materialHint.textContent="正在提交下载任务…";}
       }
       let error="";
       try {
-        const lang=row.lang_id?`?lang_id=${encodeURIComponent(row.lang_id)}`:"";
-        const data=await api(`${API}/dramas/${encodeURIComponent(id)}/materials${lang}`,submit?{method:"POST",body:"{}"}:undefined);
+        const params=new URLSearchParams();
+        if(row.lang_id)params.set("lang_id",row.lang_id);
+        const path=`${API}/dramas/${encodeURIComponent(id)}/materials`;
+        const latest=path+(params.toString()?"?"+params:"");
+        if(submit)params.set("ratio",ratio);
+        // Another operator may have started a different ratio while this chooser was open.
+        const data=submit ? await api(`${path}/select?${params}`,{method:"POST",body:"{}"}).catch(cause=>{
+          if(cause.status!==409 || cause.data?.error!=="ratio_conflict")throw cause;
+          return api(latest);
+        }) : await api(latest);
         if(!state.allowed)return;
         if(!Object.hasOwn(data,"run") || (submit && !data.run))throw new Error("尚未确认任务状态，请刷新进度。");
         if(data.run && (String(data.run.story_id)!==id || (data.run.lang_id && Number(data.run.lang_id)!==Number(row.lang_id)))) {
@@ -401,9 +440,12 @@
         }
       }
     }
-    function openMaterial(row, start) {
+    function openMaterial(row, canStart) {
       if(!state.allowed)return;
       materialRow=row;
+      canStartMaterial=canStart;
+      for(const input of materialChoices)input.checked=input.value==="all";
+      setMaterialScope(row.material_run,!canStart || MATERIAL_RUNNING.has(row.material_run?.status));
       el.materialTitle.textContent=text(row.story_name);
       el.materialContext.textContent=`素材下载 · ${language(row.lang_id)} · ID ${row.story_id}`;
       el.materialDialog.showModal();
@@ -414,14 +456,19 @@
       el.materialRecords.open=false;
       el.materialRecords.hidden=true;
       if(row.material_run)showMaterial(row);
-      readMaterial(row,start && !MATERIAL_RUNNING.has(row.material_run?.status));
+      readMaterial(row,false);
     }
     el.materialDialog.addEventListener("close",()=>{
       materialRow=null;
       watchMaterials();
     });
     el.materialRefresh.addEventListener("click",()=>{if(materialRow)readMaterial(materialRow,false);});
-    el.materialStart.addEventListener("click",()=>{if(materialRow)readMaterial(materialRow,true);});
+    el.materialStart.addEventListener("click",()=>{
+      if(!materialRow || !canStartMaterial || el.materialStart.disabled || el.materialStart.hidden ||
+        MATERIAL_RUNNING.has(materialRow.material_run?.status))return;
+      const selected=materialChoices.find(input=>input.checked);
+      if(selected && Object.hasOwn(MATERIAL_RATIOS,selected.value))readMaterial(materialRow,selected.value);
+    });
 
     function updatePromotionRow(row,promotion) {
       row.promotion_status=promotion?promotion.status:"";
