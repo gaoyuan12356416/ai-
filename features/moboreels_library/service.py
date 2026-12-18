@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import threading
 from urllib.parse import unquote
@@ -23,6 +24,7 @@ from .effects import Effects
 from .actors import resolve_actor
 from .content_tools import ContentTools
 from .media_accounts import MediaAccounts
+from .material_jobs import MaterialJobs
 
 
 def public_run(run):
@@ -57,6 +59,8 @@ class Application:
         self.content = ContentTools(settings, self.catalog, self.provider)
         self._media = None
         self._media_lock = threading.Lock()
+        self._materials = None
+        self._materials_lock = threading.Lock()
         if (settings.data_dir / 'media-accounts' / 'registrations.sqlite3').exists():
             self.media
 
@@ -66,6 +70,13 @@ class Application:
             if self._media is None:
                 self._media = MediaAccounts(self.settings, self.db, self.provider)
             return self._media
+
+    @property
+    def materials(self):
+        with self._materials_lock:
+            if self._materials is None:
+                self._materials = MaterialJobs(self.settings)
+            return self._materials
 
     def dispatch(self, request):
         method, path = request.get("method"), request.get("path", "")
@@ -86,6 +97,22 @@ class Application:
         resolve = re.fullmatch(r'/media-accounts/([0-9a-f]{64})/resolve', path)
         if resolve and method == 'POST':
             return 200, self.media.resolve(actor, resolve.group(1), body)
+        materials = re.fullmatch(r'/dramas/([^/]{1,192})/materials', path)
+        if materials and method in ('GET', 'POST'):
+            story = unquote(materials.group(1))
+            if not story.strip() or len(story) > 64 or '/' in story or any(ord(c) < 32 for c in story):
+                raise ValueError('剧目 ID 无效')
+            lang = query.get('lang_id')
+            if method == 'GET':
+                return 200, {'run': self.materials.latest(story, lang), 'reused': False}
+            if body:
+                raise ValueError('素材归属由当前剧目和登录人确定')
+            drama = self.catalog.detail(story)
+            if not drama or str(drama['story_id']) != story:
+                return 404, {'error': 'not_found', 'message': '未找到该短剧'}
+            if lang is not None and str(lang) != str(drama.get('lang_id')):
+                return 409, {'error': 'language_changed', 'message': '剧目语种已变化，请刷新剧库后重试'}
+            return 202, self.materials.start(drama, actor)
         episodes = re.fullmatch(r'/dramas/([^/]{1,192})/episodes', path)
         if episodes and method == 'GET':
             story = unquote(episodes.group(1))
@@ -114,8 +141,15 @@ class Application:
             generation = (latest.get("run_id") or latest.get("id"), latest.get("status"), latest.get("resume_count", 0))
             data = self.catalog.list(query, cache_generation=generation)
             statuses = self.promotions.statuses(actor, [r["story_id"] for r in data["list"]])
+            summaries = {}
+            try:
+                if self._materials is not None or MaterialJobs.exists(self.settings):
+                    summaries = self.materials.summaries(data['list'])
+            except (sqlite3.Error, OSError) as exc:
+                logging.warning('Material import status temporarily unavailable: %s', type(exc).__name__)
             for row in data["list"]:
                 row["promotion_status"] = statuses.get(str(row["story_id"]))
+                row['material_run'] = summaries.get((str(row['story_id']), row.get('lang_id')))
             return 200, data
         if path == "/sync-runs" and method == "POST":
             previous = self.sync.latest()

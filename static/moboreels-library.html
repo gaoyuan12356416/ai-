@@ -6,8 +6,8 @@
   <title>Moboreels 短剧库 - AI自动后台</title>
   <link rel="preconnect" href="https://video-cdn3.cdreader.com">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232457ff'/%3E%3Cpath d='M20 18h24v8H20zm0 12h24v8H20zm0 12h16v8H20z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/ui-topbar.css?v=20261112mobo1">
-  <link rel="stylesheet" href="/moboreels-library.css?v=dd4333ba6cf9">
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+  <link rel="stylesheet" href="/moboreels-library.css?v=ea82c416dd76">
   <link rel="stylesheet" href="/moboreels-tools.css?v=f3d4e8e09942">
 </head>
 <body>
@@ -18,7 +18,7 @@
     </aside>
     <main class="main">
       <header class="topbar">
-        <div><h1>Moboreels 短剧库</h1><p class="muted">发现短剧，获取属于你的推广口令和链接。</p></div>
+        <div><h1>Moboreels 短剧库</h1><p class="muted">查找短剧、下载投放素材，获取你的推广链接。</p></div>
         <div class="top-actions"><div id="userCard" class="user-card">正在确认登录状态…</div><button id="loginBtn" class="btn" type="button">登录</button></div>
       </header>
       <div id="accessNotice" class="notice hidden" role="alert"></div>
@@ -63,10 +63,31 @@
   </div>
   <dialog id="detailDialog" class="dialog" aria-labelledby="detailTitle"><div class="dialog-head"><div><span class="eyebrow">短剧详情</span><h2 id="detailTitle">正在加载…</h2></div><button class="icon-btn" data-close="detailDialog" type="button" aria-label="关闭详情">×</button></div><div id="detailBody" class="dialog-body"></div></dialog>
   <dialog id="promotionDialog" class="dialog promotion-dialog" aria-labelledby="promotionTitle"><div class="dialog-head"><div><span class="eyebrow">我的推广链接</span><h2 id="promotionTitle">正在加载…</h2></div><button class="icon-btn" data-close="promotionDialog" type="button" aria-label="关闭推广链接">×</button></div><div id="promotionBody" class="dialog-body" aria-live="polite"></div></dialog>
+  <dialog id="materialDialog" class="dialog material-dialog" aria-labelledby="materialTitle">
+    <div class="dialog-head">
+      <div><span id="materialContext" class="eyebrow"></span><h2 id="materialTitle"></h2></div>
+      <button class="icon-btn" type="button" data-close="materialDialog" aria-label="关闭素材下载">×</button>
+    </div>
+    <div class="dialog-body">
+      <p class="material-destination">自定义素材库 <span aria-hidden="true">→</span> <strong>社媒moboreel</strong> · 全部画幅</p>
+      <div id="materialSummary" role="status"></div>
+      <p id="materialError" class="error-text" role="alert" hidden></p>
+      <div id="materialIssues"></div>
+      <details id="materialRecords" hidden>
+        <summary>已入库的素材 ID</summary>
+        <ul id="materialIds"></ul>
+      </details>
+    </div>
+    <div class="material-footer">
+      <span id="materialHint" class="muted"></span>
+      <button id="materialRefresh" class="btn" type="button">刷新进度</button>
+      <button id="materialStart" class="btn btn-primary" type="button" hidden>补齐素材</button>
+    </div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/quick-nav.js?v=43969bd46e10"></script>
+  <script src="/quick-nav.js?v=eeb5b2123358"></script>
   <script src="/ui-topbar.js?v=20261112mobo1"></script>
-  <script src="/moboreels-library.js?v=bcb9cec6e952"></script>
+  <script src="/moboreels-library.js?v=37ccb2530d19"></script>
   <script src="/moboreels-tools.js?v=1528ce9f04b1"></script>
 </body>
 </html>

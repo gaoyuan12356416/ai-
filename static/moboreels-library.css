@@ -23,3 +23,56 @@
 @media (max-width: 680px) {
   .catalog-actions { margin-left: 0; }
 }
+
+/* Keep the four controls within the existing two-row action area. */
+#dramaRows .row-actions { display:grid; grid-template-columns:repeat(2,max-content); gap:6px; }
+#dramaRows .material-download { border-color:#c9d9ff; background:#f2f6ff; color:#2351d6; }
+.material-status { display:block; background:none; border:0; padding:0; margin-top:6px; font-variant-numeric:tabular-nums; }
+.material-status:empty, .material-dialog [hidden] { display:none; }
+.material-status:hover .badge { text-decoration:underline; }
+.material-dialog { width:min(600px,calc(100vw - 24px)); font-size:13px; }
+.material-dialog[open] { display:flex; flex-direction:column; }
+.material-dialog .dialog-body { overflow:auto; min-height:0; }
+.material-dialog .dialog-head h2 { font-size:17px; line-height:1.4; }
+.material-destination { margin:0 0 20px; color:#526782; }
+.material-destination strong { color:var(--text); }
+.material-progress, .material-transfer>div, .material-footer { display:flex; align-items:center; gap:10px; justify-content:space-between; }
+.material-progress, .material-counts, .material-transfer { font-variant-numeric:tabular-nums; }
+.material-dialog progress { margin-top:10px; display:block; }
+.material-counts { margin:18px 0 0; display:grid; grid-template-columns:repeat(4,1fr); background:#f6f9fd; border-radius:10px; padding:14px 0; }
+.material-counts div { text-align:center; font-size:12px; color:#526782; }
+.material-counts div+div { border-left:1px solid var(--line); }
+.material-counts strong { display:block; margin-top:4px; font-size:18px; color:var(--text); }
+.material-transfer { margin-top:18px; font-size:12px; }
+.material-transfer progress { height:4px; }
+.material-transfer span:last-child { white-space:nowrap; color:#526782; }
+.material-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#materialIssues h3 { margin:22px 0 8px; font-size:14px; }
+.material-issue { display:flex; align-items:start; gap:10px; line-height:1.65; padding:10px 0; border-top:1px solid #e8eef7; }
+.material-issue p { color:#64748b; margin:4px 0 0; }
+#materialRecords { margin-top:18px; }
+#materialRecords summary { color:var(--brand); font-weight:bold; cursor:pointer; }
+#materialIds { list-style:none; padding:0; margin:10px 0 0; }
+#materialIds li { border-top:1px solid var(--line); padding:8px 0; display:flex; align-items:baseline; gap:8px; line-height:1.6; }
+#materialIds b { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.material-footer { border-top:1px solid #e8eef7; padding:16px 24px; justify-content:flex-end; flex-wrap:wrap; }
+.material-footer .muted { margin-right:auto; font-size:12px; }
+@media(max-width:680px){
+  .library-panel .table-wrap table, #dramaRows { display:block; min-width:0; }
+  .library-panel .table-wrap thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  #dramaRows tr { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:16px; border-bottom:1px solid var(--line); }
+  #dramaRows td { padding:0; border:0; font-size:12px; }
+  #dramaRows td:first-child, #dramaRows td:last-child { width:100%; }
+  #dramaRows .drama-cell { min-width:0; }
+  #dramaRows .cell-sub { display:inline; margin-left:5px; }
+  #dramaRows td:nth-child(4)::before { content:"收费起始 "; color:#697891; }
+  #dramaRows td:nth-child(6)::before { content:"上架时间 "; color:#697891; }
+  #dramaRows .row-actions { grid-template-columns:repeat(2,1fr); margin-top:4px; }
+  #dramaRows .row-actions .btn { min-height:36px; }
+  #dramaRows .material-status { margin-top:9px; }
+  .material-footer { padding:14px 18px; }
+  .material-footer .muted:not(:empty) { width:100%; }
+  .material-dialog .dialog-head h2 { font-size:15px; }
+  .material-transfer>div { align-items:start; flex-direction:column; gap:4px; }
+  .material-name { max-width:100%; }
+}

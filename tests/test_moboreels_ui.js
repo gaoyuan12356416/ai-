@@ -160,6 +160,65 @@ async function testLoadBehavior() {
   earlyFailure.win.emit("pagehide");
 }
 
+async function testMaterials() {
+  const page=pageHarness();
+  const row={story_id:"210046322",story_name:"Genius",lang_id:3,is_show:1};
+  const run={id:"run1",status:"running",story_id:row.story_id,lang_id:3,total:50,ready:20,skipped:13,failed:1,
+    active:[{name:'<img src=x>',received:2500000,total_bytes:5000000,stage:"downloading"}],
+    items:[{name:"file",state:"failed",error:"登录已失效<script>"}]};
+  page.request("/ui/topbar").reply(authorized);
+  page.request("/dramas?").reply({total:1,list:[row]});
+  page.request("/sync-runs/latest").reply({run:null});
+  await flush();
+  const click=action=>page.doc.emit("click",{preventDefault(){},target:{
+    closest:selector=>selector==="[data-action]"?{dataset:{storyId:row.story_id,action}}:null
+  }});
+  const materialCalls=()=>page.requests.filter(r=>r.url.includes("/materials"));
+  const dialog=page.element("materialDialog");
+  const summary=page.element("materialSummary");
+  assert.match(page.element("dramaRows").innerHTML,/素材下载/);
+  click("materials");
+  dialog.close();
+  click("materials");
+  assert.equal(materialCalls().length,1,"a pending POST is never repeated by reopening");
+  const start=materialCalls()[0];
+  assert.equal(start.url,"/api/moboreels/dramas/210046322/materials?lang_id=3");
+  assert.equal(start.options.body,"{}");
+  assert.equal(start.options.method,"POST");
+  start.reply({run},202);
+  await flush();
+  assert.match(summary.innerHTML,/33/);
+  assert.match(summary.innerHTML,/2.5 MB \/ 5.0 MB/);
+  assert.ok(!summary.innerHTML.includes("<img"));
+  assert.match(page.element("materialIssues").innerHTML,/登录已失效&lt;script&gt;/);
+  dialog.close();
+  click("materials");
+  assert.equal(materialCalls().length,2);
+  assert.equal(materialCalls()[1].options.method,undefined,"an active run is only read");
+  materialCalls()[1].reply({run:{...run,status:"partial",ready:36,active:[]}});
+  await flush();
+  assert.equal(page.element("materialStart").hidden,false);
+  page.element("materialStart").emit("click");
+  assert.equal(materialCalls()[2].options.method,"POST");
+  materialCalls()[2].fail(new Error("offline"));
+  await flush();
+  assert.match(page.element("materialError").textContent,/待确认/);
+  assert.equal(page.element("materialStart").hidden,true);
+  page.element("materialRefresh").emit("click");
+  assert.equal(materialCalls()[3].options.method,undefined);
+  materialCalls()[3].reply({run:{...run,status:"completed",ready:1,skipped:49,failed:0,active:[],
+    items:[{name:"file",state:"ready",material_id:"12345"}]}});
+  await flush();
+  assert.match(page.element("materialIds").innerHTML,/ID 12345/);
+  dialog.close();
+  click("material-status");
+  assert.equal(materialCalls()[4].options.method,undefined,"viewing a finished run cannot start another download");
+  materialCalls()[4].reply({error:"permission_denied"},403);
+  await flush();
+  assert.equal(dialog.open,false);
+  assert.equal(page.timers.size,0,"permission changes stop all polling");
+}
+
 async function main() {
   assert.equal(ui.language(23), "未知语言（23）");
   assert.equal(ui.language(-1), "未提供语言");
@@ -281,6 +340,7 @@ async function main() {
   await assert.rejects(uncertain({story_id:"uncertain",is_show:1}),/network/);
   assert.deepEqual(calls,["GET","POST"],"uncertain creation must not automatically retry");
   await testLoadBehavior();
-  console.log("Moboreels UI tests passed: thumbnails/fallback, parallel authorized startup, request cancellation/coalescing, polling visibility, local row updates, rendering safety and promotion idempotency.");
+  await testMaterials();
+  console.log("Moboreels UI tests passed: thumbnails/fallback, parallel authorized startup, request cancellation/coalescing, polling visibility, local row updates, rendering safety, promotion idempotency and material intake.");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

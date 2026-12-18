@@ -89,10 +89,60 @@
     if (run.status === "failed") return {label:"同步未完成",kind:"error",active:false,progress,detail};
     return {label:run.status === "queued" ? "等待开始" : stage,kind:"running",active,progress,detail};
   }
+  const MATERIAL_RUNNING = new Set(["queued","listing","running"]);
+  function materialModel(run) {
+    const total=number(run.total), ready=number(run.ready), skipped=number(run.skipped);
+    const failed=number(run.failed), checking=number(run.checking);
+    const working=MATERIAL_RUNNING.has(run.status);
+    const label={
+      queued:"排队中", listing:"正在获取素材", running:"处理中", completed:"已全部入库",
+      partial:"部分失败", failed:"任务失败", empty:"暂无素材", unavailable:"暂不可下载", checking:"等待核对"
+    }[run.status] || "状态待确认";
+    const kind=working?"running":run.status==="completed"?"success":
+      ["partial","failed"].includes(run.status)?"error":checking?"warning":"";
+    return {total,ready,skipped,failed,checking,working,label,kind,done:ready+skipped};
+  }
+  function materialStatus(run) {
+    if (!run) return "";
+    const m=materialModel(run);
+    const label=m.total ? `${m.label} · ${count(m.done)}/${count(m.total)}` : m.label;
+    return `<span class="badge ${m.kind}">${escapeHtml(label)} ›</span>`;
+  }
+  function materialBytes(bytes) {
+    const n=number(bytes);
+    return n>=1e9 ? (n/1e9).toFixed(2)+" GB" : n>=1e6 ? (n/1e6).toFixed(1)+" MB" : count(Math.round(n/1000))+" KB";
+  }
+  function materialTransfer(file) {
+    const stage={downloading:"下载中",uploading:"上传中",checking:"核对中",submitting:"入库中",waiting:"等待重试",
+      verifying:"校验中",copying:"上传中",queued:"等待下载",resolving:"获取地址中"}[file.stage] || "处理中";
+    const total=number(file.total_bytes), received=number(file.received);
+    const size=total ? `${materialBytes(received)} / ${materialBytes(total)}` : received ? materialBytes(received) : "";
+    const name=escapeHtml(text(file.name));
+    return `<div class="material-transfer"><div><span class="material-name" title="${name}">${name}</span>
+      <span>${stage} ${size}</span></div>${total ? `<progress aria-label="文件传输进度" max="${total}" value="${received}"></progress>` : ""}</div>`;
+  }
+  function materialSummary(run) {
+    const m=materialModel(run);
+    const totals=[["新入库",m.ready],["已存在",m.skipped],["失败",m.failed],["待核对",m.checking]];
+    return `<div class="material-progress"><span class="badge ${m.kind}">${escapeHtml(m.label)}</span>
+      ${m.total ? `<span>已入库 <strong>${count(m.done)}</strong> / ${count(m.total)} 条</span>` : ""}</div>
+      ${m.total ? `<progress aria-label="素材入库进度" max="${m.total}" value="${m.done}"></progress>
+      <div class="material-counts">${totals.map(([title,n])=>`<div>${title}<strong>${count(n)}</strong></div>`).join("")}</div>` : ""}
+      ${(run.active||[]).map(materialTransfer).join("")}`;
+  }
+  function materialIssues(run) {
+    const issues=(run.items||[]).filter(item=>["failed","checking"].includes(item.state));
+    if(!issues.length)return "";
+    return `<h3>需关注的素材</h3>`+issues.map(item=>{
+      const failed=item.state==="failed";
+      return `<div class="material-issue"><span class="badge ${failed?"error":"warning"}">${failed?"失败":"待核对"}</span>
+        <div>${escapeHtml(text(item.name))}<p>${escapeHtml(item.error || (failed?"本条未能入库":"正在核对原入库回执"))}</p></div></div>`;
+    }).join("");
+  }
   function renderRow(row, index=0) {
     const id = escapeHtml(row.story_id), original = safeUrl(row.img_src), image = coverUrl(original), shown = Number(row.is_show) === 1;
     const cover = image ? `<span class="cover-state" aria-hidden="true">加载中</span><img src="${escapeHtml(image)}"${image !== original ? ` data-original-src="${escapeHtml(original)}"` : ""} alt="${escapeHtml(text(row.story_name))}封面" loading="${index < 8 ? "eager" : "lazy"}" width="43" height="60" decoding="async" referrerpolicy="no-referrer">` : "暂无封面";
-    return `<tr><td><div class="drama-cell"><div class="cover-wrap">${cover}</div><div><a class="drama-name" href="#" data-action="detail" data-story-id="${id}">${escapeHtml(text(row.story_name))}</a><span class="story-id">ID ${id}</span></div></div></td><td class="nowrap">${escapeHtml(language(row.lang_id))}</td><td>${escapeHtml(text(row.local_type_text || {1:"本土剧",2:"译制剧",4:"动态漫"}[row.local_type]))}<span class="cell-sub">${escapeHtml(text(row.audio_type_text || {1:"原声剧",2:"配音剧"}[row.audio_type]))}</span></td><td class="nowrap">${escapeHtml(fee(row.payepisfrom))}</td><td><span class="badge ${shown ? "success" : ""}">${shown ? "上架" : "下架 / 隐藏"}</span></td><td class="nowrap">${escapeHtml(text(row.source_publish_time || row.publish_time))}</td><td><div class="row-actions"><button class="btn mini" type="button" data-action="detail" data-story-id="${id}">详情</button><button class="btn mini" type="button" data-action="episodes" data-story-id="${id}">获取剧集地址</button><button class="btn mini ${shown ? "btn-primary" : ""}" type="button" data-action="promotion" data-story-id="${id}">${promotionButton(row)}</button></div></td></tr>`;
+    return `<tr><td><div class="drama-cell"><div class="cover-wrap">${cover}</div><div><a class="drama-name" href="#" data-action="detail" data-story-id="${id}">${escapeHtml(text(row.story_name))}</a><span class="story-id">ID ${id}</span></div></div></td><td class="nowrap">${escapeHtml(language(row.lang_id))}</td><td>${escapeHtml(text(row.local_type_text || {1:"本土剧",2:"译制剧",4:"动态漫"}[row.local_type]))}<span class="cell-sub">${escapeHtml(text(row.audio_type_text || {1:"原声剧",2:"配音剧"}[row.audio_type]))}</span></td><td class="nowrap">${escapeHtml(fee(row.payepisfrom))}</td><td><span class="badge ${shown ? "success" : ""}">${shown ? "上架" : "下架 / 隐藏"}</span></td><td class="nowrap">${escapeHtml(text(row.source_publish_time || row.publish_time))}</td><td><div class="row-actions"><button class="btn mini" type="button" data-action="detail" data-story-id="${id}">详情</button><button class="btn mini" type="button" data-action="episodes" data-story-id="${id}">获取剧集地址</button><button class="btn mini material-download" type="button" data-action="materials" data-story-id="${id}" title="下载当前语种全部投放视频，自动入库到社媒moboreel">素材下载</button><button class="btn mini ${shown ? "btn-primary" : ""}" type="button" data-action="promotion" data-story-id="${id}">${promotionButton(row)}</button></div><button type="button" class="material-status" data-action="material-status" data-story-id="${id}" title="查看素材下载详情">${materialStatus(row.material_run)}</button></td></tr>`;
   }
   function field(label, value) { return `<div class="detail-field"><span>${escapeHtml(label)}</span>${escapeHtml(text(value))}</div>`; }
   function detailHtml(row) {
@@ -159,7 +209,7 @@
 
   async function boot() {
     const doc = root.document, byId = id => doc.getElementById(id);
-    const ids = ["quickNav","userCard","loginBtn","syncBtn","syncStatus","lastSuccess","syncUpdated","syncProgressWrap","syncProgress","syncProgressText","syncCounts","syncError","accessNotice","resultCount","refreshBtn","copyRecentStories","copyRecentResources","recentCopyStatus","recentCopyManual","filterForm","filterFields","searchInput","languageFilter","statusFilter","typeFilter","audioFilter","resetFiltersBtn","listError","dramaRows","pageSize","pageSummary","pageNumber","prevPage","nextPage","detailDialog","detailTitle","detailBody","promotionDialog","promotionTitle","promotionBody","toast"];
+    const ids = ["quickNav","userCard","loginBtn","syncBtn","syncStatus","lastSuccess","syncUpdated","syncProgressWrap","syncProgress","syncProgressText","syncCounts","syncError","accessNotice","resultCount","refreshBtn","copyRecentStories","copyRecentResources","recentCopyStatus","recentCopyManual","filterForm","filterFields","searchInput","languageFilter","statusFilter","typeFilter","audioFilter","resetFiltersBtn","listError","dramaRows","pageSize","pageSummary","pageNumber","prevPage","nextPage","detailDialog","detailTitle","detailBody","promotionDialog","promotionTitle","promotionBody","materialDialog","materialContext","materialTitle","materialSummary","materialError","materialIssues","materialRecords","materialIds","materialHint","materialRefresh","materialStart","toast"];
     const el = Object.fromEntries(ids.map(id => [id,byId(id)]));
     const requestedStory = new URLSearchParams(root.location.search).get("story_id");
     if (requestedStory) { el.searchInput.value = requestedStory.slice(0,64); el.statusFilter.value = ""; }
@@ -169,7 +219,7 @@
       el.copyRecentStories.disabled = el.copyRecentResources.disabled = !state.allowed || copyingRecent;
     }
     function toast(message, isError) { el.toast.textContent=message;el.toast.classList.toggle("error",!!isError);el.toast.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.toast.classList.remove("show"),isError?5000:2500); }
-    function stopPolling() { clearTimeout(state.syncTimer);clearTimeout(state.promotionTimer); }
+    function stopPolling() { clearTimeout(state.syncTimer);clearTimeout(state.promotionTimer);stopMaterialPolling(); }
     function permissionAllowed() { const user=state.auth.user;return !!(state.auth.authenticated && user && (user.is_admin || user.role==="admin" || (user.permissions && user.permissions.moboreels_library))); }
     function renderAuth() {
       if(root.UiTopbar)root.UiTopbar.render({auth:state.auth,userCard:el.userCard,authButton:el.loginBtn,loginText:"登录",logoutText:"退出登录"});
@@ -182,7 +232,7 @@
         el.recentCopyManual.hidden = true;
       }
       el.accessNotice.classList.toggle("hidden",state.allowed);
-      if(!state.allowed){el.accessNotice.textContent=state.auth.authenticated?"当前账号没有 Moboreels 短剧库权限，请联系管理员在用户管理中分配。":"请先登录 AI 后台后使用 Moboreels 短剧库。";stopPolling();listReads.cancel();syncReads.cancel();state.listSequence++;state.promotionSequence++;state.detailSequence++;state.rows=[];state.promotion=null;state.detail=null;[el.detailDialog,el.promotionDialog].forEach(dialog=>{if(dialog.open)dialog.close();});el.detailBody.textContent="";el.promotionBody.textContent="";el.dramaRows.innerHTML='<tr><td colspan="7" class="empty">登录并获得剧库权限后查看短剧。</td></tr>';el.resultCount.textContent="";el.prevPage.disabled=true;el.nextPage.disabled=true;}
+      if(!state.allowed){el.accessNotice.textContent=state.auth.authenticated?"当前账号没有 Moboreels 短剧库权限，请联系管理员在用户管理中分配。":"请先登录 AI 后台后使用 Moboreels 短剧库。";stopPolling();listReads.cancel();syncReads.cancel();state.listSequence++;state.promotionSequence++;state.detailSequence++;state.rows=[];state.promotion=null;state.detail=null;[el.detailDialog,el.promotionDialog,el.materialDialog].forEach(dialog=>{if(dialog.open)dialog.close();});el.detailBody.textContent="";el.promotionBody.textContent="";el.materialIds.textContent=el.materialSummary.textContent=el.materialIssues.textContent=el.materialError.textContent=el.materialContext.textContent=el.materialTitle.textContent="";el.dramaRows.innerHTML='<tr><td colspan="7" class="empty">登录并获得剧库权限后查看短剧。</td></tr>';el.resultCount.textContent="";el.prevPage.disabled=true;el.nextPage.disabled=true;}
     }
     async function api(url,options) {
       let response;
@@ -214,7 +264,7 @@
         state.total=number(data.total);state.rows=Array.isArray(data.list)?data.list:[];
         const max=Math.max(1,Math.ceil(state.total/state.size));
         if(state.page>max){state.page=max;state.listBusy=false;return fetchRows();}
-        languageOptions(data.filters&&data.filters.languages);renderRows();
+        languageOptions(data.filters&&data.filters.languages);renderRows();watchMaterials();
       } catch(error) {
         if(error.name!=="AbortError"&&state.allowed&&sequence===state.listSequence){el.listError.textContent=error.message;el.listError.classList.remove("hidden");el.resultCount.textContent="列表加载失败";el.dramaRows.innerHTML='<tr><td colspan="7" class="empty">未能读取短剧列表，请点击“刷新列表”重试。</td></tr>';}
       } finally {
@@ -263,6 +313,115 @@
         if(state.allowed&&!ACTIVE_RUN.has((state.sync||{}).status)){el.syncBtn.disabled=false;el.syncBtn.textContent="立即更新";}
       }
     }
+
+    // A row click starts a task. All polling, opening a status badge and restoring a tab are read-only.
+    const materialRequests=new Set(), materialTimers=new Map();
+    let materialRow=null;
+    function stopMaterialPolling() {
+      materialTimers.forEach(timer=>clearTimeout(timer));
+      materialTimers.clear();
+    }
+    function materialVisible(id) {
+      return el.materialDialog.open && materialRow && String(materialRow.story_id)===id;
+    }
+    function scheduleMaterial(row, immediate=false) {
+      const id=String(row.story_id);
+      clearTimeout(materialTimers.get(id));
+      materialTimers.delete(id);
+      if(!state.allowed || !state.pageActive || doc.visibilityState==="hidden" || materialRequests.has(id))return;
+      const open=materialVisible(id), status=row.material_run?.status;
+      if(!MATERIAL_RUNNING.has(status) && status!=="checking")return;
+      if(!open && !state.rows.includes(row))return;
+      const delay=open ? (status==="checking"?12000:3500) : 20000;
+      materialTimers.set(id,setTimeout(()=>readMaterial(row,false),immediate?100:delay));
+    }
+    function watchMaterials(immediate=false) {
+      stopMaterialPolling();
+      state.rows.forEach(row=>scheduleMaterial(row,immediate));
+      if(el.materialDialog.open && materialRow)scheduleMaterial(materialRow,immediate);
+    }
+    function showMaterial(row, error="") {
+      const id=String(row.story_id);
+      if(!materialVisible(id))return;
+      const run=row.material_run, busy=materialRequests.has(id), working=MATERIAL_RUNNING.has(run?.status);
+      el.materialSummary.innerHTML=run?materialSummary(run):busy?'<p class="muted">正在获取任务状态…</p>':"";
+      el.materialError.textContent=error || run?.error || "";
+      el.materialError.hidden=!el.materialError.textContent;
+      el.materialIssues.innerHTML=run?materialIssues(run):"";
+      const confirmed=(run?.items||[]).filter(x=>x.material_id && ["ready","skipped"].includes(x.state));
+      el.materialRecords.hidden=!confirmed.length;
+      el.materialIds.innerHTML=confirmed.map(x=>`<li><span>${escapeHtml(text(x.name))}</span><b>ID ${escapeHtml(x.material_id)}</b></li>`).join("");
+      el.materialHint.textContent=working?"关闭窗口后，后台继续下载并自动入库。":
+        run?.checking?"待核对的素材会继续查询原回执。":
+        run?.updated_at?`更新于 ${formatUTC(run.updated_at)}`:run||error?"":"暂无下载记录。";
+      el.materialRefresh.disabled=busy;
+      el.materialStart.hidden=working || busy || !!error;
+      el.materialStart.textContent=run && (run.failed || run.ready || run.skipped || run.checking)?"补齐新增和失败项":"素材下载";
+    }
+    async function readMaterial(row, submit) {
+      const id=String(row.story_id);
+      if(!state.allowed || materialRequests.has(id))return;
+      clearTimeout(materialTimers.get(id));
+      materialTimers.delete(id);
+      materialRequests.add(id);
+      if(materialVisible(id)) {
+        el.materialRefresh.disabled=true;
+        el.materialStart.disabled=true;
+        if(submit)el.materialHint.textContent="正在提交下载任务…";
+      }
+      let error="";
+      try {
+        const lang=row.lang_id?`?lang_id=${encodeURIComponent(row.lang_id)}`:"";
+        const data=await api(`${API}/dramas/${encodeURIComponent(id)}/materials${lang}`,submit?{method:"POST",body:"{}"}:undefined);
+        if(!state.allowed)return;
+        if(!Object.hasOwn(data,"run") || (submit && !data.run))throw new Error("尚未确认任务状态，请刷新进度。");
+        if(data.run && (String(data.run.story_id)!==id || (data.run.lang_id && Number(data.run.lang_id)!==Number(row.lang_id)))) {
+          throw new Error("任务归属与当前剧目或语种不符，请刷新列表。");
+        }
+        row.material_run=data.run;
+        const current=state.rows.find(r=>String(r.story_id)===id);
+        if(current)current.material_run=data.run;
+        if(materialVisible(id))materialRow.material_run=data.run;
+        el.dramaRows.querySelectorAll('[data-action="material-status"]').forEach(button=>{
+          if(button.dataset.storyId===id)button.innerHTML=materialStatus(data.run);
+        });
+      } catch (cause) {
+        if(!state.allowed)return;
+        error=submit && (cause.network || cause.status>=500)?"提交结果待确认，请刷新进度查看任务。":cause.message;
+        if(submit && !materialVisible(id))toast(error,true);
+      } finally {
+        materialRequests.delete(id);
+        if(state.allowed) {
+          if(materialVisible(id)) {
+            el.materialStart.disabled=false;
+            showMaterial(materialRow,error);
+          }
+          const current=state.rows.find(r=>String(r.story_id)===id);
+          scheduleMaterial(materialVisible(id)?materialRow:current||row);
+        }
+      }
+    }
+    function openMaterial(row, start) {
+      if(!state.allowed)return;
+      materialRow=row;
+      el.materialTitle.textContent=text(row.story_name);
+      el.materialContext.textContent=`素材下载 · ${language(row.lang_id)} · ID ${row.story_id}`;
+      el.materialDialog.showModal();
+      el.materialSummary.textContent="";
+      el.materialError.hidden=el.materialStart.hidden=el.materialRefresh.disabled=true;
+      el.materialHint.textContent="正在获取任务状态…";
+      el.materialIssues.textContent=el.materialIds.textContent="";
+      el.materialRecords.open=false;
+      el.materialRecords.hidden=true;
+      if(row.material_run)showMaterial(row);
+      readMaterial(row,start && !MATERIAL_RUNNING.has(row.material_run?.status));
+    }
+    el.materialDialog.addEventListener("close",()=>{
+      materialRow=null;
+      watchMaterials();
+    });
+    el.materialRefresh.addEventListener("click",()=>{if(materialRow)readMaterial(materialRow,false);});
+    el.materialStart.addEventListener("click",()=>{if(materialRow)readMaterial(materialRow,true);});
 
     function updatePromotionRow(row,promotion) {
       row.promotion_status=promotion?promotion.status:"";
@@ -385,16 +544,16 @@
         toast("已复制。");
       } catch (_) { toast("复制失败，请选中内容后手动复制。",true); }
     }
-    doc.addEventListener("click",event=>{const close=event.target.closest("[data-close]");if(close){byId(close.dataset.close).close();return;}const copyButton=event.target.closest("[data-copy]");if(copyButton){copy(copyButton.dataset.copy);return;}const action=event.target.closest("[data-action]");if(!action)return;event.preventDefault();if(action.dataset.action==="retry-promotion"){if(state.promotionRow)openPromotion(state.promotionRow,true);return;}const id=action.dataset.storyId;const row=state.rows.find(item=>String(item.story_id)===id)||(state.detail&&String(state.detail.story_id)===id?state.detail:null);if(!row)return;if(action.dataset.action==="detail")openDetail(row);else if(action.dataset.action==="promotion"){if(el.detailDialog.open)el.detailDialog.close();openPromotion(row);}});
+    doc.addEventListener("click",event=>{const close=event.target.closest("[data-close]");if(close){byId(close.dataset.close).close();return;}const copyButton=event.target.closest("[data-copy]");if(copyButton){copy(copyButton.dataset.copy);return;}const action=event.target.closest("[data-action]");if(!action)return;event.preventDefault();if(action.dataset.action==="retry-promotion"){if(state.promotionRow)openPromotion(state.promotionRow,true);return;}const id=action.dataset.storyId;const row=state.rows.find(item=>String(item.story_id)===id)||(state.detail&&String(state.detail.story_id)===id?state.detail:null);if(!row)return;if(action.dataset.action==="materials"||action.dataset.action==="material-status")openMaterial(row,action.dataset.action==="materials");else if(action.dataset.action==="detail")openDetail(row);else if(action.dataset.action==="promotion"){if(el.detailDialog.open)el.detailDialog.close();openPromotion(row);}});
     el.promotionDialog.addEventListener("close",()=>{state.promotionSequence++;clearTimeout(state.promotionTimer);});el.detailDialog.addEventListener("close",()=>state.detailSequence++);
-    [el.detailDialog,el.promotionDialog].forEach(dialog=>dialog.addEventListener("click",event=>{if(event.target===dialog){const rect=dialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)dialog.close();}}));
+    [el.detailDialog,el.promotionDialog,el.materialDialog].forEach(dialog=>dialog.addEventListener("click",event=>{if(event.target===dialog){const rect=dialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)dialog.close();}}));
     el.filterForm.addEventListener("submit",event=>{event.preventDefault();state.page=1;fetchRows();});el.resetFiltersBtn.addEventListener("click",()=>{el.filterForm.reset();state.page=1;fetchRows();});[el.languageFilter,el.statusFilter,el.typeFilter,el.audioFilter].forEach(select=>select.addEventListener("change",()=>{state.page=1;fetchRows();}));el.pageSize.addEventListener("change",()=>{state.size=Number(el.pageSize.value);state.page=1;fetchRows();});el.prevPage.addEventListener("click",()=>{if(state.page>1){state.page--;fetchRows();}});el.nextPage.addEventListener("click",()=>{if(state.page<Math.ceil(state.total/state.size)){state.page++;fetchRows();}});el.refreshBtn.addEventListener("click",()=>{fetchRows();pollSync();});el.syncBtn.addEventListener("click",startSync);
     el.loginBtn.addEventListener("click",async()=>{if(root.UiTopbar){await root.UiTopbar.handleAuthAction({auth:state.auth,api,afterLogout:()=>root.location.reload()});}else if(state.auth.authenticated){await api("/api/auth/logout",{method:"POST",body:"{}"}).catch(()=>{});root.location.reload();}else root.location.assign(`/api/auth/feishu/login?next=${encodeURIComponent(root.location.pathname)}`);});
     root.addEventListener("pagehide",()=>{state.pageActive=false;stopPolling();listReads.cancel();syncReads.cancel();});
-    root.addEventListener("pageshow",()=>{state.pageActive=true;if(state.allowed)pollSync();});
+    root.addEventListener("pageshow",()=>{state.pageActive=true;if(state.allowed){pollSync();watchMaterials(true);}});
     doc.addEventListener("visibilitychange",()=>{
       if(doc.visibilityState==="hidden"){stopPolling();syncReads.cancel();return;}
-      if(state.allowed){pollSync();if(el.promotionDialog.open&&state.promotionRow&&(!state.promotion||ACTIVE_PROMOTION.has(state.promotion.status)))pollPromotion(state.promotionRow,state.promotionSequence);}
+      if(state.allowed){pollSync();watchMaterials(true);if(el.promotionDialog.open&&state.promotionRow&&(!state.promotion||ACTIVE_PROMOTION.has(state.promotion.status)))pollPromotion(state.promotionRow,state.promotionSequence);}
     });
     languageOptions();
     // Consume early failures immediately; no catalogue data is rendered before real auth.
