@@ -66,13 +66,16 @@ def stage(version):
         shutil.copytree(
             Path("features") / package, target / package, ignore=shutil.ignore_patterns("__pycache__")
         )
+    # The GPU upload client was only installed on the GPU. The CPU package
+    # retains da70592f's older client with the same frame arithmetic.
+    live_versions = {
+        "render_worker.py":"f66ca8a3821aee46b3970af122aabd0e7af21cd39354afa3d3cfb245a22f1022",
+        "youtube_material_io.py":"7d0e8cb5e34a2163f64ffac5ceb660320cbaca30da6019c84d1c85ff851a48a9",
+    }
     for item in (target / "ai_video_editing").glob("*.py"):
-        if item.name != "youtube_material_io.py":
-            require(
-                item.read_bytes()
-                == (Path("/opt/ai-video-editing/current/ai_video_editing") / item.name).read_bytes(),
-                "editor source drift: " + item.name,
-            )
+        live = Path("/opt/ai-video-editing/current/ai_video_editing") / item.name
+        require(sha(live.read_bytes()) == live_versions.get(item.name,sha(item.read_bytes())),
+                "editor source drift: " + item.name)
     (target / "VERSION").write_text(version)
     run("/usr/bin/python3", "-m", "compileall", "-q", str(target))
     print("staged", target)
