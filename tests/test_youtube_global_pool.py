@@ -174,6 +174,51 @@ class GlobalTests(unittest.TestCase):
                 self.post('items',retry_item_id=row['id'])
         self.assertEqual(self.listing()['counts']['all'],3)
 
+    def test_only_later_confirmed_global_publication_resolves_a_past_failure(self):
+        # 10 and 11 share a drama. Only 10 is re-admitted and published.
+        self.add(*(str(i) for i in range(100,149)), '11', '10')
+        with self.w.db(True) as c:
+            c.execute("UPDATE youtube_channel_pool_item SET state='failed',reason='old error'")
+        old=self.listing('failed')['items'][0]
+        self.add('10')
+        self.assertEqual(self.listing('pending')['counts']['failed'],51)
+        self.post('enable')
+        self.case.planner.tick()
+        task,=self.case.tasks()
+        self.w.run_once()
+        self.w.run_once()
+        self.w.review(self.actor,task['id'],dict(action='approve',version=1))
+        self.w.run_once()
+        with self.w.db(True) as c:
+            c.execute("UPDATE drama_youtube_publish SET status='scheduled',video_id='test1234567'")
+        self.assertEqual(self.listing('scheduled')['counts']['failed'],51)
+        with self.w.db(True) as c:
+            c.execute("UPDATE drama_youtube_publish SET status='unknown',unknown_outcome=1")
+        self.assertEqual(self.listing('failed')['counts']['failed'],52)
+        with self.w.db(True) as c:
+            c.execute("""UPDATE drama_youtube_publish SET status='published',unknown_outcome=0,
+                         video_state='published',public_status='succeeded',comment_status='failed'""")
+        failed=self.listing('failed')
+        self.assertEqual(len(failed['items']),50)
+        self.assertEqual(failed['items'][0]['material_id'],'11')
+        self.assertFalse(self.pool.listing(self.actor,'failed',2)['items'])
+        for tab in ('pending','failed','published','all'):
+            counts=self.listing(tab)['counts']
+            self.assertEqual((counts['failed'],counts['published'],counts['resolved'],counts['all']),(50,1,1,52))
+        resolved=next(r for r in self.listing()['items'] if r['id']==old['id'])
+        self.assertEqual((resolved['group'],resolved['reason']),('resolved',''))
+        self.assertFalse(resolved.get('can_requeue'))
+        self.assertIn('首评需处理',self.listing('published')['items'][0]['label'])
+        with self.w.db(True) as c:
+            self.assertEqual(tuple(c.execute("SELECT state,reason FROM youtube_channel_pool_item WHERE id=?",
+                                             (old['id'],)).fetchone()),('failed','old error'))
+            c.execute("UPDATE youtube_channel_pool_item SET tenant='other' WHERE id=?",(old['id'],))
+        other=self.listing('failed',dict(self.actor,tenant_key='other'))
+        self.assertEqual(other['counts']['failed'],1)
+        with self.w.db(True) as c:
+            c.execute("UPDATE youtube_channel_pool_item SET tenant='t',id=1000 WHERE id=?",(old['id'],))
+        self.assertEqual(self.listing('failed')['counts']['failed'],51)
+
     def test_match_two_channels_per_drama_and_ownership(self):
         self.seed()
         r=self.add('10','11','12','3','61','888','999','11')

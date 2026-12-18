@@ -107,19 +107,26 @@ class GlobalPool:
             raise WorkflowError('invalid_filter','请选择有效的状态和页码')
         tenant,owner = self.w._actor(actor)
         start = (page-1)*50
-        items,counts = [],dict.fromkeys((*TABS,'all'),0)
+        items,counts = [],dict.fromkeys((*TABS,'resolved','all'),0)
         with self.w.db() as c:
             c.execute('BEGIN')
             config = settings(c,tenant)
             plans = calendar(c,tenant,config,utc())
             meta = profile_meta(c)
+            # Resolve earlier failures against a later public receipt in this tenant's
+            # global pool. The window covers the whole queue regardless of tab or page.
             query = """SELECT i.id,i.material_id,i.app_id,i.content_id,i.name,i.language,i.state,i.reason,i.assignment,
                 i.pin_order,
                 i.channel_name,i.channel_id,i.owner,i.owner_name,i.slot,i.preparation_id,i.created_at,
                 p.state phase,json_extract(p.body,'$.error.message') prep_error,
                 coalesce(nullif(l.publish_at,''),json_extract(p.body,'$.publish_at'),i.slot) publish_at,
                 l.status,l.video_state,l.comment_status,l.public_status,l.video_id,l.video_published_at_utc,
-                l.unknown_outcome,l.schedule_status,l.error_message
+                l.unknown_outcome,l.schedule_status,l.error_message,
+                MAX(CASE WHEN i.state='bound' AND p.tenant=i.tenant
+                              AND l.source_material_id=i.material_id AND l.channel_id=i.channel_id
+                              AND l.unknown_outcome=0 AND l.status<>'unknown'
+                              AND (l.public_status='succeeded' OR l.video_state='published')
+                         THEN i.id ELSE 0 END) OVER (PARTITION BY i.material_id) AS published_item_id
                 FROM youtube_channel_pool_item i
                 LEFT JOIN youtube_auto_preparation p ON p.id=i.preparation_id
                 LEFT JOIN drama_youtube_publish l ON l.preparation_id=p.id AND l.workflow='reviewed_thumbnail'
@@ -132,6 +139,9 @@ class GlobalPool:
                 query += 'i.id DESC'
             for row in c.execute(query,(tenant,)):
                 group,label = stage(row)
+                if (row['state']=='failed' and row['preparation_id'] is None
+                        and row['id'] < row['published_item_id']):
+                    group,label = 'resolved','已解决 · 重新入池后已公开'
                 counts[group] += 1
                 counts['all'] += 1
                 if tab not in ('all',group) or not start < counts[tab] <= start+50:
@@ -140,6 +150,8 @@ class GlobalPool:
                         'channel_name','channel_id','owner_name','publish_at','created_at')}
                 item.update(group=group,label=label,queued=row['state']=='pending',
                             pinned=row['state']=='pending' and bool(row['pin_order']))
+                if group=='resolved':
+                    item['reason'] = ''
                 if owner==row['owner'] or actor.get('role')=='admin':
                     item['task_id'] = row['preparation_id']
                     if group=='failed':
