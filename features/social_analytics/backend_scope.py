@@ -56,10 +56,27 @@ def _daily_facebook_rows(app, sql, coverage, pages):
         ",16),16,10) AS DECIMAL(20,0))) AS CHAR)" for pos in (1,17))
     coverage = coverage.replace("'_coverage_only',1", "'_coverage_only',1,'_source_stamp',JSON_ARRAY(COUNT(*)," + checksum + ")")
     before = query_source_rows(app, coverage, 93)
+    # A whole UTC day that fits the existing query limit needs one grouped
+    # read, including public links with empty Page/material IDs. Keep exact
+    # frozen tuple filtering below and never append the public rows twice.
+    stamp_before = before[0].get("_source_stamp") if len(before) == 1 else None
+    if stamp_before and 0 < stamp_before[0] <= MAX_ROWS:
+        try:
+            rows = query_source_rows(app, sql, MAX_ROWS)
+        except ReportError as exc:
+            if exc.status != 503:
+                raise
+            # A slow whole-day read can still succeed in bounded Page batches.
+        else:
+            return _verified_daily_rows(rows, before, query_source_rows(app, coverage, 93))
     batches = [pages[i:i + DAILY_PAGE_BATCH] for i in range(0, len(pages), DAILY_PAGE_BATCH)]
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="social-daily-fb") as executor:
         rows = [row for batch in executor.map(read_batch, batches) for row in batch]
     after = query_source_rows(app, coverage, 93)
+    return _verified_daily_rows(rows, before, after)
+
+
+def _verified_daily_rows(rows, before, after):
     if before != after:
         raise ReportError("Facebook 单日效果在分批读取期间已更新，本轮重新采集", 503)
     for row in after:
@@ -155,8 +172,10 @@ def facebook_source(app, start, end, site, allowed_sources=None):
         raise ReportError("数据量超过在线查询上限，请缩小日期范围", 400)
     seen = set()
     for row in rows:
-        key = (row["date"], str(row.get("campaign_id") or ""),
-               str(row.get("adset_id") or ""), str(row.get("ad_id") or ""))
+        # A real untagged group can have all three IDs empty. It is distinct
+        # from the synthetic date marker, and SQL groups NULL separately too.
+        key = (row["date"], bool(row.get("_coverage_only")), row.get("campaign_id"),
+               row.get("adset_id"), row.get("ad_id"))
         if not start <= row["date"] <= end or key in seen or any(row.get(k) is None for k in FIELDS):
             raise ReportError("AI 后台来源数据不完整", 503)
         if str(row.get("site_id")) != site:

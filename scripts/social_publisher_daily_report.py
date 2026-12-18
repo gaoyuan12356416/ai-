@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send the unified social report once the previous UTC day's counts are refreshed."""
+"""Prepare yesterday's UTC social report at 10:25 and send from 10:30 Beijing."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +16,7 @@ from features.post_daily_report.delivery import DefiniteFailure, DeliveryUnknown
 from features.social_daily_report.collector import (
     BEIJING, DB_PATH, ENV_PATH, X_DB_PATH, X_PROFILE_DB_PATH, FB_DB_PATH, FACEBOOK_ATTRIBUTION_DB_PATH, collect,
 )
-from features.social_daily_report.delivery import SocialDeliveryStore, deliver
+from features.social_daily_report.delivery import SEND_AT, SocialDeliveryStore, deliver
 from features.social_daily_report.readiness import check_counts
 from features.social_daily_report.report import build_cards, payload_size, preview_html, require_complete
 from features.social_daily_report import prepared
@@ -84,16 +84,17 @@ def main(argv=None):
 
 
 def run_day(args, state, day, now):
-    send = args.send or args.poll
-    cutoff = datetime.fromisoformat(day).replace(tzinfo=BEIJING) + timedelta(days=1, hours=10)
+    cutoff = datetime.combine(date.fromisoformat(day) + timedelta(days=1), SEND_AT, BEIJING)
+    prepare = args.prepare or (args.poll and now < cutoff)
+    send = args.send or (args.poll and not prepare)
     if send and now < cutoff:
-        raise RuntimeError("report_10am_cutoff_not_reached")
+        raise RuntimeError("report_1030_cutoff_not_reached")
     store = handle = None
     try:
         if os.name == "posix":
             import fcntl
             # A manual preparation can run while the sender checks a complete snapshot.
-            handle = (state / ("prepare.lock" if args.prepare else "run.lock")).open("a")
+            handle = (state / ("prepare.lock" if prepare else "run.lock")).open("a")
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -118,7 +119,7 @@ def run_day(args, state, day, now):
         else:
             report = None
             count_source = None
-            if send or args.prepare:
+            if send or prepare:
                 try:
                     count_source, waiting = check_counts(day, args.env_file)
                 except ReportError as exc:
@@ -140,7 +141,7 @@ def run_day(args, state, day, now):
                     print(json.dumps(dict(status="using_prepared", date=day,
                                           prepared_at=report.get("prepared_at"))), flush=True)
             if report is None:
-                options = {"query_budget_seconds": 480} if send or args.prepare else {}
+                options = {"query_budget_seconds": 480} if send or prepare else {}
                 try:
                     report = collect(day, args.db, args.env_file, args.x_db,
                                      args.fb_db, args.facebook_attribution_db, args.x_profile_db, **options)
@@ -161,7 +162,7 @@ def run_day(args, state, day, now):
                     if retryable:
                         raise ValueError("daily_report_sources_incomplete") from exc
                     raise
-            if send or args.prepare:
+            if send or prepare:
                 report["count_source"] = count_source
                 try:
                     require_complete(report)
@@ -169,10 +170,10 @@ def run_day(args, state, day, now):
                     # Preserve safe source diagnostics before any batch is frozen.
                     collection_failure(state, day, str(exc), quality=report["quality"], retryable=True)
                     raise
-            if args.prepare:
+            if prepare:
                 report["prepared_at"] = datetime.now(BEIJING).isoformat()
             cards = build_cards(report, CHAT_ID)
-            if args.prepare:
+            if prepare:
                 path = prepared.save(state, day, CHAT_ID, report)
                 print(json.dumps(dict(status="prepared", date=day, prepared_at=report["prepared_at"],
                                       path=str(path)), ensure_ascii=False), flush=True)

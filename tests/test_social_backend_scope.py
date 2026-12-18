@@ -168,6 +168,33 @@ class BackendScopeTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(sum(row["revenue_cents"] for row in rows), 100)
 
+    def test_blank_2310_group_is_not_the_date_marker_and_does_not_credit_an_owner(self):
+        from features.social_analytics import routes
+        blank = metric(cid="", adset_id="", ad_id="", site_id="2310", clicks=3, views=65, installs=0)
+        marker = dict(blank, _coverage_only=1, _source_stamp=[37612, "same"], clicks=0, views=0,
+                      revenue_cents=0, conversions=0)
+        owned = metric(site_id="2310")
+        settings = {"SOCIAL_DAILY_FB_SOURCES": {"2310": [("6", "page", "material")]}}
+        def read(app, sql, limit):
+            if "_coverage_only" in sql:
+                return [dict(marker)]
+            self.assertIn("FORCE INDEX(sd)", sql)
+            self.assertIn("BINARY campaign_id,BINARY adset_id,BINARY ad_id", sql)
+            return [blank, dict(blank, ad_id=None), owned]
+        with patch.object(routes, "query_source_rows", side_effect=read) as query:
+            rows, _ = facebook_source(settings, DAY, DAY, "2310")
+        self.assertEqual(query.call_count, 3)
+        self.assertEqual([r for r in rows if not r.get("_coverage_only")], [owned])
+        self.assertEqual(sum(r["clicks"] for r in rows), owned["clicks"])
+        self.assertEqual(len(rows), 2)
+
+    def test_real_duplicate_or_double_date_marker_still_fails(self):
+        from features.social_analytics import routes
+        for row in (metric(), metric(cid="", adset_id="", ad_id="", _coverage_only=1)):
+            with patch.object(routes, "query_source_rows", return_value=[row, dict(row)]):
+                with self.assertRaisesRegex(ReportError, "来源数据不完整"):
+                    facebook_source({}, DAY, DAY, "2049")
+
     def test_daily_pages_are_batched_and_source_is_verified(self):
         from features.social_analytics import routes
         allowed = [(str(i), "page-%03d" % i, "material") for i in range(130)]

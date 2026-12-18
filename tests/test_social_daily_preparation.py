@@ -53,8 +53,8 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(self.run_cli('--prepare'), 0)
             send.assert_not_called()
 
-    def test_prepare_before_eleven_never_claims_or_sends(self):
-        FixedClock.value = FixedClock.value.replace(hour=10, minute=58)
+    def test_prepare_never_claims_or_sends(self):
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
         self.prepare()
         self.assertFalse((self.root / 'delivery.sqlite3').exists())
         self.assertTrue(prepared.load(self.root, self.day, cli.CHAT_ID))
@@ -167,9 +167,9 @@ class PreparationTests(unittest.TestCase):
                 self.run_cli('--send')
             send.assert_not_called()
 
-    def test_sender_remains_closed_before_ten(self):
+    def test_sender_remains_closed_until_1030(self):
         self.prepare()
-        FixedClock.value = FixedClock.value.replace(hour=10) - timedelta(seconds=1)
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=30) - timedelta(seconds=1)
         with patch.object(cli, 'send_card') as send:
             with self.assertRaisesRegex(RuntimeError, 'cutoff_not_reached'):
                 self.run_cli('--send')
@@ -178,13 +178,34 @@ class PreparationTests(unittest.TestCase):
     def poll(self):
         return cli.main(['--state-dir', str(self.root), '--poll'])
 
-    def test_from_ten_poll_until_counts_are_ready_then_only_send_once(self):
-        FixedClock.value = FixedClock.value.replace(hour=9, minute=55)
+    def test_poll_prepares_at_1025_and_sends_the_verified_snapshot_once_at_1030(self):
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=24, second=59)
         with patch.object(cli, 'collect', return_value=self.report) as collect, \
                 patch.object(cli, 'send_card', return_value={'message_id': 'confirmed'}) as send:
             self.poll()
             self.counts.assert_not_called()
-            FixedClock.value = FixedClock.value.replace(hour=10, minute=0)
+            FixedClock.value += timedelta(seconds=1)
+            self.poll()
+            self.assertTrue(prepared.load(self.root, self.day, cli.CHAT_ID))
+            with contextlib.closing(SocialDeliveryStore(self.root / 'delivery.sqlite3')) as store:
+                self.assertIsNone(store.get(self.day, cli.CHAT_ID))
+                self.assertIsNone(store.batch(self.day, cli.CHAT_ID))
+            send.assert_not_called()
+            FixedClock.value += timedelta(minutes=5)
+            self.poll()
+            send.assert_called_once()
+            self.poll()
+            send.assert_called_once()
+            collect.assert_called_once()
+            self.assertEqual(self.counts.call_count, 2)
+
+    def test_poll_until_counts_are_ready_then_only_send_once(self):
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=20)
+        with patch.object(cli, 'collect', return_value=self.report) as collect, \
+                patch.object(cli, 'send_card', return_value={'message_id': 'confirmed'}) as send:
+            self.poll()
+            self.counts.assert_not_called()
+            FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
             self.counts.return_value = ({}, ['2250'])
             for tick in range(9):
                 self.poll()
@@ -219,7 +240,9 @@ class PreparationTests(unittest.TestCase):
             send.assert_called_once()
             with contextlib.closing(SocialDeliveryStore(self.root / 'delivery.sqlite3')) as store:
                 self.assertEqual(store.get(self.day, cli.CHAT_ID)['status'], 'unknown')
-                self.assertEqual(store.due_days(FixedClock.value.replace(hour=10), cli.CHAT_ID), ['2026-11-16'])
+                self.assertEqual(store.due_days(FixedClock.value.replace(hour=10), cli.CHAT_ID), [])
+                self.assertEqual(store.due_days(FixedClock.value.replace(hour=10, minute=25), cli.CHAT_ID),
+                                 ['2026-11-16'])
 
 
 class CountSourceTests(unittest.TestCase):

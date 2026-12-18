@@ -5,11 +5,13 @@ import hashlib
 import json
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 
 from features.post_daily_report.delivery import DefiniteFailure, DeliveryStore, DeliveryUnknown
 
 NAMESPACE = "youtube-publisher-daily-report"
+PREPARE_AT = clock_time(10, 25)
+SEND_AT = clock_time(10, 30)
 
 
 def compact(value):
@@ -35,14 +37,15 @@ class SocialDeliveryStore(DeliveryStore):
         self.db.commit()
 
     def due_days(self, now_beijing, chat_id):
-        """Enroll each day at 10:00, retaining unfinished dates across midnight and downtime."""
-        latest = now_beijing.date() - timedelta(days=1 if now_beijing.hour >= 10 else 2)
+        """Enroll at preparation time, retaining unfinished days across midnight and downtime."""
+        ready = now_beijing.time() >= PREPARE_AT
+        latest = now_beijing.date() - timedelta(days=1 if ready else 2)
         with self.db:
             self.db.execute("""CREATE TABLE IF NOT EXISTS social_report_due (
                 chat_id TEXT NOT NULL, report_date TEXT NOT NULL, PRIMARY KEY(chat_id,report_date))""")
             last = self.db.execute("SELECT MAX(report_date) FROM social_report_due WHERE chat_id=?",
                                    (chat_id,)).fetchone()[0]
-            if last is None and now_beijing.hour < 10:
+            if last is None and not ready:
                 return []
             day = date.fromisoformat(last) + timedelta(days=1) if last else latest
             while day <= latest:
