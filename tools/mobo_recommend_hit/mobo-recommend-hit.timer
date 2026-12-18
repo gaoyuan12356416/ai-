@@ -1,0 +1,11 @@
+[Unit]
+Description=Check today's MoboReels recommendation changes every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:01/5:00 Asia/Shanghai
+AccuracySec=5s
+Persistent=true
+Unit=mobo-recommend-hit.service
+
+[Install]
+WantedBy=timers.target

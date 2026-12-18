@@ -1,0 +1,13 @@
+[Unit]
+Description=MoboReels daily recommendation resources to FB and X hit-drama templates
+After=network-online.target moboreels-library.service fb-auto-post-service.service x-tag-gateway.service
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mobo-recommend-hit/current
+ExecStart=/usr/bin/python3 -B -u watch.py run
+UMask=0077
+Nice=10
+TimeoutStartSec=7min
+NoNewPrivileges=yes
