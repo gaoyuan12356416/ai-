@@ -7,7 +7,7 @@ from common import save
 from director import verdict
 from gpu_speech import validate_response
 from production import backoff, choose, jobs
-from scoring import VERSION, totals
+from scoring import LEGACY_VERSION as VERSION, totals
 
 
 class Evidence(unittest.TestCase):

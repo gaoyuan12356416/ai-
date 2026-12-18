@@ -47,6 +47,32 @@ class Coverage(unittest.TestCase):
 
 
 class ReviewCounts(unittest.TestCase):
+    def test_recheck_legacy_and_seam_reviews_with_their_own_criteria(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from common import save
+        from delivery import review_counts
+        from scoring import LEGACY_VERSION, VERSION
+
+        # A 3 on the opening bridge in v1, and only 11/15 on joins in v2.
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for version, checks in (
+                (LEGACY_VERSION, [[5, 5, 5, 5, 3], [5] * 5, [5] * 4, [5] * 3, [5] * 3]),
+                (VERSION, [[5] * 4, [5] * 4, [5] * 4, [5] * 3, [5] * 2, [3, 4, 4]]),
+            ):
+                folder = d / "scratch" / version / "v1"
+                facts = [dict(t=t, fact=f"成片证据时间点{t}") for t in (3, 118, 600, 4, 135, 235)]
+                mark = dict(sha=version, scheme=version, safe=True, opening_coherent=True, quality_ok=True,
+                            checks=checks, rubric=list(map(sum, checks)), evidence=facts[:len(checks)])
+                mark["pass"] = True
+                save(folder / "score.json", mark)
+                save(folder / "qa01/record.json", dict(duration=620))
+            result = review_counts(d, [])
+            self.assertEqual(set(result), {LEGACY_VERSION, VERSION})
+            for version in result:
+                self.assertEqual(result[version]["high_score_veto"], 1)
+
     def test_editorial_veto_after_scratch_cleanup(self):
         from common import save
         from delivery import review_counts
@@ -54,7 +80,7 @@ class ReviewCounts(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
-        bad = dict(sha="c", rubric=[24, 23, 17, 15, 14], safe=True, scheme=VERSION,
+        bad = dict(sha="c", rubric=[20, 19, 17, 15, 10, 11], safe=True, scheme=VERSION,
                    opening_coherent=True, quality_ok=False)
         bad["pass"] = True
         with TemporaryDirectory() as tmp:

@@ -36,7 +36,7 @@ def identity():
 
 
 def call(prompt, images=(), *, stage, unit=""):
-    require(stage in ("selection", "cut", "refine", "review", "recap"), "unknown editor role")
+    require(stage in ("selection", "cut", "refine", "review", "seams", "recap"), "unknown editor role")
     require(len(images) <= 12 and len(prompt) <= 100000, "editor evidence bounds")
     WORK.mkdir(exist_ok=True, parents=True, mode=0o700)
     # Reuse the CPU's managed active login, never create a second copy of its credentials.
@@ -140,7 +140,7 @@ def call(prompt, images=(), *, stage, unit=""):
                 completed_at=now().isoformat(),
             )
             save(directory / (str(time.time_ns()) + "-" + stage + ".json"), rec)
-            if stage in ("selection", "recap", "review"):
+            if stage in ("selection", "recap", "review", "seams"):
                 result["editor_run"] = {
                     k: rec.get(k) for k in ("role", "stage", "model", "effort", "thread", "at", "evidence")
                 }

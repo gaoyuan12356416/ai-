@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from common import ROOT, TARGET, load, now, require, save
 from cut_report import slots
-from scoring import VERSION, meets_standard
+from scoring import GROUPS_BY_VERSION, meets_standard
 from publish import FB, FDB, POSTS, XDB, X, rows
 
 
@@ -109,13 +109,13 @@ def review_counts(d, seq, record_index=False):
         if not isinstance(mark, dict) or not mark.get("sha") or not mark.get("rubric"):
             return
         compact = {k: mark[k] for k in ("scheme", "safe", "pass", "opening_coherent", "rubric") if k in mark}
-        if duration and mark.get("scheme") == VERSION:
+        if duration and mark.get("scheme") in GROUPS_BY_VERSION:
             compact["quality_ok"] = meets_standard(mark, duration)
         elif mark.get("quality_ok") is not None:
             compact["quality_ok"] = mark["quality_ok"]
         else:
             previous = marks.get(mark["sha"], [None, {}])[1]
-            if "quality_ok" in previous:
+            if "quality_ok" in previous and previous.get("scheme") == mark.get("scheme"):
                 compact["quality_ok"] = previous["quality_ok"]
         marks[mark["sha"]] = (sid, compact)
 

@@ -4,6 +4,7 @@ import io
 import json
 from collections import Counter
 from common import HERE, PUBLIC, COS, load, save, now, require
+from scoring import GROUPS_BY_VERSION, LEGACY_GROUPS, VERSION
 
 NAMES = {
     "en": "英语",
@@ -91,11 +92,11 @@ def export(d, cos=None):
             "社媒近30日收入",
             "时长秒",
             "AI复审",
-            "开场25",
-            "叙事25",
+            "开场得分",
+            "叙事得分",
             "悬念20",
             "字幕与引导15",
-            "视听15",
+            "视听得分",
             "选题",
             "悬念",
             "审核意见",
@@ -108,12 +109,20 @@ def export(d, cos=None):
             "闪回方式",
             "衔接检查",
             "入库核验时长来源",
+            "评分版本",
+            "衔接自然度15",
+            "复核切点数",
+            "开场满分",
+            "叙事满分",
+            "视听满分",
         ]
     )
     for slot in rows:
         r = slot["row"]
         q = slot["qa"]
         m = slot["mark"]
+        scheme = m.get("scheme", "legacy")
+        counts = LEGACY_GROUPS if scheme == "legacy" else GROUPS_BY_VERSION.get(scheme)
         c = slot["cut"]
         req = slot["req"]
         num = "%02d" % slot["number"]
@@ -140,7 +149,7 @@ def export(d, cos=None):
             r.get("rev30"),
             q["duration"],
             sum(m["rubric"]),
-            *m["rubric"],
+            *m["rubric"][:5],
             c["angle"],
             c["payoff"],
             m["reason"],
@@ -155,6 +164,10 @@ def export(d, cos=None):
             ),
             m.get("continuity", ""),
             ("成片实测" if slot.get("duration_source") == "edit_qa" else "原库") if slot["state"] == "verified" else "待核验",
+            scheme,
+            m["rubric"][5] if scheme == VERSION else "",
+            len(m.get("seams", [])) if scheme == VERSION else "",
+            *(5 * counts[i] if counts else "" for i in (0, 1, 4)),
         ]
         writer.writerow(
             [

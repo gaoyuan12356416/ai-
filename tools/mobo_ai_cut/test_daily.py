@@ -52,10 +52,10 @@ class EditingTests(unittest.TestCase):
             patch.object(ed, "record_usage"),
             patch.object(ed.subprocess, "run", side_effect=done),
         ):
-            for stage in ("selection", "cut", "refine", "review", "recap"):
+            for stage in ("selection", "cut", "refine", "review", "seams", "recap"):
                 ed.call("test", stage=stage)
             records = list(Path(temp).glob("receipts/*/*.json"))
-            self.assertEqual(len(records), 5)
+            self.assertEqual(len(records), 6)
             self.assertTrue(all(load(p)["effort"] == "max" for p in records))
 
     def test_editor_rate_limit_does_not_downgrade(self):

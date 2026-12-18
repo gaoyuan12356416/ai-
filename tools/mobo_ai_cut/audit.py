@@ -21,6 +21,18 @@ def review_points(nf, st, trans, flashback):
     return points
 
 
+def audio_windows(duration, joins):
+    """Union of the opening, ending and every join, in the order aselect outputs them."""
+    spans = [(0, 32), (duration - 16, duration)] + [(s - 1.2, s + 1.3) for s in joins]
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(b, merged[-1][1])
+        else:
+            merged.append([max(a, 0), min(b, duration)])
+    return merged
+
+
 def audit(n):
     data = json.load(open("cut%02d.json" % n))
     sp = data["spec"]
@@ -156,7 +168,7 @@ def audit(n):
             for k in ["silence_", "black_start", "freeze_", "corrupt", "invalid", "error while"]
         )
     ]
-    segments = [(0, 32)] + [(du - 16, du)] + [(max(0, s - 1.2), s + 1.3) for s in trans if 32 < s < du - 16]
+    segments = audio_windows(du, trans)
     cmd(
         base()
         + [
