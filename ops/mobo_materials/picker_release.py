@@ -13,16 +13,15 @@ else:
     import upgrade as up
 
 base = up.base
-BASE_COMMIT = "b0b2b58fbd96928cd5cd164b1e269c087e6af15c"
+BASE_COMMIT = "97bccf21d871449fd493fc956280c76ea3fd0277"
 FILES = [f"{base.PACKAGE.as_posix()}/{name}.py" for name in
-         ("material_jobs", "material_picker", "material_provider", "service")] + [
-             "static/" + name for name in base.BASE]
+         ("material_jobs", "material_intake", "material_provider", "material_worker", "service")] + [
+             "static/moboreels-library.js", "static/moboreels-library.html"]
 
 
 def stage(record, source, commit, old):
     previous = up.manifest(old)
-    base.check(previous["commit"] == BASE_COMMIT and not (old / base.PACKAGE / "material_picker.py").exists(),
-               "Unexpected library release")
+    base.check(previous["commit"] == BASE_COMMIT, "Unexpected library release")
     up.verify(old)
     base.check(not record.exists() and old not in record.parents, "Use a new record directory")
     record.mkdir(parents=True, mode=0o700)

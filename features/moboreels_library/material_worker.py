@@ -184,7 +184,7 @@ def main():
     jobs = MaterialJobs(settings)
     with (jobs.root / 'worker.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        worker = Importer(jobs, MoboBoost(), MaterialIntake(settings))
+        worker = Importer(jobs, MoboBoost(url_limits=lambda: jobs), MaterialIntake(settings))
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: worker.stop.set())
         worker.run()

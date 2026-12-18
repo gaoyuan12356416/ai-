@@ -120,6 +120,18 @@ class MaterialIntake:
             raise IntakeError("素材库存储地址过长")
         return key, url
 
+    def preview_url(self, drama, request):
+        """Only play the exact public object recorded for the verified intake."""
+        market = MARKETS.get(int(drama['lang_id']))
+        if (not market or request.get('language') != market[0] or request.get('app_id') != PRODUCT_ID
+                or str(request.get('content_id')) != str(drama['story_id'])):
+            return ''
+        try:
+            _, url = self._destination(str(request.get('content_sign', '')))
+        except IntakeError:
+            return ''
+        return url if request.get('url') == url else ''
+
     def request(self, drama, initiator, sha256, name):
         story = str(drama.get("story_id") or "")
         try:

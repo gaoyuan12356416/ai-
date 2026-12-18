@@ -114,7 +114,7 @@ class UpgradeTest(unittest.TestCase):
         state = up.manifest(self.old)
         state['commit'] = picker.BASE_COMMIT
         (self.old.parent / "manifest.json").write_text(json.dumps(state))
-        (self.source / up.base.PACKAGE / "material_picker.py").write_text("# picker")
+        (self.source / up.base.PACKAGE / "material_intake.py").write_text("# intake")
         picker.stage(self.record, self.source, "candidate", self.old)
         self.execute("UPDATE items SET stage='uploading' WHERE id=2")
         picker.transition(self.record, self.old, self.new)

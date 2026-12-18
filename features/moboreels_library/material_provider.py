@@ -47,7 +47,8 @@ class MoboBoost:
     BASE = 'https://kocserver-cn.cdreader.com'
     PREFIX = '/api/v1/res/'
 
-    def __init__(self, credentials='/etc/mobo-asset-import.json', session=None):
+    def __init__(self, credentials='/etc/mobo-asset-import.json', session=None, *, url_limits=None):
+        self.url_limits = url_limits
         self.credentials = Path(credentials)
         self.session = session or requests.Session()
         self.session.trust_env = False
@@ -98,6 +99,8 @@ class MoboBoost:
             self.asset_backoff = min(4, self.asset_backoff + 1)
             delay = max(delay, 95 * 2 ** (self.asset_backoff - 1))
             self.resume_at = time.monotonic() + delay
+            if self.url_limits and reply.get('_retry', 0) > 0:
+                self.url_limits().hold_new_urls(time.time() + reply['_retry'])
             message = 'MoboBoost 暂时限制获取下载地址，稍后自动继续'
         else:
             self.login_retry = time.monotonic() + delay
@@ -127,6 +130,10 @@ class MoboBoost:
 
     def _request(self, operation, payload):
         with self.lock:
+            if operation == 'getasseturl' and self.url_limits:
+                remaining = self.url_limits().url_retry_at() - time.time()
+                if remaining > 0:
+                    raise RateLimited('MoboBoost 暂时限制获取视频地址', math.ceil(remaining))
             if operation == 'getasseturl' and time.monotonic() < self.resume_at:
                 raise RateLimited('MoboBoost 正在限制获取下载地址，稍后自动继续',
                                   math.ceil(self.resume_at - time.monotonic()))

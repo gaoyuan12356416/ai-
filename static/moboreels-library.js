@@ -126,6 +126,9 @@
     return `<div class="material-transfer"><div><span class="material-name" title="${name}">${name}</span>
       <span>${stage} ${size}</span></div>${total ? `<progress aria-label="文件传输进度" max="${total}" value="${received}"></progress>` : ""}</div>`;
   }
+  function retryTime(seconds) {
+    return formatUTC(Date.now()+seconds*1000).slice(5,16)+"（北京时间）";
+  }
   function materialSummary(run) {
     const m=materialModel(run);
     const totals=[["新入库",m.ready],["已存在",m.skipped],["失败",m.failed],["待核对",m.checking]];
@@ -135,7 +138,7 @@
     const reason=String(run.error||"").replace(/^\d+ 条素材等待重试。/,"");
     const waitNote=m.working && (m.waiting || m.retry || reason)
       ? `<div class="material-wait">${reason ? `<p>${escapeHtml(reason)}</p>` : ""}
-        <p>${m.retry ? `约 ${count(m.retry)} 秒后自动重试。` : "后台会自动继续，无需重新提交。"}</p></div>` : "";
+        <p>${m.retry>=600 ? `预计 ${retryTime(m.retry)} 自动重试。` : m.retry ? `约 ${count(m.retry)} 秒后自动重试。` : "后台会自动继续，无需重新提交。"}</p></div>` : "";
     return `<div class="material-progress"><span class="badge ${m.kind}">${escapeHtml(m.label)}</span>
       <span class="material-scope">${m.working || run.status==="checking" ? "本批" : "上次"} · ${m.scope==="全部" || m.scope==="其他" ? m.scope+"画幅" : m.scope}</span>
       ${m.total ? `<span>已入库 <strong>${count(m.done)}</strong> / ${count(m.total)} 条</span>` : ""}</div>
@@ -370,6 +373,11 @@
         return u.protocol==="https:" && u.host==="asset-video.cdreader.com" && !u.username && !u.password ? u.href : "";
       } catch (_) {return "";}
     }
+    function previewUrl(data) {
+      if(data.source!=="library")return cdnUrl(data.url);
+      const trusted=/^https:\/\/[a-z0-9-]+-[0-9]+\.cos\.ap-hongkong\.myqcloud\.com\/drama-materials\/social\/moboreels\/boost\/v1\/[a-f0-9]{64}\.mp4$/;
+      return trusted.test(data.url)?data.url:"";
+    }
     function choiceMessage(message, bad=false) {
       el.choiceNote.hidden=!message;
       el.choiceNote.textContent=message||"";
@@ -480,8 +488,12 @@
     }
     function notifyState(s,message="") {
       const busy=!!s.row.material_run && activeRun(s.row.material_run);
-      if(busy && !s.canAdd)message=message||"该剧已有下载任务。可预览素材，完成后再选择下载。";
+      if(busy && !s.canAdd)message=message||"该剧已有下载任务，完成后可再选。";
       else if(s.omitted)message=message||s.omitted+" 条素材缺少唯一标识，已跳过。";
+      if(s.retryAt>Date.now()/1000) {
+        const when=formatUTC(s.retryAt).slice(5,16);
+        message+=(message?" ":"")+"Mobo 限制新视频取址，预计 "+when+"（北京时间）后重试。已入库素材可预览。"+(s.canAdd?"其他素材可先勾选排队。":"");
+      }
       choiceMessage(message);
     }
     function reflectTask(s) {
@@ -562,6 +574,7 @@
            !Array.isArray(data.choices) || data.choices.some(c=>!/^[a-f0-9]{24}$/.test(c.key)))
           throw new Error("素材清单与当前剧目不符，请刷新清单。");
         s.canAdd=!!data.can_add;
+        s.retryAt=Number(data.url_retry_at)||0;
         s.omitted=data.omitted||0;
         s.cards=data.choices;
         s.counts=data.ratio_counts;
@@ -650,17 +663,22 @@
         const data=await api(s.path+"/preview?"+s.lang+"&keys="+key+(s.refreshLink?"&refresh=1":""),
           {method:"POST",body:"{}",signal:s.videoRequest.signal});
         if(!same())return;
-        const src=cdnUrl(data.url);
+        const src=previewUrl(data);
         if(!src || data.key!==key)throw new Error("预览地址无效，请重试");
         const v=el.assetPlayer;
         v.onerror=()=>{s.refreshLink=true;failed("视频加载失败，点击重新获取");};
+        if(data.source==="library")el.previewRatio.textContent+=" · 库内预览";
         v.src=src;
         v.hidden=false;
         el.previewPoster.hidden=true;
         el.previewMessage.textContent="";
         try{await v.play();}catch(e){if(same() && e.name!=="NotAllowedError" && e.name!=="AbortError")v.onerror?.();}
       } catch(e){
-        if(e.name!=="AbortError")failed(e.data?.retry_after?"预览受限，约 "+count(e.data.retry_after)+" 秒后重试":e.message);
+        if(e.name!=="AbortError") {
+          const retry=Number(e.data?.retry_after);
+          failed(retry>=600?"Mobo 暂限预览，请在 "+retryTime(retry)+" 后重试":
+            retry>0?"预览受限，约 "+count(retry)+" 秒后重试":e.message);
+        }
       }
     }
     async function downloadPicked(s) {

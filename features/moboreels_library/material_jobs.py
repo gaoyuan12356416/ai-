@@ -42,6 +42,9 @@ CREATE INDEX IF NOT EXISTS work ON items(state,next_check);
 CREATE INDEX IF NOT EXISTS owner ON items(pending_owner);
 CREATE INDEX IF NOT EXISTS signed ON items(signature);
 CREATE INDEX IF NOT EXISTS sources ON items(asset_id,state);
+CREATE TABLE IF NOT EXISTS asset_url_limits(
+    institution TEXT PRIMARY KEY, retry_at REAL NOT NULL
+);
 """
 
 # Additive defaults keep the original source snapshots, receipt links and files
@@ -350,7 +353,51 @@ class MaterialJobs:
                 if owner['pending_owner']:
                     owner = db.execute('SELECT * FROM items WHERE id=?', (owner['pending_owner'],)).fetchone()
                 self._follow(db, item_id, owner)
+        self._wait_for_urls(db, run_id)
         self._refresh(db, run_id)
+
+    def _url_retry_at(self, db):
+        row = db.execute("SELECT retry_at FROM asset_url_limits WHERE institution=? AND retry_at>?",
+                         (self.institution, time.time())).fetchone()
+        return row[0] if row else 0
+
+    def url_retry_at(self):
+        with self._db() as db:
+            return self._url_retry_at(db)
+
+    def _wait_for_urls(self, db, run_id=None):
+        until = self._url_retry_at(db)
+        if not until:
+            return 0
+        # Only unused slots which require a new URL. Never displace a later
+        # retry, touch a partial transfer, or delay an outstanding receipt.
+        return db.execute("""UPDATE items SET next_check=?,stage='waiting',error=?
+            WHERE state='queued' AND claim IS NULL AND received=0 AND COALESCE(next_check,0)<?
+              AND run_id IN (SELECT id FROM runs WHERE institution=? AND (? IS NULL OR id=?))""",
+            (until, 'MoboBoost 暂时限制获取视频地址', until, self.institution, run_id, run_id)).rowcount
+
+    def hold_new_urls(self, until):
+        """Honor an explicit getasseturl Retry-After across API and worker restarts."""
+        with self._db(True) as db:
+            db.execute("""INSERT INTO asset_url_limits(institution,retry_at) VALUES(?,?)
+                          ON CONFLICT(institution) DO UPDATE SET retry_at=MAX(retry_at,excluded.retry_at)""",
+                       (self.institution, until))
+            return self._wait_for_urls(db)
+
+    def confirmed_request(self, drama, asset):
+        # Reuse only a previous, confirmed copy of exactly this source version.
+        snapshot = json.dumps(_asset(asset, 1), sort_keys=True, ensure_ascii=False)
+        with self._db() as db:
+            row = db.execute("""SELECT i.request,i.signature FROM items i JOIN runs r ON r.id=i.run_id
+                WHERE r.institution=? AND r.story_id=? AND r.lang_id=? AND i.asset_id=? AND i.asset=?
+                  AND i.state IN ('ready','skipped') AND i.request IS NOT NULL
+                  AND i.receipt_id<>'' AND i.material_id<>'' ORDER BY i.id DESC LIMIT 1""",
+                (self.institution, str(drama['story_id']), int(drama['lang_id']), str(asset['id']), snapshot)).fetchone()
+        if row:
+            req = json.loads(row['request'])
+            if req.get('content_sign') == row['signature']:
+                return req
+        return None
 
     def choice_states(self, drama, actor):
         """Return only the state for this source version, never another clicker's identity."""

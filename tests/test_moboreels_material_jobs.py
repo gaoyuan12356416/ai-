@@ -22,7 +22,8 @@ else:
     from features.moboreels_library.service import Application
 
 from features.moboreels_library.material_jobs import MaterialJobs, _SCHEMA
-from features.moboreels_library.material_provider import RateLimited
+from features.moboreels_library.material_provider import MoboBoost, RateLimited
+from features.moboreels_library.material_intake import MaterialIntake
 from features.moboreels_library.promotions import PromotionError
 from features.moboreels_library.settings import Settings
 
@@ -138,6 +139,65 @@ class MaterialQueueTests(unittest.TestCase):
         again = send('picked', b+','+c)[1]['run']
         self.assertEqual((again['skipped'], again['queued']), (1, 1))
         self.assertEqual(self.jobs.claim_item()['asset'], rows[0])
+
+    def test_confirmed_preview_uses_only_original_verified_object_and_no_mobo_url(self):
+        app = self.picker_app()
+        app.picker.provider.list_assets.return_value = [asset(1)]
+        env = {'COS_BUCKET':'fixture-1000', 'COS_REGION':'ap-hongkong'}
+        with patch.dict('os.environ', env):
+            intake = MaterialIntake(self.settings, db=app.db)
+            req = intake.request(DRAMA, 123, 'a' * 64, 'a.mp4')
+            self.jobs.start_picked(DRAMA, ACTOR, [asset(1)], {})
+            item = self.jobs.claim_item()
+            self.jobs.mark_submitting(item, req)
+            self.assertIsNone(self.jobs.confirmed_request(DRAMA, asset(1)))
+            self.jobs.ready(item, '198', '321')
+            self.assertIsNone(self.jobs.confirmed_request(DRAMA, dict(asset(1), guid='replaced')))
+            self.assertIsNone(self.jobs.confirmed_request(dict(DRAMA, lang_id=4), asset(1)))
+            self.assertFalse(intake.preview_url(DRAMA, dict(req, url='https://example.org/a.mp4')))
+            self.assertFalse(intake.preview_url(DRAMA, dict(req, app_id=1)))
+            self.assertFalse(intake.preview_url(DRAMA, dict(req, language='fr')))
+            cards = app.picker.choices(DRAMA)['cards']
+            status, obj = app.dispatch(dict(method='POST', path='/dramas/210046322/materials/preview',
+                actor=ACTOR, query=dict(lang_id='3', keys=cards[0]['key'])))
+            self.assertEqual((status, obj['source'], obj['url']), (200, 'library', req['url']))
+            app.picker.provider.resolve.assert_not_called()
+
+    def test_explicit_retry_after_survives_restart_and_only_delays_new_url_work(self):
+        import time
+        self.begin([asset(i) for i in range(1,6)])
+        a,b,c,d = (self.jobs.claim_item() for _ in range(4))
+        self.jobs.progress(a, 100, 200)
+        self.jobs.progress(b, 20, 50)
+        self.jobs.defer(b, 'partial', 60)
+        self.jobs.defer(c, 'already waiting', 50000)
+        self.jobs.mark_submitting(d, dict(content_sign='frozen'))
+        self.jobs.checking(d, '198', delay=0)
+        provider = MoboBoost(url_limits=lambda:self.jobs)
+        self.addCleanup(provider.session.close)
+        with self.assertRaises(RateLimited):
+            provider._limit('getasseturl', dict(_retry=24138))
+        restarted = MaterialJobs(self.settings)
+        self.assertGreater(restarted.url_retry_at(), time.time()+24130)
+        self.assertEqual(self.jobs.latest(DRAMA['story_id'])['active'][0]['received'], 100)
+        with self.jobs._db() as db:
+            remaining = {r['asset_id']:r['next_check']-time.time() for r in db.execute(
+                         "SELECT * FROM items WHERE state='queued'")}
+        self.assertLess(remaining['2'], 61)
+        self.assertGreater(remaining['3'], 49000)
+        self.assertGreater(remaining['5'], 24130)
+        self.assertEqual(self.jobs.claim_item(only_checking=True)['receipt_id'], '198')
+        result = restarted.start_picked(dict(DRAMA,story_id='123'), ACTOR, [asset(6)], {})
+        self.assertEqual(result['run']['waiting'], 1)
+        later = MoboBoost(url_limits=lambda:restarted)
+        self.addCleanup(later.session.close)
+        later._send = Mock()
+        with self.assertRaises(RateLimited):
+            later._request('getasseturl', {})
+        later._send.assert_not_called()
+        with patch('features.moboreels_library.material_jobs.time.time',return_value=time.time()+25000):
+            self.assertEqual(restarted.url_retry_at(), 0)
+            self.assertIsNotNone(restarted.claim_item())
 
     def test_concurrent_subset_clicks_preserve_owner_and_active_legacy_run(self):
         with ThreadPoolExecutor(4) as pool:

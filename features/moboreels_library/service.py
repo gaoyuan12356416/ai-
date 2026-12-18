@@ -26,7 +26,8 @@ from .content_tools import ContentTools
 from .media_accounts import MediaAccounts
 from .material_jobs import MaterialJobs
 from .material_picker import MaterialPicker, parse_keys
-from .material_provider import ProviderError, RateLimited, Unavailable
+from .material_intake import MaterialIntake
+from .material_provider import MoboBoost, ProviderError, RateLimited, Unavailable
 
 
 def public_run(run):
@@ -62,7 +63,7 @@ class Application:
         self._media = None
         self._media_lock = threading.Lock()
         self._materials = None
-        self.picker = MaterialPicker()
+        self.picker = MaterialPicker(MoboBoost(url_limits=lambda: self.materials))
         self._materials_lock = threading.Lock()
         if (settings.data_dir / 'media-accounts' / 'registrations.sqlite3').exists():
             self.media
@@ -126,8 +127,16 @@ class Application:
                     return 409, {'error':'language_changed', 'message':'剧目语种已变化，请刷新剧库后重试'}
                 snapshot = self.picker.choices(drama, refresh=action=='choices' and query.get('refresh')=='1')
                 if action == 'preview':
-                    url = self.picker.preview(snapshot, keys[0], refresh=query.get('refresh')=='1')
-                    return 200, {'key':keys[0], 'url':url}
+                    refresh = query.get('refresh') == '1'
+                    if not refresh:
+                        asset, = self.picker.select(snapshot, keys)
+                        request = self.materials.confirmed_request(drama, asset)
+                        if request:
+                            url = MaterialIntake(self.settings, db=self.db).preview_url(drama, request)
+                            if url:
+                                return 200, {'key': keys[0], 'url': url, 'source': 'library'}
+                    url = self.picker.preview(snapshot, keys[0], refresh=refresh)
+                    return 200, {'key': keys[0], 'url': url, 'source': 'mobo'}
                 if action == 'picked':
                     selected = self.picker.select(snapshot, keys)
                     return 202, self.materials.start_picked(drama, actor, selected, snapshot['counts'])
@@ -135,6 +144,7 @@ class Application:
                 cards = [dict(card, **states.get(card['key'], {})) for card in snapshot['cards']]
                 return 200, {'story_id':story, 'lang_id':int(lang), 'choices':cards, 'can_add':can_add,
                              'ratio_counts':snapshot['counts'], 'omitted':snapshot['omitted'],
+                             'url_retry_at':self.materials.url_retry_at(),
                              'run':self.materials.latest(story, lang)}
             except RateLimited as exc:
                 return 429, {'error':'mobo_wait', 'message':str(exc), 'retry_after':exc.delay}
