@@ -56,7 +56,13 @@
         href: "/video-editing.html", module: "video_editing", enabled: true },
         { key: "videoEditingAi", label: "AI 智能剪辑", order: 20,
           description: "分析原片、调整剪辑方案并制作成片", kind: "page",
-          href: "/video-editing-ai.html", module: "video_editing", enabled: true }],
+          href: "/video-editing-ai.html", module: "video_editing", enabled: true },
+        { key: "clipTemplates", label: "剪辑任务模板", order: 30,
+          description: "配置投放素材制作规则，按剧 ID 或资源 ID 发起制作", kind: "page",
+          href: "/clip-batches.html#templates", module: "video_editing", enabled: true },
+        { key: "clipBatches", label: "制作任务", order: 40,
+          description: "查看剪辑进度、审核成片和核对素材入库", kind: "page",
+          href: "/clip-batches.html#tasks", module: "video_editing", enabled: true }],
     },
     {
       key: "ad_control",
@@ -597,6 +603,8 @@
     pipelineMonitor: "/pipeline-monitor.html",
     videoEditing: "/video-editing.html",
     videoEditingAi: "/video-editing-ai.html",
+    clipTemplates: "/clip-batches.html#templates",
+    clipBatches: "/clip-batches.html#tasks",
     tasks: "/drama-synthesis.html",
     screenshots: "/screenshots.html",
     adMaterials: "/ad-material-tasks.html",
@@ -615,6 +623,7 @@
     socialAnalytics: "/social-analytics.html",
     socialkitAnalytics: "/socialkit-analytics.html",
     xMaterialEffects: "/x-material-effects.html",
+    aiCutEffects: "/x-material-effects.html?view=ai_cuts",
     adControl: "/ad-control.html",
     adControlRules: "/ad-control-rules.html",
     adControlPools: "/ad-control-account-pools.html",
@@ -631,27 +640,28 @@
 
   // These entries still authorize legacy API requests in navigation.json.
   // Apply this rule only when projecting that configuration into sidebar links.
-  const RETIRED_TT_SHORTCUTS = new Map([
+  const RETIRED_SHORTCUTS = new Map([
+    ["youtubeAnalytics", "/youtube-analytics.html"],
     ["ttAccountSettings", "/tt-account-settings.html"],
     ["ttPostPool", "/tt-post-pool.html"],
     ["ttAutoPublishTemplates", "/tt-auto-publish-templates.html"],
     ["ttAutoPublishRuns", "/tt-publish-logs.html"],
   ]);
-  const retiredTtPaths = new Set([
-    ...RETIRED_TT_SHORTCUTS.values(),
+  const retiredShortcutPaths = new Set([
+    ...RETIRED_SHORTCUTS.values(),
     "/tt-auto-publish-template.html",
     "/tt-auto-publish-runs.html",
   ]);
 
-  function retiredTtShortcut(item) {
-    if (RETIRED_TT_SHORTCUTS.has(item.key) || RETIRED_TT_SHORTCUTS.has(item.view)) return true;
+  function retiredShortcut(item) {
+    if (RETIRED_SHORTCUTS.has(item.key) || RETIRED_SHORTCUTS.has(item.view)) return true;
     const href = navItemHref(item);
     if (!href || href === "#") return false;
     try {
       const target = new URL(href, window.location.href);
       if (target.origin !== window.location.origin) return false;
-      if (target.hash && RETIRED_TT_SHORTCUTS.has(target.hash.slice(1))) return true;
-      return !href.startsWith("#") && retiredTtPaths.has(target.pathname);
+      if (target.hash && RETIRED_SHORTCUTS.has(target.hash.slice(1))) return true;
+      return !href.startsWith("#") && retiredShortcutPaths.has(target.pathname);
     } catch {
       return false;
     }
@@ -743,6 +753,17 @@
         reports.items.push(item);
       }
       group.items = [];
+    }
+    // Two views of the same report, with Mobo financial permission required on the AI tab.
+    const effects = reports.items.find(item => item.key === "xMaterialEffects");
+    if (effects) {
+      reports.items = reports.items.filter(item => item.key !== "aiCutEffects" && item.view !== "aiCutEffects");
+      reports.items.push({
+        ...effects, key: "aiCutEffects", view: "aiCutEffects", label: "AI 素材社媒效果",
+        description: "同期比较 MoboReels 的 AI 剪辑和其他素材", order: Number(effects.order || 40) + 1,
+        href: INTERNAL_VIEW_HREFS.aiCutEffects,
+        requiredModules: [...new Set([...(effects.requiredModules || []), "moboreels_report"])],
+      });
     }
     return reports;
   }
@@ -1014,7 +1035,7 @@
   function buildNavHtml(config, options) {
     return sortItems(config).map(group => {
       if (!visibleFor(options.auth || {}, group)) return "";
-      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredTtShortcut(item));
+      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredShortcut(item));
       if (!items.length) return "";
       // The global pool inherits the channel list's existing module and visibility.
       const source = items.findIndex(item => item.key === "youtubeChannelList");
