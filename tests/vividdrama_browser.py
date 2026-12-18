@@ -57,6 +57,8 @@ class Site(BaseHTTPRequestHandler):
     def handle_test(self):
         u=urlsplit(self.path)
         key=u.path.split("/")[-1]
+        if u.path.startswith("/fixture/"):
+            return self.reply(SAMPLE,"video/mp4")
         if u.path.startswith("/movie/"):
             number=EP[key]["number"]
             data=BIG if number in (1,2,3,5,6,7) else SAMPLE
@@ -115,8 +117,47 @@ def export_doc(p,fmt):
     with p.expect_download(timeout=4500) as download:
         p.locator("#link"+fmt.title()).click()
     item=download.value
-    assert item.suggested_filename.endswith("."+fmt)
+    assert item.suggested_filename.endswith(".csv" if fmt=="csv" else ".txt")
+    if fmt=="aria2":assert "aria2" in item.suggested_filename
     return item.path().read_bytes()
+
+def expected_name(i,n):
+    return f"{TITLES[i]}_{CAT[i]['cid']}_EP{n:03d}.mp4"
+
+def check_names(p):
+    samples=p.evaluate(r"""()=>{
+        const dest=VividQueue.destination, ep={number:1000,id:"9".repeat(32)};
+        const d={name:"剧名",cid:"0042",language:"en",country:"US",audio:0};
+        const many={...d,hasVariants:true,versions:new Map([[1000,2]])};
+        return [
+          dest(d,ep),dest({...d,name:'CON.剧/名:\n"测试"? '},{number:7}),
+          dest({...d,name:"🎬剧名".repeat(100)},ep),
+          dest(many,ep),dest({...many,language:"es"},ep),dest(many,{...ep,id:"8".repeat(32)})
+        ];
+    }""")
+    assert samples[0]["filename"]=="剧名_0042_EP1000.mp4"
+    assert samples[1]["filename"].startswith("_CON.") and samples[1]["filename"].endswith("_0042_EP007.mp4")
+    for path in samples:
+        for part in path.values():
+            assert 0<len(part.encode())<=255 and not re.search(r'[\\/:*?"<>|\x00-\x1f]',part)
+    assert len({s["folder"] for s in samples[3:]})==3
+    assert all(s["filename"]==samples[0]["filename"] for s in samples[3:])
+    assert samples[2]["filename"].endswith("_0042_EP1000.mp4")
+
+def check_aria2(document,paths):
+    # Use the exported options against loopback only, never real media links.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        inputs=root/"list.txt"
+        assert all(url.startswith("https://media.example/") for url in document.splitlines()[::4])
+        inputs.write_bytes(document.replace("https://media.example/",f"http://127.0.0.1:{srv.server_port}/fixture/").encode())
+        cmd=[opts.aria2c,"--no-conf","--no-proxy=127.0.0.1","--summary-interval=0","--console-log-level=warn",
+             "--download-result=hide","-d",str(root),"-i",str(inputs)]
+        result=subprocess.run(cmd,cwd=tmp,capture_output=True,timeout=45)
+        assert result.returncode==0,(result.returncode,result.stdout[-1000:],result.stderr[-1000:])
+        assert {f.relative_to(root).as_posix() for f in root.rglob("*.mp4")}==set(paths)
+        assert all((root/path).read_bytes()==SAMPLE for path in paths)
+        print("PASS aria2 loopback: 105 named files under their drama folders",flush=True)
 
 def check_exports(p,folder):
     global export_mode
@@ -125,6 +166,7 @@ def check_exports(p,folder):
     expect(find("#exportLinks")).to_be_disabled()
     find("#checkAll").check()
     find("#addAll").click()
+    expect(find("#summaryHint")).to_contain_text("剧名_剧ID_EP001.mp4")
     find("#exportLinks").click()
     expect(find("#linkScope")).to_contain_text("5 部剧 · 105 集")
     p.screenshot(path=folder/"links.png")
@@ -133,11 +175,21 @@ def check_exports(p,folder):
     assert txt==expected and [len(x) for x in export_calls]==[64,41]
     find("#linkDialog [data-close]").click()
     find("#review").click()
+    names=[expected_name(i,e["number"]) for i,d in enumerate(CAT) for e in d["episodes"]]
+    paths=[f"{d['name']}_{d['cid']}/"+expected_name(i,e["number"]) for i,d in enumerate(CAT) for e in d["episodes"]]
+    assert find("#tasks .name small").all_text_contents()==names
+    p.screenshot(path=folder/"names.png")
     find("#drawerBottom button",has_text="导出下载链接").click()
     rows=list(csv.reader(export_doc(p,"csv").decode("utf-8-sig").splitlines()))
-    assert len(rows)==106 and all(len(row)==7 for row in rows)
+    assert len(rows)==106 and all(len(row)==8 for row in rows)
+    assert rows[0][-3:]==["原文件名","下载文件名","下载链接"]
     assert rows[1][0]==TITLES[0] and rows[1][5]=="original_414_001.mp4"
+    assert [r[-2] for r in rows[1:]]==names
     assert [r[-1] for r in rows[1:]]==expected
+    aria=export_doc(p,"aria2").decode()
+    assert aria.splitlines()==[line for url,path in zip(expected,paths) for line in
+                              (url,"  out="+path,"  auto-file-renaming=false","  allow-overwrite=false")]
+    if opts.aria2c:check_aria2(aria,paths)
     export_mode="partial"
     partial=export_doc(p,"txt").decode().splitlines()
     assert partial==expected[1:64]+expected[65:]
@@ -156,7 +208,7 @@ def check_exports(p,folder):
     find("#drawerActions button").first.click()
     find("#unmark").click()
     export_mode=""
-    print("PASS TXT/CSV: 105 rows, two batches, partial batch and revoked access",flush=True)
+    print("PASS TXT/CSV/aria2: 105 rows, two batches, partial batch and revoked access",flush=True)
 
 def test(browser,folder):
     global export_mode
@@ -167,7 +219,11 @@ def test(browser,folder):
     p.add_init_script("window.showDirectoryPicker=async()=>navigator.storage.getDirectory()")
     p.goto(f"http://127.0.0.1:{srv.server_port}/vividdrama-library.html")
     find=p.locator
-    find(".drama").first.wait_for()
+    try:
+        find(".drama").first.wait_for()
+    except Exception:
+        print("Fixture startup failed:",errors,find("body").inner_text()[-350:],flush=True)
+        raise
     expect(find(".drama")).to_have_count(5)
     expect(find("[data-quick-nav-key=vividDramaLibrary]")).to_be_visible()
     for w,h in [(1440,900),(1280,720),(1024,760),(390,844),(320,720)]:
@@ -177,6 +233,7 @@ def test(browser,folder):
         if w in (1440,1280,390):p.screenshot(path=folder/f"library-{w}.png",full_page=True)
     p.set_viewport_size({"width":1440,"height":900})
     p.set_default_timeout(15000)
+    check_names(p)
     check_exports(p,folder)
     p.locator("#search").fill("chef home")
     expect(find(".drama")).to_have_count(5)
@@ -216,6 +273,8 @@ def test(browser,folder):
     expect(find("#summary")).to_have_text("已选 2 部剧 · 5 集")
     find("#start").click()
     expect(find(".task")).to_have_count(5)
+    expected_files=[expected_name(1,4)]+[expected_name(0,n) for n in (1,2,3,5)]
+    assert [s.split(" / ")[-1] for s in find(".task .name small:last-child").all_text_contents()]==expected_files
     p.wait_for_function("Array.from(document.querySelectorAll('.task progress')).some(b=>b.value>=6291456&&b.value<b.max)")
     find("#drawerActions button",has_text="全部暂停").click()
     expect(find(".task small",has_text="已暂停").first).to_be_visible()
@@ -236,7 +295,7 @@ def test(browser,folder):
     for await(const dir of root.values()){for await(const entry of dir.values()){
     const data=await(await entry.getFile()).arrayBuffer();const digest=await crypto.subtle.digest('SHA-256',data);
     out[entry.name]=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('')}}return out}""")
-    assert len(result)==5
+    assert set(result)==set(expected_files),result.keys()
     for k,v in result.items():assert v==hashlib.sha256(SAMPLE if k.endswith("004.mp4") else BIG).hexdigest()
     find("#drawer [data-close]").click()
     find("#pickRange").click()
@@ -265,10 +324,15 @@ def test(browser,folder):
     find(".task").last.get_by_role("button",name="继续",exact=True).click()
     expect(find(".task").last).to_contain_text("已完成")
     assert requests.count((CAT[0]["episodes"][6]["id"],"bytes=0-65535"))==1
+    saved=p.evaluate("""async()=>{const root=await navigator.storage.getDirectory(),out=[];
+    for await(const d of root.values())for await(const f of d.values())out.push(f.name);return out}""")
+    assert sorted(saved)==sorted(expected_files+[expected_name(0,7),expected_name(0,10)]),saved
     export_mode="ok"
     find("#exportQueue").click()
     exported=export_doc(p,"txt").decode().splitlines()
     assert len(exported)==9 and test_url(CAT[0]["episodes"][5]["id"]) not in exported
+    rows=list(csv.reader(export_doc(p,"csv").decode("utf-8-sig").splitlines()))
+    assert rows[1][-2]==expected_name(1,4) and [r[-1] for r in rows[1:]]==exported
     expect(find("#linkScope")).to_contain_text("不含已取消任务")
     find("#linkDialog [data-close]").click()
     export_mode=""
@@ -280,6 +344,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--output",type=Path)
     parser.add_argument("--channel")
+    parser.add_argument("--aria2c",type=Path,help="Optional path to aria2c for loopback import testing")
     opts=parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         base=Path(work)

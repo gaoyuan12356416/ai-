@@ -124,18 +124,20 @@
     }
   }
 
-  const safeFolder = value => value.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().slice(0,58).replace(/[ .]+$/, "");
-  function fileLabel(ep) {
-    const name = ep.filename;
-    if (!name || /[\\/:*?"<>|\u0000-\u001f]|[ .]$/.test(name) ||
-        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name))
-      throw permanent("原文件名无法用于本地保存");
-    return name;
+  // Keep the full ID and episode suffix outside the title's length budget.
+  const encoder = new TextEncoder();
+  function safePart(value, chars, bytes) {
+    const text=String(value??"").normalize("NFC")
+      .replace(/[\\/:*?"<>|\u0000-\u001f\u007f\u2028-\u202e\u2066-\u2069]/g,"_")
+      .replace(/\$\{HOME\}/g,"_HOME_").trim().slice(0,chars).replace(/[\uD800-\uDBFF]$/,"");
+    const {read}=encoder.encodeInto(text,new Uint8Array(bytes));
+    const part=text.slice(0,read).replace(/[ .]+$/,"");
+    return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *\./i.test(part)?"_"+part:part;
   }
   async function openFile(job) {
     if (job.writer) return;
     const dir = await job.root.getDirectoryHandle(job.folder, {create:true});
-    const name = fileLabel(job.ep);
+    const name = job.filename;
     try {
       await dir.getFileHandle(name);
       throw conflict();
@@ -156,7 +158,7 @@
     if (job.handle && job.created != null) {
       try {
         const file = await job.handle.getFile();
-        if (!file.size && file.lastModified === job.created) await job.dir.removeEntry(job.ep.filename);
+        if (!file.size && file.lastModified === job.created) await job.dir.removeEntry(job.filename);
       } catch (_) { /* Directory grant may have been revoked. */ }
     }
     job.handle = null;
@@ -174,6 +176,20 @@
   }
 
   class DownloadQueue {
+    static destination(drama,ep) {
+      const title=safePart(drama.name,110,170)||"未命名";
+      const cid=safePart(drama.cid,58,58);
+      const episode=String(Number(ep.number)).padStart(3,"0");
+      const filename=title+"_"+cid+"_EP"+episode+".mp4";
+      // Separate variants by directory so the filename stays identical across workflows.
+      let folder=safePart(title,58,104)+"_"+cid;
+      if (drama.hasVariants) {
+        const variant=[drama.language,drama.country,"音轨"+drama.audio].filter(Boolean).join("_");
+        folder+="_"+safePart(variant,30,40);
+      }
+      if (drama.versions?.get(ep.number)>1) folder+="_片源"+safePart(ep.id,32,32);
+      return {folder,filename};
+    }
     constructor(resolveSource, change) {
       this.resolveSource = resolveSource;
       this.change = change;
@@ -191,8 +207,8 @@
       let added = 0;
       for (const {drama,ep} of pairs) {
         if (this.jobs.some(j => j.ep.id === ep.id && !["done","cancelled"].includes(j.state))) continue;
-        const folder = safeFolder(drama.name) + "_" + safeFolder(drama.cid);
-        this.jobs.push({key:++this.counter,root,folder,drama,ep,state:"waiting",completed:new Set(),
+        const {folder,filename}=DownloadQueue.destination(drama,ep);
+        this.jobs.push({key:++this.counter,root,folder,filename,drama,ep,state:"waiting",completed:new Set(),
           bytes:0,pendingBytes:0,size:0,received:0,speed:0,attempts:0,error:"",busy:false});
         added++;
       }

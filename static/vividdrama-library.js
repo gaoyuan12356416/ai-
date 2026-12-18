@@ -34,6 +34,8 @@
     return json;
   }
   const queue = new window.VividQueue(source, queueChange);
+  const destination = window.VividQueue.destination;
+  const namingRule = "剧名_剧ID_EP001.mp4";
   function source(episode) {
     return new Promise((resolve,reject)=>{
       if (!pending.has(episode.id)) pending.set(episode.id,[]);
@@ -87,8 +89,10 @@
       }
       const data=await api("/api/vividdrama/catalog"+(refresh?"?refresh=1":""));
       items=data.items;
-      const live=new Map();
+      const live=new Map(), variantCounts=new Map();
+      for (const d of items) variantCounts.set(d.cid,(variantCounts.get(d.cid)||0)+1);
       for (const d of items) {
+        d.hasVariants=variantCounts.get(d.cid)>1;
         d.search=[d.cid,d.series,d.name,d.description].join(" ").toLowerCase();
         d.episodes.forEach(e=>{e.cid=d.cid; live.set(e.id,{drama:d,ep:e});});
         d.versions=new Map();
@@ -255,7 +259,7 @@
     const fragment=document.createDocumentFragment();
     for (const item of d.episodes) {
       const b=btn(fmt(item.number),()=>{if ($("pickMode").checked) toggle(item);else playEpisode(item);});
-      b.title="第 "+item.number+" 集 · "+item.filename;
+      b.title="第 "+item.number+" 集 · "+destination(d,item).filename+"\n原文件名 "+item.filename;
       b.setAttribute("aria-label",b.title);
       if (d.versions.get(item.number)>1) b.textContent+="·"+(1+d.episodes.filter(x=>x.number===item.number).indexOf(item));
       fragment.append(b);
@@ -294,7 +298,7 @@
     syncMarks();
     syncEpisodes();
     $("summary").textContent=selected.size?"已选 "+counts.size+" 部剧 · "+selected.size+" 集":"下载清单";
-    $("summaryHint").textContent=selected.size?"按剧分文件夹 · 保留原文件名":"选择单集，或勾选多部剧批量加入";
+    $("summaryHint").textContent=selected.size?"按剧分文件夹 · "+namingRule:"选择单集，或勾选多部剧批量加入";
     $("start").disabled=$("review").disabled=$("exportLinks").disabled=!selected.size;
   }
   function toggle(item) {
@@ -341,6 +345,10 @@
   }
   // Keep the export snapshot independent from playback and the transfer queue.
   const linkDialog=$("linkDialog");
+  const formats=linkDialog.querySelectorAll("button[data-format]");
+  function setExportBusy(busy) {
+    for (const button of formats) button.disabled=busy;
+  }
   let exportRows=[], exportController;
   function openLinks(pairs,label) {
     const unique=new Set(), groups=new Map();
@@ -355,7 +363,7 @@
     $("linkScope").textContent=label+" · "+groups.size+" 部剧 · "+exportRows.length+" 集";
     $("linkResult").textContent="";
     $("linkFailures").hidden=true;
-    $("linkTxt").disabled=$("linkCsv").disabled=false;
+    setExportBusy(false);
     showDialog(linkDialog);
   }
   function selectedLinks() {openLinks(selected.values(),"下载清单");}
@@ -372,17 +380,20 @@
     return '"'+text.replaceAll('"','""')+'"';
   }
   function saveLinks(rows,format) {
-    const csv=format==="csv";
-    const lines=csv?["剧名,剧ID,系列码,语言,集号,原文件名,下载链接"]:[];
+    const csv=format==="csv", aria=format==="aria2";
+    const lines=csv?["剧名,剧ID,系列码,语言,集号,原文件名,下载文件名,下载链接"]:[];
     for (const {drama:d,ep:e,url} of rows) {
-      lines.push(csv?[d.name,d.cid,d.series,lang(d.language),e.number,e.filename,url].map(csvCell).join(","):url);
+      const {folder,filename}=destination(d,e);
+      if (csv) lines.push([d.name,d.cid,d.series,lang(d.language),e.number,e.filename,filename,url].map(csvCell).join(","));
+      else if (aria) lines.push(url,"  out="+folder+"/"+filename,"  auto-file-renaming=false","  allow-overwrite=false");
+      else lines.push(url);
     }
     const blob=new Blob([csv?"\uFEFF":"",lines.join("\r\n")+"\r\n"],
       {type:(csv?"text/csv":"text/plain")+";charset=utf-8"});
     const a=node("a");
     const stamp=new Date().toISOString().replace(/[-:]/g,"").slice(0,15);
     a.href=URL.createObjectURL(blob);
-    a.download="VividDrama_3620_下载链接_"+rows.length+"集_"+stamp+"Z."+format;
+    a.download="VividDrama_3620_"+(aria?"aria2清单":"下载链接")+"_"+rows.length+"集_"+stamp+"Z."+(csv?"csv":"txt");
     linkDialog.append(a);
     a.click();
     a.remove();
@@ -393,7 +404,7 @@
     const controller=exportController=new AbortController();
     const {signal}=controller,rows=exportRows,good=[],bad=[];
     const result=$("linkResult"),failures=$("linkFailures");
-    $("linkTxt").disabled=$("linkCsv").disabled=true;
+    setExportBusy(true);
     failures.hidden=true;
     failures.open=false;
     const list=failures.querySelector("ul");
@@ -429,14 +440,14 @@
     } finally {
       if (controller===exportController) {
         exportController=null;
-        $("linkTxt").disabled=$("linkCsv").disabled=false;
+        setExportBusy(false);
       }
     }
   }
   function openSelected() {
     queueMode="selected";
     $("drawerTitle").textContent="下载清单";
-    $("drawerInfo").textContent=$("summary").textContent+" · 选择目录后按剧保存，保留原文件名。";
+    $("drawerInfo").textContent=$("summary").textContent+" · 按剧分文件夹 · "+namingRule;
     $("drawerActions").replaceChildren(btn("清空清单",()=>{selected.clear();sync();drawer.close();}));
     const tasks=$("tasks"), scroll=tasks.scrollTop;
     tasks.replaceChildren();
@@ -449,7 +460,9 @@
       tasks.append(node("div","group",d.name+" · "+eps.length+" 集"));
       for (const item of eps.sort((a,b)=>a.number-b.number)) {
         const row=node("div","task"),name=node("div","name");
-        name.append(node("strong","","第 "+item.number+" 集"),node("small","",item.filename));
+        const {folder,filename}=destination(d,item);
+        name.append(node("strong","","第 "+item.number+" 集"),node("small","",filename));
+        name.title=folder+" / "+filename+"\n原文件名 "+item.filename;
         row.append(name,btn("移除",()=>{
           selected.delete(item.id);sync();if (selected.size) openSelected();else drawer.close();
         },"plain"));
@@ -558,9 +571,10 @@
         row=node("div","task");
         row.id="job-"+j.key;
         const name=node("div","name"),detail=node("strong","",j.drama.name+" · 第 "+j.ep.number+" 集");
-        const path=node("small","",j.root.name+" / "+j.folder+" / "+j.ep.filename);
+        const path=node("small");
+        path.title="原文件名 "+j.ep.filename;
         const bar=node("progress");
-        bar.setAttribute("aria-label",j.ep.filename);
+        bar.setAttribute("aria-label",j.filename);
         name.append(detail,node("small"),bar,path);
         row.append(name,node("div","line"));
         list.append(row);
@@ -568,7 +582,7 @@
       const state=j.state+String(j.busy);
       if (row.dataset.state===state) continue;
       row.dataset.state=state;
-      row.querySelector("small:last-child").textContent=j.root.name+" / "+j.folder+" / "+j.ep.filename;
+      row.querySelector("small:last-child").textContent=[j.root.name,j.folder,j.filename].filter(Boolean).join(" / ");
       const ops=row.lastElementChild;
       ops.replaceChildren();
       if (pausable(j)) ops.append(btn("暂停",()=>queue.action(j,"pause")));
@@ -674,8 +688,7 @@
   $("authBtn").onclick=()=>UiTopbar.handleAuthAction({auth});
   $("start").onclick=start;
   $("exportLinks").onclick=selectedLinks;
-  $("linkTxt").onclick=()=>exportLinks("txt");
-  $("linkCsv").onclick=()=>exportLinks("csv");
+  for (const button of formats) button.onclick=()=>exportLinks(button.dataset.format);
   $("review").onclick=openSelected;
   $("showQueue").onclick=openQueue;
   document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
