@@ -27,10 +27,10 @@
     $("toast").hidden=false;
     toastTimer=setTimeout(()=>{$("toast").hidden=true;},4200);
   }
-  async function api(route) {
-    const res=await fetch(route,{credentials:"same-origin",cache:"no-store"});
+  async function api(route,signal) {
+    const res=await fetch(route,{credentials:"same-origin",cache:"no-store",signal});
     const json=await res.json().catch(()=>null);
-    if (!res.ok || !json) throw new Error(json?.message || (res.status===401?"请重新登录":"读取失败，请稍后重试"));
+    if (!res.ok || !json) throw Object.assign(new Error(json?.message || (res.status===401?"请重新登录":"读取失败，请稍后重试")),{status:res.status});
     return json;
   }
   const queue = new window.VividQueue(source, queueChange);
@@ -41,17 +41,23 @@
       if (!sourceTimer) sourceTimer=setTimeout(flushSources,15);
     });
   }
+  async function readSources(ids,signal) {
+    const data=await api("/api/vividdrama/sources?ids="+ids.join(","),signal);
+    return new Map(data.items.map(r=>[r.id,r]));
+  }
+  function matchesEpisode(r,episode) {
+    return r?.url && r.version===episode.version && r.filename===episode.filename &&
+      r.number===episode.number && r.cid===episode.cid;
+  }
   async function flushSources() {
     const work=new Map(pending);
     pending.clear();sourceTimer=null;
     try {
-      const data=await api("/api/vividdrama/sources?ids="+[...work.keys()].join(","));
-      const index=new Map(data.items.map(r=>[r.id,r]));
+      const index=await readSources([...work.keys()]);
       for (const [id,requests] of work) {
         const r=index.get(id);
         for (const {episode,resolve,reject} of requests) {
-          if (!r?.url || r.version!==episode.version || r.filename!==episode.filename ||
-              r.number!==episode.number || r.cid!==episode.cid) {
+          if (!matchesEpisode(r,episode)) {
             reject(new Error("资源已变更或不可用，请刷新剧库重新选集"));
           } else resolve(r);
         }
@@ -289,7 +295,7 @@
     syncEpisodes();
     $("summary").textContent=selected.size?"已选 "+counts.size+" 部剧 · "+selected.size+" 集":"下载清单";
     $("summaryHint").textContent=selected.size?"按剧分文件夹 · 保留原文件名":"选择单集，或勾选多部剧批量加入";
-    $("start").disabled=$("review").disabled=!selected.size;
+    $("start").disabled=$("review").disabled=$("exportLinks").disabled=!selected.size;
   }
   function toggle(item) {
     if (selected.has(item.id)) selected.delete(item.id);
@@ -333,6 +339,100 @@
   function showDialog(element) {
     if (!element.open) element.showModal();
   }
+  // Keep the export snapshot independent from playback and the transfer queue.
+  const linkDialog=$("linkDialog");
+  let exportRows=[], exportController;
+  function openLinks(pairs,label) {
+    const unique=new Set(), groups=new Map();
+    for (const {drama,ep} of pairs) {
+      if (unique.has(ep.id)) continue;
+      unique.add(ep.id);
+      if (!groups.has(drama.key)) groups.set(drama.key,[]);
+      groups.get(drama.key).push({drama,ep});
+    }
+    if (!unique.size) return;
+    exportRows=[...groups.values()].flatMap(group=>group.sort((a,b)=>a.ep.number-b.ep.number));
+    $("linkScope").textContent=label+" · "+groups.size+" 部剧 · "+exportRows.length+" 集";
+    $("linkResult").textContent="";
+    $("linkFailures").hidden=true;
+    $("linkTxt").disabled=$("linkCsv").disabled=false;
+    showDialog(linkDialog);
+  }
+  function selectedLinks() {openLinks(selected.values(),"下载清单");}
+  const inQueue=j=>j.state!=="cancelled" && j.state!=="cancelling";
+  function queueLinks() {openLinks(queue.jobs.filter(inQueue),"下载中心（不含已取消任务）");}
+  linkDialog.onclose=()=>{
+    exportController?.abort();
+    exportController=null;
+    exportRows=[];
+  };
+  function csvCell(value) {
+    let text=String(value??"");
+    if (/^\s*[=+\-@]/.test(text)) text="'"+text;
+    return '"'+text.replaceAll('"','""')+'"';
+  }
+  function saveLinks(rows,format) {
+    const csv=format==="csv";
+    const lines=csv?["剧名,剧ID,系列码,语言,集号,原文件名,下载链接"]:[];
+    for (const {drama:d,ep:e,url} of rows) {
+      lines.push(csv?[d.name,d.cid,d.series,lang(d.language),e.number,e.filename,url].map(csvCell).join(","):url);
+    }
+    const blob=new Blob([csv?"\uFEFF":"",lines.join("\r\n")+"\r\n"],
+      {type:(csv?"text/csv":"text/plain")+";charset=utf-8"});
+    const a=node("a");
+    const stamp=new Date().toISOString().replace(/[-:]/g,"").slice(0,15);
+    a.href=URL.createObjectURL(blob);
+    a.download="VividDrama_3620_下载链接_"+rows.length+"集_"+stamp+"Z."+format;
+    linkDialog.append(a);
+    a.click();
+    a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  }
+  async function exportLinks(format) {
+    if (exportController || !exportRows.length) return;
+    const controller=exportController=new AbortController();
+    const {signal}=controller,rows=exportRows,good=[],bad=[];
+    const result=$("linkResult"),failures=$("linkFailures");
+    $("linkTxt").disabled=$("linkCsv").disabled=true;
+    failures.hidden=true;
+    failures.open=false;
+    const list=failures.querySelector("ul");
+    list.replaceChildren();
+    try {
+      // The authenticated source endpoint accepts up to 64 resource IDs per request.
+      for (let i=0;i<rows.length;i+=64) {
+        const batch=rows.slice(i,i+64);
+        result.textContent="正在获取链接 "+i+" / "+rows.length;
+        let index;
+        try {
+          index=await readSources(batch.map(p=>p.ep.id),signal);
+        } catch (err) {
+          if (signal.aborted || [401,403].includes(err.status)) throw err;
+          for (const p of batch) bad.push({...p,reason:"读取失败，请重试"});
+          continue;
+        }
+        for (const p of batch) {
+          const r=index.get(p.ep.id);
+          if (matchesEpisode(r,p.ep) && /^https:\/\/[^\s]+$/i.test(r.url)) good.push({...p,url:r.url});
+          else bad.push({...p,reason:"资源变更或不可用，请刷新剧库"});
+        }
+      }
+      if (signal.aborted) return;
+      if (good.length) saveLinks(good,format);
+      result.textContent=good.length?"已生成 "+good.length+" 条下载链接"+(bad.length?"，"+bad.length+" 集未导出":""):"未获取到可用链接，未生成文件";
+      if (bad.length) {
+        for (const p of bad) list.append(node("li","",p.drama.name+" · 第 "+p.ep.number+" 集 · "+p.reason));
+        failures.hidden=false;
+      }
+    } catch (err) {
+      if (!signal.aborted) result.textContent="未导出。"+err.message;
+    } finally {
+      if (controller===exportController) {
+        exportController=null;
+        $("linkTxt").disabled=$("linkCsv").disabled=false;
+      }
+    }
+  }
   function openSelected() {
     queueMode="selected";
     $("drawerTitle").textContent="下载清单";
@@ -356,7 +456,7 @@
         tasks.append(row);
       }
     }
-    $("drawerBottom").replaceChildren(btn("继续选片",()=>drawer.close()),btn("选择目录并下载",start,"primary"));
+    $("drawerBottom").replaceChildren(btn("继续选片",()=>drawer.close()),btn("导出下载链接",selectedLinks,"tinted"),btn("选择目录并下载",start,"primary"));
     showDialog(drawer);
     tasks.scrollTop=scroll;
   }
@@ -436,6 +536,7 @@
   function renderQueue() {
     const jobs=queue.jobs;
     const actions=$("drawerActions"),list=$("tasks");
+    $("exportQueue").disabled=!jobs.some(inQueue);
     const runAll=(filter,cmd)=>jobs.filter(filter).forEach(j=>queue.action(j,cmd));
     const trouble=jobs.filter(j=>["error","conflict"].includes(j.state));
     actions.replaceChildren();
@@ -483,7 +584,9 @@
     if (queueMode!=="queue") $("tasks").replaceChildren();
     queueMode="queue";
     $("drawerTitle").textContent="下载中心";
-    $("drawerBottom").replaceChildren(btn("继续选片",()=>drawer.close(),"primary"));
+    const exportButton=btn("导出下载链接",queueLinks,"tinted");
+    exportButton.id="exportQueue";
+    $("drawerBottom").replaceChildren(exportButton,btn("继续选片",()=>drawer.close(),"primary"));
     showDialog(drawer);
     renderQueue();
   }
@@ -570,6 +673,9 @@
   $("retryLoad").onclick=$("reload").onclick=()=>boot(true);
   $("authBtn").onclick=()=>UiTopbar.handleAuthAction({auth});
   $("start").onclick=start;
+  $("exportLinks").onclick=selectedLinks;
+  $("linkTxt").onclick=()=>exportLinks("txt");
+  $("linkCsv").onclick=()=>exportLinks("csv");
   $("review").onclick=openSelected;
   $("showQueue").onclick=openQueue;
   document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());

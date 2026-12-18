@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>VividDrama 短剧库 · AI 自动后台</title>
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-  <link rel="stylesheet" href="/vividdrama-library.css?v=3620a">
+  <link rel="stylesheet" href="/vividdrama-library.css?v=3620links">
 </head>
 <body>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
@@ -90,6 +90,7 @@
       <footer>
         <div class="summary"><div class="summaryIcon"><svg><use href="#filmIcon"/></svg></div><div><strong id="summary" aria-live="polite"></strong><div id="summaryHint"></div></div></div>
         <button id="review"><svg><use href="#listIcon"/></svg>查看清单</button>
+        <button id="exportLinks" class="tinted" disabled>导出下载链接</button>
         <button id="start" class="primary"><svg><use href="#downIcon"/></svg>选择目录并下载</button>
       </footer>
     </div>
@@ -110,10 +111,21 @@
     <div id="tasks"></div>
     <div id="drawerBottom" class="end"></div>
   </dialog>
+  <dialog id="linkDialog" aria-labelledby="linkTitle">
+    <div class="spread"><h2 id="linkTitle">导出下载链接</h2><button data-close aria-label="关闭">×</button></div>
+    <p id="linkScope"></p>
+    <div class="formats">
+      <button id="linkTxt" class="primary">导出 TXT<small>每行一个链接，可导入下载器</small></button>
+      <button id="linkCsv">导出 CSV<small>含剧名、集号和原文件名，适合 Excel</small></button>
+    </div>
+    <div id="linkResult" role="status"></div>
+    <details id="linkFailures" hidden><summary>查看未导出项</summary><ul></ul></details>
+    <p class="minor">仅生成链接文档，不下载视频。文档含资源直链，请仅在获授权的团队内使用。</p>
+  </dialog>
   <div id="toast" role="status" hidden></div>
   <script src="/quick-nav.js?v=vivid3620a"></script>
   <script src="/ui-topbar.js?v=20261112mobo1"></script>
   <script src="/vividdrama-transfer.js?v=3620b"></script>
-  <script src="/vividdrama-library.js?v=3620b"></script>
+  <script src="/vividdrama-library.js?v=3620links"></script>
 </body>
 </html>

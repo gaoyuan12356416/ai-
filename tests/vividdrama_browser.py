@@ -1,5 +1,6 @@
 """Local Chromium / OPFS smoke test. No external services, credentials or real video."""
 import argparse
+import csv
 import hashlib
 import json
 import re
@@ -29,6 +30,8 @@ for i,(cid,count) in enumerate([(414,19),(425,21),(428,20),(429,24),(436,21)]):
                     "When the family business is threatened, she has one night to decide who she can trust.",
                     created="2026-12-17 00:00:00",updated="2026-12-18 00:00:00"))
 requests=[]
+export_calls=[]
+export_mode=""
 lock=threading.Lock()
 busy=set()
 peak=[0,0]
@@ -90,6 +93,13 @@ class Site(BaseHTTPRequestHandler):
         elif u.path=="/api/vividdrama/catalog":result=dict(items=CAT,as_of=int(time.time()))
         elif u.path=="/api/vividdrama/sources":
             ids=parse_qs(u.query)["ids"][0].split(",")
+            if export_mode:
+                export_calls.append(ids)
+                if len(ids)>64:return self.reply(b"{}","application/json",400)
+                if export_mode=="revoked" and len(ids)<64:return self.reply(b"{}","application/json",403)
+                if export_mode=="partial":ids=ids[1:]
+                result=dict(items=[dict(**EP[n],url=test_url(n)) for n in reversed(ids)])
+                return self.reply(json.dumps(result).encode(),"application/json")
             result=dict(items=[dict(**EP[n],url="/movie/"+n) for n in ids])
         elif u.path=="/navigation.json":result=[dict(key="partner_libraries",label="合作方剧库",items=[])]
         elif re.fullmatch(r"(?:vividdrama-[a-z]+|quick-nav|ui-topbar)\.(js|css|html)",key):
@@ -98,7 +108,58 @@ class Site(BaseHTTPRequestHandler):
         self.reply(json.dumps(result).encode(),"application/json")
     do_GET=do_HEAD=handle_test
 
+def test_url(key):
+    return "https://media.example/"+key+".mp4?asset=abc%2B1&v=123"
+
+def export_doc(p,fmt):
+    with p.expect_download(timeout=4500) as download:
+        p.locator("#link"+fmt.title()).click()
+    item=download.value
+    assert item.suggested_filename.endswith("."+fmt)
+    return item.path().read_bytes()
+
+def check_exports(p,folder):
+    global export_mode
+    find=p.locator
+    export_mode="ok"
+    expect(find("#exportLinks")).to_be_disabled()
+    find("#checkAll").check()
+    find("#addAll").click()
+    find("#exportLinks").click()
+    expect(find("#linkScope")).to_contain_text("5 部剧 · 105 集")
+    p.screenshot(path=folder/"links.png")
+    txt=export_doc(p,"txt").decode("utf-8").splitlines()
+    expected=[test_url(e["id"]) for d in CAT for e in d["episodes"]]
+    assert txt==expected and [len(x) for x in export_calls]==[64,41]
+    find("#linkDialog [data-close]").click()
+    find("#review").click()
+    find("#drawerBottom button",has_text="导出下载链接").click()
+    rows=list(csv.reader(export_doc(p,"csv").decode("utf-8-sig").splitlines()))
+    assert len(rows)==106 and all(len(row)==7 for row in rows)
+    assert rows[1][0]==TITLES[0] and rows[1][5]=="original_414_001.mp4"
+    assert [r[-1] for r in rows[1:]]==expected
+    export_mode="partial"
+    partial=export_doc(p,"txt").decode().splitlines()
+    assert partial==expected[1:64]+expected[65:]
+    expect(find("#linkResult")).to_contain_text("2 集未导出")
+    expect(find("#linkFailures li")).to_have_count(2)
+    export_mode="revoked"
+    files=[]
+    def ondownload(item):files.append(item)
+    p.on("download",ondownload)
+    find("#linkTxt").click()
+    expect(find("#linkResult")).to_contain_text("未导出。")
+    p.remove_listener("download",ondownload)
+    assert files==[] and not requests
+    find("#linkDialog [data-close]").click()
+    expect(find("#summary")).to_have_text("已选 5 部剧 · 105 集")
+    find("#drawerActions button").first.click()
+    find("#unmark").click()
+    export_mode=""
+    print("PASS TXT/CSV: 105 rows, two batches, partial batch and revoked access",flush=True)
+
 def test(browser,folder):
+    global export_mode
     p=browser.new_page(viewport={"width":1440,"height":900})
     errors=[]
     p.on("pageerror",lambda error:errors.append(str(error)))
@@ -116,6 +177,7 @@ def test(browser,folder):
         if w in (1440,1280,390):p.screenshot(path=folder/f"library-{w}.png",full_page=True)
     p.set_viewport_size({"width":1440,"height":900})
     p.set_default_timeout(15000)
+    check_exports(p,folder)
     p.locator("#search").fill("chef home")
     expect(find(".drama")).to_have_count(5)
     find("#openIds").click()
@@ -203,6 +265,13 @@ def test(browser,folder):
     find(".task").last.get_by_role("button",name="继续",exact=True).click()
     expect(find(".task").last).to_contain_text("已完成")
     assert requests.count((CAT[0]["episodes"][6]["id"],"bytes=0-65535"))==1
+    export_mode="ok"
+    find("#exportQueue").click()
+    exported=export_doc(p,"txt").decode().splitlines()
+    assert len(exported)==9 and test_url(CAT[0]["episodes"][5]["id"]) not in exported
+    expect(find("#linkScope")).to_contain_text("不含已取消任务")
+    find("#linkDialog [data-close]").click()
+    export_mode=""
     assert not errors,errors
     print("PASS catalog, search, preview, selection, OPFS, pause/resume, ignored Range, transient retry, conflicts, cancellation, invalid media, five SHA-256 checks. Concurrent files / ranges:",peak)
     p.close()
