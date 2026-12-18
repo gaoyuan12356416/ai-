@@ -56,6 +56,24 @@ async function environment({admin=false,accountPage=admin,draft=null}={}){
 }
 async function test(name,fn){try{await fn();results.push({name,pass:true});}catch(error){results.push({name,pass:false,error:error.stack});}}
 (async()=>{
+ await test('Excel publish opens and reopens from the accounts tab without submitting',async()=>{
+  const x=await environment({admin:true,accountPage:false});
+  const el=id=>x.nodes.get(id);
+  el('xpMainTabs').onclick({target:{closest:()=>({dataset:{view:'accounts'}})},preventDefault(){}});
+  await settle();
+  const trigger=el(el('xpContent').innerHTML.match(/<button\b[^>]*\bid="([^"]+)"[^>]*>Excel 发布<\/button>/)[1]);
+  for(let i=0;i<2;i++){
+   await trigger.click();
+   assert.equal(el('xpPageError').textContent,'');
+   assert.equal(el('xpExcel').tagName,'DIALOG');
+   assert.equal(typeof el('xpExcelExample').onclick,'function');
+   assert.equal(el('xpExcelConfirm').disabled,true);
+   await el('xpExcelValidate').click();
+   assert.match(el('xpExcelError').textContent,/请选择 .xlsx 文件/);
+   el('xpExcel').close();
+  }
+  assert.equal(x.posts.length,0);
+ });
  await test('manual pasted caption replaces fixed link and localized title, can undo before preflight',async()=>{
   const x=await environment();await x.choose();x.candidate('1');x.pair('101','1');x.pair('102','1');
   const el=id=>x.nodes.get(id);
