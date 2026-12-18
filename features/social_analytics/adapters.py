@@ -126,6 +126,7 @@ def read_youtube(path):
                             "channel_id,preparation_id,content_id,video_id,privacy_status,video_state,"
                             "video_published_at_utc,workflow,public_status FROM drama_youtube_publish")
         preparations = rows(connection, "SELECT id,tenant,owner,"
+                            "json_extract(body,'$.shorts.task_id') AS shorts_task_id,"
                             "json_extract(body,'$.material.macro_name') AS drama_name,"
                             "json_extract(body,'$.material.language') AS language,"
                             "json_extract(body,'$.channel.name') AS channel_name FROM youtube_auto_preparation")
@@ -198,7 +199,7 @@ def read_youtube(path):
                             and str(publication["channel_id"]) == channel and day):
                         facts.append({"id": "youtube:" + publication["video_id"], "date": day,
                                       "kind": "video"})
-            catalog.append(normalized("youtube", dict(
+            item = normalized("youtube", dict(
                 key=key, link_id=link["id"], tenant=tenant, owner=owner,
                 owner_label=names.get((tenant, owner)) or context.get("owner_name") or owner or "待归属",
                 drama=str(context.get("content_id") or link["content_id"]),
@@ -207,7 +208,14 @@ def read_youtube(path):
                 language=context.get("language") or "未记录", language_label=context.get("language") or "未记录",
                 link_type=context["link_type"],
                 link_type_label="手动短链" if context["link_type"] == "manual" else "自动发布",
-                date=utc_day(link["created_at_utc"]), excluded=excluded, publications=facts)))
+                date=utc_day(link["created_at_utc"]), excluded=excluded, publications=facts))
+            # The frozen Shorts task and automatic link carry the same ID.
+            # Keep the physical site, campaign and video IDs for reconciliation.
+            task = context.get("task_id")
+            if (context["link_type"] == "auto" and task
+                    and prep.get(task, {}).get("shorts_task_id") == task):
+                item["youtube_shorts"] = True
+            catalog.append(item)
     return catalog
 
 

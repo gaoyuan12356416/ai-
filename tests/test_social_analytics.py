@@ -406,6 +406,22 @@ class YouTubeCatalogTests(unittest.TestCase):
         self.assertEqual(values[0]["owner_label"], "Alice")
         self.assertEqual(values[0]["channel"], "youtube:UC123")
 
+    def test_shorts_requires_matching_frozen_task_and_never_changes_publication_state(self):
+        self.insert(1)
+        self.insert(2)
+        self.insert(3, manual=True)
+        self.insert(4, privacy="unlisted")
+        with closing(sqlite3.connect(self.path)) as c, c:
+            for number in ("1", "2", "3", "4"):
+                body = {"shorts": {"task_id": "1" if number == "2" else number}}
+                c.execute("INSERT INTO youtube_auto_preparation VALUES(?,?,?,?)",
+                          (number, "t", "alice", json.dumps(body)))
+        rows = {r["key"][0]: r for r in adapters.read_youtube(self.path)}
+        self.assertEqual({cid for cid, r in rows.items() if r.get("youtube_shorts")}, {"1", "4"})
+        self.assertEqual(rows["1"]["platform"], "youtube")
+        self.assertEqual(rows["1"]["publications"][0]["id"], "youtube:v0000000001")
+        self.assertFalse(rows["4"]["publications"])
+
     def test_legacy_owner_tenant_requires_unique_mapping(self):
         self.insert(1, frozen=False)
         self.assertEqual(adapters.read_youtube(self.path)[0]["tenant"], "t")
