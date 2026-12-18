@@ -1,7 +1,9 @@
 /* A page owns its open files. No tokens or signed URLs are persisted. */
 (() => {
   "use strict";
-  const PART = 6 * 1024 * 1024;
+  // Do not wait for several MiB on one connection before starting parallel reads.
+  const PROBE = 64 * 1024;
+  const PART = 3 * 1024 * 1024;
   const LIMIT = 4;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const aborted = () => new DOMException("已停止", "AbortError");
@@ -191,7 +193,7 @@
         if (this.jobs.some(j => j.ep.id === ep.id && !["done","cancelled"].includes(j.state))) continue;
         const folder = safeFolder(drama.name) + "_" + safeFolder(drama.cid);
         this.jobs.push({key:++this.counter,root,folder,drama,ep,state:"waiting",completed:new Set(),
-          bytes:0,size:0,received:0,speed:0,attempts:0,error:"",busy:false});
+          bytes:0,pendingBytes:0,size:0,received:0,speed:0,attempts:0,error:"",busy:false});
         added++;
       }
       this.schedule();
@@ -255,21 +257,40 @@
       });
     }
     async parts(j,signal) {
-      const count=Math.ceil(j.size/PART);
+      const count=1+Math.ceil((j.size-PROBE)/PART);
       let next=0, failure;
       const batch=new AbortController();
       const stop=()=>batch.abort();
       signal.addEventListener("abort",stop,{once:true});
       const partSignal=batch.signal;
       async function block(k, queue) {
-        const start=k*PART,end=Math.min(start+PART,j.size)-1,length=end-start+1;
+        const start=k===0?0:PROBE+(k-1)*PART;
+        const length=Math.min(k===0?PROBE:PART,j.size-start);
+        const end=start+length-1;
         const buffer=new Uint8Array(length);
-        await queue.retry(j,partSignal,()=>receive(j,partSignal,{start,end,length},
-          (value,offset)=>buffer.set(value,offset)));
-        guard(partSignal);
-        await write(j,buffer,start);
-        j.completed.add(k);
-        j.bytes+=length;
+        let loaded=0;
+        try {
+          await queue.retry(j,partSignal,async()=>{
+            try {
+              await receive(j,partSignal,{start,end,length},(value,offset)=>{
+                buffer.set(value,offset);
+                loaded+=value.length;
+                j.pendingBytes+=value.length;
+              });
+            } catch(error) {
+              j.pendingBytes-=loaded;
+              loaded=0;
+              throw error;
+            }
+          });
+          guard(partSignal);
+          await write(j,buffer,start);
+          j.completed.add(k);
+          j.bytes+=length;
+        } finally {
+          // Only completed writes can be reused on resume.
+          j.pendingBytes-=loaded;
+        }
       }
       const worker=async()=>{
         while (next<count && !partSignal.aborted) {

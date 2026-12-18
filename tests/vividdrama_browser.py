@@ -159,12 +159,17 @@ def test(browser,folder):
     expect(find(".task small",has_text="已暂停").first).to_be_visible()
     p.wait_for_timeout(600)
     find("#drawerActions button",has_text="全部继续").click()
-    expect(find("#drawerInfo")).to_contain_text("完成 5 / 5",timeout=30000)
+    try:
+        p.wait_for_function("document.querySelector('#drawerInfo').textContent.includes('完成 5 / 5') || document.querySelector('.task small.fail')",timeout=30000)
+        expect(find("#drawerInfo")).to_contain_text("完成 5 / 5",timeout=1000)
+    except Exception:
+        print(find("#tasks").inner_text(),requests,errors,flush=True)
+        raise
     p.screenshot(path=folder/"download.png")
     assert peak[0]>=2 and peak[1]>=2,peak
     assert fail
     pause_key=CAT[0]["episodes"][0]["id"]
-    assert requests.count((pause_key,"bytes=0-6291455"))==1,requests
+    assert requests.count((pause_key,"bytes=0-65535"))==1,requests
     result=p.evaluate("""async()=>{const root=await navigator.storage.getDirectory(),out={};
     for await(const dir of root.values()){for await(const entry of dir.values()){
     const data=await(await entry.getFile()).arrayBuffer();const digest=await crypto.subtle.digest('SHA-256',data);
@@ -197,7 +202,7 @@ def test(browser,folder):
     outage.clear()
     find(".task").last.get_by_role("button",name="继续",exact=True).click()
     expect(find(".task").last).to_contain_text("已完成")
-    assert requests.count((CAT[0]["episodes"][6]["id"],"bytes=0-6291455"))==1
+    assert requests.count((CAT[0]["episodes"][6]["id"],"bytes=0-65535"))==1
     assert not errors,errors
     print("PASS catalog, search, preview, selection, OPFS, pause/resume, ignored Range, transient retry, conflicts, cancellation, invalid media, five SHA-256 checks. Concurrent files / ranges:",peak)
     p.close()

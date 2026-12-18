@@ -412,12 +412,14 @@
         const line=$("job-"+j.key);
         if (!line) continue;
         const bar=line.querySelector("progress");
+        const transferred=j.bytes+j.pendingBytes;
         if (j.size) {
           bar.max=j.size;
-          bar.value=j.bytes;
+          bar.value=j.state==="done"?j.size:Math.min(j.size-1,transferred);
         } else bar.removeAttribute("value");
         const status=line.querySelector("small");
-        const progress=j.size?" · "+size(j.bytes)+" / "+size(j.size):"";
+        const percent=j.state==="done"?100:Math.min(99,Math.floor(100*transferred/Math.max(1,j.size)));
+        const progress=j.size?" · "+percent+"% · "+size(transferred)+" / "+size(j.size):"";
         status.className=j.error?"fail":"";
         status.textContent=states[j.state]+(j.error?" · "+j.error:progress)+
           (j.speed && j.state==="active"?" · "+size(j.speed)+"/s":"")+
