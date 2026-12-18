@@ -315,16 +315,38 @@ def generate(facts):
             raise error or ValueError("no_valid_draft")
         drafts.append(min(valid, key=lambda text: caption_similarity(text, request["recent_captions"])))
 
-    usage = {}
+    primary = {}
+
+    def invoke(selected=None):
+        # Each provider returns cumulative counters for a single ephemeral
+        # thread. Keep the primary receipt even if it selects a fallback.
+        usage = {} if selected else primary
+        outcome = "error"
+        try:
+            kwargs = {"model": selected} if selected else {}
+            generator.run_request(instructions, dump(request), accept, usage, **kwargs)
+            outcome = "ok"
+        except provider_gate.Deferred:
+            outcome = "deferred"  # local permit only
+            raise
+        finally:
+            if outcome != "deferred":
+                try:
+                    from features.codex_meter import record
+                    record("tt", "fallback" if selected else "primary", usage.get("model") or selected,
+                           outcome, usage=usage, ref=facts["key"])
+                except Exception as exc:
+                    logging.warning("TT usage unavailable: %s", type(exc).__name__)
+
     try:
         try:
-            generator.run_request(instructions, dump(request), accept, usage)
+            invoke()
         except generator.ProviderError as error:
             fallback_model = getattr(generator, "CAPACITY_FALLBACK_MODEL", None)
-            if not getattr(error, "at_capacity", False) or not fallback_model or usage.get("model") == fallback_model:
+            if not getattr(error, "at_capacity", False) or not fallback_model or primary.get("model") == fallback_model:
                 raise
             drafts.clear()
-            generator.run_request(instructions, dump(request), accept, usage, model=fallback_model)
+            invoke(fallback_model)
     except provider_gate.Deferred as error:
         raise RateLimited(until=error.until, quiet=error.reason != "cooldown") from error
     except generator.ProviderError as error:

@@ -114,6 +114,18 @@ class PreparationLane:
         self.pool.shutdown(wait=True)
 
 
+def _cover_usage(cmd, stdout, outcome):
+    # The title generator also uses run_generator, but without the cover image.
+    if "--image" not in cmd or "--json" not in cmd:
+        return
+    try:
+        from features.codex_meter import record
+        model = cmd[cmd.index("-m")+1] if "-m" in cmd else None
+        record("youtube", "cover", model, outcome, stdout=stdout)
+    except Exception as exc:
+        logging.warning("YouTube cover usage unavailable: %s", type(exc).__name__)
+
+
 def run_generator(cmd, *, input, env, timeout, should_cancel=None):
     if should_cancel is not None and should_cancel():
         raise GeneratorCancelled()
@@ -161,5 +173,7 @@ def run_generator(cmd, *, input, env, timeout, should_cancel=None):
                         stream.close()
             if isinstance(error, subprocess.TimeoutExpired):
                 error.output, error.stderr = stdout, stderr
+            _cover_usage(cmd, stdout, "timeout" if isinstance(error, subprocess.TimeoutExpired) else "interrupted")
             raise
+        _cover_usage(cmd, stdout, "error" if process.returncode else "ok")
         return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
