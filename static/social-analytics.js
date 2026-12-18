@@ -8,7 +8,8 @@
   // These are the report's fixed channels, including those with no campaigns.
   const platformOptions = [
     {value:'facebook',label:'Facebook'}, {value:'tiktok',label:'TikTok'},
-    {value:'x',label:'X'}, {value:'youtube',label:'YouTube'}
+    {value:'x',label:'X'}, {value:'youtube',label:'YouTube'},
+    {value:'youtube_shorts',label:'YouTube Shorts'}
   ];
   const optionPageSize = 50;
   const smallFilters = ['owner','link_type','language','publish_template'];
@@ -190,7 +191,8 @@
       selections[key].clear();
       if (values.size) {
         // Legacy YouTube URLs used unprefixed account IDs.
-        const legacy = key === 'channel' && query.getAll('platform').length === 1 && query.get('platform') === 'youtube';
+        const legacy = key === 'channel' && query.getAll('platform').length === 1
+          && ['youtube','youtube_shorts'].includes(query.get('platform'));
         for (const {value} of options[key]) {
           if (values.has(value) || (legacy && value.startsWith('youtube:') && values.has(value.slice(8)))) selections[key].add(value);
         }
@@ -297,6 +299,17 @@
     if (![value.pagination.page,value.pagination.pages,value.pagination.total,value.pagination.page_size].every(finite)) throw new Error('分页数据无效，请刷新后重试。');
     return value;
   }
+  function loadLanding(panel, channel, sitePlatform = channel) {
+    if (!panel) return;
+    const channels = applied.getAll('platform');
+    if (channels.length && !channels.includes(channel)) { panel.clear(); return; }
+    // The separate landing services accept physical platforms. The YouTube
+    // code-search funnel belongs to Shorts. Never add it into report totals.
+    const query = new URLSearchParams(applied);
+    if (channels.length) query.set('platform', sitePlatform);
+    panel.load(query, denied);
+  }
+
   async function loadReport(query, initial = false, keepDraft = false) {
     if (!allowed && !initial) return;
     if (busy && applied?.toString() === query.toString()) return false;
@@ -319,8 +332,8 @@
       retained = false; shownQuery = query.toString();
       enableFilters(report.meta.scope);
       renderReport(); message('');
-      window.TTLandingReport?.load(applied, denied);
-    window.YTLandingReport?.load(applied, denied);
+      loadLanding(window.TTLandingReport, 'tiktok');
+      loadLanding(window.YTLandingReport, 'youtube_shorts', 'youtube');
       history.replaceState(null,'',location.pathname + '?' + applied.toString() + location.hash);
       return report.meta.warehouse_version || false;
     } catch (error) {

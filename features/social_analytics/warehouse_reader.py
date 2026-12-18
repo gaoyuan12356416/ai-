@@ -11,7 +11,7 @@ from pathlib import Path
 from .adapters import CatalogErrors, PLATFORMS
 from .backend_scope import SCOPE
 from .read_index import DailyEffects, PeriodIndex, read_catalog
-from .report import ReportError, parameters, summarize
+from .report import ReportError, SHORTS, SHORTS_SOURCE, YT_SOURCE, parameters, summarize
 
 DEFAULT_ROOT = '/mnt/data-disk/social-analytics-warehouse'
 _lock = threading.Lock()
@@ -95,7 +95,7 @@ def period_index(root, snapshot, platforms, end):
 
 
 def build_report(app, actor, query, *, include_titles=False, export=False):
-    params = parameters(query)
+    params = parameters(query, split_shorts=not app.get('SOCIAL_ANALYTICS_LEGACY_YOUTUBE'))
     root = configured_root(app)
     snapshot = app.get('SOCIAL_ANALYTICS_FROZEN_SNAPSHOT') or current(root)
     from .prepared_views import pack_report, present, read_prepared
@@ -106,7 +106,8 @@ def build_report(app, actor, query, *, include_titles=False, export=False):
             return prepared
         now = datetime.now(timezone.utc)
         view_key = (snapshot[1], snapshot[0]['version'], now.date(), actor.get('tenant_key'), actor.get('role'),
-                    actor.get('user_id'), params['start'], params['end'], tuple(params['groups']), params['search'],
+                    actor.get('user_id'), params['split_shorts'], params['start'], params['end'],
+                    tuple(params['groups']), params['search'],
                     tuple((k, tuple(sorted(v))) for k, v in params['filters'].items()), include_titles)
         with _recent_lock:
             payload = _recent.get(view_key)
@@ -149,6 +150,10 @@ def build_report(app, actor, query, *, include_titles=False, export=False):
     missing = {source: sorted(day for day in dates if day >= FIRST_DAY
                               and day not in manifest.get('iaa_coverage', {}).get(source, ()))
                for source, dates in expected.items()}
+    if SHORTS in params['report_platforms']:
+        missing[SHORTS_SOURCE] = missing.get(YT_SOURCE, [])
+        if 'youtube' not in params['report_platforms']:
+            missing.pop(YT_SOURCE, None)
     report['meta']['iaa_missing_dates'] = {source: dates for source, dates in missing.items() if dates}
     tt_pending = set(missing.get('tiktok:2250', ()))
     if tt_pending:

@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs
 
 from features.youtube_analytics.titles import enrich
-from .report import effect_sites
+from .report import SHORTS, SHORTS_SOURCE, effect_sites
 from .adapters import PLATFORMS, read_catalogs, source_key, source_site
 from .report import (ReportError, csv_export, options, parameters, summarize, validate_metrics,
                      public_collector_metadata)
@@ -185,7 +185,8 @@ def build_report(app, actor, query, *, include_titles=False, export=False, ai_ba
     from .warehouse_reader import configured_root, build_report as warehouse_report
     if ai_backend_only and actor.get('_system_report') is not True and configured_root(app):
         return warehouse_report(app, actor, query, include_titles=include_titles, export=export)
-    params = parameters(query)
+    web_scoped = ai_backend_only and actor.get("_system_report") is not True
+    params = parameters(query, split_shorts=web_scoped and not app.get("SOCIAL_ANALYTICS_LEGACY_YOUTUBE"))
     # Content provenance is independent of permission scope. HTTP keeps the
     # authenticated tenant/owner actor; only scheduled collection is global.
     if catalog_snapshot is not None and actor.get('_system_report') is not True:
@@ -194,7 +195,6 @@ def build_report(app, actor, query, *, include_titles=False, export=False, ai_ba
                                else read_catalogs(app, params["platforms"]))
     metrics, errors, fetched = [], {}, []
     query_coverage, scoped_sources = {}, []
-    web_scoped = ai_backend_only and actor.get("_system_report") is not True
     if web_scoped:
         app = dict(app)
         # Two independent, bounded YouTube windows at a time. All connections
@@ -275,9 +275,11 @@ def build_report(app, actor, query, *, include_titles=False, export=False, ai_ba
         report["meta"]["indexed_effect_sources"] = scoped_sources
         for key in scoped_sources:
             platform, site = key.split(":", 1)
-            quality = report["quality"]["platforms"][platform]
-            quality["reconciliation"] = "selected_visible_candidates_only"
-            quality["sources"][site]["reconciliation"] = "selected_visible_candidates_only"
+            for channel in (("youtube", SHORTS) if platform == "youtube" else (platform,)):
+                quality = report["quality"]["platforms"].get(channel)
+                if quality:
+                    quality["reconciliation"] = "selected_visible_candidates_only"
+                    quality["sources"][site]["reconciliation"] = "selected_visible_candidates_only"
     return report
 
 
@@ -285,25 +287,27 @@ def build_options(app, actor, legacy=False):
     from .warehouse_reader import configured_root, read_catalogs as warehouse_catalogs
     catalog_reader = warehouse_catalogs if configured_root(app) else read_catalogs
     catalogs, errors = catalog_reader(app, ["youtube"] if legacy else list(PLATFORMS))
-    result = options(catalogs, actor)
+    result = options(catalogs, actor, split_shorts=not legacy)
     result["quality"] = {"platforms": {}}
     metadata = getattr(errors, "source_metadata", {})
-    for platform in (["youtube"] if legacy else PLATFORMS):
+    for platform in (["youtube"] if legacy else result["platform_metadata"]):
         sources = {}
-        for spec in PLATFORMS[platform]["sources"]:
-            key = source_key(platform, spec["site_id"])
-            failure = errors.get(key) or errors.get(platform, "")
+        physical = "youtube" if platform == SHORTS else platform
+        for spec in result["platform_metadata"][platform]["sources"]:
+            key = source_key(physical, spec["site_id"])
+            failure = errors.get(key) or errors.get(physical, "")
             collector = metadata.get(key, {})
             state = "unavailable" if failure else collector.get("state", "available")
             if collector.get("freshness") == "stale" and state in {"complete", "available", "ok"}:
                 state = "partial"
-            sources[spec["site_id"]] = dict(spec, source_key=key, state=state, error=failure,
+            sources[spec["site_id"]] = dict(spec, source_key=SHORTS_SOURCE if platform == SHORTS else key,
+                                            state=state, error=failure,
                                             collector=public_collector_metadata(collector))
         states = [item["state"] for item in sources.values()]
         state = ("available" if all(value in {"complete", "available", "ok"} for value in states)
                  else "unavailable" if all(value == "unavailable" for value in states) else "partial")
         result["quality"]["platforms"][platform] = dict(
-            label=PLATFORMS[platform]["label"], state=state, sources=sources,
+            label=result["platform_metadata"][platform]["label"], state=state, sources=sources,
             error="；".join(dict.fromkeys(item["error"] for item in sources.values() if item["error"])))
     if legacy:
         result["options"]["platform"] = [{"value": "youtube", "label": "YouTube"}]
@@ -355,14 +359,15 @@ def dispatch(handler, parsed, app, *, legacy=False):
             if query.get("platform") and set(query["platform"]) != {"youtube"}:
                 raise ReportError("旧接口仅支持 YouTube")
             query["platform"] = ["youtube"]
+            app = dict(app, SOCIAL_ANALYTICS_LEGACY_YOUTUBE=True)
             query.setdefault("group_by", ["owner"])
             query["channel"] = [value if value.startswith("youtube:") else "youtube:" + value
                                 for value in query.get("channel", [])]
         export = parsed.path.endswith("/export.csv")
         report = build_report(app, actor, query, include_titles=True, export=export, ai_backend_only=True)
         if not legacy and not export and 'template_timeline' in report:
-            from .template_timeline import enrich as enrich_timeline
             try:
+                from .template_timeline import enrich as enrich_timeline
                 enrich_timeline(report, actor, parameters(query), app)
             except Exception:
                 # The auxiliary chart must never prevent the existing report loading.

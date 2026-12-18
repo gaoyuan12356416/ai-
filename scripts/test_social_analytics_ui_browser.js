@@ -28,7 +28,7 @@ const rows = [
     publish_template: "manual", publish_template_label: "手动发布",
     clicks: 400, views: 600, installs: 40, conversions: 4, revenue: 300, refunds: 0, published_count: 3, post_count: null, repost_count: null, links: 3 },
 ];
-const platformMetadata = {youtube:{label:"YouTube"},x:{label:"X"},facebook:{label:"Facebook"}};
+const defaultMetadata = {youtube:{label:"YouTube"},x:{label:"X"},facebook:{label:"Facebook"}};
 const metricApplicability = {post_count:["x"],repost_count:["x"]};
 const optionKeys = ["platform", "owner", "drama", "channel", "link_type", "language", "publish_template"];
 const fixtureOptions = Object.fromEntries(optionKeys.map(key => [key,
@@ -46,11 +46,13 @@ function addRates(row) {
   row.pay_rate = row.installs ? row.conversions / row.installs * 100 : null;
   return row;
 }
-function report(query, mode) {
+function report(query, mode, withShorts = false) {
+  const platformMetadata = withShorts ? {...defaultMetadata, youtube_shorts:{label:"YouTube Shorts"}} : defaultMetadata;
+  const samples = withShorts ? [...rows, {...rows[0], platform:"youtube_shorts", platform_label:"YouTube Shorts", published_count:6}] : rows;
   const start = query.get("start"), end = query.get("end"), days = dates(start, end);
   const groups = (query.get("group_by") || "owner,platform").split(",");
   const platforms = query.getAll("platform").length ? query.getAll("platform") : Object.keys(platformMetadata);
-  let selected = rows.filter(row => optionKeys.every(key => !query.getAll(key).length || query.getAll(key).includes(row[key])));
+  let selected = samples.filter(row => optionKeys.every(key => !query.getAll(key).length || query.getAll(key).includes(row[key])));
   const brokenX = mode === "partial" && platforms.includes("x");
   const partialFacebook = mode === "facebook-partial" && platforms.includes("facebook");
   const brokenFacebook = mode === "facebook-unavailable" && platforms.includes("facebook");
@@ -132,7 +134,7 @@ async function main() {
     if (request.method !== "GET") return send(response, 405, "text/plain", "mutations disabled");
     if (url.pathname === "/api/ui/topbar") return send(response, 200, "application/json", JSON.stringify({authenticated: true, user: {user_id: "u1", name: "隔离测试用户", tenant_key: "test-only", role: "admin", is_admin: true, permissions: {social_analytics: true}}}));
     if (url.pathname === "/navigation.json") return send(response, 200, "application/json", JSON.stringify(navigation));
-    if (url.pathname === "/api/social-analytics/options") return send(response, 200, "application/json", JSON.stringify({scope: "tenant", options: fixtureOptions,platform_metadata:platformMetadata,metric_applicability:metricApplicability}));
+    if (url.pathname === "/api/social-analytics/options") return send(response, 200, "application/json", JSON.stringify({scope: "tenant", options: fixtureOptions,platform_metadata:defaultMetadata,metric_applicability:metricApplicability}));
     if (url.pathname === "/api/social-analytics/report") {
       const payload = mode === "denied" ? {message: "暂无社媒数据报表权限，请联系管理员。"} : report(url.searchParams, mode);
       const code = mode === "denied" ? 403 : 200;

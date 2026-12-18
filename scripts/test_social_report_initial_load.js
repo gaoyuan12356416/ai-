@@ -11,7 +11,7 @@ async function check() {
   const browser = await chromium.launch({executablePath: process.env.SOCIAL_ANALYTICS_CHROMIUM_EXECUTABLE});
   try {
     const page = await browser.newPage({timezoneId: "America/Los_Angeles"});
-    const queries = [], errors = [];
+    const queries = [], errors = [], exports = [];
     let optionsGate, reportGate, denyOptions = false;
     const optionRequests = [], checks = [];
     let version = "20261216T070500212466Z", count = 79;
@@ -34,6 +34,11 @@ async function check() {
         case "/api/ui/topbar": return route.fulfill({json: {authenticated: true}});
         case "/quick-nav.js": return route.fulfill({contentType: "text/javascript", body: "window.QuickNav={render(){}};"});
         case "/ui-topbar.js": return route.fulfill({contentType: "text/javascript", body: "window.UiTopbar={render(){},handleAuthAction(){}};"});
+        case "/yt-landing-report.js": return route.fulfill({contentType: "text/javascript",
+          body: "window.YTLandingReport={clear(){window.yt=null},load(q){window.yt=q.getAll('platform')}}"});
+        case "/api/social-analytics/export.csv":
+          exports.push(address.searchParams);
+          return route.fulfill({contentType: "text/csv", body: "YouTube Shorts"});
         case "/api/social-analytics/options": {
           const fields = request.headers()["x-social-options"].split(",");
           optionRequests.push(fields);
@@ -47,7 +52,7 @@ async function check() {
         case "/api/social-analytics/report": {
           queries.push(address.searchParams);
           if (reportGate) await reportGate;
-          const value = report(address.searchParams, "complete");
+          const value = report(address.searchParams, "complete", true);
           Object.assign(value.meta, {warehouse_version: version, data_source: "ads_ai_hourly_warehouse",
             fetched_at: count === 79 ? "2026-12-16T07:15:47Z" : "2026-12-16T08:13:29Z"});
           if (address.searchParams.get("platform") === "x") {
@@ -74,7 +79,8 @@ async function check() {
     releaseReport();
     await loaded();
     assert.deepEqual(optionRequests, [["owner", "link_type", "language", "publish_template"]]);
-    assert.equal(await page.locator('#dimension-filters input[name="platform"]').count(), 4);
+    assert.equal(await page.locator('#dimension-filters input[name="platform"]').count(), 5);
+    await page.locator('#report-body').getByText('YouTube Shorts', {exact:true}).waitFor();
     assert.equal(await page.locator('#dimension-filters input[name="drama"]').count(), 0);
     assert.equal(queries.at(-1).get("start"), yesterday);
     assert.equal(queries.at(-1).get("page"), "1");
@@ -90,9 +96,22 @@ async function check() {
     await page.locator("#apply-filters").click();
     await loaded();
     assert.deepEqual(queries.at(-1).getAll("platform"), ["x"]);
+    await group.locator("summary").click();
+    await group.locator('[value="x"]').uncheck();
+    await group.locator('[value="youtube_shorts"]').check();
+    await page.locator("#apply-filters").click();
+    await loaded();
+    assert.deepEqual(queries.at(-1).getAll("platform"), ["youtube_shorts"]);
+    assert.equal(await page.locator('[data-metric="published_count"]').textContent(), "6");
+    assert.deepEqual(await page.evaluate(() => window.yt), ["youtube"]);
+    const download = page.waitForEvent("download");
+    await page.locator("#export-report").click();
+    await download;
+    assert.deepEqual(exports.at(-1).getAll("platform"), ["youtube_shorts"]);
     await page.goto(url + "?platform=youtube&channel=channel-a&start=2026-10-19&end=2026-10-21&page=2&direction=asc&sort=clicks");
     await loaded();
     const saved = queries.at(-1);
+    assert.equal(await page.evaluate(() => window.yt), null);
     assert.deepEqual(saved.getAll("channel"), ["youtube:channel-a"]);
     assert.deepEqual(["start","end","page","direction","sort"].map(k => saved.get(k)), ["2026-10-19","2026-10-21","2","asc","clicks"]);
     const drama = page.locator('[data-dimension="drama"]');

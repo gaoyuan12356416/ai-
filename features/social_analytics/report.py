@@ -26,11 +26,30 @@ LABELS = dict(date="统计日期（UTC）", owner="人员", platform="渠道", d
               links="生成链接数", published_count="成功发布数", post_count="X Post 数", repost_count="X Repost 数",
               cost_per_publish="单次发布成本（USD，估算）", revenue_per_publish="单次发布收入（USD，期内均值）")
 IDENTITY = ("platform", "site_id", "tenant", "owner", "drama", "channel", "language",
-            "link_type", "excluded", "sub_user_id")
+            "link_type", "excluded", "sub_user_id", "youtube_shorts")
+
+SHORTS = "youtube_shorts"
+SHORTS_LABEL = "YouTube Shorts"
+YT_SOURCE = "youtube:2284"
+SHORTS_SOURCE = SHORTS + ":2284"
 
 
-def metric_applicability():
-    return {metric: ["x"] if metric in {"post_count", "repost_count"} else list(PLATFORMS)
+def channel_metadata(split_shorts):
+    # This is a reporting dimension. There is still only one 2284 collector.
+    metadata = platform_metadata()
+    if split_shorts:
+        metadata[SHORTS] = dict(label=SHORTS_LABEL, sources=[dict(site_id="2284", label=SHORTS_LABEL)])
+    return metadata
+
+
+def report_row(row, params):
+    if params.get("split_shorts") and row["platform"] == "youtube" and row.get("youtube_shorts"):
+        return dict(row, platform=SHORTS, platform_label=SHORTS_LABEL)
+    return row
+
+
+def metric_applicability(platforms=PLATFORMS):
+    return {metric: ["x"] if metric in {"post_count", "repost_count"} else list(platforms)
             for metric in METRICS}
 
 
@@ -42,7 +61,7 @@ def public_collector_metadata(value):
             if key in value and isinstance(value[key], (str, int, float, bool, type(None)))}
 
 
-def parameters(query):
+def parameters(query, *, split_shorts=False):
     allowed = set(DIMENSIONS[1:]) | {
         "start", "end", "group_by", "search", "sort", "direction", "page", "page_size", "ranking_metric"}
     if set(query) - allowed:
@@ -75,7 +94,9 @@ def parameters(query):
                                     for value in values):
             raise ReportError("筛选内容过长或无效")
         filters[key] = set(values)
-    if filters["platform"] - set(PLATFORMS):
+    split_shorts = split_shorts or SHORTS in filters["platform"]
+    channels = channel_metadata(split_shorts)
+    if filters["platform"] - set(channels):
         raise ReportError("渠道尚未接入")
     if filters["link_type"] - {"auto", "manual", "auto_template", "system", "pool", "group_pool", "tt_post"}:
         raise ReportError("链接类型无效")
@@ -85,8 +106,12 @@ def parameters(query):
     sort, direction, ranking = one("sort", "revenue"), one("direction", "desc"), one("ranking_metric", "revenue")
     if sort not in METRICS + tuple(groups) or direction not in ("asc", "desc") or ranking not in METRICS:
         raise ReportError("排序参数无效")
+    requested = [p for p in channels if not filters["platform"] or p in filters["platform"]]
+    # Read the whole physical source, including possible cross-format conflicts,
+    # even when just one YouTube format is selected.
+    sources = [p for p in PLATFORMS if p in requested or (p == "youtube" and SHORTS in requested)]
     return dict(start=start.isoformat(), end=end.isoformat(), groups=groups, filters=filters,
-                platforms=[p for p in PLATFORMS if not filters["platform"] or p in filters["platform"]],
+                platforms=sources, report_platforms=requested, split_shorts=split_shorts,
                 search=search.casefold(), sort=sort, direction=direction,
                 page=page, page_size=size, ranking_metric=ranking)
 
@@ -103,7 +128,8 @@ def visible(row, actor):
 
 def selected(row, actor, params):
     """One predicate for both indexed query planning and report rendering."""
-    return visible(row, actor) and row["platform"] in params["platforms"] and all(
+    row = report_row(row, params)
+    return visible(row, actor) and row["platform"] in params.get("report_platforms", params["platforms"]) and all(
         not values or row.get(key) in values for key, values in params["filters"].items()) and (
         not params["search"] or params["search"] in
         (str(row.get("drama_label") or "") + " " + row["drama"]).casefold())
@@ -148,7 +174,7 @@ def resolve(candidates):
     return row if row.get("tenant") and row.get("owner") and not row.get("excluded") else None
 
 
-def options(catalog, actor):
+def options(catalog, actor, *, split_shorts=False):
     by_id = campaign_index(catalog)
     tt_tenant = site_tenant(catalog)
     values = {dimension: {} for dimension in DIMENSIONS[1:]}
@@ -163,11 +189,12 @@ def options(catalog, actor):
                 values[dimension][row[dimension]] = row.get(dimension + "_label", row[dimension])
     # A selected channel may have no campaigns yet. It still needs a visible
     # unavailable state and must never disappear into a misleading total.
-    values["platform"] = {key: value["label"] for key, value in PLATFORMS.items()}
+    metadata = channel_metadata(split_shorts)
+    values["platform"] = {key: value["label"] for key, value in metadata.items()}
     return dict(options={
         dimension: [dict(value=key, label=value) for key, value in sorted(items.items(), key=lambda x: (x[1], x[0]))]
         for dimension, items in values.items()}, scope=scope(actor),
-        platform_metadata=platform_metadata(), metric_applicability=metric_applicability())
+        platform_metadata=metadata, metric_applicability=metric_applicability(metadata))
 
 
 def scope(actor):
@@ -279,14 +306,16 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
     cost_data = publishing_costs.snapshot() if cost_data is None else cost_data
     start, end = date.fromisoformat(params["start"]), date.fromisoformat(params["end"])
     days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
-    platforms = params["platforms"]
+    platforms = params.get("report_platforms", params["platforms"])
+    metadata = channel_metadata(params.get("split_shorts"))
     tt_tenant = site_tenant(catalog)
     by_id, resolved = ownership if ownership is not None else campaign_ownership(catalog)
-    specs = {source_key(platform, spec["site_id"]): dict(spec, platform=platform)
-             for platform in platforms for spec in PLATFORMS[platform]["sources"]}
+    specs = {platform + ":" + spec["site_id"]: dict(spec, platform=platform)
+             for platform in platforms for spec in metadata[platform]["sources"]}
+    physical = {key: YT_SOURCE if key == SHORTS_SOURCE else key for key in specs}
     # Scoped zero is valid only if the unfiltered source supplied that date.
-    populated = {key: set((metric_coverage or {}).get(key, ())) for key in specs}
-    ad_dates = {key: set(days).intersection((iaa_coverage or {}).get(key, ())) for key in specs}
+    populated = {key: set((metric_coverage or {}).get(source, ())) for key, source in physical.items()}
+    ad_dates = {key: set(days).intersection((iaa_coverage or {}).get(source, ())) for key, source in physical.items()}
     platform_values = {platform: empty() for platform in platforms}
     source_values = {key: empty() for key in specs}
     channel_quality = {key: dict(source=empty(), attributed=empty(), unmatched=empty(), excluded=empty(),
@@ -298,10 +327,11 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
     source_updated = ""
 
     def failure(mapping, key):
-        return mapping.get(key) or mapping.get(specs[key]["platform"], "")
+        source = YT_SOURCE if key == SHORTS_SOURCE else key
+        return mapping.get(source) or mapping.get(source.split(":", 1)[0], "")
 
     def collector_complete(key):
-        value = source_metadata.get(key, {})
+        value = source_metadata.get(physical[key], {})
         return (value.get("state", "complete") in {"complete", "available", "ok"}
                 and value.get("freshness", "fresh") in {"fresh", "current"})
 
@@ -313,6 +343,8 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             target[field] += amount
 
     def emit(row, increments):
+        row = report_row(row, params)
+        source = row["platform"] + ":" + row["site_id"]
         if template_days is not None:
             template = template_row(row)
             timeline_key = (row['platform'], template['publish_template'])
@@ -322,13 +354,13 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                     platform=row['platform'], template=template['publish_template'],
                     label=template['publish_template_label'], days={day: empty() for day in days},
                     total=empty(), sources=set())
-            item['sources'].add(source_key(row['platform'], row['site_id']))
+            item['sources'].add(source)
             accumulate(item['days'][row['date']], increments)
             accumulate(item['total'], increments)
         key = tuple(row[dimension] for dimension in params["groups"])
         if actor.get("_system_report") is True and "owner" in params["groups"]:
             key = (row["tenant"],) + key
-        group_sources[key].add(source_key(row["platform"], row["site_id"]))
+        group_sources[key].add(source)
         if key not in groups:
             groups[key] = dict(empty(), **{
                 name: row[name] for dimension in params["groups"]
@@ -340,7 +372,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
         if not increments:
             return
         for target in (groups[key], totals, trend[row["date"]], platform_values[row["platform"]],
-                       source_values[source_key(row["platform"], row["site_id"])]):
+                       source_values[source]):
             accumulate(target, increments)
 
     for metric in metrics:
@@ -348,7 +380,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             platform, day, site, source_id, campaign, updated, increments, metric = metric
         else:
             platform, day = metric["platform"], metric["date"]
-            if platform not in platforms:
+            if platform not in params["platforms"]:
                 continue
             site = source_site(platform, metric.get("site_id"))
             source_id = source_key(platform, site)
@@ -357,10 +389,21 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             campaign, updated, increments = effect_values(metric)
         if day not in trend:
             raise ReportError("源数据日期超出统计范围，待核实", 503)
-        populated[source_id].add(day)
-        source_updated = max(source_updated, updated)
         key = (platform, site, campaign)
         candidates, row = by_id.get(key, []), resolved.get(key)
+        if platform == "youtube" and params.get("split_shorts"):
+            # A 2284 day covers both formats. Attribute the actual increments
+            # once, after resolving the original (possibly shortened) ID.
+            for channel in (YT_SOURCE, SHORTS_SOURCE):
+                if channel in populated:
+                    populated[channel].add(day)
+            if row and row.get("youtube_shorts"):
+                source_id = SHORTS_SOURCE
+            if source_id not in specs:
+                continue
+        else:
+            populated[source_id].add(day)
+        source_updated = max(source_updated, updated)
         if failure(catalog_errors, source_id):
             row = None
         quality = channel_quality[source_id]
@@ -398,7 +441,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
     for row in catalog:
         row = template_row(row)
         key = (row["platform"], row["site_id"], row["key"][0])
-        if row["platform"] not in platforms:
+        if row["platform"] not in params["platforms"]:
             continue
         if failure(catalog_errors, source_key(row["platform"], row["site_id"])):
             continue
@@ -440,10 +483,14 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
             can_report = actor.get("_system_report") is True or (
                 actor.get("role") == "admin" and all(row["tenant"] == actor.get("tenant_key") for row, _ in candidates))
             if can_report and not all(row.get("excluded") for row, _ in candidates):
+                affected = {report_row(row, params)["platform"] + ":" + row["site_id"]
+                            for row, _ in candidates}.intersection(specs)
+                if not affected:
+                    continue
                 publication_conflicts += 1
-                for platform in {row["platform"] for row, _ in candidates}:
+                for platform in {specs[key]["platform"] for key in affected}:
                     publication_conflicts_by_platform[platform] += 1
-                for source_id in {source_key(row["platform"], row["site_id"]) for row, _ in candidates}:
+                for source_id in affected:
                     publication_conflicts_by_source[source_id] += 1
             continue
         if len(candidates) > 1:
@@ -501,7 +548,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
         if any(quality["source"][field] != quality["attributed"][field] + quality["unmatched"][field]
                + quality["excluded"][field] for field in FIELDS + ("iaa_cents",)):
             raise ReportError("归因金额或数量不守恒，待核实", 503)
-        collector = public_collector_metadata(source_metadata.get(key, {}))
+        collector = public_collector_metadata(source_metadata.get(physical[key], {}))
         source_quality[key] = dict(
             label=spec["label"], site_id=spec["site_id"], source_key=key,
             state="complete" if complete else "partial" if available else "unavailable",
@@ -539,7 +586,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                 add(buckets[bucket], channel_quality[key][bucket])
         conflicts = publication_conflicts_by_platform[platform]
         platform_quality[platform] = dict(
-            label=PLATFORMS[platform]["label"],
+            label=metadata[platform]["label"],
             state="complete" if complete else "partial" if available else "unavailable",
             sources={specs[key]["site_id"]: source_quality[key] for key in keys},
             missing_dates=[day for day in days if any(day in source_quality[key]["missing_dates"] for key in keys)],
@@ -594,7 +641,7 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
     return dict(
         **timeline,
         totals=formatted(totals, platforms), group_by=params["groups"], **table_view(output_rows, params),
-        platform_totals={p: dict(formatted(v, [p]), platform=p, platform_label=PLATFORMS[p]["label"])
+        platform_totals={p: dict(formatted(v, [p]), platform=p, platform_label=metadata[p]["label"])
                          for p, v in platform_values.items()},
         trend=[dict(formatted(trend[day], platforms, day), date=day) for day in days],
         quality=dict(platforms=platform_quality, complete=complete, missing_dates=missing_dates,
@@ -610,9 +657,9 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                   cost_updated_at=cost_data.get('generated_at'), cost_pricing=publishing_costs.PRICING,
                   platforms=platforms, fetched_at=fetched_at, source_updated_at=source_updated,
                   scope=scope(actor), conversion_label=LABELS["conversions"],
-                  platform_metadata=platform_metadata(), metric_applicability=metric_applicability(),
+                  platform_metadata=metadata, metric_applicability=metric_applicability(metadata),
                   attribution="site_campaign_id_frozen_ledger_v4"),
-        platform_metadata=platform_metadata(), metric_applicability=metric_applicability(), warnings=warnings)
+        platform_metadata=metadata, metric_applicability=metric_applicability(metadata), warnings=warnings)
 
 
 def csv_export(report):
