@@ -13,6 +13,7 @@ import requests
 from features.fb_auto_posts.publisher import GraphResult
 from .core import DomainError
 from . import moboreels
+from . import dw_assets
 from .links import publish_link, short_url, validate_long_url
 
 
@@ -183,6 +184,10 @@ class Worker:
             return {"ok": True, "status": "no_pending"}
         try:
             snap, prepared = json.loads(task["snapshot_json"]), json.loads(task["prepared_json"])
+            delivery = ""
+            private = dw_assets.private(task["material_id"])
+            if private and (self.sources is None or task.get("source_kind")!="manual"):
+                raise DomainError("dw_asset_scope","无法验证 B 组素材的发布权限",403)
             if task.get("source_kind") == "group_pool":
                 self._group_preflight(task, snap)
             elif self.sources is not None:
@@ -194,15 +199,21 @@ class Worker:
                 material_policy = {"page_pool": True} if task.get("source_kind") == "pool" or "pool" in snap else {}
                 if snap.get("moboreels"):
                     material_policy["moboreels"] = True
-                fresh = self.sources.get_materials([task["material_id"]], need_desc=False,
-                                                   enforce_blacklist=enforce_blacklist, manual=manual,
-                                                   **material_policy)[task["material_id"]]
+                if private:
+                    fresh,delivery = dw_assets.for_execution(task,snap)
+                else:
+                    fresh = self.sources.get_materials([task["material_id"]], need_desc=False,
+                                                       enforce_blacklist=enforce_blacklist, manual=manual,
+                                                       **material_policy)[task["material_id"]]
                 if any(str(fresh[k]) != str(snap["material"][k]) for k in ("material_id", "content_id", "language", "media_url")):
                     raise DomainError("material_identity_changed", "素材来源身份已变化，未向平台发布", 409)
             media_url = str(prepared.get("media_url") or "")
-            if task["processing_mode"] == "random_overlay":
+            if prepared.get("media_selection_kind")=="deadline_original":
+                if not media_url or media_url!=snap["material"]["media_url"]:
+                    raise DomainError("original_media_invalid", "原片身份与冻结来源不一致", 409)
+            elif task["processing_mode"] == "random_overlay" or prepared.get("media_selection_kind") in {"cross_platform_reuse","deadline_reuse"}:
                 if (not media_url or media_url == snap["material"]["media_url"] or not prepared.get("sha256")
-                        or not prepared.get("profile") or not prepared.get("random_overlay_recipe")):
+                        or not prepared.get("profile") or (not prepared.get("random_overlay_recipe") and prepared.get("media_selection_kind") not in {"cross_platform_reuse","deadline_reuse"})):
                     raise DomainError("prepared_media_invalid", "任务缺少独立加工成片", 409)
             elif media_url != snap["material"]["media_url"]:
                 raise DomainError("original_media_invalid", "原片身份与冻结来源不一致", 409)
@@ -241,7 +252,7 @@ class Worker:
             if attempt_id is None:
                 return {"ok": True, "status": "stale_claim"}
             try:
-                outcome = self.graph.publish_video(task["page_id"], credential, media_url, task["caption"],
+                outcome = self.graph.publish_video(task["page_id"], credential, delivery or media_url, task["caption"],
                                                    **({"title": title} if title else {}))
             except Exception:
                 outcome = GraphResult("unknown", error_code="graph_outcome_unknown", message="平台请求结果无法确认，已停止重试")
