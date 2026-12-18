@@ -187,7 +187,8 @@ class MaterialJobs:
                        (self.institution,))
             # A crash anywhere across POST is a read-only reconciliation, even
             # if the caller never received the remote receipt number.
-            db.execute("""UPDATE items SET next_check=0,claim=NULL,stage='checking' WHERE state='checking'
+            db.execute("""UPDATE items SET next_check=0,claim=NULL,
+                          stage=CASE WHEN stage='duplicate' THEN stage ELSE 'checking' END WHERE state='checking'
                           AND pending_owner IS NULL AND claim IS NOT NULL
                           AND run_id IN (SELECT id FROM runs WHERE institution=?)""", (self.institution,))
             for run in db.execute("SELECT id FROM runs WHERE status='running' AND institution=?",
@@ -312,12 +313,13 @@ class MaterialJobs:
             state = 'downloading' if row['state'] == 'queued' else 'checking'
             error = '' if state == 'downloading' else row['error']
             claim = uuid.uuid4().hex
+            stage = 'duplicate' if row['stage'] == 'duplicate' else state
             db.execute('UPDATE items SET state=?,claim=?,stage=?,next_check=NULL,error=? WHERE id=?',
-                       (state, claim, state, error, row['id']))
+                       (state, claim, stage, error, row['id']))
             db.execute('UPDATE runs SET last_claim=?,updated_at=? WHERE id=?',
                        (time.time(), now(), row['run_id']))
             run = db.execute('SELECT * FROM runs WHERE id=?', (row['run_id'],)).fetchone()
-            return dict(row, state=state, claim=claim, stage=state, error=error, run=self._run(run),
+            return dict(row, state=state, claim=claim, stage=stage, error=error, run=self._run(run),
                         asset=json.loads(row['asset']), request=json.loads(row['request'] or '{}'))
 
     @_save_result
@@ -366,16 +368,19 @@ class MaterialJobs:
         return True
 
     @_save_result
-    def checking(self, item, receipt_id='', error='', delay=60):
+    def checking(self, item, receipt_id='', error='', delay=60, *, duplicate=False):
+        if duplicate:
+            item['stage'] = 'duplicate'
+        stage = 'duplicate' if item['stage'] == 'duplicate' else 'checking'
         if receipt_id and item.get('receipt_id') and str(receipt_id) != item['receipt_id']:
             error = '返回的回执编号不一致，仍在核对原回执'
         elif receipt_id:
             item['receipt_id'] = str(receipt_id)
         with self._db(True) as db:
-            updated = db.execute("""UPDATE items SET next_check=?,error=?,claim=NULL,stage='checking',
+            updated = db.execute("""UPDATE items SET next_check=?,error=?,claim=NULL,stage=?,
                                receipt_id=COALESCE(NULLIF(receipt_id,''),?)
                                WHERE id=? AND claim=? AND state='checking'""",
-                               (time.time() + delay, _safe(error), item['receipt_id'], item['id'], item['claim']))
+                                 (time.time() + delay, _safe(error), stage, item['receipt_id'], item['id'], item['claim']))
             if updated.rowcount:
                 self._refresh(db, item['run_id'])
 

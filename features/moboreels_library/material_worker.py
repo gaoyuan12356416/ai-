@@ -56,14 +56,15 @@ class Importer:
     def reconcile(self, item):
         # No path from an ambiguous submission to a second POST.
         rid = item.get('receipt_id') or ''
+        duplicate = item['stage'] == 'duplicate'
         try:
-            mid, receipt, error = self.intake.formal(item['request'], rid)
+            mid, receipt, error = self.intake.formal(item['request'], rid, existing=duplicate)
         except Exception as exc:
             LOG.warning('Read receipt %s: %s', item['id'], type(exc).__name__)
             self.jobs.checking(item, rid, '暂时无法查询正式记录，稍后继续核对', delay=60)
             return
         if mid:
-            self.jobs.ready(item, mid, receipt)
+            self.jobs.ready(item, mid, receipt, skipped=duplicate)
             self._cleanup(item)
         else:
             self.jobs.checking(item, rid, error or '等待自定义素材库确认', delay=30)
@@ -98,7 +99,8 @@ class Importer:
             jobs.failed(item, error)
         else:
             # Persist a returned receipt before any subsequent database/network read.
-            jobs.checking(item, receipt, error, delay=0 if state == 'accepted' else 15)
+            jobs.checking(item, receipt, error, delay=0 if state in ('accepted', 'duplicate') else 15,
+                          duplicate=state == 'duplicate')
 
     def process(self, item):
         if item['state'] == 'checking':

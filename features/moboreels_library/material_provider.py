@@ -38,6 +38,7 @@ class MoboBoost:
         self.lock = threading.RLock()
         self.next_call = 0.
         self.resume_at = 0.
+        self.login_retry = 0.
         self.context = {}
 
     def _send(self, path, payload):
@@ -73,6 +74,9 @@ class MoboBoost:
             reply = self._send('/Home/PersonLogin', {'account': cfg['email'], 'pwd': cfg['password']})
         except (requests.RequestException, ProviderError, ValueError):
             raise LoginNeeded('MoboBoost 登录暂时不可用，请稍后重试') from None
+        if str(reply.get('code')) == '429' or str(reply.get('statusCode')) == '429':
+            self.resume_at = time.monotonic() + 90
+            raise RateLimited('MoboBoost 登录请求过于频繁，稍后自动继续')
         token = reply.get('accessToken')
         if (str(reply.get('statusCode')) != '1' or not isinstance(token, str) or not token.strip()
                 or str(reply.get('account', '')).casefold() != cfg['email'].casefold()):
@@ -83,10 +87,16 @@ class MoboBoost:
         with self.lock:
             if time.monotonic() < self.resume_at:
                 raise RateLimited('MoboBoost 限制了下载速度，稍后自动继续')
+            if time.monotonic() < self.login_retry:
+                raise LoginNeeded('公司账号暂时无法登录，请检查 MoboBoost 验证，稍后自动继续')
             renewed = False
             for attempt in range(3):
                 if not self.session.headers.get('Authorization'):
-                    self._login()
+                    try:
+                        self._login()
+                    except LoginNeeded:
+                        self.login_retry = time.monotonic() + 300
+                        raise
                 try:
                     reply = self._send(self.PREFIX + operation, payload)
                 except (requests.RequestException, ValueError):
@@ -103,6 +113,8 @@ class MoboBoost:
                     renewed = True
                     continue
                 if code in ('401', '403'):
+                    self.login_retry = time.monotonic() + 300
+                    self.session.headers.pop('Authorization', None)
                     raise LoginNeeded('MoboBoost 登录已失效或无素材访问权限，请核对公司账号')
                 if code != '200' or not isinstance(reply.get('data'), dict):
                     raise ProviderError('MoboBoost 未返回有效的素材信息，请稍后重试')
