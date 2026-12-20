@@ -329,6 +329,20 @@ class FacebookAttributionTests(unittest.TestCase):
                     (link["target_url"], link["short_url"]))
         return saved
 
+    def test_social_moboreel_exact_label_requires_matching_story(self):
+        saved = self.make_manual_moboreels()
+        for label, story in [('社媒moboreel-extra', 'dramA'), ('社媒moboreel', 'bad'), ('社媒moboreel', 'dramA')]:
+            saved['material']['source_product'] = label
+            saved['moboreels']['link']['story_id'] = story
+            self.change('UPDATE fb_video_task SET snapshot_json=?', (json.dumps(saved),))
+            self.run_collect()
+            row = self.saved('2310')
+            if label == '社媒moboreel' and story == 'dramA':
+                self.assertEqual(row['status'], 'frozen')
+                self.assertTrue(json.loads(row['identity_json'])['excluded'])
+            else:
+                self.assertEqual(row['status'], 'unresolved')
+
     def test_manual_moboreels_recovers_and_is_absent_from_dramawave_catalog(self):
         self.make_manual_moboreels()
         reader = fb._read_new
