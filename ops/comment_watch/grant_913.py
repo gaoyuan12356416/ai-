@@ -155,6 +155,7 @@ def one(gs,p,d,live,allowed,dry,*,preferred=None,send=None):
     entry=dict(page=p,business=BM,system_user=USER,source=kind,at=ts(),before=before,desired=desired,
                result='existing' if desired==before else 'intent')
     if dry:return entry
+    require(not (ROOT/'restriction.json').exists() and not (ROOT/'pause').exists(),'paused')
     require(current(d,p),'status_changed')
     atomic(path,entry)
     if desired!=before:

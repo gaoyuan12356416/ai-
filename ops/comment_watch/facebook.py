@@ -4,13 +4,32 @@ import re
 import subprocess
 import time
 from urllib.parse import urlsplit,parse_qs
-from engine import Monitor, Comment, Fault, source, env, clock, timestamp, reason
+from engine import BASE, Monitor, Comment, Fault, source, env, clock, timestamp, reason
 
 FIELDS="id,message,created_time,is_hidden,can_hide,attachment,parent"
 URL="https://graph.facebook.com/"
 FETCH_SIZE=64
 # Prefer a page operator that has previously read user content. No token is cached.
 PREFERRED={}
+DELEGATE="122149606988021303"
+OP913=hashlib.sha256(DELEGATE.encode()).hexdigest()
+RECEIPTS=BASE/"ops"/"fb-913-20261221"/"receipts"
+
+def granted_at(page):
+    if not re.fullmatch("[0-9]{4,28}",page):return 0
+    try:
+        r=json.loads((RECEIPTS/(page+".json")).read_text())
+        if (r.get("page")==page and r.get("system_user")==DELEGATE and
+            r.get("business")=="163392938074395" and r.get("confirmed") is True and
+            "MODERATE" in r.get("observed",[]) and r.get("probe",{}).get("read_ok") is True
+            and not r.get("revoked")):
+            return int(r["verified_at"])
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):pass
+    return 0
+
+class Credentials(dict):
+    # A system-user token is never an entry in the Page token map.
+    delegate=None
 
 def inventory():
     with source(env["FB_AUTO_POST_DB_PATH"]) as db:
@@ -24,28 +43,45 @@ def inventory():
 def credentials(page):
     return credentials_many([page])[page]
 
-def credentials_many(pages):
+def credentials_many(pages,with_grants=True):
     # One short read-only query per group. Never reuse a token across Pages or rounds.
     if not 1<=len(pages)<=FETCH_SIZE or any(not re.fullmatch("[0-9]{4,28}",p) for p in pages) or env["FB_AUTO_MYSQL_PORT"]!="63350" or env["FB_AUTO_MYSQL_HOST"]!="101.32.56.53":
         raise Fault("source_invalid")
     ids=",".join("'"+p+"'" for p in pages)
+    granted={p for p in pages if granted_at(p)} if with_grants else set()
+    extra=""
+    if granted:
+        extra=("SELECT 'operator',facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info "
+               "WHERE id=379 AND user_id=913 AND facebookUserID='"+DELEGATE+"' AND TRIM(accessToken)<>''; "
+               "SELECT page_id,'blocked','00' FROM kunlunads_dev.ads_facebook_page_post WHERE page_id IN ("+ids+") "
+               "AND fb_user_id='"+DELEGATE+"' AND status=1; ")
     cmd=["/usr/bin/mysql","--protocol=tcp","-h","101.32.56.53","-P","63350","-u",env["FB_AUTO_MYSQL_USER"],
          "-N","-B","--connect-timeout=4","-e",
          "SET SESSION MAX_EXECUTION_TIME=5000; START TRANSACTION READ ONLY; SELECT @@read_only; "
          "SELECT page_id,fb_user_id,HEX(page_access_token) FROM kunlunads_dev.ads_facebook_page_post "
-         "WHERE page_id IN ("+ids+") AND status<>1 AND TRIM(page_access_token)<>'' AND fb_user_id<>'' ORDER BY page_id,fb_user_id; COMMIT"]
+         "WHERE page_id IN ("+ids+") AND status<>1 AND TRIM(page_access_token)<>'' AND fb_user_id<>'' ORDER BY page_id,fb_user_id; "+extra+"COMMIT"]
     for attempt in range(2):
         try:
             p=subprocess.run(cmd,env=dict(env,MYSQL_PWD=env["FB_AUTO_MYSQL_PASSWORD"]),capture_output=True,timeout=24)
             rows=p.stdout.splitlines()
             if not p.returncode and rows[:1]==[b'1']:break
         except subprocess.TimeoutExpired:pass
-        if attempt:raise Fault("readonly_source")
+        if attempt:
+            if granted:return credentials_many(pages,False)
+            raise Fault("readonly_source")
         time.sleep(.4)
-    result={p:{} for p in pages}
+    result={p:Credentials() for p in pages}
+    operator=None
     for line in rows[1:]:
         page,k,v=line.split(b"\t")
+        if page==b"operator":
+            if k==DELEGATE.encode():operator=bytes.fromhex(v.decode()).decode()
+            continue
+        if k==b"blocked":
+            granted.discard(page.decode())
+            continue
         result[page.decode()][hashlib.sha256(k).hexdigest()]=bytes.fromhex(v.decode()).decode()
+    for page in granted:result[page].delegate=operator
     return result
 
 def fbcomment(t,post):
@@ -81,6 +117,21 @@ class Facebook(Monitor):
             time.sleep(.5)
             return self.request(url,method,params=p)
 
+    def resolve_grant(self):
+        if not getattr(self.creds,"delegate",None):return False
+        self.client.headers["Authorization"]="Bearer "+self.creds.delegate
+        self.creds.delegate=None
+        try:
+            if self.api("me",fields="id").get("id")!=DELEGATE:return False
+            j=self.api(self.account,fields="id,access_token")
+            if j.get("id")!=self.account or not j.get("access_token"):return False
+            self.creds[OP913]=j['access_token']
+            return True
+        except Fault:
+            if self.limited or not self.creds:raise
+            return False
+        finally:self.client.headers.pop("Authorization",None)
+
     def login(self):
         batch=getattr(self,"info",None)
         self.creds=batch.result()[self.account] if batch is not None else credentials(self.account)
@@ -89,7 +140,8 @@ class Facebook(Monitor):
         self.edge="published_posts"
         self.fields=f"id,comments.filter(stream).order(reverse_chronological).since({self.start-1}).limit(8){{{FIELDS}}}"
         self.after=self.pos.get('after')
-        order=sorted(self.creds,key=lambda k:(k!=self.pos.get('operator'),-PREFERRED.get(k,0)))
+        preferred=OP913 if self.resolve_grant() else self.pos.get('operator')
+        order=sorted(self.creds,key=lambda k:(k!=preferred,-PREFERRED.get(k,0)))
         last=Fault("no_page_authorization")
         for key in order:
             self.client.headers["Authorization"]="Bearer "+self.creds[key]

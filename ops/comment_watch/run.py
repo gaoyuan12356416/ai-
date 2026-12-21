@@ -127,6 +127,9 @@ def run(lane,dry):
                     for row in db.execute("select id,last,status from accounts"):
                         if row["id"] not in due:
                             due[row["id"]]=row["last"]+(period if row["status"]=="ok" else min(period,900))
+                        if (pace and row["status"]=="missing_pages_read_user_content" and
+                            facebook.granted_at(row["id"])>row["last"]):
+                            due[row["id"]]=min(now,due[row["id"]])
                     if dry:
                         priority=["873564875837952","1005548559301584","UCu-Ir5fhgdon-ukPYmhWZuA"]
                         ids=sorted(items,key=lambda x:x not in priority)[:2]

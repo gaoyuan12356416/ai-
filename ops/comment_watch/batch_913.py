@@ -10,7 +10,7 @@ HALT=threading.Event()
 WRITE=threading.Lock()
 PAUSE=ROOT/'pause'
 LAST=0.
-CONCURRENCY=7
+CONCURRENCY=1
 REASONS=ROOT/'outcomes'
 PILOTS=('1230199520187493','1228027153736272')
 
@@ -30,7 +30,7 @@ def stopped():
 def send(admin,p,tasks):
     global LAST
     with WRITE:
-        time.sleep(max(0.,LAST+.55-time.monotonic()))
+        time.sleep(max(0.,LAST+30-time.monotonic()))
         require(not stopped(),'not_submitted')
         LAST=time.monotonic()
         try:return assign(admin,p,tasks)
@@ -88,7 +88,7 @@ def run():
         for table in ('fb_auto_task','fb_video_task'):
             for p,n in data.execute("select page_id,count(*) from "+table+" where status='published' group by 1"):
                 published[str(p)]+=n
-    targets=iter(sorted((p for p in kinds if not (RECEIPTS/(p+'.json')).exists()),key=lambda p:(-published[p],p)))
+    targets=iter(sorted((p for p in kinds if not (RECEIPTS/(p+'.json')).exists()),key=lambda p:(-published[p],p))[:20])
     counts=Counter()
     with ThreadPoolExecutor(CONCURRENCY) as pool:
         jobs=set()
