@@ -1,6 +1,7 @@
 """Choose distinct work for isolated processes. Only the owner may write a slot."""
 
 import time
+from collections import defaultdict
 
 from common import load, now, require, save
 
@@ -72,6 +73,42 @@ def jobs(d, plan, accepted, history, capacity):
     return tasks
 
 
+def board_jobs(d, plan, accepted, history, capacity, meta, running=()):
+    """One live take per resource. Approval (including pending intake) consumes a place."""
+    by_code = defaultdict(list)
+    for item in accepted:
+        by_code[item["row"]["resource"]].append(item)
+    busy = {job["row"]["resource"] for job in running}
+    used = {x["number"] for x in accepted} | {job["number"] for job in running}
+    failed = {p.stem for name in ("rejects", "unavailable") for p in (d / name).glob("*.json")}
+    options = defaultdict(list)
+    for i, row in enumerate(plan):
+        code, sid = row["resource"], row["sid"]
+        take = len(by_code[code]) + 1
+        if code in busy or sid in failed or take > meta["resources"].get(code, 0):
+            continue
+        require(row["rec_day"] == meta["board_day"] and row["rec_resource"] == code, "wrong board")
+        index = 3 * i + take
+        root = d / "scratch" / ("%04d-%s" % (index, sid))
+        state = load(root / "lease.json", {})
+        require(not state or state["sid"] == sid, "lease identity")
+        number = state.get("number")
+        if number:
+            require(number not in used, "conflicting reserved number")
+            used.add(number)
+        previous = [s["row"] for s in by_code[code]]
+        # Prefer the listed versions, then other usable languages of the same
+        # resource, then a distinct recut of the same story version.
+        priority = (not state, any(r["sid"] == sid for r in previous),
+                    sid not in meta["listed"], any(r["lang"] == row["lang"] for r in previous),
+                    not any(lane.get(row["lang"]) for lane in capacity.values()),
+                    bool(history.get(sid)), i)
+        options[code].append((priority,dict(row=dict(row,take=take),root=root,number=number,
+                                            index=index,started=bool(state),prior=bool(history.get(sid)),
+                                            retry=state.get("retry",0),after=state.get("after",0))))
+    return [min(items,key=lambda item:item[0])[1] for items in options.values()]
+
+
 def choose(tasks, occupied, target, counts, capacity, clock, prefer_older=False):
     available = sorted(set(range(1, target + 1)) - set(occupied))
     if not available:
@@ -91,11 +128,12 @@ def choose(tasks, occupied, target, counts, capacity, clock, prefer_older=False)
         return (
             not job["number"],
             not job["started"],
+            row.get("take", 1),
             not one,
             not both,
             # After two empty provider responses, interleave a more mature
             # candidate. Do not remove new releases or displace active slots.
-            prefer_older and row.get("age", 0) < 3,
+            prefer_older and (row.get("age") or 0) < 3,
             job["prior"],
             job["index"] + (12 if row["pay"] < 7 else 0),
         )

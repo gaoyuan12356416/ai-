@@ -32,8 +32,27 @@ def thumb(path):
     return "data:image/jpeg;base64," + base64.b64encode(b.getvalue()).decode()
 
 
+def slot_files(d):
+    files = (p for p in d.glob("slot-[0-9]*.json") if p.stem[5:].isdigit())
+    return sorted(files, key=lambda p: int(p.stem[5:]))
+
+
 def slots(d):
-    return [load(p) for p in sorted(d.glob("slot-??.json"))]
+    return [load(p) for p in slot_files(d)]
+
+
+def board_status(meta, rows):
+    if "board_day" not in meta:
+        return {}
+    reviewed = Counter(s["row"]["resource"] for s in rows)
+    verified = Counter(s["row"]["resource"] for s in rows if s["state"] == "verified")
+    detail = {code:dict(target=n, reviewed=reviewed[code], verified=verified[code],
+                        remaining=max(0, n-verified[code])) for code,n in meta["resources"].items()}
+    state = "retry" if meta.get("board_error") else "available" if detail else "waiting"
+    return dict(board_day=meta["board_day"], board_at=meta.get("board_at"), board_state=state,
+                board_error=meta.get("board_error"), unmapped=meta.get("unmapped", []),
+                resource_count=len(detail), per_resource=detail,
+                below_two=[code for code in detail if verified[code] < 2])
 
 
 def view(d):
@@ -59,6 +78,7 @@ def view(d):
         "signals": load(d / "signals.json", {}),
         "time": now().isoformat(),
     }
+    result.update(board_status(meta, ready))
     result["verified_today"] = result["verified"] + result["prior_today"]
     return result
 

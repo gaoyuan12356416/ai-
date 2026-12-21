@@ -46,7 +46,7 @@ def check(day, seed=False):
            and s['state'] in ('verified','waiting_duration')]
     ids = [str(s['material']) for s in seq]
     receipts = [str(s['receipt']) for s in seq]
-    require(0 < len(ids) == len(set(ids)) == len(set(receipts)) <= 50
+    require(0 < len(ids) == len(set(ids)) == len(set(receipts))
             and all(i.isascii() and i.isdigit() for i in ids + receipts), 'identity')
     rt = setup()
     query = """SELECT JSON_ARRAY(s.id,s.content_sign,s.url,s.name,s.remark,s.video_duration,s.user_id,

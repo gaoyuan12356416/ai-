@@ -18,7 +18,7 @@ PUBLIC = "https://ads-ai.yingliang.tech/"
 COS = "https://ads-ai-1306474899.cos.ap-hongkong.myqcloud.com/"
 APP = "社媒moboreel"
 EDITOR = 248
-TARGET = 50
+LEGACY_TARGET = 50
 LANG = {
     3: ("en", "US", "Earlier", "Continue on MoboReels"),
     4: ("es", "ES", "Antes", "Sigue la historia en MoboReels"),
@@ -115,6 +115,9 @@ def setup():
 
 
 def current(rt, row):
+    if row.get("take"):
+        require(rt.cat.db.recommendation_resource_ids([row["sid"]]).get(row["sid"]) == row["resource"],
+                "recommended resource changed")
     fresh = rt.cat.db.read_catalog_ids([row["sid"]]).get(row["sid"])
     require(
         fresh

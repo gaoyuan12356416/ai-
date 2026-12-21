@@ -14,8 +14,8 @@ import traceback
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
 
-from common import ROOT, TARGET, load, now, require, save, setup
-from cut_report import export, slots, thumb, view
+from common import ROOT, LEGACY_TARGET, load, now, require, save, setup
+from cut_report import export, slot_files, slots, thumb, view
 from director import (
     Unsuitable,
     best_previous,
@@ -28,7 +28,7 @@ from director import (
 from library import Artifacts, advance, request, valid_owner
 from render import render
 from sample import NoSourceToday, study
-from selection import select
+from selection import refresh, select
 
 
 def note(*args):
@@ -75,17 +75,21 @@ def frozen_day(rt, d):
             p,
             dict(
                 tag=tag,
-                target=TARGET - prior,
+                target=LEGACY_TARGET - prior if prior else 0,
+                **({} if prior else dict(board_day=dt.datetime.strptime(d.name, "%Y%m%d").date().isoformat(),
+                                         resources={}, listed={}, unmapped=[], board_error="")),
                 prior_today=prior,
                 created=now().isoformat(),
                 prefix=f"drama-materials/social/moboreels/{d.name}/{secrets.token_hex(12)}/",
             ),
         )
     meta = load(p)
-    require(
-        meta["target"] + meta["prior_today"] == TARGET and meta["tag"] == f"CODEX_MOBO_{d.name}_D",
-        "target mismatch",
-    )
+    require(meta["tag"] == f"CODEX_MOBO_{d.name}_D", "batch mismatch")
+    if "board_day" in meta:
+        require(meta["board_day"].replace("-", "") == d.name and meta["target"] == sum(meta["resources"].values())
+                and all(n in (2,3) for n in meta["resources"].values()), "ranking mismatch")
+    else:
+        require(meta["target"] + meta["prior_today"] == LEGACY_TARGET, "legacy target mismatch")
     return meta
 
 
@@ -108,7 +112,7 @@ def drop_temp(root):
         not root.is_symlink()
         and root.resolve().parent.name == "scratch"
         and root.resolve().parents[2] == ROOT / "days"
-        and re.fullmatch(r"\d{3,5}-\d+", root.name),
+        and re.fullmatch(r"\d{3,7}-\d+", root.name),
         "scratch path",
     )
     shutil.rmtree(root)
@@ -121,7 +125,7 @@ def pending_duration(rt, pending):
     if not ids:
         return set()
     require(
-        len(ids) == len(set(ids)) <= TARGET and all(i.isascii() and i.isdigit() for i in ids),
+        len(ids) == len(set(ids)) and all(i.isascii() and i.isdigit() for i in ids),
         "invalid pending material IDs",
     )
     rows = rt.q(
@@ -146,7 +150,7 @@ def pending_duration(rt, pending):
 
 
 def reconcile_day(rt, cos, d, final=False):
-    pending = [(p, load(p)) for p in sorted(d.glob("slot-??.json"))]
+    pending = [(p, load(p)) for p in slot_files(d)]
     try:
         waiting = pending_duration(rt, [x for _, x in pending])
     except Exception as exc:
@@ -170,7 +174,7 @@ def reconcile_day(rt, cos, d, final=False):
             d,
             cos
             if final
-            or state["verified"] == state["target"]
+            or (state["verified"] and state["verified"] == state["target"])
             or (state["verified"] and (state["verified"] == 1 or state["verified"] % 10 == 0))
             else None,
         )
@@ -300,20 +304,24 @@ def make_job(job, prior, meta):
 
 
 def work(rt, cos, d, meta, deadline):
-    from mobo_editor import selection
-    from production import backoff, choose, jobs, reach
+    from production import backoff, board_jobs, choose, jobs, reach
 
     history = past()
-    queue = d / "queue.json"
-    if not queue.exists():
-        save(queue, selection(d, load(d / "pool.json") or select(rt, d)))
-    plan = load(queue)
+    board = "board_day" in meta
+    plan = load(d / "queue.json", [])
+    if not board and not plan:
+        # A legacy day may resume its own frozen choices, never seed a new broad pool.
+        plan = load(d / "pool.json", [])
+        require(plan, "missing legacy queue")
+        save(d / "queue.json", plan)
     require(len(plan) == len({x["sid"] for x in plan}), "duplicate candidate")
     capacity = reach()
     save(d / "reach.json", dict(capacity, at=now().isoformat()))
     accepted = slots(d)
-    tasks = jobs(d, plan, accepted, history, capacity)
+    tasks = [] if board else jobs(d, plan, accepted, history, capacity)
     target = meta["target"]
+    next_board = 0
+    rebuild = board
     occupied = {s["number"] for s in accepted}
     require(len(occupied) == len(accepted) and all(1 <= n <= target for n in occupied), "invalid slot")
     counts = collections.Counter(x["row"]["lang"] for x in accepted)
@@ -329,8 +337,27 @@ def work(rt, cos, d, meta, deadline):
         initializer=init_worker,
         initargs=(ctx.BoundedSemaphore(3), ctx.BoundedSemaphore(2)),
     ) as executor:
-        while (tasks or running) and len(accepted) < target:
+        while True:
             clock = time.time()
+            watching = board and now().date().isoformat() == meta["board_day"] and clock < deadline
+            if watching and clock >= next_board:
+                try:
+                    plan = refresh(rt, d, meta, history, now())
+                    note("ranking", len(meta["resources"]), "resources", meta["target"], "planned",
+                         len(plan), "versions", len(meta["unmapped"]), "mapping pending")
+                except Exception as exc:
+                    meta["board_error"] = issue(exc)
+                    save(d / "meta.json", meta)
+                    note("ranking refresh deferred", meta["board_error"])
+                target = meta["target"]
+                next_board = time.time() + 600
+                rebuild = True
+                export(d)
+            if rebuild:
+                tasks = board_jobs(d, plan, accepted, history, capacity, meta, running.values())
+                rebuild = False
+            if not running and not watching and (not tasks or len(accepted) >= target):
+                break
             if clock >= next_check:
                 if any(s["state"] != "verified" for s in slots(d)):
                     reconcile_day(rt, cos, d)
@@ -350,13 +377,20 @@ def work(rt, cos, d, meta, deadline):
                         occupied.add(n)
                         counts[row["lang"]] += 1
                         note("dispatch", n, row["sid"], row["lang"], job["retry"])
+                        if board:
+                            row["other_edits"] = [
+                                dict(lang=item["row"]["lang"], angle=item["cut"]["angle"],
+                                     payoff=item["cut"]["payoff"])
+                                for item in accepted if item["row"]["resource"] == row["resource"]
+                            ]
                         running[
                             executor.submit(make_job, job, history[row["sid"]], dict(meta, deadline=deadline))
                         ] = job
             if not running:
-                if clock >= deadline or not tasks:
+                if clock >= deadline:
                     break
-                time.sleep(min(30, max(1, max(pause, min(x["after"] for x in tasks)) - clock)))
+                wake = min((x["after"] for x in tasks), default=next_board)
+                time.sleep(min(30, max(1, max(pause, wake) - clock)))
                 continue
             done, _ = wait(running, timeout=45, return_when=FIRST_COMPLETED)
             for future in done:
@@ -412,6 +446,7 @@ def work(rt, cos, d, meta, deadline):
                 )
                 drop_temp(root)
             if done:
+                rebuild = board
                 export(d)
     return reconcile_day(rt, cos, d, True)
 
@@ -476,7 +511,7 @@ def main():
             and (pastday / "meta.json").is_file()
             and any(x["state"] != "verified" for x in slots(pastday))
         ):
-            for p in sorted(pastday.glob("slot-??.json")):
+            for p in slot_files(pastday):
                 x = load(p)
                 if x["state"] in ("uncertain", "accepted", "waiting_duration"):
                     try:
@@ -491,7 +526,7 @@ def main():
         stamp.date() + dt.timedelta(days=1), dt.time(7, 10), tzinfo=now().tzinfo
     ).timestamp()
     state = reconcile_day(rt, cos, d)
-    if state["reviewed"] < meta["target"]:
+    if "board_day" in meta or state["reviewed"] < meta["target"]:
         state = work(rt, cos, d, meta, deadline)
     until = min(deadline, time.time() + 60 * 90)
     while state["reviewed"] > state["verified"] and time.time() < deadline:
@@ -503,7 +538,8 @@ def main():
         state = reconcile_day(rt, cos, d)
     state = reconcile_day(rt, cos, d, True)
     note("final", state["verified_today"], state["progress"], state["watch"])
-    if state["verified_today"] < TARGET or not state["watch"]:
+    if (state["verified"] < meta["target"] or not state["watch"]
+            or meta.get("unmapped") or meta.get("board_error")):
         sys.exit(3)
 
 

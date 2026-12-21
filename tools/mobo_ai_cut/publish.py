@@ -109,7 +109,7 @@ def batch(d, part):
 def verified(d, part, data):
     # Query in a separate interpreter so the material and publishing services keep their own module roots.
     ids = [mid for _, mid, _ in data]
-    require(all(i.isdigit() for i in ids) and 0 < len(ids) == len(set(ids)) <= 50, "material scope")
+    require(all(i.isdigit() for i in ids) and 0 < len(ids) == len(set(ids)) <= 200, "material scope")
     sql = (
         """select JSON_ARRAY(id,name,remark,video_duration,data_source_id,language,url,content_sign) from DB.ads_custom_source
            where product='社媒moboreel' and is_delete=0 and type=2 and data_source=6 and user_id=248 and id in ("""
@@ -303,14 +303,43 @@ def ready(d, part, sz, clock):
     return d.name == yesterday and clock.hour >= 8
 
 
-def process(d, part, lane, action):
-    data = batch(d, part)
+def board_groups(d, lane, data, clock):
+    """Keep original handoffs immutable, including unknown writes. Only new verified IDs can follow."""
+    pending = {row[1]: row for row in data}
+    require(len(pending) == len(data), "duplicate formal ID")
+    groups = []
+    prefix = f"handoff-D-{lane}"
+    sequence = 0
+    for path in sorted(d.glob(prefix + "*.json")):
+        suffix = path.stem[len(prefix):]
+        if suffix and not re.fullmatch(r"-[0-9]+",suffix):
+            continue
+        sequence = max(sequence, int(suffix[1:]) if suffix else 1)
+        record = load(path)
+        frozen = record["ids"] + record["excluded"] + record["invalid"]
+        require(set(frozen) <= pending.keys(), "handoff differs from verified board")
+        groups.append((suffix, [pending.pop(mid) for mid in frozen]))
+    # Native candidate pools accept up to 200 items. A later ranking addition
+    # must never replay the already reserved portion, even on lost responses.
+    if ready(d, "D", len(data), clock):
+        rest = list(pending.values())
+        for i in range(0, len(rest), 200):
+            sequence += 1
+            suffix = "" if sequence == 1 else f"-{sequence}"
+            groups.append((suffix, rest[i:i+200]))
+    return groups
+
+
+def process(d, part, lane, action, *, data=None, suffix=""):
+    grouped = data is not None
+    if not grouped:
+        data = batch(d, part)
     clock = now()
-    key = f"mobo-cut-{d.name}-{part}-{lane}-{FB if lane == 'fb' else X}-v1"
-    path = d / f"handoff-{part}-{lane}.json"
+    key = f"mobo-cut-{d.name}-{part}-{lane}-{FB if lane == 'fb' else X}-v1{suffix}"
+    path = d / f"handoff-{part}-{lane}{suffix}.json"
     record = load(path)
     resumed = record is not None
-    if not record and (action == "status" or not ready(d, part, len(data), clock)):
+    if not record and (action == "status" or (not grouped and not ready(d, part, len(data), clock))):
         return {"state": "waiting", "count": len(data)}
     if record is None:
         actor, version = profile(lane)
@@ -398,23 +427,33 @@ def main():
         if not (d / "meta.json").is_file():
             continue
         for part in ["A", "D"] if day == "20261215" else ["D"]:
-            if args.action == "run" and (d / f"handoff-{part}-{lane}.json").exists():
-                rec = load(d / f"handoff-{part}-{lane}.json")
-                if rec.get("native", {}).get("run") or not rec.get("ids"):
-                    continue
-            try:
-                summary = process(d, part, lane, args.action)
-                if summary["state"] in ("reconcile", "failed", "rejected"):
+            groups = [("", None)]
+            if part == "D" and "board_day" in load(d / "meta.json"):
+                try:
+                    data = batch(d, part)
+                    groups = board_groups(d, lane, data, now())
+                    if not groups and args.action != "run":
+                        print(json.dumps(dict(day=day, part=part, lane=lane, state="waiting", count=len(data))))
+                except Exception as exc:
+                    print(json.dumps(dict(day=day, lane=lane, state="error", error=type(exc).__name__)))
                     errors += 1
-            except Exception as e:
-                summary = {"state": "error", "error": getattr(e, "code", type(e).__name__)}
-                if isinstance(e, ValueError):
-                    summary["detail"] = str(e)[:100]
-                errors += 1
-            if args.action != "run" or summary.get("state") != "waiting":
-                print(
-                    json.dumps(dict(day=day, part=part, lane=lane, **summary), ensure_ascii=False), flush=True
-                )
+                    continue
+            for suffix, data in groups:
+                rec = load(d / f"handoff-{part}-{lane}{suffix}.json")
+                if args.action == "run" and rec and (rec.get("native", {}).get("run") or not rec.get("ids")):
+                    continue
+                try:
+                    summary = process(d, part, lane, args.action, data=data, suffix=suffix)
+                    if summary["state"] in ("reconcile", "failed", "rejected"):
+                        errors += 1
+                except Exception as e:
+                    summary = {"state": "error", "error": getattr(e, "code", type(e).__name__)}
+                    if isinstance(e, ValueError):
+                        summary["detail"] = str(e)[:100]
+                    errors += 1
+                if args.action != "run" or summary.get("state") != "waiting":
+                    print(json.dumps(dict(day=day, part=part+suffix, lane=lane, **summary),
+                                     ensure_ascii=False), flush=True)
     if errors:
         sys.exit(1)
 

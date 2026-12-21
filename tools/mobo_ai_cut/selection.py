@@ -3,7 +3,7 @@
 import collections
 import datetime as dt
 import math
-from common import LANG, now, require, save
+from common import LANG, load, now, require, save
 
 
 def metrics(rt, today):
@@ -72,31 +72,68 @@ def ads(rt, today):
     }
 
 
-def recommendations(rt, today):
-    out = {}
-    for off in range(3):
-        day = str(today - dt.timedelta(days=off))
-        page = 1
-        while True:
-            res = rt.ct.recommendations(dict(query_date=day, project_type=2, page_size=100, page_index=page))
-            for r in res["list"]:
-                out.setdefault(
-                    r["story_id"],
-                    dict(
-                        rec_day=day,
-                        rec_grade=r["recommend_grade"] or "",
-                        rec_tags=str(r.get("tags") or "")[:180],
-                        rec_resource=r.get("resource_id", ""),
-                        rec_age=off,
-                    ),
-                )
-            if page * 100 >= res["total"]:
-                break
-            page += 1
-    return out, {
-        "recommendations_today": sum(r["rec_age"] == 0 for r in out.values()),
-        "recommendations_3d": len(out),
-    }
+def recommendations(rt, day, ts):
+    """Read exactly one complete Beijing-day snapshot of the social ranking."""
+    require(day == ts.date().isoformat(), "not today's ranking")
+    page, seen, listed, missing = 1, set(), {}, []
+    while True:
+        res = rt.ct.recommendations(dict(query_date=day, project_type=2, page_size=100, page_index=page))
+        if page == 1:
+            total, stamp = res["total"], res["fetched_at"]
+            fetched = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            require(fetched.tzinfo and fetched.astimezone(ts.tzinfo).date() == ts.date(), "stale ranking")
+        require(res["query_date"] == day and res["project_type"] == 2 and res["page_index"] == page
+                and res["fetched_at"] == stamp and res["total"] == res["source_total"] == total
+                and len(res["list"]) == min(100, total - len(seen)), "incomplete ranking")
+        require(not res.get("resource_mapping_error"), "ranking mapping unavailable")
+        for r in res["list"]:
+            sid, code = str(r["story_id"]), str(r.get("resource_id") or "").strip()
+            require(sid and sid not in seen, "duplicate ranking entry")
+            seen.add(sid)
+            if not code:
+                missing.append(sid)
+                continue
+            listed[sid] = dict(rec_day=day, rec_resource=code, rec_age=0, listed=True,
+                               rec_grade=r.get("recommend_grade") or "", rec_tags=str(r.get("tags") or "")[:180])
+        if len(seen) == total:
+            return listed, missing, stamp
+        page += 1
+
+
+def update_board(meta, listed, missing, stamp):
+    # Retain earlier additions even if the ranking changes order or removes a show.
+    members = dict(meta.get("listed", {}))
+    for sid, entry in listed.items():
+        if sid in members and members[sid]["rec_resource"] != entry["rec_resource"]:
+            missing.append(sid)
+        else:
+            members[sid] = entry
+    groups = collections.defaultdict(set)
+    for sid, entry in members.items():
+        groups[entry["rec_resource"]].add(sid)
+    quotas = {code: min(3, max(2, len(ids))) for code, ids in groups.items()}
+    meta.update(listed=members, resources=quotas, target=sum(quotas.values()), board_at=stamp,
+                unmapped=missing, board_error="")
+
+
+def variants(db, meta):
+    """Expand a recommended resource only within the same Mobo app and social catalog."""
+    from features.moboreels_library.db import _literal
+
+    codes = list(meta["resources"])
+    entries = dict(meta["listed"])
+    for i in range(0, len(codes), 200):
+        values = ",".join(_literal(v) for v in codes[i:i+200])
+        hits = db._read("SELECT DISTINCT JSON_OBJECT('sid',content_id,'code',series_code) "
+                        "FROM kunlunads_dev.ads_drama_info FORCE INDEX(scoo) "
+                        "WHERE app_id=2373 AND series_code IN (" + values + ")")
+        candidates = {str(r["sid"]) for r in hits if r["code"] in meta["resources"]}
+        ids = sorted(candidates - entries.keys())
+        for start in range(0, len(ids), 250):
+            for sid, code in db.recommendation_resource_ids(ids[start:start+250]).items():
+                if code in meta["resources"]:
+                    entries[sid] = dict(rec_day=meta["board_day"],rec_resource=code,rec_age=0,listed=False)
+    return entries
 
 
 def score(x):
@@ -117,8 +154,7 @@ def score(x):
     )
     days = x["age"]
     freshness = 10 * math.exp(-max(days, 0) / 7) if days is not None else 0
-    recommend = {0: 19, 1: 12, 2: 7}.get(x.get("rec_age"), 0)
-    return round(paid + social + freshness + recommend, 3)
+    return round(paid + social + freshness, 3)
 
 
 def rank_pool(catalog, signals, previous, ts):
@@ -157,100 +193,76 @@ def rank_pool(catalog, signals, previous, ts):
         )
         for source in signals:
             x.update(source.get(sid, {}))
-        x["resource"] = x.get("resource") or x.get("rec_resource") or ""
-        x["lane"] = (
-            "推荐"
-            if "rec_age" in x
-            else "新剧"
-            if age is not None and age <= 7
-            else "近期转化"
-            if x.get("buys7") or x.get("paid7")
-            else "历史表现"
-        )
+        if x.get("rec_age") != 0:
+            continue
+        x["resource"] = x.get("rec_resource") or ""
+        x["lane"] = "推荐"
         x["score"] = score(x)
         x["priority"] = round(x["score"] - min(32, previous.get(sid, 0) * 16), 3)
         out.append(x)
-    ordered = sorted(out, key=lambda x: (-x["priority"], -min(x["pay"], 10), x["sid"]))
-    lanes = {
-        g: collections.deque(x for x in ordered if x["lane"] == g)
-        for g in ("新剧", "推荐", "近期转化", "历史表现")
-    }
-    lanes["综合"] = collections.deque(ordered)
-    cycle = [
-        "综合",
-        "推荐",
-        "近期转化",
-        "综合",
-        "新剧",
-        "综合",
-        "近期转化",
-        "综合",
-        "推荐",
-        "综合",
-        "新剧",
-        "综合",
-        "历史表现",
-    ]
-    ranked = []
-    taken = set()
-    while len(ranked) < len(out):
-        for g in cycle:
-            q = lanes[g]
-            while q and q[0]["sid"] in taken:
-                q.popleft()
-            if q:
-                x = q.popleft()
-                ranked.append(x)
-                taken.add(x["sid"])
-    return ranked
+    return sorted(out, key=lambda x: (not x.get("listed"), -x["priority"], -min(x["pay"],10),x["sid"]))
+
+
+def candidates(rt, meta, ts, signals, history):
+    db = rt.cat.db
+    try:
+        entries = variants(db, meta)
+    except Exception as exc:
+        # Ranking rows already have a resolved ID. Auxiliary languages can wait.
+        signals["warnings"].append("variants " + type(exc).__name__)
+        entries = meta["listed"]
+    ids = sorted(sid for sid in entries if sid.isdigit())
+    catalog = {}
+    for j in range(0, len(ids), 240):
+        catalog.update(db.read_catalog_ids(ids[j:j+240]))
+    feeds = []
+    if not signals.get("ranked_at") and catalog:
+        for fn in (ads, metrics):
+            try:
+                feed, info = fn(rt, ts.date())
+                signals.update(info)
+                feeds.append(feed)
+            except Exception as exc:
+                signals["warnings"].append(fn.__name__ + " " + type(exc).__name__)
+        signals["ranked_at"] = ts.isoformat()
+    return rank_pool(catalog, feeds+[entries], {k:len(v) for k,v in history.items()}, ts)
+
+
+def refresh(rt, folder, meta, history, ts, *, preview=False):
+    from mobo_editor import selection
+
+    listed, missing, stamp = recommendations(rt, meta["board_day"], ts)
+    update_board(meta, listed, missing, stamp)
+    if not preview:
+        save(folder / "meta.json", meta)
+    signals = load(folder / "signals.json", {}) if not preview else {}
+    signals.update(as_at=ts.isoformat(), recommendations_today=len(meta["listed"]),
+                   resources=len(meta["resources"]), target=meta["target"], warnings=signals.get("warnings", []))
+    queue = load(folder / "queue.json", []) if not preview else []
+    # Poll the inexpensive ranking independently of the hourly catalog sync.
+    hour = ts.strftime("%Y%m%d%H")
+    if meta["resources"] and (not queue or signals.get("mapped") != sorted(meta["listed"]) or signals.get("hour") != hour):
+        rows = candidates(rt, meta, ts, signals, history)
+        # Never reorder or overwrite a reserved row. Stable positions determine scratch paths.
+        known = {r["sid"] for r in queue}
+        additions = [r for r in rows if r["sid"] not in known]
+        if additions and not queue and not preview:
+            save(folder / "signals.json", signals)
+            try:
+                additions = selection(folder, additions)
+            except Exception as exc:
+                signals["warnings"].append("selection " + type(exc).__name__)
+        queue.extend(additions)
+        signals.update(hour=hour, mapped=sorted(meta["listed"]), eligible=len(queue), available_resources=len({r["resource"] for r in queue}))
+        save(folder / "pool.json", queue)
+        if not preview:
+            save(folder / "queue.json", queue)
+    signals["warnings"] = list(dict.fromkeys(signals["warnings"]))
+    save(folder / "signals.json", signals)
+    return queue
 
 
 def select(rt, folder):
-    from features.moboreels_library.db import CATALOG_TABLE
-
     ts = now()
-    today = ts.date()
-    meta = {"as_at": ts.isoformat(), "warnings": []}
-    feeds = []
-    for fn in [ads, metrics, recommendations]:
-        try:
-            feed, info = fn(rt, today)
-            meta.update(info)
-            feeds.append(feed)
-        except Exception as exc:
-            meta["warnings"].append(fn.__name__ + " " + type(exc).__name__)
-            feeds.append({})
-    require(any(feeds[:2]), "both outcome feeds missing")
-    db = rt.cat.db
-    fresh = db._read(
-        "SELECT JSON_ARRAY(story_id) FROM "
-        + CATALOG_TABLE
-        + " WHERE "
-        + db._scope()
-        + " AND is_show=1 AND payepisfrom>1 AND source_publish_time BETWEEN '%s' AND '%s' ORDER BY source_publish_time DESC LIMIT 1100"
-        % (today - dt.timedelta(days=7), ts.strftime("%Y-%m-%d %H:%M:%S"))
-    )
-    ids = {str(r[0]) for r in fresh}
-    for d in feeds:
-        ids.update(d)
-    sids = sorted(s for s in ids if s.isdigit())
-    cat = {}
-    for j in range(0, len(sids), 240):
-        cat.update(db.read_catalog_ids(sids[j : j + 240]))
-    prev = rt.q("""SELECT JSON_ARRAY(data_source_id,COUNT(*)) FROM DB.ads_custom_source
-        WHERE product='社媒moboreel' AND created_at>=DATE_SUB(NOW(),INTERVAL 7 DAY)
-        AND name LIKE 'CODEX!_MOBO!_%' ESCAPE '!' AND remark LIKE 'creator=Codex | batch=%%' AND is_delete=0
-        GROUP BY data_source_id LIMIT 1000""")
-    rows = rank_pool(cat, feeds, {str(a): int(b) for a, b in prev}, ts)
-    require(rows, "empty eligible catalog")
-    meta.update(
-        eligible=len(rows),
-        previous_versions=len(prev),
-        lanes=dict(collections.Counter(x["lane"] for x in rows[:50])),
-        top50_ads=sum("spend7" in r for r in rows[:50]),
-        top50_direct=sum("rev7" in r for r in rows[:50]),
-        first50_new=sum((r["age"] is not None and r["age"] <= 7) for r in rows[:50]),
-    )
-    save(folder / "signals.json", meta)
-    save(folder / "pool.json", rows)
-    return rows
+    meta = dict(board_day=ts.date().isoformat())
+    return refresh(rt, folder, meta, {}, ts, preview=True)

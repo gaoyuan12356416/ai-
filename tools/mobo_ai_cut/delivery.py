@@ -5,9 +5,10 @@ import json
 import os
 from collections import Counter
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from common import ROOT, TARGET, load, now, require, save
-from cut_report import slots
+from common import ROOT, load, now, require, save
+from cut_report import board_status, slots
 from scoring import GROUPS_BY_VERSION, meets_standard
 from publish import FB, FDB, POSTS, XDB, X, rows
 
@@ -163,15 +164,17 @@ def snapshot(d,record_index=False):
         prior = load(ROOT / "prior.json")
         require(prior["date"] == d.name, "wrong day")
         ids.update(str(s["id"]) for s in prior["items"])
-    require(len(ids) == len(verified) + meta.get("prior_today", 0) <= TARGET, "day mismatch")
+    target = meta["target"] + meta.get("prior_today", 0)
+    require(len(ids) == len(verified) + meta.get("prior_today", 0) <= target, "day mismatch")
     report = coverage(ids)
     counts = Counter()
+    consumed = {Path(s["folder"]).parent for s in seq if s.get("folder")}
     for p in (d / "scratch").glob("*/lease.json"):
         folder = p.parent
         if not p.exists():
             continue
         lease = load(p, {})
-        if not lease or lease.get("sid") in {s["row"]["sid"] for s in seq}:
+        if not lease or folder in consumed:
             continue
         if not lease.get("number") or lease.get("after", 0) > now().timestamp():
             step = "backoff"
@@ -193,9 +196,9 @@ def snapshot(d,record_index=False):
     summary = dict(
         day=d.name,
         as_of=now().isoformat(timespec="seconds"),
-        target=TARGET,
+        target=target,
         verified=len(ids),
-        remaining=TARGET - len(ids),
+        remaining=target - len(ids),
         intake=dict(Counter(s["state"] for s in seq)),
         duration_at_acceptance=dict(Counter(s.get("duration_source", "catalog") for s in verified)),
         scores=dict(Counter(sum(s["mark"]["rubric"]) for s in verified)),
@@ -204,7 +207,9 @@ def snapshot(d,record_index=False):
         rejected=len(list((d / "rejects").glob("*.json"))),
         no_video=len(list((d / "unavailable").glob("*.json"))),
         delivery=report,
-        complete=report.get("any_platform") == TARGET,
+        complete=target > 0 and report.get("any_platform") == target and not meta.get("unmapped")
+                 and not meta.get("board_error"),
+        **board_status(meta, seq),
     )
     return summary
 

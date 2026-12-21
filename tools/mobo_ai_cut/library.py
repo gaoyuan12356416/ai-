@@ -125,7 +125,10 @@ def request(meta, n, row, qa, mark):
     s = qa["spec"]
     key = meta["prefix"] + s["file"]
     require(
-        1 <= n <= meta["target"] <= 50
+        1 <= n <= meta["target"]
+        and ("board_day" not in meta or
+             (row["rec_day"] == meta["board_day"] and row["rec_resource"] == row["resource"]
+              and 1 <= row["take"] <= meta["resources"].get(row["resource"], 0)))
         and s["sid"] == row["sid"]
         and s["lang"] == LANG[row["lang_id"]][0]
         and s["name"] == row["name"]
