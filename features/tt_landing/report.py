@@ -1,4 +1,4 @@
-"""Scoped TT bridge funnel from observed HTTP requests and browser interactions."""
+"""Scoped TikTok and YouTube bridge funnels from observed HTTP requests and browser interactions."""
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -14,7 +14,7 @@ from features.social_analytics.warehouse_reader import DEFAULT_ROOT, current, co
 from .collect import DB, utc_now
 from .experiment import IN_EXPERIMENT, ORIGIN, boundaries
 
-DIM = dict(day='日期（UTC）', variant='中间页版本', hour='小时（UTC）', entry='入口路径', entry_account='入口账号标记（af_adset_id）',
+DIM = dict(day='日期（UTC）', hour='小时（UTC）', entry='入口路径', entry_account='入口账号标记（af_adset_id）',
            source='查找来源', input_type='输入类型', reason='页面查找错误原因',
            result='HTTP 结果', status='HTTP 状态码', mode='跳转路由', country='国家 / 地区', device='设备',
            os='操作系统', browser='浏览器 / 应用', traffic='流量类型', referrer='访问来源', ui='页面语言',
@@ -27,31 +27,26 @@ METRICS = dict(pv='访问 PV', uv='日访客 UV 合计', page_error='入口错�
                failed='其他查找失败', rate='搜索命中率', matched='归属到帖的查找', ready='页面加载完成',
                lists='推荐列表展示', guide='打开找码说明', invalid='输入格式错误', attempts='页面发起查找', ui_errors='页面查找失败',
                shown='搜索结果展示', continued='点继续观看', opened='推荐跳转', outbound='出站动作',
-               click_rate='结果访客点击率', submitted='搜索提交', empty='无匹配结果', details='详情展示',
-               previews='试看播放', saved='加入收藏', converted='出站访问数', visit_rate='访问出站率')
+               click_rate='结果访客点击率', submitted='搜索提交', empty='无匹配结果',
+               converted='出站访问数', visit_rate='访问出站率')
 OUTCOMES = dict(tracked='带标识出站访问', eligible='可核对出站访问', activations='归因激活',
                 activated_visits='已激活出站访问', activation_rate='出站激活率', orders='内购笔数',
                 iap='内购收入（USD）', iaa='广告收入（USD）', revenue='归因收入（USD）')
 METRICS.update(OUTCOMES)
-SIGNALS = dict(nav_hidden='出站后切后台或离页', nav_stay='4 秒仍在本页', nav_return='离页后返回')
-METRICS.update(SIGNALS)
-ARMS = {'a':'A · 原版', 'b':'B · 新版'}
-PREVIOUS_ARMS = {'random_' + key: label + '（按次分流）' for key, label in ARMS.items()}
-ABC_ARMS = {'abc_a':'A · 原版', 'abc_b':'B · 详情页 → W2A', 'abc_c':'C · 详情页 → OneLink'}
-DIRECT_ARMS = {'direct_a':'A · 原版', 'direct_b':'B · 推荐直达 W2A', 'direct_c':'C · 推荐直达 OneLink'}
-VARIANTS = {**ARMS, **PREVIOUS_ARMS, **ABC_ARMS, **DIRECT_ARMS}
+# The separate YouTube scope adapter validates the original visit marker.
+# It is an internal log field, never a reporting dimension.
+ABC_ARMS = frozenset(('abc_a', 'abc_b', 'abc_c'))
 DISPLAY = dict(Search='手动搜索', Featured='推荐剧', code='四位追剧码', content_id='Content ID',
                invalid='无效输入', code_exact='追剧码精确匹配', published_clone='已发布剧目路由',
                generic_fallback='通用路由', dynamic='动态推荐', fallback='内置推荐', true='是', false='否')
-BROWSER = set('converted visit_rate submitted empty details previews saved ready lists guide invalid attempts ui_errors shown continued opened outbound click_rate'.split())
+BROWSER = set('converted visit_rate submitted empty ready lists guide invalid attempts ui_errors shown continued opened outbound click_rate'.split())
 BROWSER.update(OUTCOMES)
-BROWSER.update(SIGNALS)
-SITE = set('converted visit_rate submitted empty details previews saved pv uv page_error ready lists guide invalid attempts'.split())
+SITE = set('converted visit_rate submitted empty pv uv page_error ready lists guide invalid attempts'.split())
 BUSINESS = set('channel material publish_template owner language link_type publication'.split())
 UNKNOWN = '未提供 / 不适用'
 PAGE = {'pv','uv','page_error'}
 RESOLVE = set('search featured other search_uv hit miss limited failed rate matched'.split())
-LOOKUP_UI = set('submitted empty details previews saved attempts ui_errors shown continued opened outbound click_rate'.split())
+LOOKUP_UI = set('submitted empty attempts ui_errors shown continued opened outbound click_rate'.split())
 # A populated grouping value is valid only for stages that actually recorded it.
 SUPPORT = {
     'referrer':PAGE, 'entry':PAGE|BROWSER, 'entry_account':PAGE|BROWSER, 'ui':BROWSER,
@@ -64,7 +59,6 @@ SUPPORT = {
 for supported in SUPPORT.values():
     if 'outbound' in supported:
         supported.update(OUTCOMES)
-        supported.update(SIGNALS)
 
 
 def outcome_snapshot(path):
@@ -169,7 +163,7 @@ class Totals:
 
     def add(self, e):
         k, visitor = e['kind'], e['visitor']
-        if e.get('variant') in VARIANTS and e.get('visit'):
+        if e.get('visit'):
             if k == 'page' and e['result'] == '成功':
                 self.people['visits'].add(e['visit'])
                 if e.get('later_exit'):
@@ -178,11 +172,6 @@ class Totals:
                 self.people['exits'].add(e['visit'])
                 if e.get('token'):
                     self.people['tracked'].add(e['visit'])
-                    if e['variant'] in ('direct_b','direct_c'):
-                        self.people['monitored'].add(e['visit'])
-                        for name in e.get('signals',()):
-                            if name in SIGNALS:
-                                self.people[name].add(e['visit'])
                 if 'outcome' in e:
                     self.people['eligible'].add(e['visit'])
                     outcome = e['outcome']
@@ -208,7 +197,7 @@ class Totals:
             if e['attribution'] == '已归属发布任务':
                 self.count['matched'] += 1
         else:
-            metric = {'query_submit':'submitted','search_empty':'empty','detail':'details','preview':'previews','save':'saved',
+            metric = {'query_submit':'submitted','search_empty':'empty',
                       'page_ready':'ready','featured_list':'lists','guide':'guide','invalid':'invalid',
                       'attempt':'attempts','ui_error':'ui_errors','result':'shown','continue':'continued','featured_open':'opened'}[k]
             self.count[metric] += 1
@@ -219,8 +208,6 @@ class Totals:
         c = self.count
         result = {k:c[k] for k in METRICS}
         result.update(dict.fromkeys(OUTCOMES))
-        for key in SIGNALS:
-            result[key] = len(self.people[key]) if self.people['monitored'] else None
         tracked = len(self.people['tracked'])
         eligible = len(self.people['eligible'])
         if tracked:
@@ -251,6 +238,9 @@ class Totals:
 def options(query):
     q = dict(query)
     group = q.pop('by',['day'])
+    # Tabs opened before retirement may still request their former default.
+    if group == ['variant']:
+        group = ['day']
     if len(group) != 1 or group[0] not in DIM:
         raise ReportError('无效的中间页分组')
     cuts = {}
@@ -271,7 +261,10 @@ def options(query):
     return parameters(q), group[0], cuts, term[0].strip().casefold()
 
 
-def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
+def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope=None):
+    # yt_landing.analytics supplies its own publication/tenant scope and receipt rules.
+    youtube = scope is not None
+    select_event = scope if youtube else scoped
     params, group, cuts, term = options(query)
     if catalog is None:
         _, snapshot = current(warehouse)
@@ -296,46 +289,38 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                          if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge_delivery'").fetchone() else {})
         measured = spans([(max(a,c),min(b,d)) for a,b in history for c,d in telemetry if max(a,c)<=min(b,d)])
         grouped, names, total = defaultdict(Totals), {}, Totals()
-        # Split by the opening's time, including actions arriving after the switch.
-        # Never move an existing visit between arms or rewrite the event ledger.
-        periods = boundaries(db)
-        first, since, sticky, abc = (periods[k] for k in ('first','ab','sticky','abc'))
-        direct = periods['direct']
-        navigation = defaultdict(set)
-        if direct and end>=direct and db.execute("SELECT 1 FROM sqlite_master WHERE name='tt_navigation'").fetchone():
-            # The original exit owns back/forward restores, even across midnight.
-            for token,kind in db.execute("""SELECT n.token,n.kind FROM tt_navigation n
-                    JOIN tt_outbound x USING(token) JOIN event e USING(file_key,offset)
-                    WHERE e.stamp BETWEEN ? AND ? AND n.stamp>=strftime('%Y-%m-%dT%H:%M:%SZ',e.stamp,'-2 seconds')""",
-                    (max(start,direct),end)):
-                navigation[token].add(kind)
-        start = max(start, first)
-        in_range = bool(first and start<=end)
-        arms = {k:Totals() for k in VARIANTS if 'variant' not in cuts or cuts['variant']==k}
+        # Keep the historical source and time checks that bind every action
+        # to an observed opening. No per-version totals or navigation queries.
+        if youtube:
+            periods = {}
+            first = ''
+            valid = "e.traffic<>'机器人或工具' AND p.traffic<>'机器人或工具' AND a.arm IN ('abc_a','abc_b','abc_c')"
+        else:
+            periods = boundaries(db)
+            first = periods['first']
+            valid = IN_EXPERIMENT
+            start = max(start, first)
+        in_range = (youtube or bool(first)) and start<=end
         # The conversion denominator is openings, so a next-day exit also
         # converts the original opening. Do not move clicks or bills backwards.
         later_exits = set()
-        if (in_range and not scoped_only and not term and not params['search']
+        if (not youtube and in_range and not scoped_only and not term and not params['search']
                 and not any(v for k,v in params['filters'].items() if k!='platform')
-                and cuts.keys() <= {'day','variant'} and history and start[:10]<history[-1][1][:10]):
+                and cuts.keys() <= {'day'} and history and start[:10]<history[-1][1][:10]):
             later_exits = {r[0] for r in db.execute(f"""
                 SELECT DISTINCT a.visit FROM event e {ORIGIN}
                 WHERE e.stamp>=:tomorrow AND p.stamp BETWEEN :start AND :end
                 AND e.kind IN ('continue','featured_open') AND substr(e.stamp,1,10)>substr(p.stamp,1,10)
-                AND {IN_EXPERIMENT}""", dict(periods,start=start,end=end,
+                AND {valid}""", dict(periods,start=start,end=end,
                     tomorrow=shifted(start[:10]+'T00:00:00Z',86400)))}
-        # Origin assignments survive edge updates. Orphan actions are never bucketed by a client claim.
-        sql = f"""SELECT e.*, a.visit, x.token, CASE
-                   WHEN :direct<>'' AND p.stamp>=:direct AND a.arm IN ('abc_a','abc_b','abc_c')
-                        THEN 'direct_' || substr(a.arm,5)
-                   WHEN a.arm IN ('a','b') AND p.stamp<:sticky THEN 'random_' || a.arm
-                   ELSE a.arm END AS variant
+        sql = f"""SELECT e.*, a.visit, x.token, a.arm AS variant
                  FROM event e {ORIGIN}
                  LEFT JOIN tt_outbound x ON x.file_key=e.file_key AND x.offset=e.offset
-                 WHERE e.stamp>=:start AND e.stamp<=:end AND {IN_EXPERIMENT} ORDER BY e.stamp"""
+                 WHERE e.stamp>=:start AND e.stamp<=:end AND {valid}
+                   AND e.kind NOT IN ('detail','preview','save') ORDER BY e.stamp"""
         records = db.execute(sql,dict(periods,start=start,end=end)) if in_range else ()
         for raw in records:
-            visible = scoped(raw, catalog, actor, params)
+            visible = select_event(raw, catalog, actor, params)
             if not visible:
                 continue
             e, labels = visible
@@ -346,22 +331,14 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
                 continue
             if e['kind']=='page' and e['visit'] in later_exits:
                 e['later_exit'] = True
-            if e.get('token') and e['variant'] in ('direct_b','direct_c'):
-                e['signals'] = navigation.get(e['token'],())
-            # An install on a later UTC day is proof even when there were
-            # no site installations on the exit day itself.
-            if e.get('token') and (e['token'] in outcomes.get('totals', {}) or
+            # TikTok also accepts a verified later install without same-day
+            # coverage. YouTube keeps its existing covered-day requirement.
+            if e.get('token') and ((not youtube and e['token'] in outcomes.get('totals', {})) or
                     (e['day'] in covered and e['stamp'] <= outcomes['through'])):
                 e['outcome'] = outcomes['totals'].get(e['token'], {})
                 e['iaa_available'] = e['day'] <= (outcomes.get('iaa_day') or '')
             key = e[group] or ''
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
-            if group == 'variant':
-                names[key] = VARIANTS[key] + ('（历史固定 A/B）' if abc and key in ARMS else '')
-                if direct and key in ABC_ARMS:
-                    names[key] += '（改版前）'
-            if e['variant'] in arms:
-                arms[e['variant']].add(e)
             grouped[key].add(e)
             total.add(e)
     def summary(stat, a, b, extra_scoped=False, page=True, cohort=False, grouped_field=''):
@@ -371,18 +348,10 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         for field in fields & SUPPORT.keys():
             for metric in values.keys() - SUPPORT[field]:
                 values[metric] = None
-        # The denominator must only contain measured experiment page loads.
-        if grouped_field not in ('','day','variant') and cuts.get('variant') not in VARIANTS:
+        # A split by e.g. source cannot attribute the opening denominator.
+        # YouTube only exposed this denominator in its retired version split.
+        if youtube or grouped_field not in ('','day') or fields & {'attribution','hour'}:
             values['visit_rate'] = values['converted'] = None
-        if fields & {'attribution','hour'}:
-            values['visit_rate'] = values['converted'] = None
-        if ((b<since and (cuts.get('variant') in VARIANTS or (grouped_field=='variant' and not stat.count)))
-                or (b<sticky and cuts.get('variant') in ARMS)
-                or (b<abc and cuts.get('variant') in ABC_ARMS)
-                or (b<direct and cuts.get('variant') in DIRECT_ARMS)
-                or (direct and a>=direct and cuts.get('variant') in ABC_ARMS and not stat.count)
-                or (abc and a>=abc and cuts.get('variant') in ARMS and not stat.count)):
-            values={k:None for k in values}
         return dict(metrics=values,history=h,telemetry=t)
     if group == 'day' and in_range:
         day = datetime.fromisoformat(start[:10])
@@ -407,22 +376,8 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None):
         rows.sort(key=lambda r:r['key'])
     else:
         rows.sort(key=lambda r:-(sum(r['metrics'][k] or 0 for k in ('pv','search','featured','outbound','attempts','ready'))))
-    def comparison(labels, first):
-        return [dict(key=k,label=label,**summary(arms[k],max(start,first),end,page=has_page,
-                     cohort=cohort,grouped_field='variant')) for k,label in labels.items() if k in arms]
-    def present(labels, lower, upper=''):
-        return in_range and lower and end>=lower and (
-            not upper or start<upper or any(arms[k].count for k in labels if k in arms))
-    fixed = comparison(ARMS,sticky or since) if present(ARMS,sticky or since,abc) else []
-    details = comparison(ABC_ARMS,abc) if present(ABC_ARMS,abc,direct) else []
-    active = (comparison(DIRECT_ARMS,direct) if present(DIRECT_ARMS,direct) else []) if direct else (details if abc else fixed)
-    previous = comparison(PREVIOUS_ARMS,since) if sticky and present(PREVIOUS_ARMS,since,sticky) else []
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows, experiment=active,
-                test_since=first or None, in_experiment_range=in_range,
-                experiment_since=direct or abc or sticky or since or None, sticky=bool(sticky or abc),
-                direct_since=direct or None, detail_experiment=details if direct else [],
-                abc_since=abc or None, sticky_since=sticky or None, sticky_experiment=fixed if abc else [],
-                previous_experiment=previous, previous_since=since or None,
+    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows,
+                visits_since=first or None, in_range=in_range,
                 outcomes={k:outcomes.get(k) for k in ('through','refreshed','iaa_day','since')},
                 total=summary(total,start,end,page=has_page,cohort=cohort),
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,

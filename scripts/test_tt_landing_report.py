@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from features.tt_landing.collect import database, ingest, recover_routes
-from features.tt_landing.report import render
+from features.tt_landing.report import ReportError, render
 
 
 def line(second, path, status=200, method='GET'):
@@ -111,31 +111,30 @@ class BridgeTest(unittest.TestCase):
             with db:
                 db.execute("UPDATE event SET country='US' WHERE file_key='eo:requestA'")
                 db.execute("INSERT INTO tt_experiment VALUES ('tt-detail-v1','2026-12-02T10:00:09Z')")
-        result=self.view(by=['variant'])
-        ma,mb=[r['metrics'] for r in result['experiment']]
-        self.assertEqual((ma['pv'],ma['uv'],ma['search'],ma['outbound'],ma['converted'],ma['visit_rate']),(2,1,1,2,1,50))
-        self.assertEqual((mb['pv'],mb['previews'],mb['details'],mb['outbound'],mb['visit_rate']),(1,1,1,0,0))
-        self.assertEqual({r['key'] for r in result['rows']},{'a','b'})
-        self.assertEqual(result['total']['metrics']['pv'],3)
-        self.assertEqual(self.view(cut=['variant:b'])['total']['metrics']['pv'],1)
-        self.assertIsNone(self.view(cut=['code:AB12'])['experiment'][0]['metrics']['visit_rate'])
+        result=self.view(by=['variant'])  # Old default on a previously opened tab
+        self.assertEqual(result['by'],'day')
+        self.assertNotIn('variant',result['dimensions'])
+        self.assertNotIn('experiment',result)
+        m=result['rows'][0]['metrics']
+        self.assertEqual((m['pv'],m['uv'],m['search'],m['outbound'],m['converted'],m['visit_rate']),(3,1,1,2,1,33.33))
+        self.assertFalse({'previews','details','saved'} & set(m))
+        self.assertIsNone(self.view(cut=['code:AB12'])['total']['metrics']['visit_rate'])
+        with self.assertRaises(ReportError):
+            self.view(cut=['variant:b'])
         author=dict(self.admin,role='user',user_id='author')
-        private=self.view(author)['experiment'][0]['metrics']
+        private=self.view(author)['total']['metrics']
         self.assertIsNone(private['pv'])
         self.assertIsNone(private['converted'])
         self.assertIsNone(private['visit_rate'])
         self.assertEqual(private['continued'],2)
         with closing(database(self.path)) as db:
             with db: db.execute("UPDATE tt_experiment SET start='2026-12-02T10:00:10Z'")
-        result=self.view(by=['variant'])
-        self.assertEqual(result['experiment_since'],'2026-12-02T10:00:10Z')
-        self.assertEqual([x['metrics']['pv'] for x in result['experiment']],[1,1])
-        self.assertEqual(result['experiment'][0]['metrics']['outbound'],0)
-        self.assertEqual({r['key'] for r in result['rows']},{'a','b'})
+        result=self.view()
+        self.assertEqual(result['visits_since'],'2026-12-02T10:00:10Z')
         self.assertEqual(result['total']['metrics']['outbound'],0)
         self.assertEqual(result['total']['metrics']['pv'],2)
         self.assertEqual(self.view()['rows'][0]['metrics']['pv'],2)
-        self.assertFalse(self.view(end=['2026-12-01'],start=['2026-12-01'])['in_experiment_range'])
+        self.assertFalse(self.view(end=['2026-12-01'],start=['2026-12-01'])['in_range'])
         self.assertEqual(self.view(end=['2026-12-01'],start=['2026-12-01'])['rows'],[])
         self.assertEqual([row['key'] for row in self.view(start=['2026-12-01'])['rows']],['2026-12-02'])
 
@@ -173,7 +172,7 @@ class BridgeTest(unittest.TestCase):
         with closing(database(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM event WHERE kind='page'").fetchone()[0],4)
 
-    def test_abc_is_separate_from_both_ab_periods_and_delayed_clicks_follow_visit(self):
+    def test_history_combines_verified_visits_and_counts_delayed_clicks_once(self):
         old,a,b,c,tool=[v*32 for v in '12345']
         with self.log.open('ab') as log:
             for second,arm,visit in [(8,'a','f'*32),(9,'b',old),(10,'abc_a',a),
@@ -188,18 +187,24 @@ class BridgeTest(unittest.TestCase):
             with db:
                 db.executemany("INSERT INTO tt_experiment VALUES (?,?)",
                     [('tt-detail-v1','2026-12-02T10:00:07Z'),('tt-detail-sticky-v1','2026-12-02T10:00:09Z')])
-        result=self.view(by=['variant'])
-        self.assertEqual(result['abc_since'],'2026-12-02T10:00:10Z')
-        self.assertEqual([r['key'] for r in result['experiment']],['abc_a','abc_b','abc_c'])
-        self.assertEqual([r['metrics']['pv'] for r in result['experiment']],[1,1,1])
-        self.assertEqual([r['metrics']['converted'] for r in result['experiment']],[0,0,1])
-        self.assertEqual(result['sticky_experiment'][1]['metrics']['outbound'],1)
-        self.assertEqual(result['previous_experiment'][0]['metrics']['pv'],1)
-        self.assertEqual(self.view(cut=['variant:abc_c'])['total']['metrics']['outbound'],2)
-        self.assertEqual(self.view(cut=['variant:b'])['experiment'],[])
-        self.assertEqual(self.view(start=['2026-12-01'],end=['2026-12-01'])['experiment'],[])
+        result=self.view()
+        self.assertFalse(any('experiment' in k for k in result))
+        m=result['total']['metrics']
+        self.assertEqual((m['pv'],m['converted'],m['outbound'],m['visit_rate']),(5,2,3,40))
+        self.assertEqual(result['rows'][0]['metrics'],m)
+        # The YouTube report's own scope accepts only its verified ABC log markers.
+        from features.tt_landing.report import ABC_ARMS, scoped
+        def youtube_scope(event, *args):
+            self.assertIn(event['variant'], ABC_ARMS)
+            return scoped(event, *args)
+        yt=render(self.admin,dict(start=['2026-12-02'],end=['2026-12-02']),
+                  path=self.path,catalog=self.catalog,scope=youtube_scope)
+        self.assertNotIn('variant',yt['dimensions'])
+        m=yt['total']['metrics']
+        self.assertEqual((m['pv'],m['outbound']),(3,2))
+        self.assertIsNone(m['visit_rate'])
 
-    def test_sticky_split_follows_page_time_and_keeps_individual_visits(self):
+    def test_repeat_visitors_keep_individual_visits(self):
         before,first,again,other = [c*32 for c in '1234']
         with self.log.open('ab') as log:
             # The same browser returns through the other entry. Each PV has its own visit.
@@ -214,23 +219,12 @@ class BridgeTest(unittest.TestCase):
                 db.executemany("INSERT INTO tt_experiment VALUES (?,?)",
                                [('tt-detail-v1','2026-12-02T10:00:08Z'),
                                 ('tt-detail-sticky-v1','2026-12-02T10:00:10Z')])
-        result=self.view(by=['variant'])
-        self.assertTrue(result['sticky'])
-        self.assertEqual(result['experiment_since'],'2026-12-02T10:00:10Z')
-        self.assertEqual(result['previous_since'],'2026-12-02T10:00:08Z')
-        a,b=[r['metrics'] for r in result['experiment']]
-        self.assertEqual((a['pv'],a['uv'],a['converted'],a['visit_rate']),(2,1,1,50))
-        self.assertEqual((b['pv'],b['outbound'],b['visit_rate']),(1,0,0))
-        old=result['previous_experiment'][1]['metrics']
-        self.assertEqual((old['pv'],old['outbound'],old['visit_rate']),(1,1,100))
-        self.assertEqual(result['total']['metrics']['pv'],4)
-        self.assertEqual({r['key'] for r in result['rows']},{'a','b','random_b'})
-        history=self.view(cut=['variant:random_b'])
-        self.assertEqual(history['experiment'],[])
-        self.assertEqual(history['total']['metrics']['visit_rate'],100)
-        self.assertEqual(self.view(cut=['variant:b'])['previous_experiment'],[])
-        self.assertEqual(self.view(start=['2026-12-01'],end=['2026-12-01'])['experiment'],[])
-        self.assertEqual(self.view(start=['2026-12-03'],end=['2026-12-03'])['previous_experiment'],[])
+        result=self.view()
+        m=result['total']['metrics']
+        self.assertEqual((m['pv'],m['uv'],m['converted'],m['visit_rate']),(4,1,2,50))
+        self.assertEqual(m['outbound'],3)
+        self.assertEqual([r['key'] for r in result['rows']],['2026-12-02'])
+        self.assertEqual(self.view(cut=['entry:/tt-code'])['total']['metrics']['pv'],1)
 
     def test_deferred_routing(self):
         self.assign_fixture_visits()

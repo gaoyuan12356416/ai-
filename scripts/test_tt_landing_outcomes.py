@@ -97,24 +97,19 @@ class Attribution(unittest.TestCase):
             bill('af_purchase',owner='u2',cid='0001',name='TTpost',channel='Featured',units=7500,token=self.tokens[2])]
         for _ in range(2):
             self.assertEqual(refresh(self.reader,self.root,FIRST_DAY)['activations'],2)
-        data=self.view(by=['variant'])
+        data=self.view()
         self.assertNotIn(TOKEN,json.dumps(data))
-        m=[row['metrics'] for row in data['experiment']]
-        self.assertEqual([r['activations'] for r in m],[1,0,1])
-        self.assertEqual([r['activation_rate'] for r in m],[100,0,100])
-        self.assertEqual([r['revenue'] for r in m],[1.2343,0,0.75])
-        self.assertEqual([r['orders'] for r in m],[1,0,1])
-        self.assertEqual(m[0]['outbound'],2)
-        self.assertEqual(m[0]['eligible'],1)
-        self.assertEqual(data['total']['metrics']['revenue'],1.9843)
-        self.assertEqual(self.view(cut=['variant:abc_c'])['rows'][0]['metrics']['revenue'],0.75)
+        m=data['rows'][0]['metrics']
+        self.assertEqual((m['activations'],m['eligible'],m['activation_rate']),(2,3,66.67))
+        self.assertEqual((m['outbound'],m['orders'],m['revenue']),(4,2,1.9843))
+        self.assertEqual(self.view(cut=['source:Featured'])['total']['metrics']['revenue'],0.75)
         self.assertEqual(self.view(cut=['code:AB12'])['total']['metrics']['activations'],1)
         self.assertEqual(self.view(cut=['source:Search'])['total']['metrics']['revenue'],1.2343)
         self.assertIsNone(self.view(by=['referrer'])['rows'][0]['metrics']['activations'])
         author=dict(self.admin,user_id='author',role='user')
         private=self.view(author)
         self.assertEqual(private['total']['metrics']['revenue'],1.2343)
-        self.assertIsNone(private['experiment'][2]['metrics']['activations'])
+        self.assertEqual(private['total']['metrics']['activations'],1)
         self.assertIsNone(self.view(dict(author,user_id='other'))['total']['metrics']['revenue'])
         self.assertIsNone(self.view(dict(self.admin,tenant_key='foreign'))['total']['metrics']['activations'])
 
@@ -136,13 +131,10 @@ class Attribution(unittest.TestCase):
         self.reader.query.return_value.extend([
             bill('install',token='',owner='unknown'),bill('af_purchase',token='',owner='unknown',units=999000)])
         self.assertEqual(refresh(self.reader,self.root,FIRST_DAY)['activations'],3)
-        result=self.view(by=['variant'])
+        result=self.view()
         self.assertNotIn('bills',result)
-        for i,(period,variant) in enumerate([('previous_experiment','random_a'),
-                                            ('sticky_experiment','b'),('experiment','abc_c')],1):
-            m=next(r['metrics'] for r in result[period] if r['key']==variant)
-            self.assertEqual((m['activations'],m['revenue']),(1,i*10001/10000))
-            self.assertEqual(self.view(cut=['variant:'+variant])['rows'][0]['metrics']['revenue'],m['revenue'])
+        self.assertFalse(any('experiment' in key for key in result))
+        self.assertEqual(result['rows'][0]['metrics']['activations'],3)
         self.assertEqual(result['total']['metrics']['revenue'],6.0006)
         # Move the first opening outside the test. Its exits, receipts and
         # payments still occur during the test, and must all be excluded.
@@ -165,7 +157,7 @@ class Attribution(unittest.TestCase):
         self.assertNotIn('bills',data)
         self.assertEqual(data['total']['metrics']['activations'],0)
         self.assertEqual(data['total']['metrics']['revenue'],0)
-        self.assertEqual(sum(r['metrics']['activations'] or 0 for r in data['experiment']),0)
+        self.assertEqual(sum(r['metrics']['activations'] or 0 for r in data['rows']),0)
         with closing(database(self.path)) as db, db:
             db.execute("DELETE FROM tt_experiment")
         self.assertEqual(self.view()['rows'],[])
@@ -199,8 +191,8 @@ class Attribution(unittest.TestCase):
         refresh(self.reader,self.root,FIRST_DAY+timedelta(days=1))
         data=self.view()
         self.assertEqual(data['total']['metrics']['activations'],1)
-        self.assertEqual(data['experiment'][0]['metrics']['revenue'],0.4321)
-        self.assertIsNone(data['experiment'][1]['metrics']['activations'])
+        self.assertEqual(data['rows'][0]['metrics']['revenue'],0.4321)
+        self.assertEqual(data['total']['metrics']['eligible'],1)
 
     def test_midnight_exit_converts_its_opening_once_and_keeps_the_bill_on_exit_day(self):
         yesterday=(FIRST_DAY-timedelta(days=1)).isoformat()
@@ -225,7 +217,7 @@ class Attribution(unittest.TestCase):
         self.assertEqual(sum(r['metrics']['converted'] for r in both['rows']),3)
         self.assertEqual(self.view()['total']['metrics']['revenue'],0.5)
 
-    def test_direct_uses_opening_and_deduplicates_signals_without_creating_exits(self):
+    def test_old_navigation_signals_neither_display_nor_create_exits(self):
         log=self.root/'direct.log'
         def event(kind, token, vid=2):
             return line(8, '/api/public/tt-landing/event?event='+kind+
@@ -240,17 +232,13 @@ class Attribution(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM tt_navigation').fetchone()[0],2)
         self.reader.query.return_value=[bill('install'),bill('install',token=token,owner='b')]
         refresh(self.reader,self.root,FIRST_DAY)
-        data=self.view(by=['variant'])
-        a,b,c=[r['metrics'] for r in data['experiment']]
-        self.assertEqual((a['pv'],b['pv'],c['pv']),(0,2,1))
-        self.assertEqual((b['nav_hidden'],b['nav_return'],b['nav_stay']),(1,1,0))
-        self.assertEqual((b['converted'],b['outbound'],b['activations']),(1,1,1))
-        self.assertNotIn('w2a_view',b)
-        old=data['detail_experiment'][0]['metrics']
-        self.assertEqual((old['pv'],old['activations'],old['outbound']),(1,1,2))
-        self.assertIsNone(old['nav_hidden'])
-        self.assertEqual(self.view(cut=['variant:direct_b'])['total']['metrics']['nav_return'],1)
-        self.assertEqual(self.view(cut=['variant:abc_a'])['experiment'],[])
+        data=self.view()
+        self.assertFalse(set(data['columns']).intersection({'nav_hidden','nav_stay','nav_return'}))
+        self.assertNotIn('variant',data['dimensions'])
+        self.assertNotIn('experiment',data)
+        m=data['total']['metrics']
+        self.assertEqual((m['pv'],m['converted'],m['outbound']),(4,3,4))
+        self.assertFalse(any(k.startswith('nav_') for k in m))
         self.assertEqual(data['total']['metrics']['activations'],2)
         self.assertNotIn(token,json.dumps(data))
 
