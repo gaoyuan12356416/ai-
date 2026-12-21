@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from urllib.parse import urlsplit,parse_qs
 from engine import Monitor, Comment, Fault, source, env, clock, timestamp, reason
 
@@ -20,20 +21,30 @@ def inventory():
         return {str(r[0]):None for r in ids if re.fullmatch("[0-9]{4,28}",str(r[0]))},0
 
 def credentials(page):
-    if not re.fullmatch("[0-9]{4,28}",page) or env["FB_AUTO_MYSQL_PORT"]!="63350" or env["FB_AUTO_MYSQL_HOST"]!="101.32.56.53":
+    return credentials_many([page])[page]
+
+def credentials_many(pages):
+    # One short read-only query per group. Never reuse a token across Pages or rounds.
+    if not 1<=len(pages)<=16 or any(not re.fullmatch("[0-9]{4,28}",p) for p in pages) or env["FB_AUTO_MYSQL_PORT"]!="63350" or env["FB_AUTO_MYSQL_HOST"]!="101.32.56.53":
         raise Fault("source_invalid")
+    ids=",".join("'"+p+"'" for p in pages)
     cmd=["/usr/bin/mysql","--protocol=tcp","-h","101.32.56.53","-P","63350","-u",env["FB_AUTO_MYSQL_USER"],
          "-N","-B","--connect-timeout=4","-e",
          "SET SESSION MAX_EXECUTION_TIME=5000; START TRANSACTION READ ONLY; SELECT @@read_only; "
-         "SELECT fb_user_id,HEX(page_access_token) FROM kunlunads_dev.ads_facebook_page_post "
-         "WHERE page_id='"+page+"' AND status<>1 AND TRIM(page_access_token)<>'' AND fb_user_id<>'' ORDER BY fb_user_id; COMMIT"]
-    p=subprocess.run(cmd,env=dict(env,MYSQL_PWD=env["FB_AUTO_MYSQL_PASSWORD"]),capture_output=True,timeout=20)
-    rows=p.stdout.splitlines()
-    if p.returncode or rows[:1]!=[b'1']:raise Fault("readonly_source")
-    result={}
+         "SELECT page_id,fb_user_id,HEX(page_access_token) FROM kunlunads_dev.ads_facebook_page_post "
+         "WHERE page_id IN ("+ids+") AND status<>1 AND TRIM(page_access_token)<>'' AND fb_user_id<>'' ORDER BY page_id,fb_user_id; COMMIT"]
+    for attempt in range(2):
+        try:
+            p=subprocess.run(cmd,env=dict(env,MYSQL_PWD=env["FB_AUTO_MYSQL_PASSWORD"]),capture_output=True,timeout=15)
+            rows=p.stdout.splitlines()
+            if not p.returncode and rows[:1]==[b'1']:break
+        except subprocess.TimeoutExpired:pass
+        if attempt:raise Fault("readonly_source")
+        time.sleep(.4)
+    result={p:{} for p in pages}
     for line in rows[1:]:
-        k,v=line.split(b"\t")
-        result[hashlib.sha256(k).hexdigest()]=bytes.fromhex(v.decode()).decode()
+        page,k,v=line.split(b"\t")
+        result[page.decode()][hashlib.sha256(k).hexdigest()]=bytes.fromhex(v.decode()).decode()
     return result
 
 def fbcomment(t,post):
@@ -43,12 +54,30 @@ def fbcomment(t,post):
         (t.get("parent") or {}).get("id",""),t.get("is_hidden") is True, (link,) if link else ())
 
 class Facebook(Monitor):
+    limited=False
+    missing_content=False
+
+    def observe(self,response,**kwargs):
+        # Only retain signal flags. Do not store API messages or headers.
+        if response.status_code==429:self.limited=True
+        if response.status_code<400:return
+        try:
+            error=response.json().get('error') or {}
+            code=str(error.get('code'))
+            if code in ("4","17","32","613","80001"):self.limited=True
+            if code=="10" and "pages_read_user_content" in str(error.get("message","")):
+                self.missing_content=True
+        except (ValueError,AttributeError,TypeError):pass
+
     def api(self,path,method="GET",**p):
         if not re.fullmatch(r"me|[0-9_]+(?:/comments|/published_posts|/videos)?",path):raise Fault("invalid_id")
         return self.request(URL+env['FB_GRAPH_API_VERSION']+"/"+path,method,**({"params":p} if method=="GET" else {"data":p}))
 
     def login(self):
-        self.creds=credentials(self.account)
+        batch=getattr(self,"info",None)
+        self.creds=batch.result()[self.account] if batch is not None else credentials(self.account)
+        self.info=None
+        self.client.hooks["response"].append(self.observe)
         self.edge="published_posts"
         self.fields=f"id,comments.filter(stream).order(reverse_chronological).since({self.start-1}).limit(8){{{FIELDS}}}"
         self.after=self.pos.get('after')
@@ -70,6 +99,7 @@ class Facebook(Monitor):
                 if e.code.split(":")[-1] not in ("10","190","200","283","page_mismatch"):
                     raise
                 PREFERRED[key]=max(PREFERRED.get(key,0)-1,-1000)
+        if self.missing_content:raise Fault("missing_pages_read_user_content")
         raise last
 
     def posts(self,after=None):

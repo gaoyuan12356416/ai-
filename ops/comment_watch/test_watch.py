@@ -22,6 +22,59 @@ class OAuthIsolation(unittest.TestCase):
         self.assertNotIn('tt-scope.env',install.service('tt'))
         self.assertIn('x-scope.env',install.service('x'))
 
+class TestFacebookCycle(unittest.TestCase):
+    def test_pacing_and_due(self):
+        from run import FacebookPace,next_due
+        pace=FacebookPace(48,0)
+        self.assertEqual(pace.budget(0,12),0)
+        for n in range(25,160,25):pace.budget(n,0)
+        self.assertEqual(pace.cap,48)
+        pace.throttle(160)
+        pace.throttle(162)
+        self.assertEqual(pace.cap,24)
+        self.assertEqual(pace.budget(162,25),0)
+        pace.budget(253,0)
+        self.assertEqual(pace.cap,30)
+        self.assertEqual(next_due("fb",900,11,25,""),911)
+        self.assertEqual(next_due("fb",900,11,25,"readonly_source"),85)
+        self.assertEqual(next_due("youtube",2700,11,25,""),2725)
+
+    def test_separate_page_credentials(self):
+        import facebook
+        settings=dict(FB_AUTO_MYSQL_HOST="101.32.56.53",FB_AUTO_MYSQL_PORT="63350",
+                      FB_AUTO_MYSQL_USER="unit", FB_AUTO_MYSQL_PASSWORD="test")
+        with patch.dict(engine.env,settings),patch.object(facebook.subprocess,"run") as read:
+            with self.assertRaises(Fault):facebook.credentials_many(["1234","5678'"])
+            read.assert_not_called()
+            read.return_value.returncode=0
+            read.return_value.stdout=b"1\n1234\t7\t6162\n5678\t7\t6263\n"
+            groups=facebook.credentials_many(["1234","5678","7890"])
+            self.assertEqual([list(x.values()) for x in groups.values()],[["ab"],["bc"],[]])
+            self.assertIn("status<>1",read.call_args.args[0][-1])
+            read.return_value.stdout=b"0\n1234\t7\t6162\n"
+            with patch.object(facebook.time,'sleep'), self.assertRaises(Fault):facebook.credentials("1234")
+
+    def test_permission_does_not_throttle_or_skip_fallback(self):
+        from unittest.mock import Mock
+        from concurrent.futures import Future
+        w=object.__new__(Facebook)
+        w.account="1234"
+        w.pos={};w.start=10;w.client=requests.Session()
+        w.info=Future()
+        w.info.set_result({"1234":{"a":"t1","b":"t2"}})
+        r=Mock(status_code=400)
+        r.json.return_value={"error":{"code":10,"message":"requires pages_read_user_content"}}
+        w.observe(r)
+        self.assertTrue(w.missing_content)
+        self.assertFalse(w.limited)
+        w.api=Mock(return_value={"id":"1234"})
+        w.posts=Mock(side_effect=[Fault('http_400:10'),{"data":[]}])
+        w.login()
+        self.assertEqual(w.pos["operator"],"b")
+        w.observe(Mock(status_code=429))
+        self.assertTrue(w.limited)
+        w.client.close()
+
 class TestRules(unittest.TestCase):
     def test_domain(self):
         allow=allowlist(" 例子.中国, Foo.COM.\nfoo.com")

@@ -1,6 +1,5 @@
 """Each lane runs independently with its own OS identity and its own state."""
 import concurrent.futures as futures
-import fcntl
 import json
 import os
 import signal
@@ -12,7 +11,7 @@ from engine import BASE, LANES, policy, setup, atomic, reason, clock
 import facebook, youtube, xnet, tiktok
 
 OPTIONS={
-    "fb": (facebook.inventory,facebook.Facebook,6,900),
+    "fb": (facebook.inventory,facebook.Facebook,48,900),
     "youtube": (youtube.inventory,youtube.YouTube,2,2700),
     "x": (xnet.inventory,xnet.X,2,1800),
     "tt": (tiktok.inventory,tiktok.TikTok,2,900),
@@ -23,34 +22,81 @@ def execute(cls,lane,account,info,dry):
     try:
         worker=cls(lane,account,policy(),dry)
         worker.info=info
-        return worker.process()
+        answer=worker.process()
+        if lane=="fb":answer["limited"]=worker.limited
+        return answer
     except Exception as e:
         return {"account":account,"error":reason(e)}
 
-def status(lane,db,items,waiting,global_error,running):
+class FacebookPace:
+    """Limit starts and in-flight requests separately. Drain only on real rate limits."""
+    def __init__(self,maximum,now):
+        self.maximum=maximum
+        self.cap=min(12,maximum)
+        self.increase=now+25
+        self.last=now
+        self.reduced=now-60
+        self.credit=8.
+        self.hits=0
+
+    def throttle(self,now):
+        self.hits+=1
+        if now-self.reduced>=30:
+            self.cap=max(2,self.cap//2)
+            self.credit=0.
+            self.reduced=now
+        self.increase=now+90
+
+    def budget(self,now,busy):
+        if now>=self.increase:
+            self.cap=min(self.maximum,self.cap+6)
+            self.increase=now+25
+        self.credit=min(8.,self.credit+(now-self.last)*min(10.,self.cap/3))
+        self.last=now
+        # Group read-only credential fetches. A slow page occupies only its own slot.
+        if self.credit<min(self.cap,6):return 0
+        return max(0,min(self.cap-busy,int(self.credit)))
+
+def next_due(lane,period,started,finished,error):
+    if lane=="fb":
+        if error=="readonly_source":return finished+60
+        return max(finished+1,started+period)
+    return finished+(min(period,900) if error else period)
+
+def status(lane,db,items,waiting,global_error,running,pace=None):
     rows=[r for r in db.execute("select id,last,ok,status,scanned,eligible from accounts") if r["id"] in items]
     errors=Counter(t["status"] for t in rows if t["status"]!="ok")
     latest=[dict(r) for r in db.execute("""select account,cid,post,domain,state,reason,updated,published
                  from events order by updated desc limit 50""")]
     counts=dict(db.execute("select state,count(*) from events group by state"))
-    atomic(BASE/lane/"summary.json",dict(heartbeat=int(clock()),accounts=len(items),waiting=waiting,
+    now=int(clock())
+    detail={}
+    if pace:
+        detail["cycle"]=dict(period=OPTIONS[lane][3],cap=pace.cap,maximum=pace.maximum,limits=pace.hits,
+            checked=sum(t["last"]>=now-900 for t in rows),
+            successful=sum((t["ok"] or 0)>=now-900 for t in rows),
+            oldest=min((t["last"] for t in rows),default=0))
+    atomic(BASE/lane/"summary.json",dict(heartbeat=now,accounts=len(items),waiting=waiting,**detail,
         visited=len(rows),ok=len(rows)-sum(errors.values()),scanned=sum(t["scanned"] for t in rows),
         recent=sum(t["eligible"] for t in rows),last=max([t["last"] for t in rows] or [0]),
         errors=dict(errors.most_common(12)),fault=global_error,rows=latest,totals=counts,running=running,
         problems=[{"account":t["id"],"error":t["status"],"at":t["last"]} for t in rows if t["status"]!="ok"][:80]))
 
 def run(lane,dry):
+    import fcntl
     inventory,cls,parallel,period=OPTIONS[lane]
     db=setup(lane)
     lock=open(BASE/lane/"worker.lock","a")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     check=publish=0
     running={}
+    started={}
+    pace=FacebookPace(parallel,time.monotonic()) if lane=="fb" else None
     items={}
     waiting=0
     due={}
     fault=""
-    with futures.ThreadPoolExecutor(max_workers=parallel) as pool:
+    with futures.ThreadPoolExecutor(max_workers=parallel) as pool, futures.ThreadPoolExecutor(max_workers=3) as loaders:
         while not stop.is_set():
             now=int(clock())
             if now>=check:
@@ -74,17 +120,24 @@ def run(lane,dry):
             for account in list(running):
                 if not running[account].done():continue
                 answer=running.pop(account).result()
-                due[account]=now+(min(period,900) if answer.get("error") else period)
+                due[account]=next_due(lane,period,started.pop(account),now,answer.get("error"))
+                if pace and answer.get("limited"):pace.throttle(time.monotonic())
                 if 'records' not in answer:fault=answer['error']
-            if len(running)<parallel:
+            slots=pace.budget(time.monotonic(),len(running)) if pace else parallel-len(running)
+            if slots and not stop.is_set():
                 ready=sorted((x for x in items if x not in running and due.get(x,0)<=now),key=lambda x:due.get(x,0))
-                for x in ready[:parallel-len(running)]:
-                    running[x]=pool.submit(execute,cls,lane,x,items[x],False)
+                batch=ready[:slots]
+                if batch and pace:
+                    fetch=loaders.submit(facebook.credentials_many,batch)
+                    pace.credit-=len(batch)
+                for x in batch:
+                    started[x]=now
+                    running[x]=pool.submit(execute,cls,lane,x,fetch if pace else items[x],False)
             if now>=publish:
-                status(lane,db,items,waiting,fault,len(running))
+                status(lane,db,items,waiting,fault,len(running),pace)
                 publish=now+15
-            stop.wait(0.35 if running else 3)
-    status(lane,db,items,waiting,"stopped",0)
+            stop.wait((.18 if running else .5) if pace else (.35 if running else 3))
+    status(lane,db,items,waiting,"stopped",0,pace)
 
 if __name__=="__main__":
     signal.signal(signal.SIGTERM,lambda *_:stop.set())

@@ -50,6 +50,13 @@ function draw(){
   head.append(node("h3",label),node("span",msg,"pill"+(busy||missing||errors?" caution":"")));
   box.append(head,node("b",v.heartbeat?String(n.verified||0):"—"),node("small","已确认屏蔽"));
   box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
+  if(lane==="fb"&&v.cycle){
+   const r=v.cycle,e=v.errors||{};
+   box.append(node("p","近 15 分钟已检查 "+r.checked+" / "+v.accounts+" 个主页，成功 "+r.successful+" 个"));
+   box.append(node("p","在查 "+v.running+" · 并发上限 "+r.cap+" · 本次启动后限流 "+r.limits+" 次"));
+   if(e.missing_pages_read_user_content)box.append(node("p",e.missing_pages_read_user_content+" 个主页缺少评论读取权限"));
+   if(e.no_page_authorization)box.append(node("p",e.no_page_authorization+" 个主页无可用发布授权"));
+  }
   box.append(node("p","待核实 "+((n.pending||0)+(n.accepted||0))+" · 处置失败 "+(n.failed||0)));
   box.append(node("p",v.fault||("最近巡检 "+date(v.last))));
   if(v.sweep){
