@@ -3,8 +3,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections import OrderedDict, defaultdict
-from functools import lru_cache
+from collections import OrderedDict
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +11,7 @@ from pathlib import Path
 from .adapters import CatalogErrors, PLATFORMS
 from .backend_scope import SCOPE
 from .read_index import DailyEffects, PeriodIndex, read_catalog
-from .report import ReportError, SHORTS, SHORTS_SOURCE, YT_SOURCE, parameters, summarize, table_view
+from .report import ReportError, SHORTS, SHORTS_SOURCE, YT_SOURCE, parameters, summarize
 
 DEFAULT_ROOT = '/mnt/data-disk/social-analytics-warehouse'
 _lock = threading.Lock()
@@ -95,94 +94,6 @@ def period_index(root, snapshot, platforms, end):
         return index
 
 
-# The incident started mid-day on Dec 18. The partial first day still
-# has more clicks than installs. Compare the four verified incident days
-# against the last intact UTC day in this same immutable generation.
-@lru_cache(maxsize=12)
-def _reference_traffic(path, platform):
-    with closing(connect(path)) as db:
-        return db.execute("""SELECT SUM(json_extract(payload, '$.clicks')),
-            SUM(json_extract(payload, '$.views')), SUM(json_extract(payload, '$.installs'))
-            FROM effects WHERE platform=? AND dt='2026-12-17'""", (platform,)).fetchone()
-
-
-def _traffic_sample(metrics, daily):
-    # Observe the physical feed before actor, campaign and Shorts selection.
-    # Never expose the unfiltered totals, or judge health from a small group.
-    for metric in metrics:
-        platform, day = metric[:2]
-        if day >= '2026-12-18':
-            values = metric[6]
-            sample = daily[platform, day]
-            sample[0] += values.get('clicks', 0)
-            sample[1] += values.get('views', 0)
-            sample[2] += values.get('installs', 0)
-        yield metric
-
-
-def _traffic_gap(path, platform, day, clicks, views, installs):
-    if installs < 10:
-        return False
-    # Both signals collapsed. A zero on a single link or an installation
-    # rate above 100% by itself is not a collection failure.
-    if clicks * 5 < installs and views < installs:
-        return True
-    if '2026-12-18' <= day <= '2026-12-21':
-        c, v, n = _reference_traffic(path, platform)
-        return bool(n and c and v and clicks * n * 5 < c * installs * 3
-                    and views * n * 5 < v * installs * 3)
-    return False
-
-
-def _mark_traffic(report, params, path, daily):
-    affected = defaultdict(set)
-    for (platform, day), counts in daily.items():
-        if _traffic_gap(path, platform, day, *counts):
-            affected[platform].add(day)
-    gaps = {p: sorted(affected['youtube' if p == SHORTS else p]) for p in params['report_platforms']}
-    gaps = {p: dates for p, dates in gaps.items() if dates}
-    if not gaps:
-        return
-
-    def mark(row):
-        if row.get('data_status') == 'unavailable':
-            return
-        row.update(traffic_incomplete=True, install_rate=None)
-        for field in ('clicks', 'views'):
-            row['received_' + field] = row[field]
-            row[field] = None
-        if row.get('data_status') == 'complete':
-            row['data_status'] = 'partial'
-            row['traffic_only_partial'] = True
-
-    quality = report['quality']
-    quality['complete_except_traffic'] = quality['complete']
-    quality['complete'] = False
-    report['meta']['traffic_incomplete_dates'] = gaps
-    for p, dates in gaps.items():
-        mark(report['platform_totals'][p])
-        channel = quality['platforms'][p]
-        for item in (channel, *channel['sources'].values()):
-            item['traffic_incomplete_dates'] = dates
-            if item['state'] == 'complete':
-                item['state'] = 'partial'
-            if 'totals' in item:
-                mark(item['totals'])
-            # Keep the raw reconciliation identity intact for audit.
-            for key in ('source_totals', 'attributed_totals', 'unmatched_totals', 'excluded_totals'):
-                item[key].update(traffic_incomplete=True, install_rate=None)
-    for key in ('unmatched_totals', 'excluded_totals'):
-        quality[key].update(traffic_incomplete=True, install_rate=None)
-    mark(report['totals'])
-    for row in (*report['trend'], *report['all_rows']):
-        if any(p in gaps and ('date' not in row or row['date'] in gaps[p])
-               for p in row.get('platforms', params['report_platforms'])):
-            mark(row)
-    # Rebuild order, pages and top ten after removing incomplete denominators.
-    report.update(table_view(report['all_rows'], params))
-    report['warnings'].append('部分日期的落地页点击和访问回传不完整，相关安装率暂不计算。')
-
-
 def build_report(app, actor, query, *, include_titles=False, export=False):
     params = parameters(query, split_shorts=not app.get('SOCIAL_ANALYTICS_LEGACY_YOUTUBE'))
     root = configured_root(app)
@@ -213,8 +124,7 @@ def build_report(app, actor, query, *, include_titles=False, export=False):
     coverage = {key: [day for day in values if params['start'] <= day <= params['end']]
                 for key, values in manifest['coverage'].items()}
     with closing(connect(path)) as db:
-        daily = defaultdict(lambda: [0, 0, 0])
-        metrics = _traffic_sample(_effects.read(db, snapshot, params), daily)
+        metrics = _effects.read(db, snapshot, params)
         report = summarize(catalog, metrics, actor, params, manifest['generated_at'],
                            catalog_errors=errors, source_metadata=errors.source_metadata,
                            metric_coverage=coverage, iaa_coverage=manifest.get('iaa_coverage', {}),
@@ -247,6 +157,8 @@ def build_report(app, actor, query, *, include_titles=False, export=False):
     report['meta']['iaa_missing_dates'] = {source: dates for source, dates in missing.items() if dates}
     tt_pending = set(missing.get('tiktok:2250', ()))
     if tt_pending:
+        # Delayed ad revenue does not affect the counts in the insight table.
+        report['quality']['complete_except_iaa'] = report['quality']['complete']
         report['quality']['complete'] = False
         quality = report['quality']['platforms']['tiktok']
         for state in (quality, quality['sources']['2250']):
@@ -263,7 +175,6 @@ def build_report(app, actor, query, *, include_titles=False, export=False):
         report['warnings'].append('部分站点或日期的 IAA 广告收入待回传。总收入包含已到的充值和广告收入。')
     if params['start'] < manifest['start'] or params['end'] > manifest['end']:
         report['warnings'].append('所选日期包含尚未入仓的日期，缺失部分不按零统计。')
-    _mark_traffic(report, params, path, daily)
     if attach_titles:
         for row in report['all_rows']:
             row.update(title_values.get(row['drama'], {'drama_english_name': '', 'drama_english_status': 'missing'}))

@@ -29,7 +29,7 @@ def get(start, end, group="date,platform", export=False, extra=""):
     return json.loads(response.body)
 
 
-normal, start, end = "2026-12-17", "2026-12-18", "2026-12-21"
+normal, end = "2026-12-17", "2026-12-21"
 days = get(normal, end)
 observed = []
 for row in days["rows"]:
@@ -42,22 +42,28 @@ print(json.dumps(dict(version=manifest["version"], engine=engine_id(), rows=len(
                       receipt_hash=digest)), flush=True)
 if sys.argv[2] == "baseline":
     sys.exit()
-assert all(r["date"] == normal for r in days["ranking"])
-assert len(days["rows"]) == 25 and len(days["ranking"]) == 5
-assert days["trend"][0]["clicks"] and all(t["views"] is None for t in days["trend"][1:])
-assert days["totals"]["install_rate"] is None
-assert len(days["meta"]["traffic_incomplete_dates"]) == 5
-assert all(len(v) == 4 for v in days["meta"]["traffic_incomplete_dates"].values())
-assert len(get(normal, normal)["ranking"]) == 5
+baseline = json.loads(Path(sys.argv[2]).read_text().splitlines()[0])
+assert baseline["version"] == manifest["version"] and baseline["receipt_hash"] == digest
+assert len(days["rows"]) == 25 and len(days["ranking"]) == 10
+assert "traffic_incomplete_dates" not in days["meta"]
+assert all(row["views"] is not None for row in days["trend"])
 single = get(end, end, "platform")
-assert not single["ranking"] and len(single["rows"]) == 5
-for row in single["rows"]:
-    assert row["traffic_incomplete"] and row["clicks"] is row["views"] is row["install_rate"] is None
-    assert type(row["received_clicks"]) is int and type(row["received_views"]) is int
-assert get(end, end, extra="&platform=youtube_shorts")["totals"]["traffic_incomplete"]
+assert len(single["ranking"]) == len(single["rows"]) == 5
+for result in (days, single):
+    assert "待补齐" not in json.dumps(result, ensure_ascii=False)
+    for key in ("clicks", "views", "installs"):
+        assert sum(row[key] for row in result["rows"]) == result["totals"][key]
+    for row in [*result["rows"], *result["trend"], result["totals"]]:
+        assert type(row["clicks"]) is int and type(row["views"]) is int
+        rate = round(100 * row["installs"] / row["clicks"], 2) if row["clicks"] else None
+        assert row["install_rate"] == rate
 export = get(normal, end, export=True)
-assert len(export) == 25
-assert sum(row["点击安装率（%）"] == "暂不计算" for row in export) == 20
-print(json.dumps(dict(verified=True, csv=True, ranking=True, mixed_range=True, days=days["meta"]["traffic_incomplete_dates"],
-                      reported={r["platform"]: [r["received_clicks"], r["received_views"], r["installs"]]
-                                for r in single["rows"]})))
+assert len(export) == len(days["rows"])
+for row, text in zip(days["rows"], export):
+    assert str(row["clicks"]) == text["落地页点击"] and str(row["views"]) == text["落地页访问"]
+    assert "本组已回传点击（含正常日期）" not in text
+print(json.dumps(dict(verified=True, csv=True, ranking=True, mixed_range=True,
+                      reported={r["platform"]: [r["clicks"], r["views"], r["installs"]]
+                                for r in single["rows"]},
+                      totals=[single["totals"][k] for k in ("clicks", "views", "installs", "install_rate")],
+                      source_complete=single["quality"].get("complete_except_iaa", single["quality"]["complete"]))))

@@ -10,13 +10,13 @@ spec = importlib.util.spec_from_file_location("release", Path(__file__).parents[
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 release.FILES = {
-    "report.py": "3d7bd3570c06f945e44933fa51d8f40430097852",
-    "warehouse_reader.py": "0e36f97986a0b67d32c70337328be6af1ec2c206",
+    "report.py": "b8de8d256c3b41b322845921a5a62ce8b2ae56cc",
+    "warehouse_reader.py": "a795aecf9403f60dfbe37d31277a18102a3011a1",
 }
 release.FALLBACK = release.FILES.copy()
 release.ASSETS = {
-    "social-analytics.js": "d7f6cf21897431a317731eb8116b342060299322",
-    "social-analytics.html": "995de0acb5a434ad29ee7bdfa81360fc0f25df2e",
+    "social-analytics.js": "31ef8b2d137fcf2d1e6d49d54ce8ce52e5195772",
+    "social-analytics.html": "9dc575e36e973b279830331d4b8a00527d64a9a0",
 }
 
 original_change = release.change_files

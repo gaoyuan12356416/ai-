@@ -1,4 +1,4 @@
-"""Reproduce the partial feed through the verified snapshot, API, cache and CSV."""
+"""Report observed clicks and views through the snapshot, API, cache and CSV."""
 import csv
 import io
 import json
@@ -55,54 +55,52 @@ class LandingTraffic(unittest.TestCase):
             return list(csv.DictReader(io.StringIO(r.body.decode('utf-8-sig'))))
         return json.loads(r.body)
 
-    def test_split_ranking_totals_and_recovery(self):
+    def test_low_and_zero_traffic_are_kept_in_totals_and_rankings(self):
         result = self.get()
-        self.assertEqual(result['meta']['traffic_incomplete_dates'], {'youtube': [GAP]})
-        self.assertEqual([row['platform'] for row in result['ranking']], ['x'])
-        self.assertEqual(result['rows'][0]['clicks'], 700)
-        self.assertEqual(result['rows'][1]['received_views'], 10)
-        self.assertEqual(result['totals']['received_clicks'], 701)
-        for k in ['clicks', 'views', 'install_rate']:
-            self.assertIsNone(result['totals'][k])
+        self.assertNotIn('traffic_incomplete_dates', result['meta'])
+        self.assertTrue(result['quality']['complete'])
+        self.assertEqual([row['platform'] for row in result['ranking']], ['x', 'youtube'])
+        self.assertEqual([(row['clicks'], row['views']) for row in result['rows']], [(700, 1100), (1, 10)])
+        self.assertEqual(result['rows'][1]['install_rate'], 10000)
+        self.assertEqual(result['totals']['clicks'], 701)
+        self.assertEqual(result['totals']['views'], 1110)
         self.assertEqual(result['totals']['installs'], 200)
+        self.assertEqual(result['totals']['install_rate'], 28.53)
         self.assertEqual(result['totals']['revenue_cents'], 402)
-        self.assertEqual(result['platform_totals']['x']['install_rate'], 14.29)
-        self.assertTrue(result['quality']['complete_except_traffic'])
         shorts = self.get(extra='&platform=youtube_shorts')
-        self.assertEqual(shorts['totals']['received_clicks'], 0)
-        self.assertIsNone(shorts['totals']['views'])
-        self.assertEqual(self.get(extra='&platform=youtube_shorts', start=OK, end=OK)['totals']['clicks'], 0)
+        self.assertEqual((shorts['totals']['clicks'], shorts['totals']['views']), (0, 0))
+        self.assertIsNone(shorts['totals']['install_rate'])
+        self.assertEqual(shorts['ranking'][0]['clicks'], 0)
         other = self.get(actor=dict(ACTOR, role='user', user_id='bob'))
         self.assertFalse(other['rows'])
-        self.assertEqual(other['totals']['received_clicks'], 0)
+        self.assertEqual(other['totals']['clicks'], 0)
         self.publish('next', restored=True)
         fixed = self.get()
-        self.assertNotIn('traffic_incomplete_dates', fixed['meta'])
         self.assertEqual(fixed['totals']['clicks'], 1400)
         self.assertEqual(fixed['totals']['revenue_cents'], result['totals']['revenue_cents'])
 
     def test_mixed_days_csv_and_prepared(self):
-        rows = self.get(start=OK, end=CUT, extra='&platform=youtube', export=True)
-        normal, partial = rows
+        normal, low = self.get(start=OK, end=CUT, extra='&platform=youtube', export=True)
         self.assertEqual(normal['落地页点击'], '700')
-        self.assertEqual(partial['落地页点击'], '待补齐')
-        self.assertEqual(partial['点击安装率（%）'], '暂不计算')
-        self.assertEqual(partial['本组已回传点击（含正常日期）'], '300')
+        self.assertEqual(low['落地页点击'], '300')
+        self.assertEqual(low['落地页访问'], '500')
+        self.assertEqual(low['点击安装率（%）'], '33.33')
+        self.assertNotIn('本组已回传点击（含正常日期）', low)
         self.assertEqual(self.get(start=OK, end=CUT, extra='&platform=youtube', groups='platform')
-                         ['totals']['received_clicks'], 1000)
+                         ['totals']['clicks'], 1000)
         app = dict(SOCIAL_ANALYTICS_WAREHOUSE_ROOT=self.root, SOCIAL_ANALYTICS_BUILDING_VIEWS=True)
         query = dict(start=[OK], end=[CUT], group_by=['date,platform'])
         report = warehouse_reader.build_report(app, ACTOR, query)
         directory = prepared_views.directory_for(self.root, 'first', datetime.now(timezone.utc).date())
         directory.mkdir(parents=True)
-        prepared_views.view_path(directory, ACTOR, OK, CUT, ['date','platform']).write_bytes(
+        prepared_views.view_path(directory, ACTOR, OK, CUT, ['date', 'platform']).write_bytes(
             prepared_views.pack_report(report))
         response = self.get(start=OK, end=CUT, extra='')
-        self.assertIsNone(response['trend'][1]['views'])
-        self.assertEqual(response['trend'][0]['views'], 2200)
-        self.assertTrue(all(row['clicks'] is not None for row in response['ranking']))
+        self.assertEqual([day['views'] for day in response['trend']], [2200, 1600])
+        self.assertTrue(any(row['clicks'] == 300 for row in response['ranking']))
 
-    def test_ongoing_collapse_requires_both_signals_and_volume(self):
-        for values, expected in [((1, 1, 3), False), ((0, 300, 20), False), ((1, 2, 30), True),
-                                 ((100, 120, 110), False)]:
-            self.assertEqual(warehouse_reader._traffic_gap(None, 'x', '2026-12-22', *values), expected)
+    def test_missing_source_day_stays_unknown(self):
+        missing = self.get(start='2026-12-19', end='2026-12-19', extra='&platform=youtube')
+        self.assertEqual(missing['quality']['missing_dates'], ['2026-12-19'])
+        self.assertIsNone(missing['totals']['clicks'])
+        self.assertIsNone(missing['totals']['views'])
