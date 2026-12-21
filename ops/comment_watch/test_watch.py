@@ -26,7 +26,7 @@ class TestFacebookCycle(unittest.TestCase):
     def test_pacing_and_due(self):
         from run import FacebookPace,next_due
         pace=FacebookPace(48,0)
-        self.assertEqual(pace.budget(0,12),0)
+        self.assertEqual(pace.budget(0,18),0)
         for n in range(25,160,25):pace.budget(n,0)
         self.assertEqual(pace.cap,48)
         pace.throttle(160)
@@ -34,10 +34,34 @@ class TestFacebookCycle(unittest.TestCase):
         self.assertEqual(pace.cap,24)
         self.assertEqual(pace.budget(162,25),0)
         pace.budget(253,0)
-        self.assertEqual(pace.cap,30)
+        self.assertEqual(pace.cap,32)
         self.assertEqual(next_due("fb",900,11,25,""),911)
         self.assertEqual(next_due("fb",900,11,25,"readonly_source"),85)
         self.assertEqual(next_due("youtube",2700,11,25,""),2725)
+
+    def test_prefetch_groups_not_fragmented_by_worker_slots(self):
+        from run import PageBatches
+        from unittest.mock import Mock
+        from concurrent.futures import Future
+        pool=Mock()
+        prepared=Future()
+        pool.submit.return_value=prepared
+        group=PageBatches()
+        pages={str(i):None for i in range(1000,1017)}
+        due={x:100 for x in pages}
+        self.assertEqual(group.take(pool,pages,due,{},97,1),{})
+        self.assertEqual(len(pool.submit.call_args.args[1]),16)
+        self.assertEqual(group.take(pool,pages,due,{},98,5),{})
+        prepared.set_result({})
+        self.assertEqual(group.take(pool,pages,due,{},99,6),{})
+        self.assertEqual(pool.submit.call_count,1)
+        pages.pop("1000")
+        picked=group.take(pool,pages,due,{},100,1)
+        self.assertEqual(list(picked),["1001"])
+        second=group.take(pool,pages,due,picked,101,18)
+        self.assertEqual(len(second),15)
+        self.assertFalse(set(second) & set(picked))
+        self.assertEqual(pool.submit.call_count,2)
 
     def test_separate_page_credentials(self):
         import facebook

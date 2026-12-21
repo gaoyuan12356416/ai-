@@ -32,8 +32,8 @@ class FacebookPace:
     """Limit starts and in-flight requests separately. Drain only on real rate limits."""
     def __init__(self,maximum,now):
         self.maximum=maximum
-        self.cap=min(12,maximum)
-        self.increase=now+25
+        self.cap=min(18,maximum)
+        self.increase=now+20
         self.last=now
         self.reduced=now-60
         self.credit=8.
@@ -49,13 +49,29 @@ class FacebookPace:
 
     def budget(self,now,busy):
         if now>=self.increase:
-            self.cap=min(self.maximum,self.cap+6)
-            self.increase=now+25
+            self.cap=min(self.maximum,self.cap+8)
+            self.increase=now+20
         self.credit=min(8.,self.credit+(now-self.last)*min(10.,self.cap/3))
         self.last=now
-        # Group read-only credential fetches. A slow page occupies only its own slot.
-        if self.credit<min(self.cap,6):return 0
         return max(0,min(self.cap-busy,int(self.credit)))
+
+class PageBatches:
+    """Fill read-only batches independently of individual workers finishing."""
+    def __init__(self):
+        self.pending={}
+
+    def take(self,pool,items,due,running,now,slots):
+        for x,(f,t) in list(self.pending.items()):
+            if x not in items or now-t>45:self.pending.pop(x)
+        # Prepare the next group a few seconds ahead. Dispatch only after it is due.
+        if len(self.pending)<=32:
+            ready=sorted((x for x in items if x not in running and x not in self.pending
+                          and due.get(x,0)<=now+4),key=lambda x:due.get(x,0))[:16]
+            if ready and (len(ready)==16 or due.get(ready[0],0)<=now):
+                fetch=pool.submit(facebook.credentials_many,ready)
+                self.pending.update((x,(fetch,now)) for x in ready)
+        batch=[x for x,(f,t) in self.pending.items() if f.done() and due.get(x,0)<=now][:slots]
+        return {x:self.pending.pop(x)[0] for x in batch}
 
 def next_due(lane,period,started,finished,error):
     if lane=="fb":
@@ -92,6 +108,7 @@ def run(lane,dry):
     running={}
     started={}
     pace=FacebookPace(parallel,time.monotonic()) if lane=="fb" else None
+    groups=PageBatches() if pace else None
     items={}
     waiting=0
     due={}
@@ -124,15 +141,16 @@ def run(lane,dry):
                 if pace and answer.get("limited"):pace.throttle(time.monotonic())
                 if 'records' not in answer:fault=answer['error']
             slots=pace.budget(time.monotonic(),len(running)) if pace else parallel-len(running)
-            if slots and not stop.is_set():
-                ready=sorted((x for x in items if x not in running and due.get(x,0)<=now),key=lambda x:due.get(x,0))
-                batch=ready[:slots]
-                if batch and pace:
-                    fetch=loaders.submit(facebook.credentials_many,batch)
+            if not stop.is_set() and (slots or pace):
+                if pace:
+                    batch=groups.take(loaders,items,due,running,now,slots)
                     pace.credit-=len(batch)
-                for x in batch:
+                else:
+                    ready=sorted((x for x in items if x not in running and due.get(x,0)<=now),key=lambda x:due.get(x,0))
+                    batch={x:items[x] for x in ready[:slots]}
+                for x,info in batch.items():
                     started[x]=now
-                    running[x]=pool.submit(execute,cls,lane,x,fetch if pace else items[x],False)
+                    running[x]=pool.submit(execute,cls,lane,x,info,False)
             if now>=publish:
                 status(lane,db,items,waiting,fault,len(running),pace)
                 publish=now+15
