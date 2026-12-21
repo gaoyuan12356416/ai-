@@ -52,21 +52,24 @@
     return `${subtotal}<small>覆盖 ${number(row.coverage?.[key] || 0)}/${number(row.post_days ?? row.post_count)} 帖日</small>`;
   }
 
-  function materialRow(row, index, groups) {
+  function materialRow(row, index, columns) {
     const metrics = ['views', 'likes', 'comments', 'shares', 'bookmarks', 'revenue_cents'];
+    const english = row.drama_english_name ||
+      ({ ambiguous: '英文名待核实', unavailable: '英文名暂不可用' }[row.drama_english_status] || '暂无英文名');
     const cells = {
       date: escape(row.data_date),
-      drama: `${escape(row.drama_name || '未匹配剧名')}<small>${escape(row.content_id)} · ${escape(row.catalog)}</small>`,
+      drama: `<div class="dimension-cell" dir="auto">${escape(row.drama_name || '未匹配剧名')}</div><small>${escape(row.content_id)} · ${escape(row.catalog)}</small>`,
+      drama_english_name: `<div class="dimension-cell">${escape(english)}</div>`,
       resource: `${escape(row.resource_id || '未匹配资源 ID')}<small>${escape(row.catalog)}</small>`,
       channel: label(row.channel),
       material: `<a href="#detail" data-detail="${index}">${escape(row.material_id)}</a>
       <div class="name" title="${escape(row.material_name)}">${escape(row.material_name || '未命名素材')}</div>
       ${row.product ? `<small>${[row.product, row.language, row.drama_name || row.content_id].filter(Boolean).map(escape).join(' · ')}</small>` : ''}`,
     };
-    return `<tr>${groups.map(key => `<td>${cells[key]}</td>`).join('')}
+    return `<tr>${columns.map(key => `<td>${cells[key]}</td>`).join('')}
       <td>${number(row.post_count)}</td><td>${number(row.account_count)}</td>
       ${metrics.map(key => `<td>${metric(row, key)}</td>`).join('')}
-      ${groups.includes('date') ? `<td>${row.metrics_at ? escape(time(row.metrics_at)) : '无当日快照'}${row.missing_posts ? `<small>数据不完整 ${number(row.missing_posts)} 帖</small>` : ''}</td>` : ''}</tr>`;
+      ${columns.includes('date') ? `<td>${row.metrics_at ? escape(time(row.metrics_at)) : '无当日快照'}${row.missing_posts ? `<small>数据不完整 ${number(row.missing_posts)} 帖</small>` : ''}</td>` : ''}</tr>`;
   }
 
   function renderSummary(data) {
@@ -116,6 +119,7 @@
     const request = ++state.request;
     const query = params();
     const groups = selectedGroups();
+    const columns = groups.flatMap(key => key === 'drama' ? [key, 'drama_english_name'] : [key]);
     $('columnHead').querySelector('[data-sort="data_date"]').closest('th').hidden = !groups.includes('date');
     for (const th of $('columnHead').querySelectorAll('[data-group]')) th.hidden = !groups.includes(th.dataset.group);
     const span = $('columnHead').querySelectorAll('th:not([hidden])').length;
@@ -126,7 +130,7 @@
       if (request !== state.request) return;
       state.items = data.items;
       state.appliedQuery = query.toString();
-      $('rows').innerHTML = data.items.map((row, index) => materialRow(row, index, groups)).join('') ||
+      $('rows').innerHTML = data.items.map((row, index) => materialRow(row, index, columns)).join('') ||
         `<tr><td class="empty-table" colspan="${span}">所选日期和筛选条件下没有数据。</td></tr>`;
       $('count').textContent = `共 ${number(data.total)} 组 · 第 ${number(data.page)} 页`;
       $('prev').disabled = data.page <= 1;

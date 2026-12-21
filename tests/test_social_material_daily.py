@@ -4,7 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from features.social_material_effects import data, daily, report, resources
 
@@ -121,11 +121,50 @@ class DailyReportTest(unittest.TestCase):
         self.assertEqual(self.query(view='posts',resource_missing='1')['total'],1)
 
     def test_resource_lookup_rejects_conflicts_and_case_mismatches(self):
-        from unittest.mock import Mock
         reader = Mock()
         reader.query.return_value = [dict(id=cid,code=code) for cid,code in (
             ('A','008'),('A','008'),('B','R1'),('B','R2'),('C','0'),('a','009'))]
         self.assertEqual(resources.resolve('dramawave',['A','B','C'],reader),{'A':'008'})
+
+    def test_english_titles_follow_drama_without_splitting_groups(self):
+        mapping = {'dramawave': {'es':'03', 'id':'03', 'en':'04', 'fr':'04', 'other':'05'},
+                   'moboreels': {'es':'03'}}
+        rows = [post(str(i), content_id=cid, catalog=cat, views=i, published_at='2026-11-26T00:00:00Z')
+                for i,(cat,cid) in enumerate(((cat,cid) for cat in mapping for cid in mapping[cat]), 1)]
+        self.publish('2026-11-26', rows)
+        groups = 'date,drama,channel,material'
+        before = self.query(group_by=groups)
+        self.assertEqual({r['drama_english_status'] for r in before['items']}, {'unavailable'})
+        reader = Mock()
+        reader.query.side_effect = [
+            [dict(id='a',code='03',name='Shared'), dict(id='b',code='03',name='Shared (Dubbed)'),
+             dict(id='en',code='04',name='First'), dict(id='EN',code='04',name='Second')],
+            [dict(id='a',code='03',name='Other product')]]
+        resources.refresh_english(self.root, mapping, reader)
+        self.assertIn("app_id=1479 AND language='en'", reader.query.call_args_list[0].args[0][0])
+        self.assertIn("app_id=2373 AND language='en'", reader.query.call_args_list[1].args[0][0])
+        after = self.query(group_by=groups)
+        found = {(r['catalog'],r['content_id']):(r['drama_english_name'], r['drama_english_status'])
+                 for r in after['items']}
+        self.assertEqual(found, {
+            ('dramawave','es'):('Shared','matched'), ('dramawave','id'):('Shared','matched'),
+            ('dramawave','en'):('First','matched'), ('dramawave','fr'):('','ambiguous'),
+            ('dramawave','other'):('','missing'), ('moboreels','es'):('Other product','matched')})
+        for field in ('total','summary','coverage','post_count','group_by'):
+            self.assertEqual(before[field], after[field])
+        self.assertNotIn('drama_english_name', self.query(group_by='channel')['items'][0])
+
+    def test_failed_title_read_preserves_last_good_product_and_refreshes_others(self):
+        resources.save(self.root / resources.TITLE_FILE.format('dramawave'), {'drama1':'Last good'})
+        reader = Mock()
+        reader.query.side_effect = [TimeoutError(), [dict(id='other',code='02',name='Fresh')]]
+        mapping = {'dramawave': {'drama1':'01'}, 'moboreels': {'other':'02'}}
+        with patch('builtins.print') as log:
+            resources.refresh_english(self.root, mapping, reader)
+        self.assertIn('english_titles_refresh_failed', log.call_args.args[0])
+        rows = [post(), post('2',catalog='moboreels',content_id='other')]
+        resources.add_english_titles(rows, self.root)
+        self.assertEqual([r['drama_english_name'] for r in rows], ['Last good','Fresh'])
 
     def test_beijing_midnight_new_posts_and_utc_income(self):
         income = dict(start='2026-11-25',end='2026-11-26',missing=[],daily={'2026-11-25':30,'2026-11-26':40})

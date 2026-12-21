@@ -11,7 +11,7 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = 'bb35e1ee2a6dff089e63aa8994e8b37251902d2d'
+BASE = '1fbbda7a5737bef46e64b20d03e2f28cc3d672e2'
 BACKUP = ROOT.parent / 'backup'
 REPORT = Path('/opt/social-material-effects/current/features/social_material_effects')
 PATHS = {'report': REPORT, 'main': Path('/root/drama_material_service/static'),
