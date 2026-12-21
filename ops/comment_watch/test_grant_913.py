@@ -64,7 +64,13 @@ class Test913(TestCase):
         gs['1'].pages.return_value=[dict(id='1234')]
         gs['1'].tasks.return_value=gs['76'].tasks.return_value=[]
         gs['1'].api.side_effect=g.Failure('transport_ReadTimeout')
-        with tempfile.TemporaryDirectory() as td,patch.object(g,'RECEIPTS',Path(td)),patch.object(g,'current',return_value=True),patch.object(g.time,'sleep'):
+        with tempfile.TemporaryDirectory() as td,patch.object(g,'ROOT',Path(td)),patch.object(g,'RECEIPTS',Path(td)),patch.object(g,'current',return_value=True),patch.object(g.time,'sleep'):
+            marker=Path(td)/'restriction.json'
+            marker.write_text('{}')
+            with self.assertRaisesRegex(g.Failure,'paused'):
+                g.one(gs,'1234',None,{'1234'},{'1234'},False)
+            gs['1'].api.assert_not_called()
+            marker.unlink()
             for _ in range(2):
                 self.assertFalse(g.one(gs,'1234',None,{'1234'},{'1234'},False)['confirmed'])
             gs['1'].api.assert_called_once()
