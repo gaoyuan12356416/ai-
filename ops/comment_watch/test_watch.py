@@ -47,21 +47,36 @@ class TestFacebookCycle(unittest.TestCase):
         prepared=Future()
         pool.submit.return_value=prepared
         group=PageBatches()
-        pages={str(i):None for i in range(1000,1017)}
+        pages={str(i):None for i in range(1000,1065)}
         due={x:100 for x in pages}
-        self.assertEqual(group.take(pool,pages,due,{},97,1),{})
-        self.assertEqual(len(pool.submit.call_args.args[1]),16)
-        self.assertEqual(group.take(pool,pages,due,{},98,5),{})
+        self.assertEqual(group.take(pool,pages,due,{},85,1),{})
+        self.assertEqual(len(pool.submit.call_args.args[1]),64)
+        self.assertEqual(group.take(pool,pages,due,{},89,5),{})
         prepared.set_result({})
-        self.assertEqual(group.take(pool,pages,due,{},99,6),{})
+        self.assertEqual(group.take(pool,pages,due,{},93,6),{})
         self.assertEqual(pool.submit.call_count,1)
         pages.pop("1000")
         picked=group.take(pool,pages,due,{},100,1)
         self.assertEqual(list(picked),["1001"])
-        second=group.take(pool,pages,due,picked,101,18)
-        self.assertEqual(len(second),15)
+        second=group.take(pool,pages,due,picked,101,64)
+        self.assertEqual(len(second),63)
         self.assertFalse(set(second) & set(picked))
         self.assertEqual(pool.submit.call_count,2)
+
+    def test_only_transient_reads_retried(self):
+        from unittest.mock import Mock
+        w=object.__new__(Facebook)
+        with patch.dict(engine.env,{"FB_GRAPH_API_VERSION":"v24.0"}),patch("facebook.time.sleep"):
+            w.request=Mock(side_effect=[Fault("http_500:1"),{"id":"1000"}])
+            self.assertEqual(w.api("me",fields="id"),{"id":"1000"})
+            self.assertEqual(w.request.call_count,2)
+            for error in [Fault("ReadTimeout",True),Fault("ConnectionError"),Fault("http_500:1")]:
+                w.request=Mock(side_effect=error)
+                with self.assertRaises(Fault):w.api("1234","POST",is_hidden="true")
+                w.request.assert_called_once()
+            w.request=Mock(side_effect=Fault("http_400:10"))
+            with self.assertRaises(Fault):w.api("1234/published_posts")
+            w.request.assert_called_once()
 
     def test_separate_page_credentials(self):
         import facebook

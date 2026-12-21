@@ -8,6 +8,7 @@ from engine import Monitor, Comment, Fault, source, env, clock, timestamp, reaso
 
 FIELDS="id,message,created_time,is_hidden,can_hide,attachment,parent"
 URL="https://graph.facebook.com/"
+FETCH_SIZE=64
 # Prefer a page operator that has previously read user content. No token is cached.
 PREFERRED={}
 
@@ -25,7 +26,7 @@ def credentials(page):
 
 def credentials_many(pages):
     # One short read-only query per group. Never reuse a token across Pages or rounds.
-    if not 1<=len(pages)<=16 or any(not re.fullmatch("[0-9]{4,28}",p) for p in pages) or env["FB_AUTO_MYSQL_PORT"]!="63350" or env["FB_AUTO_MYSQL_HOST"]!="101.32.56.53":
+    if not 1<=len(pages)<=FETCH_SIZE or any(not re.fullmatch("[0-9]{4,28}",p) for p in pages) or env["FB_AUTO_MYSQL_PORT"]!="63350" or env["FB_AUTO_MYSQL_HOST"]!="101.32.56.53":
         raise Fault("source_invalid")
     ids=",".join("'"+p+"'" for p in pages)
     cmd=["/usr/bin/mysql","--protocol=tcp","-h","101.32.56.53","-P","63350","-u",env["FB_AUTO_MYSQL_USER"],
@@ -35,7 +36,7 @@ def credentials_many(pages):
          "WHERE page_id IN ("+ids+") AND status<>1 AND TRIM(page_access_token)<>'' AND fb_user_id<>'' ORDER BY page_id,fb_user_id; COMMIT"]
     for attempt in range(2):
         try:
-            p=subprocess.run(cmd,env=dict(env,MYSQL_PWD=env["FB_AUTO_MYSQL_PASSWORD"]),capture_output=True,timeout=15)
+            p=subprocess.run(cmd,env=dict(env,MYSQL_PWD=env["FB_AUTO_MYSQL_PASSWORD"]),capture_output=True,timeout=24)
             rows=p.stdout.splitlines()
             if not p.returncode and rows[:1]==[b'1']:break
         except subprocess.TimeoutExpired:pass
@@ -71,7 +72,14 @@ class Facebook(Monitor):
 
     def api(self,path,method="GET",**p):
         if not re.fullmatch(r"me|[0-9_]+(?:/comments|/published_posts|/videos)?",path):raise Fault("invalid_id")
-        return self.request(URL+env['FB_GRAPH_API_VERSION']+"/"+path,method,**({"params":p} if method=="GET" else {"data":p}))
+        url=URL+env['FB_GRAPH_API_VERSION']+"/"+path
+        if method!="GET":return self.request(url,method,data=p)
+        try:return self.request(url,method,params=p)
+        except Fault as e:
+            # A single retry for transient reads only. Never resubmit any write.
+            if self.limited or e.uncertain or e.code not in ("ConnectionError","ReadTimeout","http_500:1"):raise
+            time.sleep(.5)
+            return self.request(url,method,params=p)
 
     def login(self):
         batch=getattr(self,"info",None)

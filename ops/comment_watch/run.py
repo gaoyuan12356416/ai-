@@ -62,12 +62,13 @@ class PageBatches:
 
     def take(self,pool,items,due,running,now,slots):
         for x,(f,t) in list(self.pending.items()):
-            if x not in items or now-t>45:self.pending.pop(x)
+            if x not in items or (f.done() and now-t>60):self.pending.pop(x)
         # Prepare the next group a few seconds ahead. Dispatch only after it is due.
-        if len(self.pending)<=32:
+        size=facebook.FETCH_SIZE
+        if len(self.pending)<=size:
             ready=sorted((x for x in items if x not in running and x not in self.pending
-                          and due.get(x,0)<=now+4),key=lambda x:due.get(x,0))[:16]
-            if ready and (len(ready)==16 or due.get(ready[0],0)<=now):
+                          and due.get(x,0)<=now+15),key=lambda x:due.get(x,0))[:size]
+            if ready and (len(ready)==size or due.get(ready[0],0)<=now+6):
                 fetch=pool.submit(facebook.credentials_many,ready)
                 self.pending.update((x,(fetch,now)) for x in ready)
         batch=[x for x,(f,t) in self.pending.items() if f.done() and due.get(x,0)<=now][:slots]
@@ -113,7 +114,7 @@ def run(lane,dry):
     waiting=0
     due={}
     fault=""
-    with futures.ThreadPoolExecutor(max_workers=parallel) as pool, futures.ThreadPoolExecutor(max_workers=3) as loaders:
+    with futures.ThreadPoolExecutor(max_workers=parallel) as pool, futures.ThreadPoolExecutor(max_workers=2) as loaders:
         while not stop.is_set():
             now=int(clock())
             if now>=check:
