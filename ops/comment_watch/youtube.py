@@ -1,0 +1,116 @@
+import sys
+from types import SimpleNamespace
+from engine import Monitor,Comment,Fault,source,env,timestamp,reason
+
+def services():
+    if "/root/drama_material_service" not in sys.path:
+        sys.path.insert(1,"/root/drama_material_service")
+    from features.youtube_auto_publish.runtime import readonly_runner
+    from features.drama_synthesis.youtube import YouTubeCredentialRepository,YouTubeHTTPClient
+    app=SimpleNamespace(MYSQL_PASSWORD=env.get('DRAMA_DB_PASSWORD') or env.get('ADMIN_MAPPING_MYSQL_PASSWORD',''),
+        MYSQL_USER=env.get('DRAMA_DB_USER') or env.get('ADMIN_MAPPING_MYSQL_USER',''))
+    reader=readonly_runner(app)
+    return reader,YouTubeCredentialRepository(reader,schema=env.get('DRAMA_DB_NAME','kunlunads_dev')),YouTubeHTTPClient(timeout=30)
+
+def inventory():
+    with source(env["DRAMA_JOB_DB_PATH"]) as db:
+        removed={x[0] for x in db.execute("select channel_id from youtube_channel_removal where removed=1")}
+        products={str(x[0]) for x in db.execute("select distinct app_id from drama_youtube_publish where status='published'") if str(x[0]).isdecimal()}
+    if not products:return {},0
+    reader,_,_=services()
+    rows=reader("""SELECT ch.app_id,ch.id,ch.channel_id,MAX(a.id) FROM kunlunads_dev.ads_youtube_channels ch
+        JOIN kunlunads_dev.ads_youtube_accounts a ON a.channel_id=ch.id
+        WHERE ch.channel_status=1 AND ch.app_id IN ("""+",".join(products)+""") AND ch.channel_id<>''
+        GROUP BY ch.app_id,ch.id,ch.channel_id""")
+    return {cid:(app,local,aid) for app,local,cid,aid in rows if cid not in removed},0
+
+def ytcomment(t,video):
+    sp=t["snippet"]
+    return Comment(t["id"],timestamp(sp["publishedAt"]),sp.get("textOriginal") or sp.get("textDisplay",""),
+        video,sp.get("parentId",""),sp.get("moderationStatus","published")!="published")
+
+class YouTube(Monitor):
+    def login(self):
+        _,repo,cli=services()
+        app,local,aid=self.info
+        c=repo.credential(app_id=app,channel_local_id=local,account_id=aid,expected_channel_id=self.account)
+        if not c.capabilities["comment_eligible"]:raise Fault("youtube.force-ssl")
+        token=cli.refresh_access_token(c)
+        cli.verify_channel_identity(token,self.account)
+        self.client.headers["Authorization"]="Bearer "+token
+
+    def api(self,path,method="GET",**p):
+        return self.request("https://www.googleapis.com/youtube/v3/"+path,method,params=p)
+
+    def lookup(self,c):
+        j=self.api("commentThreads",part="snippet",id=c.parent or c.id,textFormat="plainText")
+        if not j.get('items'):return None
+        thread=j["items"][0]["snippet"]
+        if thread.get("channelId")!=self.account or thread.get("videoId")!=c.post:raise Fault("thread_mismatch")
+        t=thread["topLevelComment"]
+        if c.parent:
+            if t["id"]!=c.parent:raise Fault("parent_mismatch")
+            reply=self.api("comments",part="snippet",id=c.id,textFormat="plainText")
+            if not reply.get("items"):return None
+            t=reply["items"][0]
+            if t["snippet"].get("parentId")!=c.parent:raise Fault("parent_mismatch")
+        if t["id"]!=c.id:raise Fault("comment_mismatch")
+        return ytcomment(t,c.post)
+
+    def hide(self,c):
+        self.api("comments/setModerationStatus","POST",id=c.id,moderationStatus="heldForReview")
+        return "accepted"
+
+    def confirm(self,c):
+        token=None
+        for _ in range(3):
+            j=self.api("commentThreads",part="snippet,replies",videoId=c.post,
+                moderationStatus="heldForReview",maxResults=100,pageToken=token,textFormat="plainText")
+            for th in j.get("items",[]):
+                for item in [th["snippet"]["topLevelComment"]]+th.get("replies",{}).get("comments",[]):
+                    if item["id"]==c.id and item["snippet"].get("moderationStatus")=="heldForReview":return True
+            token=j.get("nextPageToken")
+            if not token:break
+        return False
+
+    def threads(self,token=None):
+        return self.api("commentThreads",allThreadsRelatedToChannelId=self.account,
+            part="snippet,replies",maxResults=100,moderationStatus="published",order="time",
+            textFormat="plainText",pageToken=token)
+
+    def scan(self):
+        head=self.threads()
+        token=self.pos.get("cursor")
+        batches=[head]
+        if token:
+            try:batches.append(self.threads(token))
+            except Fault as e:
+                if "invalidPageToken" not in e.code:raise
+                self.err=e.code
+        # Do not cut off a thread by its root date. Embedded replies may be truncated.
+        work=self.pos.get("replies",[])
+        seen=set()
+        for j in batches:
+            for th in j.get("items",[]):
+                sp=th["snippet"]
+                if sp.get('channelId')!=self.account or not sp.get('videoId'):continue
+                root=sp["topLevelComment"]
+                if root["id"] in seen:continue
+                seen.add(root["id"])
+                replies=th.get("replies",{}).get("comments",[])
+                for item in [root]+replies:
+                    try:self.visit(ytcomment(item,sp["videoId"]))
+                    except Exception as e:self.err=reason(e)
+                if sp["totalReplyCount"]>len(replies) and not any(w[0]==root['id'] for w in work):
+                    work.append([root["id"],sp["videoId"],None])
+        self.pos["cursor"]=batches[-1].get("nextPageToken")
+        for _ in range(min(len(work),5)):
+            parent,video,token=work.pop(0)
+            try:
+                j=self.api("comments",parentId=parent,part="snippet",pageToken=token,maxResults=100,textFormat="plainText")
+                for item in j.get("items",[]):self.visit(ytcomment(item,video))
+                if j.get("nextPageToken"):work.append([parent,video,j["nextPageToken"]])
+            except Exception as e:
+                self.err=reason(e)
+                if "404" not in self.err:work.append([parent,video,None])
+        self.pos["replies"]=work

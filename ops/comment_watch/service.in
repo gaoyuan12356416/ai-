@@ -1,0 +1,23 @@
+[Unit]
+Description=Social comment moderation @LANE@
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/comment-watch
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+SupplementaryGroups=comment-watch
+WorkingDirectory=/opt/comment-watch/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+@ENV@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -B @EXEC@
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=infinity
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

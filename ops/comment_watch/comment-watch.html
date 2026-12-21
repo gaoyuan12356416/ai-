@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>评论巡检 · AI 自动后台</title>
+<link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
+<link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+<link rel="stylesheet" href="/comment-watch.css?v=1221a">
+</head><body>
+<div class="app"><aside class="sidebar"><div class="brand"><div class="brand-mark">剧</div><div><strong>AI自动后台</strong><small>内容制作与发布管理</small></div></div>
+<nav id="quickNav" class="nav" aria-label="后台主导航"></nav></aside>
+<main class="main watch">
+<header class="topbar"><div><h1>评论巡检</h1><p id="since">正在核对登录状态…</p></div>
+<div class="toolbar"><div class="user-card" id="userCard"></div>
+<button class="btn btn-secondary" id="authButton">登录</button><button class="btn btn-secondary" id="refresh">刷新状态</button></div></header>
+<div id="notice" role="status" hidden></div>
+<div id="body" hidden>
+<section id="platforms" aria-label="各平台巡检状态"></section>
+<section class="box"><div class="line"><h2>域名白名单</h2><span id="version"></span></div>
+<p>每行一个域名，同时放行其子域名。同一条评论中只要出现一个名单外链接，就会屏蔽整条评论。修改后不会恢复已屏蔽的评论。</p>
+<div class="grid"><div><textarea id="names" rows="7" spellcheck="false" aria-label="允许的域名" readonly></textarea>
+<div class="line"><small id="count"></small><div id="controls" hidden><button id="undo" class="btn btn-secondary">放弃修改</button> <button id="save" class="btn btn-primary">保存白名单</button></div></div>
+<div id="result" role="status"></div></div><div id="preview" hidden><h3>试判评论</h3>
+<p>按左侧当前内容判断，未保存的修改也可试用。不会打开链接或改变评论。</p>
+<textarea id="sample" rows="3" aria-label="待试判的评论" placeholder="粘贴含链接的评论…"></textarea>
+<button id="test" class="btn btn-secondary">查看判断结果</button><div id="verdict" role="status"></div></div></div>
+</section>
+<section class="box" id="activity"><div class="line"><h2>近期处置</h2>
+<select id="filter" aria-label="筛选平台"><option value="">全部平台</option><option value="fb">Facebook</option><option value="youtube">YouTube</option><option value="tt">TikTok</option><option value="x">X</option></select></div>
+<p>仅保留审核所需的标识与域名。等待核实的请求只回查，不重复发送。</p>
+<div class="scroll"><table><thead><tr><th>北京时间</th><th>平台</th><th>账号 / 主页</th><th>评论 ID</th><th>名单外域名</th><th>处置结果</th></tr></thead><tbody id="rows"></tbody></table></div>
+<details><summary id="summary">账号异常</summary><div id="problems"></div></details></section>
+</div></main></div>
+<script src="/quick-nav.js?v=1221cw"></script><script src="/ui-topbar.js?v=128bb66e533b"></script>
+<script src="/comment-watch.js?v=1221a"></script></body></html>

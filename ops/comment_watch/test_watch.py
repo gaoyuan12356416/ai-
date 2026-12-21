@@ -1,0 +1,112 @@
+import unittest,json,tempfile,threading
+import time
+from pathlib import Path
+from unittest.mock import patch
+import requests
+
+import engine,web
+from engine import Comment,Fault,Monitor,timestamp
+from rules import *
+from facebook import fbcomment
+import youtube,xnet,tiktok
+
+class TestRules(unittest.TestCase):
+    def test_domain(self):
+        allow=allowlist(" 例子.中国, Foo.COM.\nfoo.com")
+        self.assertTrue(allowed("a.foo.com",allow))
+        self.assertFalse(allowed("xfoo.com",allow))
+        self.assertTrue(allowed(canonical("例子.中国"),allow))
+        self.assertFalse(allowed("foo.com.bad.net",allow))
+        for name in ["*","https://abc.com","test.com/?","test","user@fake.com","com","-fake.com","*.com"]:
+            with self.assertRaises(ValueError):allowlist(name)
+    def test_links(self):
+        for msg,expected in [
+            ("https://GY.g2flow.com/m/1 a.shop.co.id/x",{"gy.g2flow.com","a.shop.co.id"}),
+            ("点击 https://youtu.be/test 或 youtube.com/watch?v=ax",{"youtu.be","youtube.com"}),
+            ("https://gy.g2flow.com@bad.org",{"bad.org"}),
+            ("https://l.facebook.com/l.php?u=https%3A%2F%2Fgy.g2flow.com%2Fabc",{"gy.g2flow.com"}),
+            ("https://gy.g2flow.com，请看",{"gy.g2flow.com"}),
+            ("https://gy.g2flow.com,https://bad.org",{"gy.g2flow.com","bad.org"}),
+            ("⚠️ https://Exa\u200bmple.ORG/abc",{"example.org"}),
+            ("Hello 世界 2026.12.21 user@test.com @me",set()),
+            ("https://1.1.1.1/abc",{"1.1.1.1"}),
+            ("https://例子.中国/",{canonical("例子.中国")}),
+        ]:self.assertEqual(domains(msg),expected,msg)
+
+    def test_channels(self):
+        now="2026-12-21T10:11:00+0000"
+        t=timestamp(now)
+        self.assertEqual(timestamp(now.replace("+0000","Z")),t)
+        c=fbcomment(dict(id="7",created_time=now,message="",is_hidden=False,
+            attachment=dict(type="share",url="https://l.facebook.com/l.php?u=https%3A%2F%2Fspam.org")), "8")
+        self.assertEqual(c.blocked(INITIAL),["spam.org"])
+        x=xnet.parse(dict(id="7",created_at=now,conversation_id="6",text="https://t.co/k https://t.co/u",
+            entities=dict(urls=[dict(url="https://t.co/k",expanded_url="https://gy.g2flow.com/s/1"),
+                dict(url="https://t.co/u",expanded_url="https://x.com/me/status/7/photo/1")])))
+        self.assertFalse(x.blocked(INITIAL))
+        self.assertTrue(tiktok.parse(dict(comment_id="9",create_time=str(t),text="bad.xyz",status="HIDDEN"),"3").hidden)
+        self.assertEqual(youtube.ytcomment({"id":"1","snippet":{"textDisplay":"youtu.be/abc","publishedAt":now,"parentId":"6"}},"5").parent,"6")
+
+class Fake(Monitor):
+    def lookup(self,c):return c
+    def login(self):pass
+    def hide(self,c):
+        self.sent.append(c.id)
+        if c.id=="unknown":raise Fault("timeout",True)
+        if c.id=="refused":raise Fault("403")
+        return "verified"
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        root=Path(self.tmp.name)
+        (root/"fb").mkdir()
+        self.up=patch.multiple(engine,BASE=root,POLICY=root/"policy.json");self.up.start()
+        self.w=patch.multiple(web,BASE=root,POLICY=root/"policy.json");self.w.start()
+        self.now=int(time.time())-100
+        engine.atomic(engine.POLICY,dict(start=self.now,version=1,domains=["safe.com"]))
+        engine.setup("fb").close()
+        self.m=Fake("fb","a",engine.policy());self.m.sent=[]
+    def tearDown(self):
+        self.m.db.close();self.m.client.close()
+        self.up.stop();self.w.stop();self.tmp.cleanup()
+    def test_only_new_including_replies(self):
+        for cid,age,msg in [("old",-1,"bad.com"),("mixed",0,"safe.com and bad.com"),("safe",1,"aa.safe.com"),("nope",1,"thanks"),("reply",1,"youtu.be/123"),("mixed",0,"bad.com")]:
+            self.m.visit(Comment(cid,self.now+age,msg,"old_video","old_parent"))
+        self.assertEqual(self.m.sent,["mixed","reply"])
+    def test_unknown_not_replayed(self):
+        for _ in range(2):
+            for id in ["unknown","refused","next"]:
+                self.m.visit(Comment(id,self.now,"bad.com","7"))
+        self.m.db.execute("update events set check_at=0 where cid='unknown'")
+        self.m.reconcile()
+        self.assertEqual(self.m.sent,["unknown","refused","next"])
+        self.assertEqual(dict(self.m.db.execute("select cid,state from events")),dict(unknown="pending",refused="failed",next="verified"))
+    def test_edit_and_settings(self):
+        self.m.lookup=lambda c:Comment(c.id,c.when,"safe.com","7")
+        self.m.visit(Comment("edited",self.now,"bad.tv","7"))
+        self.assertFalse(self.m.sent)
+        self.assertEqual(web.update("bad.tv",1,{"user_id":"1"})[0],200)
+        self.assertEqual(web.update("extra.tv",1,{"user_id":"1"})[0],409)
+        self.assertEqual(engine.policy()["start"],self.now)
+        self.m.lookup=lambda c:c
+        self.m.visit(Comment("new",self.now,"bad.tv","7"))
+        self.assertFalse(self.m.sent)
+    def test_cookie_role_and_save(self):
+        srv=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            url="http://127.0.0.1:"+str(srv.server_port)+"/api/comment-watch/"
+            h={"Origin":"https://ai.yingliangads.com","X-Comment-Watch":"1"}
+            data={"domains":"ok.org","version":1}
+            self.assertEqual(requests.get(url+"status").status_code,401)
+            with patch.object(web,'actor',return_value={"user_id":"1","role":"user","permissions":{"social_analytics":True}}):
+                self.assertEqual(requests.get(url+"status").status_code,200)
+                self.assertEqual(requests.post(url+"rules",headers=h,json=data).status_code,403)
+            with patch.object(web,'actor',return_value={"user_id":"1","role":"admin"}):
+                self.assertEqual(requests.post(url+"rules",json=data).status_code,403)
+                self.assertEqual(requests.post(url+"rules",headers=h,json=data).json()["config"]["domains"],["ok.org"])
+                self.assertEqual(requests.post(url+"check",headers=h,json=dict(data,text="ok.org bad.com")).json()["blocked"],["bad.com"])
+        finally:srv.shutdown();srv.server_close()
+
+if __name__=="__main__":unittest.main()

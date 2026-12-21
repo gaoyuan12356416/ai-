@@ -1,0 +1,23 @@
+.watch{min-width:0;color:#14283b;padding:26px 30px 54px;background:#f4f7fa}
+.watch [hidden]{display:none!important}
+.watch .topbar,.watch .line,.watch .toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.watch h1,.watch h2,.watch h3{margin:0;letter-spacing:0;line-height:1.45}
+.watch h1{font-size:26px}.watch h2{font-size:18px}.watch h3{font-size:15px}
+.watch p,.watch small,#version{color:#597087;font-size:13px;line-height:1.7;margin:5px 0}
+.watch #platforms,.watch .grid{display:grid;gap:14px;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px 0}
+.watch .grid{grid-template-columns:1.15fr 1fr;gap:24px;margin:16px 0 0}
+.watch .box,.watch article,#notice{padding:20px;background:white;border-radius:13px;border:1px solid #dce5ec;margin-top:18px;box-shadow:0 3px 8px #20405f04}
+.watch article{margin:0;padding:17px}.watch article b{font-size:27px;display:inline-block;margin:12px 5px 3px 0;font-variant-numeric:tabular-nums}
+.watch article p{margin:0;font-size:12px}.watch a{color:#1557b0;font-weight:600;font-size:13px}
+.watch .pill{display:inline-block;padding:3px 8px;background:#e7f6ef;color:#0c6b4c;font-weight:600;font-size:12px;border-radius:6px}
+.watch .caution,#notice,.watch .bad{color:#965000;background:#fff5dd}
+.watch textarea,.watch select{border:1px solid #c9d6df;border-radius:8px;color:#163653;padding:9px 12px;background:#fcfdff;max-width:100%}
+.watch textarea{resize:vertical;width:100%;font:14px/1.65 Consolas,monospace;margin-bottom:8px}
+.watch textarea:focus{outline:2px solid #98bcee}.watch #preview{padding:15px 18px;background:#f5f8fc;border-radius:10px}
+.watch #result,.watch #verdict{font-size:13px;padding:7px 0;overflow-wrap:anywhere}
+.watch .scroll{overflow:auto}.watch table{font-size:13px;width:100%;border-collapse:collapse;min-width:800px}
+.watch td,.watch th{padding:12px 10px;text-align:left;max-width:320px;overflow-wrap:anywhere;border-bottom:1px solid #e3e9ee}
+.watch th{color:#516781;background:#f7f9fb}.watch td[colspan]{text-align:center;color:#6a8094;padding:28px}
+.watch details{padding-top:15px;font-size:13px}.watch summary{cursor:pointer}.watch #problems{max-height:260px;overflow:auto}
+@media(max-width:1300px){.watch #platforms{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:800px){.watch .grid,.watch #platforms{grid-template-columns:minmax(0,1fr)}.watch{padding:14px}.watch .box{padding:15px}}
