@@ -5,7 +5,7 @@
   const $ = id => document.getElementById(id);
   const enc = value => String(value ?? '').replace(/[&<>"']/g, c =>
     ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const names = {x:'X', fb:'Facebook', ai:'AI 制作', other:'其他素材', all:'全部平台',
+  const names = {x:'X', fb:'Facebook', ai:'AI 制作', other:'推荐剧 · 爆款剧发布', all:'全部平台',
     en:'英语', ja:'日语', es:'西语', fr:'法语', pt:'葡语', ko:'韩语', id:'印尼语', de:'德语',
     ar:'阿语', it:'意大利语', th:'泰语', ru:'俄语', tr:'土耳其语', unknown:'语种待确认'};
   const dimensions = {material:'素材',day:'发布日期',platform:'平台',lang:'语种',batch:'制作批次',story:'剧目'};
@@ -20,7 +20,7 @@
   main.classList.add('cut-report');
   document.title = 'AI 素材社媒效果 · 数据报表';
   head.querySelector('h1').textContent = 'AI 素材社媒效果';
-  head.querySelector('p').textContent = 'Mobo 社媒短剧库 · AI 剪辑与其他已发布素材对比';
+  head.querySelector('p').textContent = 'Mobo 社媒短剧库 · AI 制作与推荐榜爆款剧发布效果对比';
   const jump = $('aiCutTab');
   jump.href = '/x-material-effects.html';
   jump.textContent = '社媒素材效果';
@@ -67,7 +67,7 @@
         </div>
         <div class="cut-foot"><p id="cutExclusions"></p>
           <details><summary>统计口径与数据覆盖</summary>
-            <ul><li>按本机构 Mobo 社媒短剧库的发布短链和 X、Facebook 成功回执核验。按平台和帖子 ID 去重，素材按正式素材 ID 跨平台去重。AI 制作来自已核验的 Codex 剪辑批次。对照为其余已发素材，可来自 MoboReels 或 MoboShort，不等同于纯人工剪辑。</li>
+            <ul><li>按本机构 Mobo 社媒短剧库的发布短链和 X、Facebook 成功回执核验。按平台和帖子 ID 去重，素材按正式素材 ID 跨平台去重。AI 制作来自已核验的 Codex 剪辑批次。对照仅含发起批次当天在 MoboReels 社媒推荐榜、通过「爆款剧发布」成功发布的其他素材。同一资源 ID 的不同语种按同一部剧核对，AI 素材只计入 AI 组。</li>
             <li>按发布时间筛选，观察期从发布当天开始。固定天数只纳入观察期已结束且订单、广告已同步的帖子。严格对照仅保留两组均有发布的组合，按实际帖子计数，未作等权抽样。</li>
             <li>浏览、赞、评论取平台最近一次累计采样，固定观察期取末日最后一次采样。缺样不补零。X 与 Facebook 的浏览定义不同，建议分平台对比。有效点击排除自动流量，按短链计次。</li>
             <li>金额为美元。净充值为充值减退款。收入合计为净充值加广告收入，只取两者共同同步的已结束日期。充值单与净充值可比收入合计更早更新。订单和广告沿用 Mobo 来源日期，来源未明示时区。</li>
@@ -78,8 +78,8 @@
       </section>
       <section class="analytics-panel cut-details" aria-labelledby="cutDetailTitle">
         <div class="chart-heading"><h2 id="cutDetailTitle">素材明细</h2>
-          <div id="cutKind" class="date-shortcuts" role="group" aria-label="制作来源"><button type="button" data-kind="ai">AI 制作</button>
-            <button type="button" data-kind="other">其他素材</button><button type="button" data-kind="both">全部</button></div>
+          <div id="cutKind" class="date-shortcuts" role="group" aria-label="对比组"><button type="button" data-kind="ai">AI 制作</button>
+            <button type="button" data-kind="other">推荐剧 · 爆款剧发布</button><button type="button" data-kind="both">全部</button></div>
           <div class="report-search"><input type="search" id="cutSearch" aria-label="筛选明细" placeholder="素材 ID、剧名或批次"></div>
           <button class="btn btn-secondary btn-sm" id="cutExport" type="button">导出明细 CSV</button>
         </div>
@@ -102,7 +102,7 @@
       choices:[['near','同账号或主页 · 发布时间相差 ≤ 2 小时'],['account','同账号或主页 · 不限时差'],['story','同剧目 · 不限账号和时差']],
     },
     report: {
-      age:'0', match:'period', hint:'按实际发布量汇总，可查看全部已发素材及收入归属',
+      age:'0', match:'period', hint:'仅与推荐榜中通过「爆款剧发布」发出的素材对比',
       choices:[['period','同一发布日期范围'],['matched','同日、同平台、同语种'],['story','同日、同平台、同语种、同剧']],
     },
   };
@@ -165,15 +165,16 @@
       const v=(a[k]/b[k]-1)*100;
       return `<span class="${v>=0?'cut-up':'cut-down'}">${v>0?'+':''}${fmt(v,1)}%</span>`;
     };
-    $('cutOverview').innerHTML = `<thead><tr><th scope="col">制作来源</th>${brief.map(k=>`<th scope="col">${labels[k]}</th>`).join('')}</tr></thead>
+    $('cutOverview').innerHTML = `<thead><tr><th scope="col">对比组</th>${brief.map(k=>`<th scope="col">${labels[k]}</th>`).join('')}</tr></thead>
       <tbody>${row('ai',a)}${row('other',b)}
         <tr class="cut-delta"><th scope="row">AI 相对差异</th>${brief.map(k=>`<td>${delta(k)}</td>`).join('')}</tr></tbody>`;
     // On small screens keep both cohorts and the difference in the same row.
     $('cutByMetric').innerHTML = `<thead><tr><th scope="col">指标</th><th scope="col">AI 制作</th>
-      <th scope="col">其他素材</th><th scope="col">相对差异</th></tr></thead>
+      <th scope="col">推荐剧<br>爆款剧发布</th><th scope="col">相对差异</th></tr></thead>
       <tbody>${brief.map(k=>`<tr><th scope="row">${labels[k]}</th>${cell(a,k)}${cell(b,k)}<td>${delta(k)||'—'}</td></tr>`).join('')}</tbody>`;
     $('cutFresh').textContent = `AI 已发布 ${d.released} 条素材${d.batch_size==null?'':' / 该批入库 '+d.batch_size+' 条'} · 订单${d.orders_through?'至 '+d.orders_through:'待同步'} · 广告${d.ads_through?'至 '+d.ads_through:'待同步'}`;
     const notes=[];
+    if (!b.posts) notes.push('当前条件下暂无符合要求的推荐剧爆款发布对照');
     if (d.pending) notes.push(`${d.pending} 帖观察期或同步尚未完成`);
     if (d.unpaired) notes.push(`${d.unpaired} 帖缺少同组对照，未纳入`);
     if (a.shared+b.shared) notes.push(`${a.shared+b.shared} 帖共用推广归属，收入未分摊`);
@@ -185,7 +186,7 @@
   }
 
   const heading = r => r.title || (Object.hasOwn(names,r.key) ? names[r.key] : null) || r.key || names[r.kind];
-  const desc = r => [r.title?'ID '+r.key:'',r.kind==='ai'?r.batch||'AI 制作':'其他素材',r.title?names[r.lang]||r.lang:'',r.platforms.map(k=>names[k]).join(' / ')].filter(Boolean).join(' · ');
+  const desc = r => [r.title?'ID '+r.key:'',r.kind==='ai'?r.batch||'AI 制作':'推荐剧 · 爆款剧发布',r.title?names[r.lang]||r.lang:'',r.platforms.map(k=>names[k]).join(' / ')].filter(Boolean).join(' · ');
   function detail() {
     const d=state.data;
     if (!d) return;
@@ -227,7 +228,7 @@
       o[k]=[...ctrl[k].options].find(v=>v.value===String(d[k]))?.text||d[k]; return o;
     },{});
     const scope=[d.start,d.end,fields.age,fields.match,fields.platform,fields.lang,fields.batch,d.created,d.joint_through];
-    const table=[[...meta,'制作来源',dimensions[d.group]+'键','名称','剧目ID','语种','批次','涉及平台',
+    const table=[[...meta,'对比组',dimensions[d.group]+'键','名称','剧目ID','语种','批次','涉及平台',
       ...full.map(k=>labels[k]),'有浏览帖数','有点击统计帖数','有订单统计帖数','有收入统计帖数','有收入统计素材数','共用推广帖数']];
     for (const r of state.rows) table.push([...scope,names[r.kind],r.key,heading(r),r.story,r.lang,r.batch,
       r.platforms.map(k=>names[k]).join(' / '), ...full.map(k=>r[k]),r.coverage.views,r.coverage.clicks,
@@ -267,7 +268,7 @@
       if (!r.ok) throw Error('报表暂时无法读取，请稍后刷新。');
       const d=await r.json();
       if(version!==state.request) return;
-      if(quality ? !d.quality : !d.summary) throw Error('数据正在更新，请稍后刷新。');
+      if(d.control_scope!=='recommended_drama_hit' || (quality ? !d.quality : !d.summary)) throw Error('数据正在更新，请稍后刷新。');
       state.data=d; state.page=1;
       ctrl.lang.innerHTML=options([['','全部语种'],...d.languages.map(k=>[k,names[k]||k])]);
       ctrl.batch.innerHTML=options([['','全部批次'],...d.batches.map(k=>[k,k])]);
@@ -295,10 +296,11 @@
         compare(d); detail();
       }
       const warnings=[];
+      if(d.unresolved_controls) warnings.push('部分榜单或发布记录待核对，相关帖子未计入对照');
       if(d.stale) warnings.push('快照更新延迟，请核对时间');
       if(d.delayed) warnings.push('财务数据同步延迟');
       if(d.scope==='self') warnings.push('仅显示本人可查看的推广数据');
-      message(warnings.join(' · '),d.stale||d.delayed?'warning':'');
+      message(warnings.join(' · '),d.stale||d.delayed||d.unresolved_controls?'warning':'');
       $('cutData').hidden=false;
     } catch(e) {
       if(version===state.request) message(e.message,'error');

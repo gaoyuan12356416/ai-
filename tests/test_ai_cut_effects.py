@@ -10,7 +10,7 @@ OWNER = dict(role='user',user_id='me',tenant_key='1',
 
 
 def post(mid='1',idx=1,batch='20261215_A',platform='x',day='2026-12-15',**extra):
-    return dict(dict(day=day,idx=idx,platform=platform,account='3',mid=mid,story='17',lang='en',
+    return dict(dict(day=day,idx=idx,board_hit=day if not batch else None,platform=platform,account='3',mid=mid,story='17',lang='en',
                      title='Test',batch=batch,number=1,tenant='1',owner='me',known=True,shared=False,
                      clicks={'2026-12-15':3,'2026-12-16':9},samples={'0':[400,4,0],'1':[250,3,0]},
                      income={'2026-12-15':[2,1,'1.20','0.10','0.005'],
@@ -102,11 +102,11 @@ class Comparisons(unittest.TestCase):
             db=sqlite3.connect(f)
             db.executescript("""
               create table x_post_queue(id,material_id,content_id,material_language,drama_name,material_name);
-              create table x_post_publish_log(queue_id,account_id,x_post_id,published_at,short_url,post_text,status,unknown_outcome);
+              create table x_post_publish_log(id,queue_id,account_id,x_post_id,published_at,short_url,post_text,status,unknown_outcome);
               insert into x_post_queue values(2,45,17,'en','title','filename');
-              insert into x_post_publish_log values(2,'5','456','2026-12-15T16:00:01Z','','https://example.com/xyz','published',0);
+              insert into x_post_publish_log values(11,2,'5','456','2026-12-15T16:00:01Z','','https://example.com/xyz','published',0);
               insert into x_post_publish_log select * from x_post_publish_log;
-              insert into x_post_publish_log values(2,'5','789','2026-12-15T16:00:01Z','https://example.com/xyz','','published',1);
+              insert into x_post_publish_log values(11,2,'5','789','2026-12-15T16:00:01Z','https://example.com/xyz','','published',1);
             """)
             db.close()
             link=dict(platform='x',task_id='x-queue:2',account_id='5',material_id='45',
@@ -117,3 +117,67 @@ class Comparisons(unittest.TestCase):
             self.assertEqual(run([link,link]),([],1))
             for k in ('account_id','material_id','story_id','purpose','short_url'):
                 self.assertEqual(run([dict(link, **{k:'999'})]),([],0))
+
+    def test_only_confirmed_board_hit_controls_even_in_quality_mode(self):
+        self.data['control_scope']='recommended_drama_hit'
+        for p in self.data['posts']:
+            p['second']=120
+        self.data['posts'][0]['board_hit']='2026-12-15'
+        self.data['posts'].extend([post('50',50,'',board_hit=None,second=120),
+                                   post('51',51,'',board_hit=None,unresolved_hit=True,second=120)])
+        result=self.report()
+        self.assertEqual(result['unresolved_controls'],1)
+        self.assertEqual(result['summary']['other']['posts'],1)
+        self.assertEqual(result['summary']['ai']['posts'],3)
+        self.assertEqual(self.report(mode='quality',platform='x')['quality'][0]['control_posts'],1)
+        self.data['posts'][2].pop('board_hit')
+        self.assertEqual(self.report()['summary']['other']['posts'],0)
+        self.assertEqual(self.report(mode='quality',platform='x')['quality'][0]['control_posts'],0)
+
+    def test_board_match_per_target_and_receipt(self):
+        import json
+        from unittest.mock import patch
+        frozen=dict(pool=dict(kind='drama',id_type='resource_id',ids=['listed','other']),
+                    targets=[dict(catalog='moboreels',series_code='listed',content_ids=['3','17']),
+                             dict(catalog='moboreels',series_code='other',content_ids=['19']),
+                             dict(catalog='moboreels',series_code='absent',content_ids=['3','21'])])
+        self.assertEqual(sources.hit_stories(frozen,{'3'},set()),{'3','17'})
+        self.assertEqual(sources.hit_stories(frozen,set(),{'other'}),{'19'})
+        self.assertFalse(sources.hit_stories(dict(frozen,pool=dict(kind='material')),{'3'},set()))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'p.db'
+            db=sqlite3.connect(path)
+            db.executescript("""
+                create table x_auto_task(execution_queue_id,execution_log_id,account_id,content_id,
+                                         material_id,publish_id,run_id,template_id,status,unknown_outcome);
+                create table x_auto_run(id,template_id,created_at,blacklist_snapshot_json,trigger_type);
+                create table fb_auto_run(id,template_id,created_at_utc,config_json,trigger_type);
+                insert into x_auto_task values(4,5,3,17,2,'7',8,9,'published',0);
+            """)
+            def candidates():
+                return [post('2',i,'',platform=plat,story=sid,post='7',run=8,template=9,
+                             task=4,log_id=5,board_hit=None) for i,(plat,sid) in
+                        enumerate([('x','17'),('fb','17'),('fb','19')])]
+            for table,config in (('x_auto_run',dict(candidate_pool=frozen)),
+                                 ('fb_auto_run',dict(hit_drama_publish=dict(candidate_pool=frozen)))):
+                db.execute('insert into '+table+' values(?,?,?,?,?)',
+                           (8,9,'2026-12-13T16:00:01Z',json.dumps(config),'manual'))
+            db.commit()
+            paths={'x':path,'fb':path}
+            with patch.object(sources,'board',return_value=({'3'}, set())) as lookup:
+                items=candidates()
+                sources.mark_controls(items,None,paths)
+                self.assertEqual([p['board_hit'] for p in items],['2026-12-14','2026-12-14',None])
+                lookup.assert_called_once_with(None,'2026-12-14')
+                for k in ('post','log_id','task','account','mid','story'):
+                    item=candidates()[0]
+                    item[k]='999'
+                    sources.mark_controls([item],None,paths)
+                    self.assertFalse(item['board_hit'])
+                db.execute("update x_auto_task set unknown_outcome=1")
+                db.execute("update fb_auto_run set config_json='{}'")
+                db.commit()
+                items=candidates()
+                sources.mark_controls(items,None,paths)
+                self.assertFalse(any(p['board_hit'] for p in items))
+            db.close()

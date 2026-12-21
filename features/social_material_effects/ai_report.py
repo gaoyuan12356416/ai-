@@ -126,6 +126,12 @@ def report(data, params, actor, now=None):
         raise ValueError('invalid selection')
     visible = [r for r in data['posts'] if admin or
                (r['owner']==actor['user_id'] and r['tenant']==actor['tenant_key'])]
+    unresolved = sum(1 for p in visible if not p['batch'] and p.get('unresolved_hit')
+                     and str(start)<=p['day']<=str(end) and (channel=='all' or p['platform']==channel)
+                     and (not language or p['lang']==language))
+    # Filter only after global promotion attribution. An AI cut selected by a
+    # drama pool stays on the AI side and can never be its own control.
+    visible = [p for p in visible if p['batch'] or p.get('board_hit')]
     batches = set(data['editions'].values()) if admin else {p['batch'] for p in visible if p['batch']}
     if batch and batch not in batches:
         raise ValueError('invalid edition')
@@ -144,6 +150,7 @@ def report(data, params, actor, now=None):
             str(date.fromisoformat(p['day'])+timedelta(days=age-1))<=joint]
     clock = now or datetime.now(BJ)
     context = dict(ok=True,group=dimension,age=age,match=scope,
+                   control_scope=data.get('control_scope'), unresolved_controls=unresolved,
                    start=first,end=last,platform=channel,batch=batch,lang=language,
                    released=len(released),batch_size=batch_size,
                    minimum=data['start'],maximum=data['end'],languages=langs,batches=sorted(batches,reverse=True),

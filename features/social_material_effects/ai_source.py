@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+import hashlib
 import json
 import os
 import re
@@ -70,7 +71,7 @@ def registry():
             if mid in recorded:
                 found[mid] = [str(r['sid']), old['date'] + '_A', i]
     for folder in (PRODUCTION/'days').glob('20??????'):
-        for f in folder.glob('slot-??.json'):
+        for f in folder.glob('slot-[0-9]*.json'):
             r = read(f)
             if r.get('state') != 'verified':
                 continue
@@ -87,12 +88,12 @@ def registry():
     return found
 
 
-X_SQL = """select l.queue_id task,l.account_id account,l.x_post_id post,l.published_at stamp,
+X_SQL = """select l.queue_id task,l.id log_id,l.account_id account,l.x_post_id post,l.published_at stamp,
  q.material_id mid,q.content_id story,q.material_language lang,q.drama_name title,
  q.material_name name,l.short_url,l.post_text
  from x_post_publish_log l join x_post_queue q on q.id=l.queue_id
  where l.status='published' and l.unknown_outcome=0 and l.queue_id in ({})"""
-FB_SQL = """select t.id task,t.page_id account,t.graph_post_id post,t.completed_at_utc stamp,
+FB_SQL = """select t.id task,t.run_id,t.template_id,t.page_id account,t.graph_post_id post,t.completed_at_utc stamp,
  t.material_id mid,t.content_id story,p.language lang,t.short_url,t.message_text post_text,
  json_extract(t.moboreels_json,'$.material.drama_name') title,
  json_extract(t.moboreels_json,'$.material.material_name') name
@@ -145,11 +146,110 @@ def confirmed(links, start, end, paths=None):
                         if key in receipts and receipts[key]['idx'] != idx:
                             conflicts.add(key)
                             continue
-                        receipts[key] = dict(idx=idx, day=day, second=published.hour*3600+published.minute*60+published.second,
+                        receipts[key] = dict(idx=idx, day=day, task=r['task'],
+                                             log_id=r.get('log_id') if Path(path)==DISK/'x-tag-publisher/posts.sqlite3' else None,
+                                             run=r.get('run_id'), template=r.get('template_id'), second=published.hour*3600+published.minute*60+published.second,
                                              platform=plat, post=post, account=acc,
                                              mid=str(r['mid']), story=str(r['story']), title=r['title'] or '',
                                              name=r['name'] or '', lang=(r['lang'] or '').lower())
     return [row for k,row in receipts.items() if k not in conflicts], len(conflicts)
+
+
+def board(settings, day):
+    # Same tenant, project and Beijing date as the recommendations page. The
+    # cutter also keeps the union of valid intraday additions after a refresh.
+    scope = hashlib.sha256(settings.institution_user_id.encode()).hexdigest()[:16]
+    path = settings.data_dir/'recommendations'/scope/('2-'+day+'.json')
+    meta = PRODUCTION/'days'/day.replace('-', '')/'meta.json'
+    resources = set()
+    if meta.is_file():
+        batch = read(meta)
+        if batch.get('board_day') == day:
+            resources.update(batch['resources'])
+    stories = set()
+    if path.is_file():
+        stories = {str(r['story_id']) for r in read(path)['list']}
+    elif not resources:
+        raise FileNotFoundError('daily board missing')
+    return stories, resources
+
+
+def hit_stories(frozen, stories, resources):
+    """A drama pool may mix recommendations and unrelated titles. Bind each target separately."""
+    pool = frozen.get('pool', {})
+    if pool.get('kind') != 'drama':
+        return set()
+    requested = set(map(str, pool['ids']))
+    matched = set()
+    for target in frozen['targets']:
+        if target.get('catalog') != 'moboreels':
+            continue
+        ids = set(map(str, target['content_ids']))
+        code = target.get('series_code')
+        if pool['id_type'] == 'resource_id' and code in requested and (ids & stories or code in resources):
+            # One recommended resource can have several language versions.
+            matched.update(ids)
+        elif pool['id_type'] == 'content_id':
+            matched.update(ids & requested & stories)
+    return matched
+
+
+def mark_controls(posts, settings, paths=None):
+    if paths is None:
+        paths = {'x': DISK/'x-tag-publisher/auto/x-auto-post.sqlite3',
+                 'fb': DISK/'fb-auto-post-publisher/fb-auto-post.sqlite3'}
+    boards = {}
+    warnings = set()
+    for lane, path in paths.items():
+        by_run = defaultdict(list)
+        try:
+            with reader(path) as db:
+                if lane == 'x':
+                    candidates = {p['task']: p for p in posts if p['platform']=='x' and p['log_id']}
+                    for part in groups(list(candidates)):
+                        sql = """select execution_queue_id,execution_log_id,account_id,content_id,material_id,
+                            publish_id,run_id,template_id from x_auto_task
+                            where status='published' and unknown_outcome=0 and execution_queue_id in ({})"""
+                        for row in db.execute(sql.format(','.join('?'*len(part))), part):
+                            queue, log, account, story, mid, post, run, template = row
+                            p = candidates[queue]
+                            if (log, str(account), str(story), str(mid), str(post)) == (
+                                    p['log_id'], p['account'], p['story'], p['mid'], p['post']):
+                                by_run[run,template].append(p)
+                    sql = """select id,template_id,created_at,blacklist_snapshot_json
+                             from x_auto_run where trigger_type='manual' and id in ({})"""
+                else:
+                    for p in posts:
+                        if p['platform']=='fb':
+                            by_run[p['run'],p['template']].append(p)
+                    sql = """select id,template_id,created_at_utc,config_json
+                             from fb_auto_run where trigger_type='manual' and id in ({})"""
+                for part in groups([k[0] for k in by_run]):
+                    for run, template, stamp, raw in db.execute(sql.format(','.join('?'*len(part))), part):
+                        try:
+                            config = json.loads(raw)
+                            if lane=='fb':
+                                config = config.get('hit_drama_publish') or {}
+                            frozen = config.get('candidate_pool') or {}
+                            if frozen.get('pool',{}).get('kind') != 'drama':
+                                continue
+                            day = day_of(stamp)
+                            if day not in boards:
+                                boards[day] = board(settings, day)
+                            matched = hit_stories(frozen, *boards[day])
+                            for p in by_run[run,template]:
+                                if p['story'] in matched:
+                                    p['board_hit'] = day
+                        except (OSError, ValueError, AttributeError, TypeError, KeyError):
+                            warnings.update(p['idx'] for p in by_run[run,template])
+        except sqlite3.Error as exc:
+            print('Control receipts unavailable', lane, type(exc).__name__, flush=True)
+            warnings.update(p['idx'] for p in posts if p['platform']==lane)
+    for p in posts:
+        if p['idx'] in warnings:
+            p['unresolved_hit'] = True
+        for k in ('task','log_id','run','template'):
+            p.pop(k, None)
 
 
 def add_engagement(rows, start):
@@ -255,6 +355,7 @@ def collect(directory):
     posts, conflicts = confirmed(links,start,end)
     if not posts:
         raise ValueError('receipt feed empty')
+    mark_controls(posts, settings)
     generated = add_engagement(posts,start)
     clicks = defaultdict(dict)
     with reader(settings.data_dir/'clicks.sqlite3') as db:
@@ -295,7 +396,7 @@ def collect(directory):
         p['title'] = p['title'] or p['story']
         del p['post']
         selected.append(p)
-    snapshot = dict(version=1, start=start,end=end,created=datetime.now(BJ).isoformat(),
+    snapshot = dict(version=1, control_scope="recommended_drama_hit", start=start,end=end,created=datetime.now(BJ).isoformat(),
                     metrics=generated, coverage=coverage, orders=cached['orders'],ads=cached['ads'],
                     financial=cached['created'], sync=cached['sync'],degraded=degraded,
                     posts=selected, shared=shared, conflicts=conflicts,

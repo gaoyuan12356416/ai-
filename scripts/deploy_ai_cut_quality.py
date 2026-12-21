@@ -11,14 +11,14 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = '5f4d7edd994bde4ca7047d98a22db03389ffea8b'
+BASE = 'bb35e1ee2a6dff089e63aa8994e8b37251902d2d'
 BACKUP = ROOT.parent / 'backup'
 REPORT = Path('/opt/social-material-effects/current/features/social_material_effects')
 PATHS = {'report': REPORT, 'main': Path('/root/drama_material_service/static'),
          'web': Path('/usr/share/nginx/html')}
-MODULES = ('ai_source.py','ai_quality.py','ai_report.py')
-ASSETS = ('ai-cut-effects.css','ai-cut-quality.js','ai-cut-effects.js','x-material-effects.html')
-NEW = ('ai_quality.py','ai-cut-quality.js')
+MODULES = ('ai_source.py','ai_report.py')
+ASSETS = ('ai-cut-quality.js','ai-cut-effects.js','x-material-effects.html')
+NEW = ()
 SERVICE = 'social-material-effects-report.service'
 
 
@@ -123,7 +123,7 @@ def run(action):
                 shutil.copy2(PATHS[r['lane']]/r['name'],copy)
                 require(current(copy)==r['before'],copy)
             record.write_text(json.dumps(dict(commit=commit, report=str(REPORT.resolve()), files=rows),indent=2))
-            switch(rows[0])  # The next normal snapshot adds a local time field. No queue changes.
+            switch(rows[0])  # The next normal snapshot marks verified board controls. No queue changes.
     else:
         meta=json.loads(record.read_text())
         require(meta['commit']==commit and meta['report']==str(REPORT.resolve()),'Check release paths')
@@ -131,6 +131,8 @@ def run(action):
         if action=='rollback':
             restore(rows)
         if action=='activate':
+            snapshot=json.loads(Path('/mnt/data-disk/ai-cut-effects/report.json').read_bytes())
+            require(snapshot.get('control_scope')=='recommended_drama_hit', 'Await updated snapshot')
             try:
                 require(current(REPORT/'ai_source.py')==rows[0]['after'],'Collector changed')
                 for row in rows[1:]:
