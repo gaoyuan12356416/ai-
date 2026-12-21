@@ -157,6 +157,9 @@ class Paid(unittest.TestCase):
             def pages(self, route, key, **params):
                 if route == "identity/get/":
                     return [ident, dict(ident, identity_id="other", username="Eve")]
+                assert json.loads(params["filtering"]) == {
+                    "ad_ids": ["10", "11", "12", "13"], "primary_status": "STATUS_ALL"
+                }
                 return [ad, dict(ad, ad_id="11", campaign_id="9"), dict(ad, ad_id="12", identity_id="other"),
                         dict(ad, ad_id="13", identity_authorized_bc_id="unrelated")]
 

@@ -47,8 +47,10 @@ def _account(api, acc, keys, by_user):
     for i in range(0, len(ids), 100):
         chunk = ids[i:i + 100]
         try:
+            # Historical spend remains real after an ad leaves the default status filter.
+            filters = {"ad_ids": chunk, "primary_status": "STATUS_ALL"}
             rows = api.pages("ad/get/", "list", advertiser_id=acc, page_size=100,
-                             filtering=json.dumps({"ad_ids": chunk}, separators=(",", ":")), fields=FIELDS)
+                             filtering=json.dumps(filters, separators=(",", ":")), fields=FIELDS)
         except READ_ERRORS:
             stats["ad_read_failed"] += len(chunk)
             continue
