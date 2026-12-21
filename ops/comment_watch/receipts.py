@@ -57,4 +57,35 @@ def reconcile():
         db.close()
     print('verified by readback',dict(counters),flush=True)
 
-if __name__=='__main__':reconcile()
+def fb_recheck():
+    from facebook import Facebook,credentials
+    import requests
+    db=ledger("fb")
+    rows=db.execute("""select account,cid from events where state in ('pending','accepted')
+         and updated<? and reason!='awaiting_receipt'""",(int(clock())-30,)).fetchall()
+    done=0
+    for a in {r['account'] for r in rows}:
+        m=object.__new__(Facebook)
+        m.client=requests.Session();m.client.trust_env=False
+        ids={r['cid'] for r in rows if r['account']==a}
+        try:
+            for tok in credentials(a).values():
+                m.client.headers['Authorization']='Bearer '+tok
+                try:
+                    if m.api("me",fields='id')['id']!=a:continue
+                    for cid in list(ids):
+                        t=m.api(cid,fields="id,is_hidden")
+                        if t.get('id')==cid and t.get('is_hidden') is True:
+                            done+=db.execute("""update events set state='verified',reason='',updated=?
+                                  where account=? and cid=? and state in ('accepted','pending')""",(int(clock()),a,cid)).rowcount
+                            ids.remove(cid)
+                    if not ids:break
+                except Exception:continue
+        except Exception as e:print(reason(e))
+        finally:m.client.close()
+    print("fb readback",done,"of",len(rows),flush=True)
+    db.close()
+
+if __name__=='__main__':
+    if sys.argv[1:]==['fb']:fb_recheck()
+    else:reconcile()
