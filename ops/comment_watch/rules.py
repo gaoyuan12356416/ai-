@@ -116,7 +116,9 @@ def domains(text):
             word_suffix=suffix in ('am','as','at','au','be','by','ci','de','do','es','eu','il','im','in','is','it','la','ma','me','my','na','ni','no','pt','se','si','so','to','us','va','one','now','next','jetzt','you','how','day','life','love','man','dog','dad','mom','men','today','lol','end','best','top','plus','live')
             cue=re.search(r'(?i)(?:\b(?:link|url|site|web|telegram|enlace|lien|watch|click|visit|http|www|tautan|telegrm|website|full|download)\b|链接|网址|👉|👇|🌐)',memo)
             single=any(s.strip(' ,;.!?:()').lower()==m.group().lower() for s in memo.splitlines())
-            if (word_suffix or suffix in ('army','kg','pa','tk','movie','art')) and label not in ('t','m','wa','fb','bit','youtu') and not cue and not single:
+            # In running prose the large set of dictionary-word TLDs includes
+            # e.g. .film, .final and .next. Require URL evidence for these words.
+            if (word_suffix or suffix in ('army','kg','pa','tk','movie','art','film','final')) and label not in ('t','m','wa','fb','bit','youtu') and not cue and not single:
                 if label.isdigit() or not re.search(r"[\d-]",m.group()):continue
         found.add(host)
     return found

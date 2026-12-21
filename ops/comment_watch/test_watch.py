@@ -57,12 +57,14 @@ class TestRules(unittest.TestCase):
         for s in ("PARTE 2.3.4.5 67","3.người này măt sẽ được sáng ra","3.172.14.36&",
                   "2.ci bölüm gelsin","Interesting.Next episode please","US.Army good 👍","it is a drama.lol",
                   "Next.art","Nice.next","Plz.movie name","s čaurom.Pa valjda","pelukan pompun.tk kera",
+                  "EL.FINAL DE LA HISTORIA","ini pasti akan nyesel.film Dobol",
                   "Warum.jetzt wieder eine andere Sprache?", "tak boleh.ni orang panggil",
                   "señorona.me encanta la serie", "any.one knows where?", "voici la photo.il est petit"):
             self.assertEqual(domains(s),set(),s)
         for s in ("https://warum.jetzt", "https://2.3.4.5/", "2.3.4.5:890/abc", "hola t.me/a",
                   "en español.me/link", "safidrama.id", "https://youtu.be/xx", "here is foo.co", "see this youtu.be/ok", "site hey.me now",
-                  "https://next.art", "nice.next/site", "https://plz.movie"):
+                  "https://next.art", "nice.next/site", "https://plz.movie","official https://nyesel.film",
+                  "some.site here", "nyesel.film", "el.final/1"):
             self.assertTrue(domains(s),s)
 
     def test_youtube_owner_root_not_viewers(self):

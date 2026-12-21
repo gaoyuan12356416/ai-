@@ -30,7 +30,10 @@ def reconcile():
         pending={r['cid']:r for r in db.execute("""select * from events where state in ('pending','accepted')
            and reason!='awaiting_receipt' and updated<=?""",(int(clock())-20,))}
         # Public view through a different managed channel, not the author’s private view.
-        for a in sorted({r['account'] for r in pending.values()}):
+        owners=sorted({r['account'] for r in pending.values()})
+        if len(owners)==1:
+            owners.extend(r[0] for r in db.execute("select id from accounts where status='ok' and id<>? limit 3",(owners[0],)) if r[0] in inv)
+        for a in owners:
             ids=[cid for cid,row in pending.items() if row['account']!=a]
             if not ids:continue
             try:m=client(a)
