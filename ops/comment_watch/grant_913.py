@@ -141,13 +141,14 @@ def current(d,p):
     row=d.execute('select status from accounts where id=?',(p,)).fetchone()
     return bool(row and row[0]=='missing_pages_read_user_content')
 
-def one(gs,p,d,live,allowed,dry):
+def one(gs,p,d,live,allowed,dry,*,preferred=None,send=None):
     require(p in allowed and p in live,'out_of_scope')
     path=RECEIPTS/(p+'.json')
     if path.exists():
         return verify(gs,p,read(path),path)
     require(current(d,p),'status_changed')
-    kind=next((k for k in ('owned_pages','client_pages') if gs['1'].pages(BM+'/'+k,p)),None)
+    kinds=[preferred] if preferred else ('owned_pages','client_pages')
+    kind=next((k for k in kinds if gs['1'].pages(BM+'/'+k,p)),None)
     require(kind,'not_in_business')
     before=pair(gs,p)
     desired=tasks_for(before)
@@ -157,7 +158,7 @@ def one(gs,p,d,live,allowed,dry):
     require(current(d,p),'status_changed')
     atomic(path,entry)
     if desired!=before:
-        try:entry['result']='accepted' if assign(gs['1'],p,desired) else 'unknown'
+        try:entry['result']='accepted' if (send or assign)(gs['1'],p,desired) else 'unknown'
         except Failure as e:entry['result']=str(e)
         atomic(path,entry)
         time.sleep(1)

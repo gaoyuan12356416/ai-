@@ -5,6 +5,13 @@ from pathlib import Path
 import grant_913 as g
 
 class Test913(TestCase):
+    def test_bm_restrictions(self):
+        from batch_913 import restriction
+        for error in ('graph_400_368_1390008','graph_429_0_0','graph_403_613_0'):
+            self.assertTrue(restriction(error))
+        for error in ('graph_400_10_0','graph_400_100_0','transport_ReadTimeout'):
+            self.assertFalse(restriction(error))
+
     def test_additive(self):
         self.assertEqual(g.tasks_for([]),['MODERATE'])
         self.assertEqual(g.tasks_for(['ANALYZE','MODERATE']),['ANALYZE','MODERATE'])
