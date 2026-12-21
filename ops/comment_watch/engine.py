@@ -128,9 +128,12 @@ class Monitor:
             raise Fault(f"http_{r.status_code}:{detail}",write and (r.status_code>=500 or r.status_code in (408,202)))
         return j
 
+    def in_window(self,c):
+        return self.config["start"]<=c.when<=clock()+120
+
     def visit(self,c):
         self.checked+=1
-        if not c.id or c.hidden or c.when<self.start or c.when>clock()+120:
+        if not c.id or c.hidden or not self.in_window(c):
             return
         self.eligible+=1
         if not c.blocked(self.config["domains"]) or self.dry:
@@ -158,13 +161,13 @@ class Monitor:
 
     def apply(self,c):
         self.config=policy()
-        if not c.id or c.hidden or not self.config["start"]<=c.when<=clock()+120 or self.dry:
+        if not c.id or c.hidden or not self.in_window(c) or self.dry:
             return
         bad=c.blocked(self.config["domains"])
         if not bad:
             return
         # This durable write precedes the network request. Never replay an ambiguous attempt.
-        self.save(c,"pending","awaiting_receipt",120,bad)
+        if not self.reserve(c,bad):return
         try:
             result=self.hide(c)
         except Exception as e:
@@ -181,6 +184,10 @@ class Monitor:
                 self.save(c,"verified","",0,bad)
         except Exception as e:
             self.err=reason(e)
+
+    def reserve(self,c,bad):
+        self.save(c,"pending","awaiting_receipt",120,bad)
+        return True
 
     def confirm(self,c):
         fresh=self.lookup(c)

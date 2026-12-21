@@ -74,6 +74,7 @@ class Flow(unittest.TestCase):
         engine.setup("fb").close()
         self.m=Fake("fb","a",engine.policy());self.m.sent=[]
     def tearDown(self):
+        self.doCleanups()
         self.m.db.close();self.m.client.close()
         self.up.stop();self.w.stop();self.tmp.cleanup()
     def test_only_new_including_replies(self):
@@ -138,6 +139,39 @@ class Flow(unittest.TestCase):
         y.hide(Comment("123",self.now,"youtu.be","video"))
         self.assertEqual(called,[(("comments/setModerationStatus","POST"),dict(id="123",moderationStatus="heldForReview"))])
         y.db.close();y.client.close()
+
+    def test_live_sweep_only(self):
+        import backfill
+        q=patch.object(backfill,"BASE",engine.BASE)
+        q.start();self.addCleanup(q.stop)
+        w=backfill.Page("fb","123",engine.policy())
+        db=backfill.init("fb")
+        self.addCleanup(w.db.close);self.addCleanup(w.client.close);self.addCleanup(db.close)
+        w.work=db;w.cutoff=self.now+20;w.links=0;w.confirmed=set()
+        w.api=lambda path,**opts:{"id":path,"is_published":path=="123_9"}
+        w.lookup=lambda c:c
+        w.hide=lambda c:self.m.hide(c)
+        old=self.now-9000
+        for id,post,when,msg in [("1","123_9",old,"https://safe.com"),("2","123_8",old,"https://bad.cc"),
+            ("3","123_9",old,"https://youtu.be/123"),("3","123_9",old,"https://youtu.be/123"),
+            ("4","123_9",self.now+50,"https://bad.cc"),("5","123_9",old,"https://bad.cc")]:
+            if id=="5":web.update("safe.com bad.cc",1,{"user_id":"1"})
+            w.process_comment(Comment(id,when,msg,post))
+        self.assertEqual(self.m.sent,["3"])
+        self.assertEqual(engine.policy()['start'],self.now)
+        self.assertFalse(w.reserve(Comment('3',old,'https://bad.cc','123_9'),['bad.cc']))
+        self.assertEqual(w.db.execute("select state from events where cid='3'").fetchone()[0],'verified')
+        self.assertEqual(db.execute("select reason from issues where object='2'").fetchone()[0],"post_not_live")
+
+    def test_channel_sweep_public_and_owned(self):
+        import backfill
+        w=backfill.Channel("fb","channel",engine.policy())
+        self.addCleanup(w.db.close);self.addCleanup(w.client.close)
+        w.confirmed=set();w.post=lambda i:None
+        w.api=lambda *a,**k:{"items":[{"id":v,"snippet":{"channelId":o},"status":{"uploadStatus":"processed","privacyStatus":vis}}
+            for v,o,vis in [('a','channel','private'),('b','x','public'),('c','channel','public')]]}
+        w.online(['a','b','c'])
+        self.assertEqual(w.confirmed,{'c'})
 
     def test_cookie_role_and_save(self):
         srv=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
