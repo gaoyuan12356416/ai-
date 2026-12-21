@@ -165,6 +165,28 @@ def restage():
     tmp.symlink_to(SRC)
     os.replace(tmp,LIVE)
 
+def switch_rules(undo=False):
+    # The rules are imported by the web preview and all four lanes.
+    # Swap only those services. SIGTERM lets any current account finish first.
+    prior=SRC.parent/'8bd19a3e706c83f7b7402ac83ec4346736791bdf'
+    current,target=(SRC,prior) if undo else (prior,SRC)
+    if not LIVE.is_symlink() or LIVE.resolve()!=current:raise RuntimeError("release mismatch")
+    if not (BACK/'activated').exists():raise RuntimeError("not active")
+    for p in current.iterdir():
+        if p.is_file() and p.name not in ('rules.py','test_watch.py','install.py'):
+            if p.read_bytes()!=(target/p.name).read_bytes():raise RuntimeError("unrelated change")
+    tmp=OPT/('rules-'+target.name)
+    tmp.symlink_to(target)
+    os.replace(tmp,LIVE)
+    run('systemctl','restart',*[unit(x) for x in OWN])
+    for lane in OWN:
+        for _ in range(30):
+            pid=output("systemctl","show",unit(lane),"--property=MainPID","--value")
+            if (Path("/proc")/pid/"cwd").resolve()==target:break
+            time.sleep(.25)
+        else:raise RuntimeError("worker release mismatch")
+    print("running",target.name,"start",json.loads(POLICY.read_text())["start"])
+
 def activate():
     if LIVE.resolve()!=SRC:raise RuntimeError("release mismatch")
     if any(path.exists() for path,_ in assets()):raise RuntimeError("asset already present")
@@ -198,6 +220,8 @@ def rollback():
 if __name__=="__main__":
     if sys.argv[1]=="prepare":prep()
     elif sys.argv[1]=="restage":restage()
+    elif sys.argv[1]=="switch-rules":switch_rules()
+    elif sys.argv[1]=="restore-rules":switch_rules(True)
     elif sys.argv[1]=="dry":dry(sys.argv[2])
     elif sys.argv[1]=="oauth":switch(sys.argv[2])
     elif sys.argv[1]=="activate":activate()

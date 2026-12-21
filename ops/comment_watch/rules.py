@@ -82,10 +82,19 @@ def domains(text):
         if host:
             found.add(host)
         return " "
-    text = re.sub(r"[。，、；！？【】《》“”]", " ", text or "")
-    text = EXPLICIT.sub(extract, re.sub(r"([,;])(?=(?:https?:)?//)", " ", clean(text), flags=re.I))
+    text = re.sub(r"[。，、；！？【】《》“”\u2600-\u27bf\ufe0f\U0001f000-\U0001faff]", " ", text or "")
+    text = clean(text)
+    # A commenter can put a bare link right after an official URL and its path.
+    # Keep punctuation inside a URL unless it separates two links.
+    def separator(m):
+        next_host = BARE.match(text, m.end())
+        if EXPLICIT.match(text, m.end()) or (next_host and text[next_host.end():next_host.end()+1] != "@"):
+            return " "
+        return m.group()
+    text = re.sub(r"[,;|]", separator, text)
+    text = EXPLICIT.sub(extract, text)
     text = re.sub(r"[\w.+%-]+@[\w.-]+", " ", text)
-    text = re.sub(r"(?i)(?<=\w)(?:/|\?)[^\s,，、]*", " ", text)
+    text = re.sub(r"(?i)(?<=\w)(?:/|\?)[^\s,;|，、]*", " ", text)
     text = re.sub(r"[^\w.\-@]+", " ", text)
     for m in BARE.finditer(text):
         host = canonical(m.group())
