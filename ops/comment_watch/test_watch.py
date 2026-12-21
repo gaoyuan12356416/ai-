@@ -10,6 +10,18 @@ from rules import *
 from facebook import fbcomment,Facebook
 import youtube,xnet,tiktok
 
+class OAuthIsolation(unittest.TestCase):
+    def test_tiktok_watch_never_modifies_account_login(self):
+        import install
+        with patch.object(install,'run') as run, patch.object(install,'current_env') as read_env:
+            install.switch('tt')
+            run.assert_not_called()
+            read_env.assert_not_called()
+            install.dry('tt')
+            self.assertNotIn('tt-scope.env',' '.join(run.call_args.args))
+        self.assertNotIn('tt-scope.env',install.service('tt'))
+        self.assertIn('x-scope.env',install.service('x'))
+
 class TestRules(unittest.TestCase):
     def test_domain(self):
         allow=allowlist(" 例子.中国, Foo.COM.\nfoo.com")

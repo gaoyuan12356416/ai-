@@ -45,7 +45,8 @@ function draw(){
  for(const [lane,label] of Object.entries(labels)){
   const v=state.lanes[lane],box=node("article",""),head=node("div","","line"),n=v.totals||{};
   const busy=!v.heartbeat||state.now-v.heartbeat>120||v.fault,missing=v.waiting&&!v.accounts,errors=(v.visited||0)-(v.ok||0);
-  const msg=busy?"状态待查":missing?"待重新授权":errors?"部分异常":!v.accounts?"暂无账号":v.visited<v.accounts?"首轮巡检":"巡检中";
+  const missingLabel=lane==="tt"?"缺少评论权限":"待重新授权";
+  const msg=busy?"状态待查":missing?missingLabel:errors?"部分异常":!v.accounts?"暂无账号":v.visited<v.accounts?"首轮巡检":"巡检中";
   head.append(node("h3",label),node("span",msg,"pill"+(busy||missing||errors?" caution":"")));
   box.append(head,node("b",v.heartbeat?String(n.verified||0):"—"),node("small","已确认屏蔽"));
   box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
@@ -58,7 +59,9 @@ function draw(){
    box.append(node("p","账号完成 "+(j.done||0)+" / "+sum+" · 部分完成 "+(j.partial||0)+" · 异常 "+(j.error||0)));
    box.append(node("p","排队 "+(j.queued||0)+" · 处理中 "+(j.running||0)+" · 等待额度 "+(j.quota||0)));
   }
-  if(v.waiting){
+  if(v.waiting&&lane==="tt"){
+   box.append(node("p",v.waiting+" 个账号缺少评论权限。普通发布授权无需重做。"))
+  }else if(v.waiting){
    const a=node("a",v.waiting+" 个账号待重新授权 ↗");a.href=lane==="x"?"/x-accounts.html":"/tt-accounts.html";box.append(a)
   }
   el("platforms").append(box)

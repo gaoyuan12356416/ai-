@@ -1,6 +1,5 @@
-"""First install. Scope changes are additive override files, never replacements of publisher secrets."""
-import sys,os,json,time,shutil,sqlite3,pwd,subprocess as sp
-from urllib.parse import urlsplit,urlunsplit,parse_qs,urlencode
+"""First install. TikTok OAuth belongs to tt-accounts. Only X needs a scope override."""
+import sys,os,json,time,shutil,subprocess as sp
 from pathlib import Path
 from rules import INITIAL
 from engine import atomic,LANES,BASE,POLICY,source
@@ -38,24 +37,16 @@ def scopefile(lane):
 def current_env(unit):
     pid=output('systemctl','show',unit,'--property=MainPID','--value')
     return dict(a.split('=',1) for a in Path('/proc/'+pid+'/environ').read_bytes().decode().split('\0') if '=' in a)
-def override(lane):
-    d=current_env(AUTH[lane])
-    if lane=='x':
-        k='X_OAUTH_SCOPES'
-        v=' '.join(dict.fromkeys(d[k].split()+['tweet.moderate.write']))
-    else:
-        k='TT_ACCOUNTS_AUTHORIZATION_URL'
-        u=urlsplit(d[k])
-        if u.hostname!='www.tiktok.com':raise ValueError("TikTok authorization host")
-        q=parse_qs(u.query,keep_blank_values=True)
-        q['scope']=[','.join(dict.fromkeys(q['scope'][0].split(',')+['comment.list','comment.list.manage','video.list']))]
-        v=urlunsplit(u._replace(query=urlencode(q,doseq=True)))
+def x_override():
+    d=current_env(AUTH['x'])
+    k='X_OAUTH_SCOPES'
+    v=' '.join(dict.fromkeys(d[k].split()+['tweet.moderate.write']))
     if '\n' in v or "'" in v:raise ValueError("scope value")
     return k,v
 
 def service(lane):
     env=['EnvironmentFile='+v for v in FILES[lane]]
-    if lane in AUTH:env.append('EnvironmentFile='+str(scopefile(lane)))
+    if lane=='x':env.append('EnvironmentFile='+str(scopefile(lane)))
     if lane=='tt':env.append("Environment=PYTHONPATH=/opt/tt-accounts/current:/opt/tiktok-review/dependencies")
     if lane=='web':env+=['ProtectHome=yes','ReadOnlyPaths='+str(BASE),'ReadWritePaths='+str(BASE/'policy')]
     cmd="web.py" if lane=='web' else "run.py "+lane
@@ -83,10 +74,9 @@ def prep():
     # Stage only. Dry checks use service identities and perform no moderation.
     if LIVE.exists() and LIVE.resolve()!=SRC:raise RuntimeError("existing release")
     if not LIVE.exists():LIVE.symlink_to(SRC)
-    for lane in AUTH:
-        if extra(lane).exists():raise RuntimeError('scope override already installed')
-        k,v=override(lane)
-        copy_file(scopefile(lane),(k+"='"+v+"'\n").encode(),0o600)
+    if extra('x').exists():raise RuntimeError('scope override already installed')
+    k,v=x_override()
+    copy_file(scopefile('x'),(k+"='"+v+"'\n").encode(),0o600)
     for lane in OWN:
         path=UNITS/unit(lane)
         if path.exists() and path.read_text()!=service(lane):raise RuntimeError('unit already installed')
@@ -98,13 +88,19 @@ def dry(lane):
          '--uid='+OWN[lane],'-p','SupplementaryGroups=comment-watch','-p','WorkingDirectory='+str(LIVE),
          '-p','UMask=0027']
     for f in FILES[lane]:cmd.extend(['-p','EnvironmentFile='+f])
-    if lane in AUTH:cmd.extend(['-p','EnvironmentFile='+str(scopefile(lane))])
+    if lane=='x':cmd.extend(['-p','EnvironmentFile='+str(scopefile(lane))])
     if lane=='tt':cmd.append('--setenv=PYTHONPATH=/opt/tt-accounts/current:/opt/tiktok-review/dependencies')
     run(*cmd,'/usr/bin/python3','-B','run.py',lane,'--dry')
 
 def switch(lane,rollback=False):
+    # Older install sequences call "oauth tt". Only allow cleanup of a legacy
+    # drop-in. Adding unapproved scopes breaks login for every TikTok account.
+    if lane=='tt' and not rollback:
+        print('TikTok uses the approved scopes from tt-accounts')
+        return
     name=AUTH[lane]
     conf=extra(lane)
+    if lane=='tt' and not conf.exists():return
     tag=lane+('-restore' if rollback else '')
     before=BACK/(tag+'-before.json')
     run('python3',CHECK,'snapshot','--lane',lane,'--output',before)
@@ -119,7 +115,7 @@ def switch(lane,rollback=False):
     if rollback:conf.unlink(missing_ok=True)
     else:
         if conf.exists():raise RuntimeError("already switched")
-        k,v=override(lane)
+        k,v=x_override()
         if scopefile(lane).read_text()!=k+"='"+v+"'\n":raise ValueError("base OAuth settings changed")
         conf.parent.mkdir(exist_ok=True)
         copy_file(conf,("[Service]\nEnvironmentFile="+str(scopefile(lane))+"\n").encode())
