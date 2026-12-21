@@ -34,6 +34,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
+from features.x_accounts import enrollment  # noqa: E402
 from features.x_posts import duration_policy  # noqa: E402
 from features.x_posts.account_limits import MAX_PUBLISH_ACCOUNTS
 from features.x_posts.account_blockers import ACCOUNT_VERIFY_REJECTED, ACCOUNT_VERIFY_REJECTED_PREFIX
@@ -480,6 +481,8 @@ def normalize_actor(actor):
 
 def require_actor_subject(actor):
     actor = normalize_actor(actor)
+    if actor["tenant_key"] == enrollment.TENANT or actor["role"] == enrollment.ROLE:
+        raise ServiceError("x_enrollment_only", "授权专用身份没有后台账号操作权限", 403)
     if not actor["tenant_key"] or not actor["user_id"]:
         raise ServiceError("invalid_request", "后台用户身份不完整", 400)
     return actor
@@ -545,6 +548,10 @@ def create_authorization_state(actor):
         finally:
             conn.close()
     safe_record_event("authorization", "started", actor)
+    return authorization_response(raw_state, verifier, expires)
+
+
+def authorization_response(raw_state, verifier, expires):
     query = urllib.parse.urlencode(
         {
             "response_type": "code",
@@ -565,6 +572,8 @@ def create_authorization_state(actor):
 
 
 def consume_state(raw_state):
+    if enrollment.is_enrollment(raw_state):
+        return enrollment.pending.take(sys.modules[__name__], raw_state)
     if not raw_state:
         raise ServiceError("invalid_request", "OAuth state缺失", 400)
     digest = state_digest(raw_state)
@@ -768,6 +777,8 @@ def account_lock(account_id):
 
 
 def actor_from_state(state_row):
+    if state_row.get("enrollment_target"):
+        return enrollment.principal()
     return {
         "user_id": state_row.get("actor_user_id", ""),
         "tenant_key": state_row.get("actor_tenant_key", ""),
@@ -958,8 +969,13 @@ def complete_authorization(code, raw_state):
     try:
         state_row = consume_state(raw_state)
         state_consumed = True
-        actor = require_actor_subject(actor_from_state(state_row))
-        owner_guard = account_lock(owner_lock_key(actor))
+        target = state_row.get("enrollment_target")
+        if target:
+            actor = enrollment.principal()
+            owner_guard = account_lock("enroll:" + target)
+        else:
+            actor = require_actor_subject(actor_from_state(state_row))
+            owner_guard = account_lock(owner_lock_key(actor))
         owner_guard.acquire()
         token = token_request(
             {
@@ -979,6 +995,10 @@ def complete_authorization(code, raw_state):
         account = account_payload.get("data", {}) if isinstance(account_payload, dict) else {}
         x_user_id = str(account.get("id", "") or "")
         event_x_user_id = x_user_id
+        if target and str(account.get("username") or "").lower() != target:
+            raise ServiceError("x_enrollment_mismatch", "X 用户名不匹配", 409)
+        if target and status_for(scopes, expires, token, "active")[0] != "active":
+            raise ServiceError("x_enrollment_incomplete", "X 授权权限不完整", 409)
         token_file = token_path(x_user_id)
         with account_lock("x:" + x_user_id):
             with _DB_LOCK:
@@ -989,6 +1009,8 @@ def complete_authorization(code, raw_state):
                     ).fetchone()
                 finally:
                     conn.close()
+            if target and (existing_row is not None or token_file.exists()):
+                raise ServiceError("x_already_enrolled", "不可替换已有 X 账号", 409)
             owner_changed = existing_row is not None and not same_owner(existing_row, actor)
             previous_token = None
             if token_file.exists():
@@ -1040,15 +1062,21 @@ def complete_authorization(code, raw_state):
                 with _DB_LOCK:
                     conn = db_connect()
                     try:
-                        conn.execute(
-                            "INSERT INTO x_authorized_account(%s) VALUES(%s) ON CONFLICT(x_user_id) DO UPDATE SET %s"
-                            % (
-                                ",".join(columns),
-                                ",".join("?" for _column in columns),
-                                ",".join("%s=excluded.%s" % (column, column) for column in update_columns),
-                            ),
-                            values,
-                        )
+                        if target:
+                            conn.execute("BEGIN IMMEDIATE")
+                            if conn.execute(
+                                "SELECT 1 FROM x_authorized_account WHERE username=? COLLATE NOCASE LIMIT 1",
+                                (target,),
+                            ).fetchone():
+                                raise ServiceError("x_already_enrolled", "不可重复登记已有 X 用户名", 409)
+                            columns += ("publish_approved",)
+                            values += (0,)
+                        sql = "INSERT INTO x_authorized_account(%s) VALUES(%s)" % (
+                            ",".join(columns), ",".join("?" for _column in columns))
+                        if not target:
+                            sql += " ON CONFLICT(x_user_id) DO UPDATE SET " + ",".join(
+                                "%s=excluded.%s" % (column, column) for column in update_columns)
+                        conn.execute(sql, values)
                         if owner_changed:
                             # Commit old/new ownership evidence with the update.
                             # X identity is verified above; other operations keep
@@ -5362,6 +5390,13 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/callback":
             params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
             raw_state = params.get("state", [""])[0]
+
+            def finish(ok, error=""):
+                if enrollment.is_enrollment(raw_state):
+                    enrollment.result_page(self, "ok" if ok else error)
+                else:
+                    self.send_redirect(redirect_target(ok, error))
+
             if params.get("error"):
                 actor = {}
                 state_consumed = False
@@ -5373,7 +5408,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 if state_consumed:
                     safe_record_event("authorization", "failed", actor, error_code="oauth_denied")
-                self.send_redirect(redirect_target(False, "oauth_denied"))
+                finish(False, "oauth_denied")
                 return
             code = params.get("code", [""])[0]
             if not code or not raw_state:
@@ -5387,13 +5422,13 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 if state_consumed:
                     safe_record_event("authorization", "failed", actor, error_code="invalid_request")
-                self.send_redirect(redirect_target(False, "invalid_request"))
+                finish(False, "invalid_request")
                 return
             try:
                 complete_authorization(code, raw_state)
-                self.send_redirect(redirect_target(True))
+                finish(True)
             except ServiceError as exc:
-                self.send_redirect(redirect_target(False, exc.code))
+                finish(False, exc.code)
             return
         if parsed.path == "/internal/config":
             if self.require_internal():
@@ -6161,13 +6196,21 @@ def serve():
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     server.daemon_threads = True
     shares = None
+    issuer = None
     try:
+        try:
+            issuer = enrollment.start_local_issuer(sys.modules[__name__])
+        except (OSError, RuntimeError, AttributeError):
+            print("Local X enrollment unavailable; normal OAuth remains available", file=sys.stderr)
         shares = youtube_shares_service()
         if os.environ.get("PIPELINE_X_DISPATCH_ENABLED") != "1":
             shares.start_worker()
         print("X account sidecar listening on %s:%s" % (LISTEN_HOST, LISTEN_PORT), flush=True)
         server.serve_forever()
     finally:
+        if issuer is not None:
+            issuer.shutdown()
+            issuer.server_close()
         if shares is not None:
             shares.stop_worker()
         server.server_close()
