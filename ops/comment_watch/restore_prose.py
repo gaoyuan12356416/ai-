@@ -36,4 +36,36 @@ def main():
             except Exception as e:last=reason(e)
         print(cid,last,flush=True);m.client.close()
     d.close()
-if __name__=='__main__':main()
+def youtube_restore(ids):
+    from youtube import YouTube,inventory,ytcomment
+    d=ledger('youtube')
+    inv,_=inventory()
+    for cid in ids:
+        r=d.execute("select * from events where cid=? and version=2",(cid,)).fetchone()
+        if not r or (r['state'] not in ('verified','accepted') and r['reason']!='restore_check'):continue
+        m=YouTube('youtube',r['account'],policy())
+        try:
+            m.info=inv[r['account']];m.login()
+            j=m.api('commentThreads',part='snippet,replies',videoId=r['post'],moderationStatus='heldForReview',maxResults=100,textFormat='plainText')
+            for th in j.get('items',[]):
+                sp=th['snippet']
+                if sp['channelId']!=r['account'] or sp['videoId']!=r['post']:continue
+                for item in [sp['topLevelComment']]+th.get('replies',{}).get('comments',[]):
+                    if item['id']!=cid or item['snippet'].get('moderationStatus')!='heldForReview':continue
+                    c=ytcomment(item,r['post'])
+                    if c.key()!=r['fingerprint'] or c.blocked(policy()['domains']):continue
+                    if d.execute("""update events set state='restoring',reason='restore_check',updated=?
+                          where account=? and cid=? and state in ('verified','accepted')""",(int(clock()),r['account'],cid)).rowcount:
+                        m.api("comments/setModerationStatus","POST",id=cid,moderationStatus="published")
+            item=m.api('comments',part='snippet',id=cid,textFormat='plainText')
+            if any(t['id']==cid and ytcomment(t,r['post']).key()==r['fingerprint'] for t in item.get('items',[])):
+                if d.execute("""update events set state='skipped',reason='restored_non_link',updated=?
+                       where account=? and cid=? and reason='restore_check'""",(int(clock()),r['account'],cid)).rowcount:
+                    print(cid,'restored_verified',flush=True)
+        except Exception as e:print(cid,reason(e),flush=True)
+        finally:m.client.close();m.db.close()
+    d.close()
+
+if __name__=='__main__':
+    if sys.argv[1]=='youtube':youtube_restore(sys.argv[2:])
+    else:main()

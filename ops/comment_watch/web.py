@@ -1,18 +1,33 @@
 import json
 import threading
+import sqlite3
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
 import requests
-from engine import BASE, LANES, POLICY, atomic, policy, clock
+from engine import BASE, LANES, POLICY, atomic, policy, clock, source
 from rules import allowlist, allowed, domains
 
 LOCK=threading.Lock()
+
+def sweep_status(lane):
+    path=BASE/lane/'live-20261221.sqlite3'
+    if not path.is_file():return None
+    try:
+        con=source(path) if path.with_name(path.name+'-wal').exists() else sqlite3.connect('file:'+str(path)+'?mode=ro&immutable=1',uri=True)
+        with closing(con) as d:
+            counts=dict(d.execute("select status,count(*) from jobs group by status"))
+            n,read=d.execute("select count(*),coalesce(sum(records),0) from posts where done=1").fetchone()
+            stamp=d.execute("select max(updated) from jobs").fetchone()[0] or 0
+            return dict(counts=counts,posts=n,comments=read,updated=stamp)
+    except (OSError,sqlite3.Error):return None
 
 def read_status(admin):
     data={}
     for lane in LANES:
         try:
             d=json.loads((BASE/lane/"summary.json").read_text("utf8"))
+            if lane in ("fb","youtube"):d["sweep"]=sweep_status(lane)
             if not admin:
                 d["problems"]=[];d["rows"]=[]
             data[lane]=d

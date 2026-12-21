@@ -21,7 +21,8 @@ function renderRows(){
  el("summary").textContent="账号异常样本（"+errors.childElementCount+"）";
  for(const r of all.sort((a,b)=>b.updated-a.updated).slice(0,80)){
   const tr=node("tr","");
-  for (const v of [date(r.updated),labels[r.lane],r.account,r.cid,r.domain,(status[r.state]||r.state)+(r.reason&&r.state==="failed"?" · "+r.reason:"")])tr.append(node("td",v));
+  const note={own_first_preserved:"自营首评已保留",owner_reply_public:"自营回复仍公开",restored_non_link:"已恢复 · 非链接",restore_check:"恢复待核实"}[r.reason];
+  for (const v of [date(r.updated),labels[r.lane],r.account,r.cid,r.domain,note||(status[r.state]||r.state)+(r.reason&&r.state==="failed"?" · "+r.reason:"")])tr.append(node("td",v));
   rows.append(tr)
  }
  if(!rows.children.length){const tr=node("tr",""),td=node("td","暂无处置记录");td.colSpan=6;tr.append(td);rows.append(tr)}
@@ -36,7 +37,7 @@ function reset(){el("names").value=state.config.domains.join("\n");edit()}
 function draw(){
  const c=state.config;
  el("body").hidden=false;
- el("since").textContent="仅处理北京时间 "+date(c.start)+" 起发表的评论和回复，包括老帖下的新回复。";
+ el("since").textContent="日常巡检从北京时间 "+date(c.start)+" 开始，包括老帖的新回复。历史补扫另计进度。YouTube 保留自营首评，照常检查观众回复。";
  el("version").textContent="版本 "+c.version+" · "+(c.by||"系统")+" · "+date(c.updated);
  el("names").readOnly=!state.admin;
  for(const key of ["controls","preview","activity"])el(key).hidden=!state.admin;
@@ -50,6 +51,13 @@ function draw(){
   box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
   box.append(node("p","待核实 "+((n.pending||0)+(n.accepted||0))+" · 处置失败 "+(n.failed||0)));
   box.append(node("p",v.fault||("最近巡检 "+date(v.last))));
+  if(v.sweep){
+   const h=v.sweep,j=h.counts,sum=Object.values(j).reduce((s,v)=>s+v,0);
+   box.append(node("hr",""),node("strong","历史补扫 · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
+   box.append(node("p","已扫帖子内 "+h.comments.toLocaleString("zh-CN")+" 条评论和回复"));
+   box.append(node("p","账号完成 "+(j.done||0)+" / "+sum+" · 部分完成 "+(j.partial||0)+" · 异常 "+(j.error||0)));
+   box.append(node("p","排队 "+(j.queued||0)+" · 处理中 "+(j.running||0)+" · 等待额度 "+(j.quota||0)));
+  }
   if(v.waiting){
    const a=node("a",v.waiting+" 个账号待重新授权 ↗");a.href=lane==="x"?"/x-accounts.html":"/tt-accounts.html";box.append(a)
   }

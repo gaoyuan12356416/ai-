@@ -1,0 +1,60 @@
+"""Refresh only read-side evidence. Never send, retry or reverse a moderation request."""
+from collections import Counter,defaultdict
+from engine import BASE,ledger,source,policy,clock,reason,Comment
+from youtube import YouTube,inventory
+from backfill import RUN
+import sys,time
+
+def visible_from_other_channel(t,r):
+    s=t.get("snippet",{})
+    return (t.get('id')==r['cid'] and s.get('videoId',r['post'])==r['post'] and
+            s.get('channelId',r['account'])==r['account'] and s.get('parentId',r['parent'])==r['parent'] and
+            (s.get('authorChannelId') or {}).get("value")==r['account'])
+
+def reconcile():
+    db=ledger('youtube')
+    inv,_=inventory()
+    counters=Counter()
+    def record(r,state,note):
+        changed=db.execute("""update events set state=?,reason=?,updated=? where account=? and cid=?
+              and state in ('accepted','pending') and fingerprint=?""",
+              (state,note,int(clock()),r['account'],r['cid'],r['fingerprint'])).rowcount
+        if changed:counters[note or state]+=1
+    clients={}
+    def client(a):
+        if a not in clients:
+            m=YouTube('youtube',a,policy(),True);m.info=inv[a];m.login()
+            clients[a]=m
+        return clients[a]
+    try:
+        pending={r['cid']:r for r in db.execute("""select * from events where state in ('pending','accepted')
+           and reason!='awaiting_receipt' and updated<=?""",(int(clock())-20,))}
+        # Public view through a different managed channel, not the author’s private view.
+        for a in sorted({r['account'] for r in pending.values()}):
+            ids=[cid for cid,row in pending.items() if row['account']!=a]
+            if not ids:continue
+            try:m=client(a)
+            except Exception as e:counters[reason(e)]+=1;continue
+            for i in range(0,len(ids),50):
+                try:
+                    j=m.api('comments',part='snippet',id=','.join(ids[i:i+50]),textFormat='plainText')
+                    for t in j.get('items',[]):
+                        r=pending.get(t['id'])
+                        if not r or not visible_from_other_channel(t,r):continue
+                        record(r,'skipped','owner_reply_public' if r['parent'] else 'own_first_preserved')
+                        pending.pop(t['id'])
+                except Exception as e:counters[reason(e)]+=1
+            if len(clients)>=2:break
+        for r in pending.values():
+            try:
+                m=client(r['account'])
+                c=Comment(r['cid'],r['published'],'',r['post'],r['parent'])
+                if m.confirm(c):record(r,'verified','')
+                else:counters['unresolved']+=1
+            except Exception as e:counters[reason(e)]+=1
+    finally:
+        for m in clients.values():m.db.close();m.client.close()
+        db.close()
+    print('verified by readback',dict(counters),flush=True)
+
+if __name__=='__main__':reconcile()

@@ -74,6 +74,7 @@ def target(link, depth=0):
         return ""
 
 def domains(text):
+    memo=text or ""
     # Do not mistake paths, platform redirect parameters, email or media placeholders for extra hosts.
     found = set()
     def extract(m):
@@ -107,9 +108,14 @@ def domains(text):
         # are not links. Explicit URL schemes, paths and link attachments still count.
         if ip and not path:continue
         embedded=bool(text[:m.start()].strip() or text[m.end():].strip(' .'))
-        if embedded and not path and host.count('.')==1 and len(text.split())>=3:
-            phrase=text[m.start():].lower()
-            if re.match(r"(?:\w{3,}\.me\s+(?:encanta\w*|gusta\w*|parece\w*|hace\w*|da|gustó|sale)|warum\.jetzt\s+wieder|boleh\.ni\s+orang|any\.one\s+(?:know\w*|can|has|have))\b",phrase):
-                continue
+        # Bare word.word in prose is often just a missing space. A path, a
+        # standalone line, an explicit link cue, or a platform link still wins.
+        if embedded and not path and host.count('.')==1 and len(text.split())>=2:
+            label=host.split('.')[0]
+            word_suffix=suffix in ('am','as','at','au','be','by','ci','de','do','es','eu','il','im','in','is','it','la','ma','me','my','na','ni','no','pt','se','si','so','to','us','va','one','now','next','jetzt','you','how','day','life','love','man','dog','dad','mom','men','today','lol','end','best','top','plus','live')
+            cue=re.search(r'(?i)(?:\b(?:link|url|site|web|telegram|enlace|lien|watch|click|visit|http|www|tautan|telegrm|website|full|download)\b|链接|网址|👉|👇|🌐)',memo)
+            single=any(s.strip(' ,;.!?:()').lower()==m.group().lower() for s in memo.splitlines())
+            if (word_suffix or suffix in ('army','kg')) and label not in ('t','m','wa','fb','bit','youtu') and not cue and not single:
+                if label.isdigit() or not re.search(r"[\d-]",m.group()):continue
         found.add(host)
     return found

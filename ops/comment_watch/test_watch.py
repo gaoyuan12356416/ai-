@@ -55,11 +55,12 @@ class TestRules(unittest.TestCase):
 
     def test_prose_and_real_urls(self):
         for s in ("PARTE 2.3.4.5 67","3.người này măt sẽ được sáng ra","3.172.14.36&",
+                  "2.ci bölüm gelsin","Interesting.Next episode please","US.Army good 👍","it is a drama.lol",
                   "Warum.jetzt wieder eine andere Sprache?", "tak boleh.ni orang panggil",
-                  "señorona.me encanta la serie", "any.one knows where?"):
+                  "señorona.me encanta la serie", "any.one knows where?", "voici la photo.il est petit"):
             self.assertEqual(domains(s),set(),s)
         for s in ("https://warum.jetzt", "https://2.3.4.5/", "2.3.4.5:890/abc", "hola t.me/a",
-                  "en español.me/link", "safidrama.id", "https://youtu.be/xx"):
+                  "en español.me/link", "safidrama.id", "https://youtu.be/xx", "here is foo.co", "see this youtu.be/ok", "site hey.me now"):
             self.assertTrue(domains(s),s)
 
     def test_youtube_owner_root_not_viewers(self):
@@ -69,6 +70,14 @@ class TestRules(unittest.TestCase):
         self.assertTrue(youtube.ytcomment(t,'vid','other',{'root'}).hidden)
         t["snippet"]["parentId"]="old"
         self.assertFalse(youtube.ytcomment(t,'vid','other').hidden)
+
+    def test_public_owner_readback(self):
+        from receipts import visible_from_other_channel
+        t=dict(id='comment',snippet=dict(authorChannelId={'value':'chan'},videoId='vid'))
+        r=dict(cid='comment',post='vid',account='chan',parent='')
+        self.assertTrue(visible_from_other_channel(t,r))
+        self.assertFalse(visible_from_other_channel(t,dict(r,account='viewer')))
+        self.assertFalse(visible_from_other_channel(t,dict(r,post='other')))
 
 class Fake(Monitor):
     def lookup(self,c):return c
