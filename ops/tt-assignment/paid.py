@@ -3,8 +3,7 @@
 from collections import Counter, defaultdict
 from decimal import Decimal
 
-from bindings import name
-
+SOURCE = "published_ad_v1"
 REFRESH = 3600
 MAX_AGE = 6 * 3600
 
@@ -19,11 +18,13 @@ def batch(reader, sql, values, size=300):
     return reader.query(statements, timeout=40)
 
 
-def source_rows(reader, eligible):
-    # An identity here is the queue's asset display name, NOT the numeric asset ID.
+def source_rows(reader, channels, resolve, audit):
+    # A queue gives title provenance only. Even two ads in it may use different identities.
+    eligible = {c["asset_id"]: c for c in channels}
+    languages = {c["language"] for c in channels}
     queues = reader.query(
         [
-            """SELECT HEX(JSON_OBJECT('q',id,'name',identity_id,'src',source_ids,'created',UNIX_TIMESTAMP(created_at)))
+            """SELECT HEX(JSON_OBJECT('q',id,'src',source_ids,'created',UNIX_TIMESTAMP(created_at)))
         FROM kunlunads_dev.tiktok_publish_template_queue FORCE INDEX(idx_created_at)
         WHERE product='1479' AND status=4 AND created_at>=UTC_DATE()-INTERVAL 6 DAY
         ORDER BY created_at DESC LIMIT 20001"""
@@ -34,10 +35,9 @@ def source_rows(reader, eligible):
         raise ValueError("paid_queue_limit")
     targets = {}
     for q in queues:
-        account = eligible.get(name(q["name"]))
         sources = {s.strip() for s in (q["src"] or "").split(",")}
-        if account and q["created"] >= account[2] and all(s.isascii() and s.isdecimal() for s in sources):
-            targets[str(q["q"])] = account[:2], sources
+        if q["created"] and all(s.isascii() and s.isdecimal() for s in sources):
+            targets[str(q["q"])] = q["created"], sources
     sources = {s for _, ids in targets.values() for s in ids}
     materials = batch(
         reader,
@@ -50,12 +50,12 @@ def source_rows(reader, eligible):
     )
     index = {str(s["id"]): (s["cid"], s["lang"]) for s in materials}
     accepted = {}
-    for q, ((aid, language), ids) in targets.items():
+    for q, (created, ids) in targets.items():
         titles = {index.get(s) for s in ids}
         if len(titles) == 1 and None not in titles:
             cid, lang = next(iter(titles))
-            if lang == language:
-                accepted[q] = (aid, cid, lang)
+            if lang in languages:
+                accepted[q] = (created, cid, lang)
     ads = batch(
         reader,
         """SELECT HEX(JSON_OBJECT('q',publish_queue_id,'aid',ad_id,'acc',ad_account_id,
@@ -67,7 +67,7 @@ def source_rows(reader, eligible):
     matches = defaultdict(set)
     for row in ads:
         q, ad = str(row["q"]), str(row["aid"])
-        if ad.isascii() and ad.isdecimal() and int(ad) > 0:
+        if q in accepted and ad.isascii() and ad.isdecimal() and int(ad) > 0:
             key = (ad, str(row["acc"]), str(row["campaign"]))
             matches[key].add(accepted[q] if str(row["source"]) in targets[q][1] else None)
     known = {k: next(iter(v)) for k, v in matches.items() if len(v) == 1 and None not in v}
@@ -81,14 +81,28 @@ def source_rows(reader, eligible):
         GROUP BY ad_id,advertiser_id,campaign_id""",
         {k[0] for k in known},
     )
-    facts = defaultdict(Counter)
+    spending = {}
     for r in results:
         key = str(r["aid"]), str(r["acc"]), str(r["campaign"])
         if key in known and r["spend"] and r["spend"] > 0:
-            record = facts[known[key]]
-            record["spend"] += int(Decimal(str(r["spend"])) * 100)
-            record["value"] += max(0, int(Decimal(str(r["pay"])) * 100))
-            record["ads"] += 1
+            spending[key] = r
+    audit["spending"] = len(spending)
+    actual = resolve(spending.keys(), audit)
+    facts = defaultdict(Counter)
+    for key, r in spending.items():
+        ch = eligible.get(actual.get(key))
+        if not ch:
+            audit["unresolved"] += 1
+            continue
+        created, cid, lang = known[key]
+        if created < ch["since"] or lang != ch["language"]:
+            audit["outside_language_or_period"] += 1
+            continue
+        record = facts[ch["asset_id"], cid, lang]
+        record["spend"] += int(Decimal(str(r["spend"])) * 100)
+        record["value"] += max(0, int(Decimal(str(r["pay"])) * 100))
+        record["ads"] += 1
+        audit["attributed"] += 1
     return facts
 
 
@@ -126,21 +140,19 @@ def profiles(facts, labels):
     return out
 
 
-def enrich(reader, channels, labels, previous, now):
+def enrich(reader, channels, resolve, previous, now):
     # Keep only evidence from the same verified identity and language.
+    if previous.get("paid_source") != SOURCE:
+        previous = {}
     prior = {c["asset_id"]: c for c in previous.get("channels", [])}
     last = previous.get("paid_at", 0)
-    refresh = now - last >= REFRESH
+    refresh = not last or now - last >= REFRESH
     if refresh:
         try:
             from features.tt_promotion.profiles import _catalog_labels
 
-            eligible = {
-                labels[c["asset_id"]]: (c["asset_id"], c["language"], c["since"])
-                for c in channels
-                if c["asset_id"] in labels
-            }
-            facts = source_rows(reader, eligible)
+            audit = Counter()
+            facts = source_rows(reader, channels, resolve, audit)
             titles = sorted({cid for (_, cid, _), v in facts.items() if v["value"]})
             tags = _catalog_labels(reader, titles) if titles else {}
             current = profiles(facts, tags)
@@ -150,16 +162,17 @@ def enrich(reader, channels, labels, previous, now):
             for c in channels:
                 c.update(current.get(c["asset_id"], {}))
             print("tt_paid_updated", len(current), "ads", sum(v["ads"] for v in facts.values()), flush=True)
-            return now
+            return now, dict(audit)
     if 0 <= now - last <= MAX_AGE:
         for c in channels:
             old = prior.get(c["asset_id"], {})
             if (
-                c["asset_id"] in labels
+                c["bc_id"] == old.get("bc_id")
                 and c["proof"] == old.get("proof")
                 and c["language"] == old.get("language")
                 and c["channel"] == old.get("channel")
                 and c["since"] == old.get("since")
             ):
                 c.update({k: old[k] for k in ("paid", "paid_ads", "paid_spend") if k in old})
-    return last
+        return last, previous.get("paid_audit", {})
+    return 0, {}

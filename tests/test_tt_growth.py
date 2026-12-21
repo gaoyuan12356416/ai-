@@ -16,6 +16,7 @@ from features.tt_assignment.service import Service, Generation
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops/tt-assignment"))
 import bindings
 import paid
+import published
 
 
 def channel(key, lang="en", points=0, cents=10000):
@@ -140,11 +141,58 @@ class Assets(unittest.TestCase):
 
 
 class Paid(unittest.TestCase):
+    def test_product_membership_is_exact_and_bc_scoped(self):
+        rows = [dict(asset="1", bc=str(i), apps=v)
+                for i, v in enumerate(["1479", " 979, 1479 ,1480", "11479", "14790", None, "", "979"])]
+        self.assertEqual(bindings.dramawave_assets(rows), {("0", "1"), ("1", "1")})
+
+    def test_verified_advertiser_identity_only(self):
+        ch = dict(asset_id="1", proof=bindings.proof("bc", "1", "alice", "same name"))
+        ident = dict(identity_type="BC_AUTH_TT", identity_id="id", identity_authorized_bc_id="bc",
+                     display_name="Same name", username="@Alice")
+        ad = dict(ad_id="10", advertiser_id="7", campaign_id="8", identity_type="BC_AUTH_TT", identity_id="id")
+        keys = {("10", "7", "8"), ("11", "7", "8"), ("12", "7", "8"), ("13", "7", "8")}
+
+        class Client:
+            def pages(self, route, key, **params):
+                if route == "identity/get/":
+                    return [ident, dict(ident, identity_id="other", username="Eve")]
+                return [ad, dict(ad, ad_id="11", campaign_id="9"), dict(ad, ad_id="12", identity_id="other"),
+                        dict(ad, ad_id="13", identity_authorized_bc_id="unrelated")]
+
+        by_user = {("bc", "alice"): ch}
+        result, stats = published._account(Client(), "7", keys, by_user)
+        self.assertEqual(result, {("10", "7", "8"): "1"})
+        self.assertEqual(stats["not_returned"], 1)
+        self.assertEqual(stats["unverified_or_outside_pool"], 2)
+        self.assertFalse(published._identities([ident, dict(ident, username="eve")], by_user))
+
+    def test_one_failed_account_does_not_erase_another(self):
+        class Client:
+            def close(self):
+                pass
+
+            def pages(self, route, key, **params):
+                if params["advertiser_id"] == "9":
+                    raise RuntimeError("account_down")
+                if route == "identity/get/":
+                    return [dict(identity_type="BC_AUTH_TT", identity_id="uuid", identity_authorized_bc_id="bc",
+                                 display_name="name", username="alice")]
+                return [dict(ad_id="10", advertiser_id="7", campaign_id="8", identity_type="BC_AUTH_TT",
+                             identity_id="uuid")]
+
+        ch = dict(asset_id="1", proof=bindings.proof("bc", "1", "alice", "name"))
+        stats = Counter()
+        keys = [("10", "7", "8"), ("10", "9", "8")]
+        self.assertEqual(published.resolve(keys, {("bc", "alice"): ch}, Client, stats), {keys[0]: "1"})
+        self.assertEqual(stats["identity_read_failed"], 1)
+
     def test_exact_joins(self):
         class Reader:
             def query(self, qs, timeout):
                 self.asserts = qs
                 if "template_queue" in qs[0]:
+                    assert "identity_id" not in qs[0] and "profile_identity" not in qs[0]
                     return [
                         dict(q=i, name="L", src=src, created=ts)
                         for i, src, ts in [(1, "1", 100), (2, "1,2", 101), (3, "1", 10), (4, "3", 200)]
@@ -156,12 +204,22 @@ class Paid(unittest.TestCase):
                         dict(id=3, cid="C", lang="es"),
                     ]
                 if "auto_created" in qs[0]:
-                    assert "IN (1)" in qs[0]
-                    return [dict(q=1, aid=10, acc="7", campaign="8", source="1")]
-                return [dict(aid=10, acc=acc, campaign="8", spend=10.1, pay=4.5) for acc in ("7", "9")]
+                    assert "IN (1,3)" in qs[0]
+                    return [dict(q=q, aid=a, acc="7", campaign="8", source="1")
+                            for q, a in [(1, 10), (1, 11), (1, 12), (3, 13), (1, 14)]]
+                return [dict(aid=a, acc=acc, campaign="8", spend=10.1, pay=4.5)
+                        for acc in ("7", "9") for a in range(10, 15)]
 
-        facts = paid.source_rows(Reader(), {"l": ("123", "en", 50)})
-        self.assertEqual(facts, {("123", "A", "en"): {"spend": 1010, "value": 450, "ads": 1}})
+        def resolve(keys, stats):
+            self.assertEqual(set(keys), {(str(a), "7", "8") for a in range(10, 15)})
+            return {(str(a), "7", "8"): k for a, k in [(10, "123"), (11, "456"), (13, "123"), (14, "999")]}
+
+        stats = Counter()
+        facts = paid.source_rows(Reader(), [dict(asset_id=k, language="en", since=50)
+                                             for k in ("123", "456")], resolve, stats)
+        self.assertEqual(facts, {(k, "A", "en"): {"spend": 1010, "value": 450, "ads": 1}
+                                 for k in ("123", "456")})
+        self.assertEqual(stats, dict(spending=5, attributed=2, unresolved=2, outside_language_or_period=1))
         profiles = paid.profiles(facts, {("A", "en"): dict(audience="female", themes=["rev", "love"])})
         self.assertGreater(profiles["123"]["paid"]["female"]["rev"], 0)
         facts["123", "A", "en"]["value"] = 0
@@ -170,13 +228,14 @@ class Paid(unittest.TestCase):
     def test_stale_or_rebound_paid_not_reused(self):
         now = 100000
 
-        def cached(proof, at):
+        def cached(proof, at, source=paid.SOURCE):
             ch = dict(channel("1"), proof=proof, since=1)
             prior = dict(ch, proof="ok", paid={"male": {"test": 200}})
-            paid.enrich(None, [ch], {"1": "label"}, dict(channels=[prior], paid_at=at), now)
+            paid.enrich(None, [ch], None, dict(channels=[prior], paid_at=at, paid_source=source), now)
             return ch.get("paid")
 
         self.assertTrue(cached("ok", now - 1))
+        self.assertFalse(cached("ok", now - 1, None))
         self.assertFalse(cached("changed", now - 1))
         self.assertFalse(cached("ok", now - paid.MAX_AGE - 1))
 

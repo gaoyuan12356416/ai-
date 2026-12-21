@@ -6,6 +6,15 @@ import hashlib
 NAME_GRACE = 6 * 3600
 
 
+def dramawave_assets(rows):
+    # An asset's product list belongs to this exact BC binding. Never match a substring.
+    return {
+        (str(row["bc"]), str(row["asset"]))
+        for row in rows
+        if "1479" in {part.strip() for part in str(row.get("apps") or "").split(",")}
+    }
+
+
 def name(value):
     return str(value or "").strip().casefold()
 

@@ -2,8 +2,9 @@
 
 import argparse
 from collections import Counter, defaultdict
-from bindings import name, reconcile, eligible_members
+from bindings import name, reconcile, eligible_members, dramawave_assets
 import paid
+import published
 from contextlib import closing
 import gzip
 import hashlib
@@ -36,12 +37,15 @@ class Business:
         self.session = requests.Session()
         self.session.headers.update({"Access-Token": row[0]})
 
-    def pages(self, route, key, **params):
+    def close(self):
+        self.session.close()
+
+    def pages(self, route, key, page_size=50, **params):
         page, items = 1, []
         while True:
             reply = self.session.get(
                 "https://business-api.tiktok.com/open_api/v1.3/" + route,
-                params=dict(params, page=page, page_size=50),
+                params=dict(params, page=page, page_size=page_size),
                 timeout=(4, 12),
             )
             reply.raise_for_status()
@@ -162,16 +166,16 @@ def extract(args):
     reader = Reader(environment(args.env))
     rows = reader.query(
         [
-            "SELECT HEX(JSON_OBJECT('asset',asset_id,'bc',bc_id,'label',asset_name,'since',UNIX_TIMESTAMP(created_at))) "
+            "SELECT HEX(JSON_OBJECT('asset',asset_id,'bc',bc_id,'apps',app_id,'label',asset_name,"
+            "'since',UNIX_TIMESTAMP(created_at))) "
             "FROM kunlunads_dev.ads_tiktok_account_assets WHERE status=1"
         ],
         timeout=20,
     )
     active = {(str(r["bc"]), str(r["asset"])): name(r["label"]) for r in rows}
-    added = {str(r["asset"]): r["since"] or 0 for r in rows}
+    allowed = dramawave_assets(rows)
+    added = {(str(r["bc"]), str(r["asset"])): r["since"] or 0 for r in rows}
     authorized = {str(r["channel_id"]): r["last_authorized_at"] for r in status["items"]}
-    names = Counter(active.values())
-    db_labels = {(aid, label) for (bc, aid), label in active.items()}
     previous = {}
     if args.output.is_file():
         try:
@@ -180,18 +184,23 @@ def extract(args):
             print("tt_previous_snapshot_unreadable", flush=True)
     old = {c["asset_id"]: c for c in previous.get("channels", [])}
     now = int(time.time())
-    bindings, issues = Business(args.token_db).bindings(active, old, now)
+    with closing(Business(args.token_db)) as business:
+        bindings, issues = business.bindings(active, old, now)
     portraits = profiles_for_accounts(
         members, dict(tenant_key=args.tenant, user_id="tt-assignment", role="admin")
     )
     if portraits["meta"].get("windows", {}).get("all", {}).get("status") != "complete":
         raise RuntimeError("portrait_incomplete")
-    channels, paid_labels = [], {}
+    channels, by_user = [], {}
     for cid, user in candidates.items():
         account = base.get(cid, {})
         binding = bindings.get(user)
         if not binding:
             skipped[cid] = issues.get(user, "bc_identity_missing")
+            continue
+        pair = binding["bc_id"], binding["asset_id"]
+        if pair not in allowed:
+            skipped[cid] = "product_not_1479"
             continue
         lang = (
             settings.get(cid, (None, None))[0]
@@ -210,11 +219,9 @@ def extract(args):
             for a in valid
             if a["revenue_cents"] == top
         }
-        label = binding.pop("label")
+        binding.pop("label")
         asset = binding["asset_id"]
-        if names[label] == 1 and (asset, label) in db_labels:
-            paid_labels[asset] = label
-        since = max(added.get(asset, 0), authorized[cid])
+        since = max(added[pair], authorized[cid])
         prior = old.get(asset, {})
         if binding["cached_name"] and (cid != prior.get("channel") or since > binding["verified"]):
             skipped[cid] = "reauthorization_pending_name"
@@ -233,6 +240,7 @@ def extract(args):
                 **binding,
             )
         )
+        by_user[pair[0], user] = channels[-1]
     if len({v["asset_id"] for v in channels}) != len(channels):
         raise RuntimeError("duplicate_channel_asset_binding")
     # Use the income snapshot for warm topics, and independently verify the catalog language.
@@ -268,7 +276,10 @@ def extract(args):
             "WHERE app_id=1479 AND status='matched'"
         ):
             directions[aud, tuple(sorted(norm(l) for l in json.loads(langs)))].append(cid)
-    paid_at = paid.enrich(reader, channels, paid_labels, previous, now)
+    def resolve(keys, audit):
+        return published.resolve(keys, by_user, lambda: Business(args.token_db), audit)
+
+    paid_at, audit = paid.enrich(reader, channels, resolve, previous, now)
     return dict(
         format=1,
         portrait=portraits["meta"]["version"],
@@ -277,6 +288,9 @@ def extract(args):
         skipped=skipped,
         checked_at=now,
         paid_at=paid_at,
+        paid_source=paid.SOURCE,
+        paid_audit=audit,
+        product_id=1479,
         warm=warm,
         directions=[[a, l, ids] for (a, l), ids in directions.items()],
         aliases=ALIASES,
@@ -321,6 +335,7 @@ def main():
                 cached=sum(c["cached_name"] for c in data["channels"]),
                 languages=dict(Counter(c["language"] for c in data["channels"])),
                 paid=sum(bool(c.get("paid")) for c in data["channels"]),
+                paid_audit=data["paid_audit"],
                 warm=len(data["warm"]),
                 sha256=hashlib.sha256(raw).hexdigest(),
             )
