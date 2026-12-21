@@ -2922,8 +2922,9 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertEqual(out["transition"], "code-guide-v1")
         command, = [cmd for cmd in processor.runner.commands if "-filter_complex" in cmd]
         graph = command[command.index("-filter_complex")+1]
-        self.assertNotIn("[1:a]", graph)
-        self.assertIn(worker._guide_audio(580 * 30, True), graph)
+        self.assertIn("[1:a]aformat=", graph)
+        self.assertIn("atrim=start_sample=0:end_sample=840000", graph)
+        self.assertIn("[story_audio][music]concat=n=2:v=0:a=1", graph)
         self.assertTrue(processor.prepare(valid)["reused"])
         for other in [request, dict(request, code_guide={"code": "W9Q1", "handle": "demo.1"})]:
             with self.assertRaises(worker.TTGPUError) as caught:
@@ -2950,14 +2951,16 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertTrue(processor.prepare(req)["reused"])
         command, = [cmd for cmd in runner.commands if "-filter_complex" in cmd]
         self.assertIn(str(worker.GUIDE_DIR / "cinema.mp4"), command)
-        self.assertNotIn(str(worker.GUIDE_DIR / "score.flac"), command)
+        self.assertIn(str(worker.GUIDE_DIR / "score.flac"), command)
         graph = command[command.index("-filter_complex")+1]
         self.assertIn("W09M", graph)
         self.assertIn("@poster.10", graph)
         self.assertNotIn("TMP1", graph)
         self.assertNotIn("amix", graph)
         self.assertIn("aresample=48000:async=1:first_pts=0", graph)
-        self.assertIn("apad=whole_len=28680000", graph)
+        self.assertIn("apad=whole_len=27840000", graph)
+        self.assertIn("atrim=start_sample=480000:end_sample=1320000", graph)
+        self.assertIn("afade=t=out:ss=782400:ns=57600", graph)
         self.assertNotIn("fontsize='round", graph)
         self.assertIn("setparams=range=limited[outv]", graph)
         self.assertEqual(command[command.index("-color_range")+1], "tv")
@@ -2986,8 +2989,9 @@ class TTGPUWorkerTests(unittest.TestCase):
         self.assertIn("anullsrc=", graph)
         self.assertIn("DramaWave", graph)
         self.assertIn("[1:v]trim=start_frame=30", graph)
-        self.assertNotIn("[2:a]", graph)
-        self.assertIn("apad=whole_len=1272000", graph)
+        self.assertIn("[2:a]aformat=", graph)
+        self.assertIn("apad=whole_len=432000", graph)
+        self.assertIn("atrim=start_sample=480000:end_sample=1320000", graph)
         self.assertNotIn("[head]", graph)
         self.assertEqual(worker._cinema_stop("lavfi.scd.time=0.64"), 27)
         self.assertEqual(worker._cinema_stop("lavfi.scd.time=0.2"), 15)

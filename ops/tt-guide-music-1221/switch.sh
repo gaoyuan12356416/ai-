@@ -6,7 +6,7 @@ sha=$2
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
 base=/data/tt-post-gpu
 dir=$(dirname "$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")")
-test "$dir" = "$base/releases/guide-audio-1217-$(printf %.10s "$sha")"
+test "$dir" = "$base/releases/guide-music-1221-$(printf %.10s "$sha")"
 cd "$dir"
 test "$(cat github-commit)" = "$sha"
 test "$(git get-tar-commit-id < node.tar)" = "$sha"
@@ -18,15 +18,15 @@ tunnel=tt-gpu-direct-outro-reverse-tunnel.service
 drop=/etc/systemd/system/$svc.d/95-tutorial-source-cuts.conf
 target=$(readlink -f "$base/current/features/tt_gpu/worker.py")
 wrapper=$base/ffmpeg/ffmpeg
-old=$base/releases/cinema-fd4d1108
-script=$dir/source/ops/tt-guide-audio-1217/check.py
+old=$base/releases/guide-audio-1217-8237302d88
+script=$dir/source/ops/tt-guide-music-1221/check.py
 pid() { systemctl show -p MainPID --value "$svc"; }
 digest() { sha256sum "$1" | cut -d' ' -f1; }
 active=$(pid)
 test "$active" -gt 1
-before=a5054e8c01a42d5b8e7f748902c79261a76bbadab1b2024f7eeccbaa3f1aa4dc
+before=4175c1b5b6717dd9eee2b0ae50071b151017284b870552b73b2e8e40f8064665
 after=$(digest source/features/tt_gpu/worker.py)
-initial=89ca208418a9e5aeb878b274740ca15f206f6681c424f59e378282d195ea31af
+initial=df00614486c5449f194c673f07412e06e3e6cc9f96d8477873fe2705e9e1e5b5
 check_live() {
     local n
     n=$(pid)

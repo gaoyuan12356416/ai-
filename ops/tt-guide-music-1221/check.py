@@ -47,11 +47,11 @@ def main():
     adapt = runpy.run_path(str(adapter))['adapt_arguments']
     cfg = SimpleNamespace(ffmpeg_bin=str(FF), video_encoder='hevc_nvenc',
                           font_file=BASE/'assets/DejaVuSans-Bold.ttf')
-    with tempfile.TemporaryDirectory(prefix='audio-1217-',dir=BASE/'validation') as tmp:
+    with tempfile.TemporaryDirectory(prefix='music-1221-',dir=BASE/'validation') as tmp:
         folder = Path(tmp)/'direct_outro/jobs/QA17'
         folder.mkdir(parents=True)
         source, out = folder/'source.mp4', folder/'prepared.mp4'
-        for kind,secs,has_audio in [('cinema',4,True),('classic',4,True),('cinema',1,False),
+        for kind,secs,has_audio in [('cinema',4,True),('classic',4,True),('cinema',1,False),('classic',1,False),
                                     ('cinema',180,True),('cinema',580,True)]:
             guide = dict(code='QA17',handle='sample')
             if kind=='cinema':
@@ -60,10 +60,10 @@ def main():
             cmd = worker.build_code_guide_command(cfg,source,out,secs,has_audio,guide,15)
             check(adapt(cmd[1:])==cmd[1:],'Private command verification failed')
             graph = cmd[cmd.index('-filter_complex')+1]
-            check('amix=' not in graph and 'score.flac' not in str(cmd) and '[1:a]' not in graph,
-                  'Unexpected guide audio')
+            check('amix=' not in graph and '[story_audio][music]concat=n=2:v=0:a=1' in graph,
+                  'Music must follow story')
             expected = secs+worker.GUIDE_SECONDS
-            check(f'apad=whole_len={round(expected*48000)}' in graph,'Wrong sample limit')
+            check(f'apad=whole_len={round(secs*48000)}' in graph,'Wrong sample limit')
             if secs>4:
                 print(kind,secs,'command verified',expected)
                 continue
@@ -83,12 +83,14 @@ def main():
                                                          '-vn','-ac','1','-ar','16000','-f','s16le','-']))
             def peak(a,b):
                 return max(map(abs,pcm[round(a*16000):round(b*16000)]))
-            check(abs(len(pcm)/16000-expected)<.06 and peak(secs+.1,expected-.1)<30,'Guide is audible')
+            levels = [peak(secs+.2,secs+.6),peak(expected-2,expected-1.5),peak(expected-.2,expected)]
+            check(abs(len(pcm)/16000-expected)<.06 and min(levels[:2])>1000
+                  and levels[2]<30,'Missing guide music, wrong length or abrupt end')
             if has_audio:
                 check(min(peak(.25,.75),peak(3.6,3.9))>1000 and peak(1.2,1.8)<30,'Missing source or PTS gap')
             else:
-                check(max(map(abs,pcm))<30,'Silent source gained audio')
-            print(kind,secs,has_audio,'encoded',info['format']['duration'],'guide peak',peak(secs+.1,expected-.1))
+                check(peak(0,secs)<30,'Music started during silent story')
+            print(kind,secs,has_audio,'encoded',info['format']['duration'],'guide peaks',levels)
 
 
 if __name__=='__main__':

@@ -2440,7 +2440,6 @@ GUIDE_FILES = {
 CINEMA_STYLE = "cinema-v1"
 CINEMA_TRANSITION = "code-guide-cinema-v1"
 # This is the v5 guide package identity used by prepared jobs and rollbacks.
-# Keep it stable even though only the visual plate is fed to the encoder.
 CINEMA_FILES = {
     "cinema.mp4": "9f76e54a40ef87e3121771e8fc392e5c1fce6cdcd94780d2e02da13e4a8090f7",
     "score.flac": "64acb14fde17b3a236e917ca6443258f57c80b61c9b9601f1ec6906689021275",
@@ -2644,19 +2643,27 @@ def _cinema_background(frames, stop):
     return parts
 
 
-def _guide_audio(frames, has_audio):
-    """Keep the story clock, with a 60 ms de-click and a silent guide."""
+def _guide_audio(frames, has_audio, *, cinema=False):
+    """Join the score after the story, never under its code reminder."""
     source = ("[0:a]aresample=48000:async=1:first_pts=0:min_hard_comp=0.02"
               if has_audio else "anullsrc=r=48000:cl=stereo")
     cut = frames * 1600
     fade = min(cut, 2880)
-    total = cut + round(GUIDE_SECONDS * 48000)
+    tail = round(GUIDE_SECONDS * 48000)
+    # The cinema plate includes a 10 s reminder. The classic guide starts
+    # directly on its first standalone frame and carries its own soundtrack.
+    track, start = ("[2:a]", 10 * 48000) if cinema else ("[1:a]", 0)
     return (
         f"{source},aformat=sample_fmts=fltp:channel_layouts=stereo,"
         f"atrim=end_sample={cut},asetpts=N/SR/TB,"
         f"afade=t=out:ss={cut-fade}:ns={fade}:curve=hsin,"
         "alimiter=limit=0.805:attack=5:release=62:level=0:latency=1,"
-        f"apad=whole_len={total},asetpts=N/SR/TB[outa]"
+        f"apad=whole_len={cut},asetpts=N/SR/TB[story_audio];"
+        f"{track}aformat=sample_rates=48000:sample_fmts=fltp:channel_layouts=stereo,"
+        f"atrim=start_sample={start}:end_sample={start+tail},asetpts=N/SR/TB,"
+        "volume=0.8,afade=t=in:ns=11520:curve=hsin,"
+        f"afade=t=out:ss={tail-57600}:ns=57600:curve=hsin[music];"
+        "[story_audio][music]concat=n=2:v=0:a=1,asettb=1/48000,asetpts=N[outa]"
     )
 
 
@@ -2679,11 +2686,11 @@ def _build_cinema_command(config, source, output, seconds, has_audio, guide, sto
         ("[head][taught]concat=n=2:v=1:a=0" if prefix else "[taught]null")
         + ",settb=1/30,setpts=N,scale=out_range=tv,format=yuv420p,setparams=range=limited[outv]",
     ]
-    parts.append(_guide_audio(frames, has_audio))
+    parts.append(_guide_audio(frames, has_audio, cinema=True))
     return [
         config.ffmpeg_bin, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
         "-t", end, "-i", str(source), "-i", str(GUIDE_DIR / "cinema.mp4"),
-        "-filter_complex_threads", "3",
+        "-i", str(GUIDE_DIR / "score.flac"), "-filter_complex_threads", "3",
         "-filter_complex", ";".join(parts), "-map", "[outv]", "-map", "[outa]", "-color_range", "tv",
         *_encoder_arguments(config), "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
         "-g", "60", "-keyint_min", "60", "-flags", "+cgop", "-c:a", "aac",
