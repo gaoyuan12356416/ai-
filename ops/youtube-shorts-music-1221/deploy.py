@@ -1,4 +1,4 @@
-"""Install only the Shorts renderer. Recycle only workers that imported it."""
+"""Install the Shorts score and renderer. Recycle only workers that imported it."""
 import argparse
 from array import array
 import importlib.util
@@ -20,7 +20,8 @@ guide = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guide)
 v1, RENDER, BACKUP = guide.v1, guide.RENDER, guide.BACKUP
 require, digest, write = guide.require, guide.digest, guide.write
-BEFORE = "4014e85d732e3138b883d7488cebdfab707e3badbdf051aa9c1dc25560ab3692"
+BEFORE = "b98597aa58888be765ca9cf2fb303605aaa4531a1711048be26ea27bfcf81fee"
+MUSIC = guide.ASSETS / "guide-music.flac"
 
 
 def roster(node):
@@ -63,6 +64,12 @@ def smoke(target, parent, node, staged):
     Image.new('RGB',(128,128),'blue').save(avatar,format='PNG')
     profile = ChannelProfile('UC'+'c'*22,'Channel','@sample',avatar.getvalue())
     with tempfile.TemporaryDirectory(dir=STAGE) as tmp:
+        if staged:
+            # Reuse the deployed visual assets without touching the live directory.
+            for name in ('fr.png', 'glyphs.png', 'guide-v3.mp4'):
+                (Path(tmp)/name).symlink_to(module.ASSETS/name)
+            (Path(tmp)/MUSIC.name).symlink_to(ROOT/MUSIC)
+            module.ASSETS = Path(tmp)
         src, dst = Path(tmp)/'source.mp4', Path(tmp)/'test.mp4'
         v1.read(ff,'-nostdin','-v','error','-f','lavfi','-i','color=s=180x320:r=30:d=4',
                 '-f','lavfi','-i','anoisesrc=d=3:r=48000:a=0.2:seed=3',
@@ -74,10 +81,12 @@ def smoke(target, parent, node, staged):
                                                 '-ac','1','-ar','16000','-f','s16le','-']))
         def peak(a,b):
             return max(map(abs,pcm[round(16000*a):round(16000*b)]))
-        levels = [peak(.25,.75),peak(1.2,1.8),peak(3.6,3.9),peak(4.1,13.7)]
+        levels = [peak(.25,.75),peak(1.2,1.8),peak(3.6,3.9),
+                  peak(4.2,4.6),peak(11.6,12.3),peak(13.6,13.8)]
         require(abs(meta['duration_ms']-13800)<40 and meta['width']==720 and meta['height']==1280,
                 'Length or layout changed')
-        require(min(levels[0::2])>1000 and max(levels[1::2])<30,'Audio gap or guide error')
+        require(min(levels[0],*levels[2:5])>1000 and max(levels[1],levels[5])<30,
+                'Source gap, guide start, or fade error')
         return dict(meta=meta,peaks=levels)
 
 
@@ -88,14 +97,17 @@ def run(node, action, commit, payload):
             'Unexpected checkout')
     parent,target = v1.target_for(node)
     live, candidate = target/RENDER, (ROOT/RENDER).read_bytes()
+    track, music = target/MUSIC, (ROOT/MUSIC).read_bytes()
+    require(not track.is_symlink() and track.resolve().is_relative_to(target.resolve()),'Score path')
     require(not live.is_symlink() and live.resolve().is_relative_to(target.resolve()),'Renderer path')
     require(digest((target/guide.EXEC.with_name('worker.py')).read_bytes()) in guide.WORKER_HASHES,
             'Confirm the drain protocol before switching a new supervisor')
     baseline = digest(live.read_bytes())
     if action=='check':
         require(baseline==BEFORE,'Renderer changed')
+        require(not track.exists() or track.read_bytes()==music,'Different score exists')
         result = dict(state='checked',node=node,commit=commit,parent=parent,after=digest(candidate),
-                      target=str(target),smoke=smoke(target,parent,node,True))
+                      music=digest(music),target=str(target),smoke=smoke(target,parent,node,True))
         write(STAGE/'checked.json',json.dumps(result).encode())
         return result
     live_workers = guide.participants(node,parent,payload)
@@ -108,6 +120,12 @@ def run(node, action, commit, payload):
                 (str(target),parent)==(check['target'],check['parent']),'Check runtime')
         if install:
             require(baseline==BEFORE,'Renderer drift')
+            require(check['music']==digest(music),'Staged music changed')
+            # A unique, unused filename can be installed before the renderer.
+            # Leave it inert after rollback for any active renders.
+            if not track.exists():
+                write(track,music)
+            require(track.read_bytes()==music,'Score drift')
             BACKUP.mkdir(mode=0o700,exist_ok=False)
             write(BACKUP/RENDER.name,live.read_bytes())
         require(digest((BACKUP/RENDER.name).read_bytes())==BEFORE,'Backup mismatch')
@@ -134,6 +152,8 @@ def run(node, action, commit, payload):
         return dict(state='rotating',old=old,inflight=record['inflight'])
     require(digest((BACKUP/RENDER.name).read_bytes())==BEFORE,'Backup mismatch')
     if record['phase']=='install':
+        require(track.read_bytes()==music,'Live music differs')
+        record['music']=digest(music)
         record['smoke']=smoke(target,parent,node,False)
     record.update(state='verified',workers=[p for _,p,_ in live_workers.values()],target=str(live))
     guide.save(record['phase']+'-verified.json',record)

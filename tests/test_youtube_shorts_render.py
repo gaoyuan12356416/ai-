@@ -130,7 +130,7 @@ class TestShortsContract(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('SHORTS_MEDIA_TEST') and shutil.which('ffmpeg'), 'optional offline FFmpeg test')
 class TestShortsMedia(unittest.TestCase):
-    def test_gap_stays_in_place_and_guide_is_silent(self):
+    def test_gap_stays_in_place_and_guide_music_fades(self):
         # Three seconds of noise with a one-second PTS gap in a four-second story.
         with TemporaryDirectory() as tmp:
             src, dst = Path(tmp)/'with-gap.mp4', Path(tmp)/'rendered.mp4'
@@ -145,7 +145,9 @@ class TestShortsMedia(unittest.TestCase):
             self.assertGreater(peak(.25,.75),1000)
             self.assertLess(peak(1.2,1.8),30)
             self.assertGreater(peak(3.6,3.9),1000)
-            self.assertLess(peak(4.1,13.7),30)
+            self.assertGreater(peak(4.2,4.6),1000)
+            self.assertGreater(peak(11.6,12.3),1000)
+            self.assertLess(peak(13.6,13.8),30)
 
     def test_local_render(self):
         with TemporaryDirectory() as tmp:
@@ -164,7 +166,11 @@ class TestShortsMedia(unittest.TestCase):
                     self.assertAlmostEqual(meta['duration_ms'],desired,delta=35)
                     decoded = subprocess.check_output(['ffmpeg','-v','error','-i',str(target),
                         '-vn','-ac','1','-ar','8000','-f','s16le','-'])
-                    self.assertTrue(decoded and not any(decoded))
+                    samples = array.array('h',decoded)
+                    cut = round((desired/1000 - 9.8)*8000)
+                    self.assertLess(max(map(abs,samples[:cut])),30)
+                    self.assertGreater(max(map(abs,samples[cut+1600:cut+4800])),1000)
+                    self.assertLess(max(map(abs,samples[-1600:])),30)
                     subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(target),'-f','null','-'],check=True)
 
 

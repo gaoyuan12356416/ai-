@@ -61,13 +61,16 @@ def bake(score=False):
                         "-g", "60", "-crf", "12", "-preset", "fast", "-movflags", "+faststart",
                         str(ASSETS / "guide-v3.mp4")], check=True)
 
-    if not score:
-        return
-    graph = ("[0:a]asplit[a][b];[a]atrim=0:11.5,asetpts=PTS-STARTPTS[p];"
-             "[b]atrim=start=18.25,asetpts=PTS-STARTPTS[q];"
-             "[p][q]acrossfade=d=0.95:c1=qsin:c2=qsin,afade=t=out:st=19.22:d=0.58,atrim=end_sample=950400[s]")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "pipe:0", "-filter_complex", graph,
-                    "-map", "[s]", "-c:a", "aac", "-ar", "48000", "-b:a", "224k", str(ASSETS/"score.m4a")],
+    if score:
+        bake_music()
+
+
+def bake_music():
+    # The last 9.8 s of the original score form one continuous musical ending.
+    # The legacy score.m4a includes the reminder and an internal splice.
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "pipe:0", "-af",
+                    "atrim=start_sample=849600:end_sample=1320000,asetpts=N/SR/TB",
+                    "-c:a", "flac", "-ar", "48000", "-bitexact", str(ASSETS/"guide-music.flac")],
                    input=asset("features/tt_gpu/code_guide/score.flac"), check=True)
 
 

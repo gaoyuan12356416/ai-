@@ -217,15 +217,22 @@ def _filters(meta, video, audio, frames):
     # forward and moved missing time to the end of the story.
     program = (f"[0:{audio['index']}]aresample=48000:async=1:first_pts=0:min_hard_comp=0.02"
                if audio else 'anullsrc=r=48000:cl=stereo')
-    # De-click the cut over 60 ms. The appended guide has no soundtrack.
+    # Keep the 60 ms de-click. Pad short tracks to the picture cut before
+    # joining the music, so even a silent source has no early guide audio.
     cut = frames * 1600
     fade = min(cut, 2880)
+    tail = TAIL * 1600
     filters.append(
         f'{program},aformat=sample_fmts=fltp:channel_layouts=stereo,'
         f'atrim=end_sample={cut},asetpts=N/SR/TB,'
         f'afade=t=out:ss={cut-fade}:ns={fade}:curve=hsin,'
         'alimiter=limit=0.84:attack=5:release=62:level=0:latency=1,'
-        f'apad=whole_len={cut+TAIL*1600},asetpts=N/SR/TB[outa]')
+        f'apad=whole_len={cut},asetpts=N/SR/TB[story_audio];'
+        '[3:a]aformat=sample_rates=48000:sample_fmts=fltp:channel_layouts=stereo,'
+        f'atrim=end_sample={tail},asetpts=N/SR/TB,'
+        'volume=0.8,afade=t=in:ns=11520:curve=hsin,'
+        f'afade=t=out:ss={tail-57600}:ns=57600:curve=hsin[music];'
+        '[story_audio][music]concat=n=2:v=0:a=1,asettb=1/48000,asetpts=N[outa]')
     return ';'.join(filters)
 
 
@@ -263,6 +270,7 @@ def render(source: Path, target: Path, *, code: str, language: str, heartbeat=No
                    '-threads', '2', '-t', f'{frames/FPS:.8f}', '-i', str(source),
                    '-threads', '2', '-i', str(guide),
                    '-threads', '2', '-f', 'image2pipe', '-framerate', '30', '-c:v', 'png', '-i', str(labels),
+                   '-i', str(ASSETS / 'guide-music.flac'),
                    '-filter_complex_threads', '2', '-filter_complex', _filters(meta, video, audio, frames),
                    '-map', '[outv]', '-map', '[outa]', '-map_metadata', '-1', '-map_chapters', '-1',
                    '-r', '30', '-fps_mode', 'cfr', '-pix_fmt', 'yuv420p', '-color_range', 'tv',
