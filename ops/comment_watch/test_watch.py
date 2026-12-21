@@ -24,7 +24,7 @@ class OAuthIsolation(unittest.TestCase):
 
 class TestFacebookCycle(unittest.TestCase):
     def test_pacing_and_due(self):
-        from run import FacebookPace,next_due
+        from run import FacebookPace,next_due,OPTIONS
         pace=FacebookPace(48,0)
         self.assertEqual(pace.budget(0,18),0)
         for n in range(25,160,25):pace.budget(n,0)
@@ -35,7 +35,7 @@ class TestFacebookCycle(unittest.TestCase):
         self.assertEqual(pace.budget(162,25),0)
         pace.budget(253,0)
         self.assertEqual(pace.cap,32)
-        self.assertEqual(next_due("fb",900,11,25,""),911)
+        self.assertEqual(next_due("fb",OPTIONS["fb"][3],11,25,""),881)
         self.assertEqual(next_due("fb",900,11,25,"readonly_source"),85)
         self.assertEqual(next_due("youtube",2700,11,25,""),2725)
 

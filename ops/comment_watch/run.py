@@ -11,7 +11,8 @@ from engine import BASE, LANES, policy, setup, atomic, reason, clock
 import facebook, youtube, xnet, tiktok
 
 OPTIONS={
-    "fb": (facebook.inventory,facebook.Facebook,48,900),
+    # Reserve 30 seconds of the 15-minute window for variable API and queue latency.
+    "fb": (facebook.inventory,facebook.Facebook,48,870),
     "youtube": (youtube.inventory,youtube.YouTube,2,2700),
     "x": (xnet.inventory,xnet.X,2,1800),
     "tt": (tiktok.inventory,tiktok.TikTok,2,900),
