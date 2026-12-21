@@ -682,6 +682,9 @@ def csv_export(report):
     fields += [('cost_status_label', '成本状态'), ('cost_note', '成本明细'),
                ('unit_metric_note', '单次指标口径')]
 
+    if report["meta"].get("traffic_incomplete_dates"):
+        fields += [("received_clicks", "本组已回传点击（含正常日期）"), ("received_views", "本组已回传访问（含正常日期）")]
+
     def safe(value):
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
             return "'" + value
@@ -703,6 +706,11 @@ def csv_export(report):
         value["tiktok_unassigned_revenue"] = (
             round(row["tiktok_unassigned_cents"] / 100, 2)
             if "tiktok_unassigned_cents" in row and row.get("revenue") is not None else "")
+        if row.get("traffic_incomplete"):
+            value.update(clicks="待补齐", views="待补齐", install_rate="暂不计算")
+            value["data_status_label"] += "，落地页点击和访问缺数"
+        else:
+            value.update(received_clicks="", received_views="")
         if row.get("iaa_pending"):
             value["data_status_label"] += "，TikTok IAA 待回传"
         writer.writerow(["不适用" if key in {"post_count", "repost_count"} and "x" not in applicable

@@ -81,6 +81,12 @@
   }
   function metricDisplay(row,key) {
     if (!appliesTo(row,key)) return '不适用';
+    if (row.traffic_incomplete && ['clicks','views'].includes(key)) {
+      const received = row['received_' + key];
+      const note = finite(received) ? '当前已回传 ' + format(received) + ' 次，数据不完整' : '数据不完整';
+      return `<span class="partial-badge" title="${esc(note)}" aria-label="${esc(note)}">待补齐</span>`;
+    }
+    if (row.traffic_incomplete && key === 'install_rate') return '<span title="点击回传不完整，暂不计算安装率">—</span>';
     return format(row[key],key);
   }
 
@@ -378,7 +384,7 @@
     const quality = report.quality, warnings = [];
     const missing = Array.isArray(quality.missing_dates) ? quality.missing_dates : [];
     const unverified = Array.isArray(quality.unverified_dates) ? quality.unverified_dates : [];
-    if (quality.complete === false) warnings.push('当前合计不完整，仅包含已可用的渠道和日期；缺失数据不按零统计。');
+    if ((quality.complete_except_traffic ?? quality.complete) === false) warnings.push('当前合计不完整，仅包含已可用的渠道和日期；缺失数据不按零统计。');
     if (missing.length) warnings.push(`有 ${missing.length} 个日期未同步：${missing.slice(0,10).join('、')}${missing.length > 10 ? ' 等' : ''}。汇总仅包含已有日期的数据，未同步日期不会按 0 处理。`);
     if (unverified.length) warnings.push(`有 ${unverified.length} 个日期因读取失败或不可用而待核实，不能据此判断为未同步；请刷新重试。`);
     if (Number(quality.unmatched_campaigns) > 0) {
@@ -392,7 +398,7 @@
     $('#platform-quality').innerHTML = Object.entries(platformQuality).map(([key,value]) => {
       const state = ['complete','partial','unavailable'].includes(value.state) ? value.state : 'unavailable';
       const dates = Array.isArray(value.missing_dates) ? value.missing_dates : [];
-      const details = [dates.length ? dates.length + ' 个日期未同步' : '', value.unverified_dates?.length ? value.unverified_dates.length + ' 个日期待核实' : '', value.error ? String(value.error) : ''].filter(Boolean).join(' · ');
+      const details = [value.traffic_incomplete_dates?.length ? '点击、访问缺数 ' + value.traffic_incomplete_dates.length + ' 天' : '', dates.length ? dates.length + ' 个日期未同步' : '', value.unverified_dates?.length ? value.unverified_dates.length + ' 个日期待核实' : '', value.error ? String(value.error) : ''].filter(Boolean).join(' · ');
       const sources = Object.entries(value.sources || {}).map(([siteId,source]) => {
         const sourceDetails = [statusText(source.state), source.missing_dates?.length ? source.missing_dates.length + ' 个日期未同步' : '', source.unverified_dates?.length ? source.unverified_dates.length + ' 个日期待核实' : '', source.error || ''];
         if (key === 'tiktok' && source.unmatched_campaigns > 0) {
@@ -408,8 +414,9 @@
   }
   function renderKpis() {
     $('#kpi-grid').innerHTML = kpiKeys.map(key => {
-      const partial = report.quality.complete === false && !isPublicationMetric(key);
-      return `<article class="kpi-card" style="--metric-color:${metrics[key].color}"><span class="kpi-label"><i aria-hidden="true"></i>${metrics[key].label}${partial ? '<em class="partial-badge">不完整</em>' : ''}</span><strong class="kpi-value" data-metric="${key}">${format(report.totals[key],key)}</strong><span class="kpi-hint">${metrics[key].hint}</span></article>`;
+      const gap = report.totals.traffic_incomplete && ['clicks','views'].includes(key);
+      const partial = !gap && (report.quality.complete_except_traffic ?? report.quality.complete) === false && !isPublicationMetric(key);
+      return `<article class="kpi-card" style="--metric-color:${metrics[key].color}"><span class="kpi-label"><i aria-hidden="true"></i>${metrics[key].label}${partial ? '<em class="partial-badge">不完整</em>' : ''}</span><strong class="kpi-value" data-metric="${key}">${gap ? '待补齐' : format(report.totals[key],key)}</strong><span class="kpi-hint">${gap ? '仅回传部分数据，详见下方说明' : metrics[key].hint}</span></article>`;
     }).join('');
   }
   function emptyChart(title,detail = '') { return `<div class="chart-empty"><strong>${esc(title)}</strong>${detail ? `<span>${esc(detail)}</span>` : ''}</div>`; }
@@ -438,7 +445,7 @@
     points.forEach((row,index) => {
       if (index % labelEvery === 0 || index === points.length-1) svg += `<text x="${x(index)}" y="${height-12}" text-anchor="middle">${esc(String(row.date || '').slice(5))}</text>`;
       if (finite(row[key])) {
-        const incomplete = !isPublicationMetric(key) && row.data_status && row.data_status !== 'complete';
+        const incomplete = !isPublicationMetric(key) && !row.traffic_only_partial && row.data_status && row.data_status !== 'complete';
         const detail = `${row.date} · ${metrics[key].label}：${format(row[key],key)}${incomplete ? ' · ' + statusText(row.data_status) : ''}`;
         svg += `<circle class="trend-dot${incomplete ? ' partial' : ''}" cx="${x(index)}" cy="${y(Number(row[key]))}" r="3.5" tabindex="0" aria-label="${esc(detail)}"><title>${esc(detail)}</title></circle>`;
       }
@@ -449,12 +456,16 @@
   function renderConversion() {
     const stages = [{key:'clicks',label:'落地页点击',color:'#5c89dc'},{key:'installs',label:'安装',color:'#76aaa9',rate:'install_rate',rateLabel:'点击 → 安装'},{key:'conversions',label:'付费转化',color:'#a896ca',rate:'pay_rate',rateLabel:'安装 → 付费'}];
     const max = Math.max(1,...stages.map(stage => finite(report.totals[stage.key]) ? Number(report.totals[stage.key]) : 0));
-    $('#conversion-chart').innerHTML = stages.map(stage => { const value = report.totals[stage.key],size = finite(value) ? Math.max(0,Number(value))/max*100 : 0; return `<div class="conversion-stage"><div class="conversion-stage-head"><span>${stage.label}</span><strong>${format(value,stage.key)}</strong></div><div class="conversion-track" aria-hidden="true"><span style="width:${size}%;background:${stage.color}"></span></div><div class="conversion-rate"><span>${stage.rateLabel || '所选日期合计'}</span><span>${stage.rate ? format(report.totals[stage.rate],stage.rate) : finite(value) ? '' : '数据暂不可用'}</span></div></div>`; }).join('');
+    $('#conversion-chart').innerHTML = stages.map(stage => { const value = report.totals[stage.key],size = finite(value) ? Math.max(0,Number(value))/max*100 : 0; return `<div class="conversion-stage"><div class="conversion-stage-head"><span>${stage.label}</span><strong>${metricDisplay(report.totals,stage.key)}</strong></div><div class="conversion-track" aria-hidden="true"><span style="width:${size}%;background:${stage.color}"></span></div><div class="conversion-rate"><span>${stage.rateLabel || '所选日期合计'}</span><span>${stage.rate ? format(report.totals[stage.rate],stage.rate) : finite(value) ? '' : '数据暂不可用'}</span></div></div>`; }).join('');
   }
   function renderRanking() {
     const key = applied.get('ranking_metric'),rows = report.ranking.filter(row => appliesTo(row,key)).slice(0,10);
     $('#ranking-caption').textContent = report.group_by.map(group => dimensions[group]).join(' × ') + ' · 按' + metrics[key].label + '排序';
     if (!appliesTo(null,key)) { $('#ranking-chart').innerHTML = emptyChart('该指标不适用于所选渠道','发布情况请查看「成功发布数」'); return; }
+    if (report.totals.traffic_incomplete && ['clicks','views','install_rate'].includes(key)) {
+      $('#ranking-caption').textContent += ' · 已排除回传不完整的分组';
+      if (!rows.length) { $('#ranking-chart').innerHTML = emptyChart('落地页数据待补齐','暂不按此指标排名，可切换到安装数或收入'); return; }
+    }
     if (!rows.length || rows.every(row => !finite(row[key]))) { $('#ranking-chart').innerHTML = emptyChart('暂无可展示的分组排名','请调整日期或筛选条件'); return; }
     const max = Math.max(1,...rows.map(row => finite(row[key]) ? Math.abs(Number(row[key])) : 0));
     $('#ranking-chart').innerHTML = rows.map((row,index) => `<div class="ranking-row"><span class="ranking-position">${index+1}</span><div class="ranking-content"><div class="ranking-copy"><span title="${esc(row.label)}">${esc(row.label || '未标记分组')}</span><strong>${metricDisplay(row,key)}</strong></div><div class="ranking-track" aria-hidden="true"><span style="width:${finite(row[key]) ? Math.abs(Number(row[key]))/max*100 : 0}%"></span></div></div></div>`).join('');
@@ -488,6 +499,14 @@
     const sort = applied.get('sort'),direction = applied.get('direction');
     $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ') + ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条';
     renderPublicationWindow();
+    const note = $('#traffic-warning');
+    if (note) {
+      const gaps = Object.entries(report.meta.traffic_incomplete_dates || {});
+      note.hidden = !gaps.length;
+      const dates = [...new Set(gaps.flatMap(([,days]) => days))].sort();
+      const period = dates.length <= 5 ? dates.join('、') : dates.slice(0,5).join('、') + ' 等 ' + dates.length + ' 天';
+      note.textContent = gaps.length ? `${period}（UTC）有落地页点击和访问缺数，涉及 ${gaps.map(([key]) => platformLabel(key)).join('、')}。相关分组暂不计算安装率。悬停在“待补齐”上可查看已回传次数。` : '';
+    }
     // Older cached HTML can load this script before it includes the cost note.
     let unitMetricNote = $('#unit-metric-note');
     if (!unitMetricNote) {
