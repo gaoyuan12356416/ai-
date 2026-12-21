@@ -10,7 +10,7 @@ import urllib.parse
 from unittest import mock
 
 from features.x_accounts import enrollment as en, oauth_service as owner
-from scripts import test_x_accounts, x_enroll
+from scripts import test_x_accounts, x_enroll, x_enrollment_service as listener
 
 
 class EnrollmentTests(unittest.TestCase):
@@ -21,6 +21,9 @@ class EnrollmentTests(unittest.TestCase):
         patch = mock.patch.object(en, "pending", en.Pending())
         patch.start()
         self.addCleanup(patch.stop)
+        existing = mock.patch.object(owner, "EXISTING_STORAGE_ONLY", True)
+        existing.start()
+        self.addCleanup(existing.stop)
 
     def issue(self, handle="Example_1"):
         response = en.issue_for_peer(owner, 0, {"username": handle})
@@ -139,7 +142,7 @@ class EnrollmentTests(unittest.TestCase):
         handler = mock.Mock()
         handler.path = "/callback?error=access_denied&state=" + state
         handler.wfile = io.BytesIO()
-        owner.Handler.do_GET(handler)
+        listener.Callback.do_GET(handler)
         page = handler.wfile.getvalue().decode()
         self.assertIn("已取消", page)
         self.assertNotIn(state, page)
@@ -147,6 +150,50 @@ class EnrollmentTests(unittest.TestCase):
         self.assertNotIn("set-cookie", str(handler.send_header.call_args_list).lower())
         with self.assertRaises(owner.ServiceError):
             owner.consume_state(state)
+
+    def test_listener_rejects_admin_routes_and_ordinary_states(self):
+        _, normal = self.fixture.new_state()
+        dedicated = self.issue()
+        handler = mock.Mock()
+        for path in ("/internal/config", "/internal/accounts", "/callback?state=" + normal,
+                     "/callback?state=" + dedicated + "&state=" + normal,
+                     "/callback?state=" + dedicated + "&code=a&code=b"):
+            handler.path = path
+            listener.Callback.do_GET(handler)
+            handler.send_text.assert_called_with(404, "not found\n")
+        listener.Callback.do_POST(handler)
+        handler.send_text.assert_called_with(404, "not found\n")
+        self.assertEqual(owner.consume_state(normal)["actor_user_id"], "u-1")
+        self.assertEqual(owner.consume_state(dedicated)["enrollment_target"], "example_1")
+
+    def test_existing_token_file_race_and_failed_commit(self):
+        path = owner.token_path("123456789")
+        path.write_bytes(b"original")
+        with self.assertRaises(owner.ServiceError):
+            with en.new_token(owner, path, {"new": True}):
+                self.fail()
+        self.assertEqual(path.read_bytes(), b"original")
+        other = owner.token_path("888")
+        with self.assertRaises(RuntimeError):
+            with en.new_token(owner, other, {"new": True}):
+                self.assertTrue(other.exists())
+                raise RuntimeError("db rollback")
+        self.assertFalse(other.exists())
+        self.assertFalse(list(owner.TOKENS_DIR.glob(".enroll-*")))
+
+    def test_callback_success_is_sanitized(self):
+        handler = mock.Mock()
+        handler.wfile = io.BytesIO()
+        state = self.issue()
+        handler.path = "/callback?code=mock-private-code&state=" + state
+        with mock.patch.object(owner, "complete_authorization") as complete:
+            listener.Callback.do_GET(handler)
+            complete.assert_called_once_with("mock-private-code", state)
+        body = handler.wfile.getvalue().decode()
+        self.assertIn("授权成功", body)
+        self.assertNotIn(state, body)
+        self.assertNotIn("mock-private-code", body)
+        handler.send_redirect.assert_not_called()
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux peer credentials")
     def test_real_peer_permissions(self):

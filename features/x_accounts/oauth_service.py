@@ -171,6 +171,7 @@ ADMIN_RETURN_URL = os.environ.get(
 LISTEN_HOST = os.environ.get("X_LISTEN_HOST", "127.0.0.1").strip()
 LISTEN_PORT = env_int("X_LISTEN_PORT", 8810, 1, 65535)
 DATA_DIR = Path(os.environ.get("X_DATA_DIR", "/var/lib/x-post-automation"))
+EXISTING_STORAGE_ONLY = False
 DB_PATH = Path(os.environ.get("X_ACCOUNTS_DB", str(DATA_DIR / "accounts.sqlite3")))
 TOKENS_DIR = Path(os.environ.get("X_TOKENS_DIR", str(DATA_DIR / "tokens")))
 SCOPES = tuple(dict.fromkeys(os.environ.get("X_OAUTH_SCOPES", EXPECTED_SCOPE_DEFAULT).split()))
@@ -451,8 +452,12 @@ def ensure_storage():
 
 
 def db_connect():
-    ensure_storage()
-    conn = sqlite3.connect(str(DB_PATH), timeout=30)
+    if EXISTING_STORAGE_ONLY:
+        # The enrollment-only service must never migrate or create the owner's database.
+        conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=rw", uri=True, timeout=30)
+    else:
+        ensure_storage()
+        conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
@@ -1013,7 +1018,7 @@ def complete_authorization(code, raw_state):
                 raise ServiceError("x_already_enrolled", "不可替换已有 X 账号", 409)
             owner_changed = existing_row is not None and not same_owner(existing_row, actor)
             previous_token = None
-            if token_file.exists():
+            if not target and token_file.exists():
                 try:
                     previous_token = token_file.read_bytes()
                 except OSError:
@@ -1022,7 +1027,8 @@ def complete_authorization(code, raw_state):
                     # not discard the newly exchanged credential; if the DB
                     # commit later fails, the new file is removed below.
                     previous_token = None
-            atomic_write_json(token_file, token)
+            if not target:
+                atomic_write_json(token_file, token)
             timestamp = iso_utc(obtained)
             status, _missing = status_for(scopes, expires, token, "active")
             profile = profile_snapshot(account, dict(existing_row) if existing_row else {}, timestamp)
@@ -1092,10 +1098,18 @@ def complete_authorization(code, raw_state):
                                      actor["user_id"], actor["tenant_key"], actor["name"], "", timestamp),
                                 ],
                             )
-                        conn.commit()
+                        if target:
+                            # A separate service owns enrollment. Claim a new token
+                            # name, never replace one created by the regular owner.
+                            with enrollment.new_token(sys.modules[__name__], token_file, token):
+                                conn.commit()
+                        else:
+                            conn.commit()
                     finally:
                         conn.close()
             except Exception:
+                if target:
+                    raise
                 if previous_token is None:
                     token_file.unlink(missing_ok=True)
                 else:
@@ -6196,21 +6210,13 @@ def serve():
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     server.daemon_threads = True
     shares = None
-    issuer = None
     try:
-        try:
-            issuer = enrollment.start_local_issuer(sys.modules[__name__])
-        except (OSError, RuntimeError, AttributeError):
-            print("Local X enrollment unavailable; normal OAuth remains available", file=sys.stderr)
         shares = youtube_shares_service()
         if os.environ.get("PIPELINE_X_DISPATCH_ENABLED") != "1":
             shares.start_worker()
         print("X account sidecar listening on %s:%s" % (LISTEN_HOST, LISTEN_PORT), flush=True)
         server.serve_forever()
     finally:
-        if issuer is not None:
-            issuer.shutdown()
-            issuer.server_close()
         if shares is not None:
             shares.stop_worker()
         server.server_close()

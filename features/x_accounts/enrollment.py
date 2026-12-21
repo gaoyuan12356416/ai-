@@ -15,6 +15,7 @@ import socket
 import socketserver
 import stat
 import struct
+import tempfile
 import threading
 from pathlib import Path
 
@@ -71,6 +72,31 @@ class Pending:
 
 
 pending = Pending()
+
+
+@contextlib.contextmanager
+def new_token(service, path, token):
+    """Publish a private file only if absent, alongside the guarded DB insert."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".enroll-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(token, output, ensure_ascii=False, separators=(",", ":"))
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise service.ServiceError("x_already_enrolled", "不可替换已有 X 账号", 409) from None
+        try:
+            yield
+        except Exception:
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samefile(tmp, path):
+                    path.unlink()
+            raise
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
 def issue_for_peer(service, peer_uid, request):

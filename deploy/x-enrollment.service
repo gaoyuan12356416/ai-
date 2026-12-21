@@ -1,0 +1,35 @@
+[Unit]
+Description=X account enrollment only (CPU local issuer and OAuth callback)
+After=network-online.target
+RequiresMountsFor=/var/lib/x-post-automation /opt/x-enrollment/current
+
+[Service]
+Type=simple
+User=x-post-automation
+Group=x-post-automation
+WorkingDirectory=/opt/x-enrollment/current
+EnvironmentFile=/etc/x-post-automation.env
+Environment=X_POST_ENV_FILE=/dev/null
+UnsetEnvironment=X_INTERNAL_TOKEN X_POST_AUTOMATION_INTERNAL_TOKEN X_POST_DAILY_INTERNAL_TOKEN X_POST_AUTO_INTERNAL_TOKEN X_POST_DEFERRED_DRAMA_REPAIR_TOKEN X_BILLING_BEARER_TOKEN X_DRAMA_PROFILE_INTERNAL_TOKEN
+ExecStart=/usr/bin/python3 -B -m scripts.x_enrollment_service
+Restart=on-failure
+RestartSec=4s
+LimitCORE=0
+UMask=0077
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/x-post-automation
+
+[Install]
+WantedBy=multi-user.target
