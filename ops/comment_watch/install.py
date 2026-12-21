@@ -126,7 +126,14 @@ def switch(lane,rollback=False):
     run("systemctl","daemon-reload")
     try:
         run("systemctl","restart",name)
-        if not rollback and current_env(name).get(k)!=v:raise RuntimeError('scope not applied')
+        if not rollback:
+            # A Type=simple job can return while the new process is still in exec().
+            for _ in range(40):
+                try:
+                    if current_env(name).get(k)==v:break
+                except FileNotFoundError:pass
+                time.sleep(.25)
+            else:raise RuntimeError('scope not applied')
     finally:
         run('python3',CHECK,'restore','--baseline',before,'--wait-seconds','25','--output',BACK/(tag+'-after.json'))
 
@@ -149,7 +156,17 @@ def assets():
         for base in (HTML,APP/'static'):yield base/name,SRC/name
     yield NG,SRC/NG.name
 
+def restage():
+    if (BACK/'activated').exists():raise RuntimeError("already active")
+    if not LIVE.is_symlink() or LIVE.resolve().parent!=SRC.parent:raise RuntimeError("unexpected release")
+    for lane in OWN:
+        if (UNITS/unit(lane)).read_text()!=service(lane):raise RuntimeError("unit changed")
+    tmp=OPT/('candidate-'+SRC.name)
+    tmp.symlink_to(SRC)
+    os.replace(tmp,LIVE)
+
 def activate():
+    if LIVE.resolve()!=SRC:raise RuntimeError("release mismatch")
     if any(path.exists() for path,_ in assets()):raise RuntimeError("asset already present")
     for path,src in assets():copy_file(path,src.read_bytes())
     run('nginx','-t')
@@ -180,6 +197,7 @@ def rollback():
 
 if __name__=="__main__":
     if sys.argv[1]=="prepare":prep()
+    elif sys.argv[1]=="restage":restage()
     elif sys.argv[1]=="dry":dry(sys.argv[2])
     elif sys.argv[1]=="oauth":switch(sys.argv[2])
     elif sys.argv[1]=="activate":activate()

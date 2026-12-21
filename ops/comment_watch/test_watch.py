@@ -7,7 +7,7 @@ import requests
 import engine,web
 from engine import Comment,Fault,Monitor,timestamp
 from rules import *
-from facebook import fbcomment
+from facebook import fbcomment,Facebook
 import youtube,xnet,tiktok
 
 class TestRules(unittest.TestCase):
@@ -92,6 +92,47 @@ class Flow(unittest.TestCase):
         self.m.lookup=lambda c:c
         self.m.visit(Comment("new",self.now,"bad.tv","7"))
         self.assertFalse(self.m.sent)
+    def test_youtube_reply_on_an_old_thread(self):
+        y=youtube.YouTube("fb","chan",engine.policy())
+        y.lookup=lambda c:c
+        y.hide=lambda c:self.m.hide(c)
+        def item(key,when):
+            return dict(id=key,snippet=dict(publishedAt=when,textDisplay="https://youtu.be/abc"))
+        top=item("top",self.now-800)
+        answer=item("new",self.now+1)
+        answer["snippet"]["parentId"]="top"
+        y.threads=lambda *args:{"items":[dict(snippet=dict(channelId="chan",videoId="old",topLevelComment=top,totalReplyCount=1))]}
+        y.api=lambda *a,**kw:{"items":[answer]}
+        y.scan()
+        self.assertEqual(self.m.sent,["new"])
+        y.db.close();y.client.close()
+
+    def test_facebook_use_hide_capable_credential(self):
+        m=Facebook("fb","123",engine.policy())
+        m.pos["operator"]="first"
+        m.creds=dict(first="readonly",second="moderator")
+        seen=[]
+        def api(path,method="GET",**p):
+            if path=="me":return {"id":"123"}
+            if method=="POST":
+                seen.append((path,p["is_hidden"]))
+                return {"success":True}
+            return {"id":"1","message":"https://bad.cc","created_time":self.now,
+                "can_hide":m.client.headers.get("Authorization")=="Bearer moderator","is_hidden":bool(seen)}
+        m.api=api
+        for _ in range(2):m.visit(Comment("1",self.now,"https://bad.cc","5"))
+        self.assertEqual(seen,[("1","true")])
+        self.assertEqual(m.db.execute("select state from events").fetchone()[0],"verified")
+        m.db.close();m.client.close()
+
+    def test_youtube_held_not_rejected(self):
+        y=youtube.YouTube("fb","chan",engine.policy())
+        called=[]
+        y.api=lambda *a,**kw:called.append((a,kw))
+        y.hide(Comment("123",self.now,"youtu.be","video"))
+        self.assertEqual(called,[(("comments/setModerationStatus","POST"),dict(id="123",moderationStatus="heldForReview"))])
+        y.db.close();y.client.close()
+
     def test_cookie_role_and_save(self):
         srv=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
         threading.Thread(target=srv.serve_forever,daemon=True).start()

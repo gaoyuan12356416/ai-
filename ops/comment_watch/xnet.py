@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 import os
 import re
 import sys
@@ -8,6 +9,9 @@ from engine import Monitor,Comment,Fault,source,env,clock,timestamp,reason
 MOD="tweet.moderate.write"
 API="https://api.x.com/2/"
 FIELDS="author_id,conversation_id,in_reply_to_user_id,entities,referenced_tweets,created_at,note_tweet"
+
+def iso(value):
+    return datetime.fromtimestamp(value,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def inventory():
     with source(env["X_ACCOUNTS_DB"]) as db:
@@ -80,8 +84,8 @@ class X(Monitor):
         return False
 
     def scan(self):
-        params={"max_results":100,"tweet.fields":FIELDS,"start_time":self.pos.get("from") or
-            __import__("datetime").datetime.utcfromtimestamp(max(self.start,self.now-604600)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if self.now-self.start<12:return
+        params={"max_results":100,"tweet.fields":FIELDS,"start_time":self.pos.get("from") or iso(self.start)}
         if self.pos.get("next"):params["pagination_token"]=self.pos["next"]
         try:data=self.request(API+"users/"+self.info+"/mentions",params=params)
         except Fault as e:
@@ -99,7 +103,7 @@ class X(Monitor):
                 elif c.parent:self.visit(c)
             except Exception as e:self.err=reason(e)
         self.pos['next']=data.get('meta',{}).get('next_token')
-        self.pos['from']=params['start_time'] if self.pos["next"] else __import__("datetime").datetime.utcfromtimestamp(max(self.start,self.now-180)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.pos['from']=params['start_time'] if self.pos["next"] else iso(max(self.start,self.now-180))
         # Sweep ledger conversations too. Nested replies may omit the original author's mention.
         with source(env["X_ACCOUNTS_DB"]) as db:
             rows=db.execute("""select id,x_post_id from x_post_publish_log where account_id=? and status='published'
@@ -109,7 +113,9 @@ class X(Monitor):
             return
         roots=[r[1] for r in rows if r[1].isdecimal()]
         if not roots: return
-        q={"query":"("+" OR ".join("conversation_id:"+rid for rid in roots)+") is:reply",
+        begin=self.pos.setdefault('pass_start',self.now)
+        q={"query":"("+" OR ".join("conversation_id:"+rid for rid in roots)+") is:reply has:links",
+           "start_time":iso(max(self.start,self.now-604600,self.pos.get("since",0))),
            "max_results":100,"tweet.fields":FIELDS,"next_token":self.pos.get("query_next")}
         try:
             j=self.request(API+"tweets/search/recent",params=q)
@@ -120,4 +126,8 @@ class X(Monitor):
             if t.get("conversation_id") in roots and any(x.get("type")=="replied_to" for x in t.get("referenced_tweets",[])):
                 self.visit(parse(t))
         self.pos["query_next"]=j.get("meta",{}).get("next_token")
-        if not self.pos["query_next"]:self.pos["root"]=rows[-1][0] if len(rows)==11 else 0
+        if not self.pos["query_next"]:
+            self.pos["root"]=rows[-1][0] if len(rows)==11 else 0
+            if not self.pos["root"]:
+                self.pos['since']=begin-180
+                self.pos.pop('pass_start',None)

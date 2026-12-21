@@ -78,7 +78,8 @@ class Facebook(Monitor):
     def lookup(self,c):
         t=self.api(c.id,fields=FIELDS)
         if t.get("id")!=c.id:raise Fault("comment_mismatch")
-        if not t.get("is_hidden") and t.get("can_hide") is False:raise Fault("cannot_hide")
+        self.can_hide=t.get("can_hide")
+        if not t.get("is_hidden") and self.can_hide is False and len(self.creds)<2:raise Fault("cannot_hide")
         return fbcomment(t,c.post)
 
     def hide(self,c):
@@ -94,10 +95,14 @@ class Facebook(Monitor):
                     if fresh.hidden:
                         self.pos["operator"]=candidate
                         return "verified"
-                    if fresh.key()!=c.key():raise Fault("changed")
+                    if fresh.when!=c.when or fresh.text!=c.text or fresh.blocked(self.config['domains'])!=c.blocked(self.config['domains']):
+                        raise Fault("changed")
                 except Fault:
                     self.client.headers["Authorization"]="Bearer "+self.creds[key]
                     continue
+            if self.can_hide is False:
+                self.client.headers["Authorization"]="Bearer "+self.creds[key]
+                continue
             try:
                 j=self.api(c.id,"POST",is_hidden="true")
                 self.pos["operator"]=candidate
