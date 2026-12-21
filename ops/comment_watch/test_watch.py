@@ -53,6 +53,23 @@ class TestRules(unittest.TestCase):
         self.assertTrue(tiktok.parse(dict(comment_id="9",create_time=str(t),text="bad.xyz",status="HIDDEN"),"3").hidden)
         self.assertEqual(youtube.ytcomment({"id":"1","snippet":{"textDisplay":"youtu.be/abc","publishedAt":now,"parentId":"6"}},"5").parent,"6")
 
+    def test_prose_and_real_urls(self):
+        for s in ("PARTE 2.3.4.5 67","3.người này măt sẽ được sáng ra","3.172.14.36&",
+                  "Warum.jetzt wieder eine andere Sprache?", "tak boleh.ni orang panggil",
+                  "señorona.me encanta la serie", "any.one knows where?"):
+            self.assertEqual(domains(s),set(),s)
+        for s in ("https://warum.jetzt", "https://2.3.4.5/", "2.3.4.5:890/abc", "hola t.me/a",
+                  "en español.me/link", "safidrama.id", "https://youtu.be/xx"):
+            self.assertTrue(domains(s),s)
+
+    def test_youtube_owner_root_not_viewers(self):
+        t=dict(id='root',snippet=dict(authorChannelId=dict(value='me'),publishedAt=100,textDisplay="bad.org"))
+        self.assertTrue(youtube.ytcomment(t,'vid','me').hidden)
+        self.assertFalse(youtube.ytcomment(t,'vid','other').hidden)
+        self.assertTrue(youtube.ytcomment(t,'vid','other',{'root'}).hidden)
+        t["snippet"]["parentId"]="old"
+        self.assertFalse(youtube.ytcomment(t,'vid','other').hidden)
+
 class Fake(Monitor):
     def lookup(self,c):return c
     def login(self):pass

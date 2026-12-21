@@ -24,12 +24,18 @@ def inventory():
         GROUP BY ch.app_id,ch.id,ch.channel_id""")
     return {cid:(app,local,aid) for app,local,cid,aid in rows if cid not in removed},0
 
-def ytcomment(t,video):
+def ytcomment(t,video,owner="",first_ids=()):
     sp=t["snippet"]
+    # Keep the channel's own top-level promotion. Replies under it are still visited.
+    mine=bool(owner and not sp.get("parentId") and
+        ((sp.get("authorChannelId") or {}).get("value")==owner or t["id"] in first_ids))
     return Comment(t["id"],timestamp(sp["publishedAt"]),sp.get("textOriginal") or sp.get("textDisplay",""),
-        video,sp.get("parentId",""),sp.get("moderationStatus","published")!="published")
+        video,sp.get("parentId",""),mine or sp.get("moderationStatus","published")!="published")
 
 class YouTube(Monitor):
+    def parse(self,t,vid):
+        return ytcomment(t,vid,self.account,getattr(self,"first_ids",()))
+
     def login(self):
         _,repo,cli=services()
         app,local,aid=self.info
@@ -38,6 +44,9 @@ class YouTube(Monitor):
         token=cli.refresh_access_token(c)
         cli.verify_channel_identity(token,self.account)
         self.client.headers["Authorization"]="Bearer "+token
+        with source(env["DRAMA_JOB_DB_PATH"]) as d:
+            self.first_ids={r[0] for r in d.execute("""select comment_id from drama_youtube_publish
+                where channel_id=? and comment_id<>''""",(self.account,))}
 
     def api(self,path,method="GET",**p):
         return self.request("https://www.googleapis.com/youtube/v3/"+path,method,params=p)
@@ -55,7 +64,7 @@ class YouTube(Monitor):
             t=reply["items"][0]
             if t["snippet"].get("parentId")!=c.parent:raise Fault("parent_mismatch")
         if t["id"]!=c.id:raise Fault("comment_mismatch")
-        return ytcomment(t,c.post)
+        return self.parse(t,c.post)
 
     def hide(self,c):
         self.api("comments/setModerationStatus","POST",id=c.id,moderationStatus="heldForReview")
@@ -99,7 +108,7 @@ class YouTube(Monitor):
                 seen.add(root["id"])
                 replies=th.get("replies",{}).get("comments",[])
                 for item in [root]+replies:
-                    try:self.visit(ytcomment(item,sp["videoId"]))
+                    try:self.visit(self.parse(item,sp["videoId"]))
                     except Exception as e:self.err=reason(e)
                 if sp["totalReplyCount"]>len(replies) and not any(w[0]==root['id'] for w in work):
                     work.append([root["id"],sp["videoId"],None])
@@ -108,7 +117,7 @@ class YouTube(Monitor):
             parent,video,token=work.pop(0)
             try:
                 j=self.api("comments",parentId=parent,part="snippet",pageToken=token,maxResults=100,textFormat="plainText")
-                for item in j.get("items",[]):self.visit(ytcomment(item,video))
+                for item in j.get("items",[]):self.visit(self.parse(item,video))
                 if j.get("nextPageToken"):work.append([parent,video,j["nextPageToken"]])
             except Exception as e:
                 self.err=reason(e)

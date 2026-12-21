@@ -165,14 +165,16 @@ def restage():
     tmp.symlink_to(SRC)
     os.replace(tmp,LIVE)
 
-def switch_rules(undo=False):
+def switch_rules(undo=False,history=False):
     # The rules are imported by the web preview and all four lanes.
     # Swap only those services. SIGTERM lets any current account finish first.
     prior=SRC.parent/'8bd19a3e706c83f7b7402ac83ec4346736791bdf'
+    if history:prior=SRC.parent/'0c2f9c46e683aabf18c496e7f696c66411db541a'
     current,target=(SRC,prior) if undo else (prior,SRC)
     if not LIVE.is_symlink() or LIVE.resolve()!=current:raise RuntimeError("release mismatch")
     if not (BACK/'activated').exists():raise RuntimeError("not active")
     for p in current.iterdir():
+        if history and p.name in ('engine.py','youtube.py','backfill.py','launch_sweep.py','restore_prose.py','receipts.py'):continue
         if p.is_file() and p.name not in ('rules.py','test_watch.py','install.py'):
             if p.read_bytes()!=(target/p.name).read_bytes():raise RuntimeError("unrelated change")
     tmp=OPT/('rules-'+target.name)
@@ -222,6 +224,8 @@ if __name__=="__main__":
     elif sys.argv[1]=="restage":restage()
     elif sys.argv[1]=="switch-rules":switch_rules()
     elif sys.argv[1]=="restore-rules":switch_rules(True)
+    elif sys.argv[1]=="update-history":switch_rules(history=True)
+    elif sys.argv[1]=="restore-history":switch_rules(True,True)
     elif sys.argv[1]=="dry":dry(sys.argv[2])
     elif sys.argv[1]=="oauth":switch(sys.argv[2])
     elif sys.argv[1]=="activate":activate()

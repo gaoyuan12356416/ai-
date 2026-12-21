@@ -6,7 +6,7 @@ from pathlib import Path
 import engine,facebook,youtube
 from engine import BASE,Fault,clock,source,reason,policy
 from facebook import Facebook,FIELDS,fbcomment
-from youtube import YouTube,ytcomment
+from youtube import YouTube
 
 stop=threading.Event()
 RUN="live-20261221"
@@ -208,7 +208,7 @@ class Channel(Once,YouTube):
         if sp.get("channelId")!=self.account or vid not in self.confirmed:return
         root=sp["topLevelComment"]
         if self.work.execute("select 1 from pages where account=? and id=?",(self.account,root['id'])).fetchone():return
-        self.process_comment(ytcomment(root,vid))
+        self.process_comment(self.parse(root,vid))
         replies=th.get("replies",{}).get("comments",[])
         count=1
         if sp["totalReplyCount"]>len(replies):
@@ -218,13 +218,13 @@ class Channel(Once,YouTube):
                 j=self.api("comments",parentId=root["id"],part="snippet",pageToken=token,maxResults=100,textFormat="plainText")
                 for item in j.get("items",[]):
                     if item["snippet"].get("parentId")==root["id"]:
-                        self.process_comment(ytcomment(item,vid));count+=1
+                        self.process_comment(self.parse(item,vid));count+=1
                 token=j.get("nextPageToken")
                 if not token:break
         else:
             for item in replies:
                 if item["snippet"].get("parentId")==root["id"]:
-                    self.process_comment(ytcomment(item,vid));count+=1
+                    self.process_comment(self.parse(item,vid));count+=1
         self.post(vid,count)
         self.work.execute("insert or ignore into pages values(?,?)",(self.account,root["id"]))
 
@@ -309,7 +309,7 @@ def run(lane):
             if len(active)<parallel:
                 rows=d.execute("""select * from jobs where status='queued' or (status='error' and tries<3
                      and error not in ('youtube.force-ssl','no_page_authorization','http_400:10','http_400:190','no_active_account'))
-                     or (status='quota' and updated<?) order by tries,priority desc,id limit ?""",
+                     or (status='quota' and updated<?) order by case when status='queued' then 0 else tries end,priority desc,id limit ?""",
                     (int(clock())-3600,parallel-len(active))).fetchall()
                 for r in rows:
                     d.execute("update jobs set status='running',tries=tries+1,updated=? where id=?",(int(clock()),r['id']))

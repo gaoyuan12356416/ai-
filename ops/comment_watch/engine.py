@@ -186,8 +186,14 @@ class Monitor:
             self.err=reason(e)
 
     def reserve(self,c,bad):
-        self.save(c,"pending","awaiting_receipt",120,bad)
-        return True
+        now=int(clock())
+        q=self.db.execute("""insert into events values(?,?,?,?,?,?,?,?,?,?,?,?)
+            on conflict(account,cid) do update set state='pending',reason='awaiting_receipt',
+            check_at=excluded.check_at,updated=excluded.updated,version=excluded.version,
+            domain=excluded.domain,fingerprint=excluded.fingerprint where events.state in ('failed','skipped')""",
+            (self.account,c.id,c.parent,c.post,c.when,", ".join(bad)[:512],c.key(),
+            "pending","awaiting_receipt",now,now+120,self.config["version"]))
+        return q.rowcount==1
 
     def confirm(self,c):
         fresh=self.lookup(c)

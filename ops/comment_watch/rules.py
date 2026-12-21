@@ -56,7 +56,7 @@ def allowed(host, names):
 
 # Match explicit URLs before bare hosts. The whole authority is parsed, including userinfo.
 EXPLICIT = re.compile(r"""(?i)(?:(?:https?|ftp):|(?<![:/]))//[^\s<>"'，、。！？（）【】]+""")
-BARE = re.compile(r"(?i)(?<![a-z0-9_@.-])(?:[a-z0-9\u0080-\uffff][a-z0-9\u0080-\uffff-]{0,62}\.)+(?:xn--[a-z0-9-]{2,60}|[a-z]{2,63}|[^\W\d_]{2,32}|\d{1,3})(?![a-z0-9_-])")
+BARE = re.compile(r"(?i)(?<![a-z0-9_@.-])(?:[a-z0-9\u0080-\uffff][a-z0-9\u0080-\uffff-]{0,62}\.)+(?:xn--[a-z0-9-]{2,60}|[a-z]{2,63}|[^\W\d_]{2,32}|\d{1,3})(?![\w-])")
 WRAPPERS = {"l.facebook.com": "u", "lm.facebook.com": "u", "l.messenger.com": "u",
             "www.youtube.com": "q", "youtube.com": "q", "m.youtube.com": "q"}
 
@@ -94,10 +94,22 @@ def domains(text):
     text = re.sub(r"[,;|]", separator, text)
     text = EXPLICIT.sub(extract, text)
     text = re.sub(r"[\w.+%-]+@[\w.-]+", " ", text)
-    text = re.sub(r"(?i)(?<=\w)(?:/|\?)[^\s,;|，、]*", " ", text)
-    text = re.sub(r"[^\w.\-@]+", " ", text)
+    text = re.sub(r"(?i)(?<=\w)(/|\?|#|:\d{1,5}\b)[^\s,;|，、]*", r"\1 ", text)
+    text = re.sub(r"[^\w.\-@/?#:]+", " ", text)
     for m in BARE.finditer(text):
         host = canonical(m.group())
-        if host and (host.rsplit(".",1)[-1] in TLD or re.fullmatch(r"\d+(\.\d+){3}",host)):
-            found.add(host)
+        if not host:continue
+        suffix=host.rsplit(".",1)[-1]
+        ip=bool(re.fullmatch(r"\d+(\.\d+){3}",host))
+        if suffix not in TLD and not ip:continue
+        path=bool(re.match(r"(?:[/?#]|:\d+)",text[m.end():]))
+        # Dot-separated episode numbers and punctuation within ordinary sentences
+        # are not links. Explicit URL schemes, paths and link attachments still count.
+        if ip and not path:continue
+        embedded=bool(text[:m.start()].strip() or text[m.end():].strip(' .'))
+        if embedded and not path and host.count('.')==1 and len(text.split())>=3:
+            phrase=text[m.start():].lower()
+            if re.match(r"(?:\w{3,}\.me\s+(?:encanta\w*|gusta\w*|parece\w*|hace\w*|da|gustó|sale)|warum\.jetzt\s+wieder|boleh\.ni\s+orang|any\.one\s+(?:know\w*|can|has|have))\b",phrase):
+                continue
+        found.add(host)
     return found
