@@ -25,17 +25,25 @@ def scope():
     require(s['user']==USER and s['operator']=='913' and len(set(s['pages']))==1878,'scope_invalid')
     return set(s['pages'])
 
-def fetch():
+def fetch(disabled=None):
     require(env["FB_AUTO_MYSQL_HOST"]=="101.32.56.53" and env["FB_AUTO_MYSQL_PORT"]=="63350","source")
     q="""SET SESSION MAX_EXECUTION_TIME=8000;START TRANSACTION READ ONLY;SELECT @@read_only;
     SELECT id,user_id,facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info
-    WHERE id IN (1,76,379) AND trim(accessToken)<>'';COMMIT;"""
+    WHERE id IN (1,76,379) AND trim(accessToken)<>'';"""
+    if disabled is not None:
+        q+="SELECT DISTINCT 'disabled',page_id,0,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id='"+USER+"' AND status=1;"
+    q+="COMMIT;"
     p=subprocess.run(['/usr/bin/mysql','--protocol=tcp','-h',env['FB_AUTO_MYSQL_HOST'],'-P','63350','-u',
         env['FB_AUTO_MYSQL_USER'],'-N','-B','--connect-timeout=5'],input=q.encode(),capture_output=True,
         env={'MYSQL_PWD':env['FB_AUTO_MYSQL_PASSWORD']},timeout=45)
     rows=p.stdout.decode().splitlines()
     require(not p.returncode and rows[:1]==['1'],'readonly_source')
-    credentials={k:(u,fb,bytes.fromhex(h).decode()) for k,u,fb,h in (line.split('\t') for line in rows[1:])}
+    credentials={}
+    for line in rows[1:]:
+        k,u,fb,h=line.split('\t')
+        if k=='disabled' and disabled is not None:
+            disabled.add(u)
+        else:credentials[k]=(u,fb,bytes.fromhex(h).decode())
     require(credentials['379'][:2]==('913',USER) and len({v[1] for v in credentials.values()})==3,'identity')
     return credentials
 
@@ -57,7 +65,10 @@ class Graph:
             e=j.get('error') or {}
             code=e.get('code',0);sub=e.get('error_subcode',0)
             if method=='POST' and response.status_code>=500:raise Failure('unknown_http')
-            raise Failure('graph_%s_%s_%s'%(response.status_code,code,sub))
+            failure=Failure('graph_%s_%s_%s'%(response.status_code,code,sub))
+            delay=response.headers.get('Retry-After','')
+            if delay.isdecimal():failure.retry_after=int(delay)
+            raise failure
         return j
 
     def pages(self,edge,p):
@@ -89,8 +100,8 @@ def validate(row):
         require(any(r['id']==USER and r['name']=='yingliang marketing api' for r in members),'not_member')
     return key,g
 
-def connections():
-    with ThreadPoolExecutor(3) as pool:return dict(pool.map(validate,fetch().items()))
+def connections(disabled=None):
+    with ThreadPoolExecutor(3) as pool:return dict(pool.map(validate,fetch(disabled).items()))
 
 def pair(gs,p):
     with ThreadPoolExecutor(2) as pool:
@@ -155,6 +166,7 @@ def one(gs,p,d,live,allowed,dry,*,preferred=None,send=None):
     entry=dict(page=p,business=BM,system_user=USER,source=kind,at=ts(),before=before,desired=desired,
                result='existing' if desired==before else 'intent')
     if dry:return entry
+    require(not (ROOT/'schedule.json').exists(),'scheduled_queue')
     require(not (ROOT/'restriction.json').exists() and not (ROOT/'pause').exists(),'paused')
     require(current(d,p),'status_changed')
     atomic(path,entry)

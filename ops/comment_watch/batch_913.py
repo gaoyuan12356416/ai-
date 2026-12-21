@@ -64,6 +64,7 @@ def process(p,kind,creds,allowed,live):
     return status
 
 def run():
+    require(not (ROOT/'schedule.json').exists(),'scheduled_queue')
     allowed=scope()
     verify_pilots()
     require(not stopped(),'paused')

@@ -1,0 +1,301 @@
+"""Fixed-scope 913 recovery. The timer wakes locally even while all Meta calls are paused."""
+import json,os,time
+from collections import Counter
+from contextlib import closing
+
+import grant_913 as g
+from engine import atomic,source,BASE
+from facebook import inventory
+
+STATE=g.ROOT/'schedule.json'
+PUBLIC=BASE/'fb'/'grant913.json'
+MARKER=g.ROOT/'restriction.json'
+AUDIT=g.ROOT/'schedule.jsonl'
+PAUSE=g.ROOT/'pause'
+PLAN=g.ROOT/'plan.json'
+DAY=86400
+LIMIT=10
+GAP=60
+INTERVAL=1800
+REVIEW_DELAY=6*3600
+COLD=2*DAY
+
+def slot(t):
+    # Asia/Shanghai calendar minutes 05 and 35.
+    return ((int(t)-300+INTERVAL-1)//INTERVAL)*INTERVAL+300
+
+def log(event,**data):
+    with AUDIT.open('a') as f:
+        f.write(json.dumps(dict(event=event,time=g.ts(),**data),separators=(',',':'))+'\n')
+        f.flush()
+        os.fsync(f.fileno())
+
+def is_limit(reason):
+    a=reason.split('_')
+    return len(a)>2 and a[0]=='graph' and (a[1]=='429' or a[2] in ('368','4','32','17','613','80001'))
+
+def retryable(result):
+    # Only a definite refusal or proof the previous request was never sent.
+    return result=='not_submitted' or (is_limit(result) and result.startswith(('graph_400_', 'graph_403_', 'graph_429_')))
+
+def verified(r):
+    return bool(r and r.get('confirmed') and 'MODERATE' in r.get('observed',[])
+                and r.get('probe',{}).get('read_ok') and not r.get('revoked'))
+
+def previous(page):
+    f=g.RECEIPTS/(page+'.json')
+    if not f.exists():return None
+    r=g.read(f)
+    g.require(r['page']==page and r['system_user']==g.USER and r['business']==g.BM,'bad_receipt')
+    return r
+
+def seed(allowed):
+    plan=g.read(PLAN)
+    kinds=plan['assets']
+    g.require(plan['system_user']==g.USER and plan['business']==g.BM and set(kinds)|set(plan['outside'])==allowed
+              and not set(kinds).intersection(plan['outside']),'plan_changed')
+    mark=g.read(MARKER)
+    g.require(is_limit(mark['reason']),'unknown_restriction')
+    state=dict(scope=g.SNAPSHOT,phase='cooldown',next=slot(mark['at']+COLD),last_write=0,
+               blocked_at=mark['at'],reason=mark['reason'],completed_probe=0,rounds=0,jobs={})
+    for p in sorted(allowed):
+        kind=kinds.get(p,'')
+        r=previous(p)
+        status='ready' if kind else 'outside'
+        if verified(r):status='granted'
+        elif r and r.get('revoked'):status='revoked'
+        elif r and not retryable(r.get('result','')):status='pending'
+        priority=0 if r and retryable(r.get('result','')) else 1
+        state['jobs'][p]=dict(kind=kind,status=status,due=0,priority=priority)
+    return state
+
+def update(job,status,delay=0,error=''):
+    job.update(status=status,due=g.ts()+delay,error=error)
+
+def count(state):
+    return dict(Counter(x['status'] for x in state['jobs'].values()))
+
+def save(state):
+    atomic(STATE,state)
+    phase=state['phase']
+    if phase=='active' and not any(x['status'] in ('ready','retry','pending','review') for x in state['jobs'].values()):
+        phase='assets' if count(state).get('outside') else 'complete'
+    atomic(PUBLIC,dict(phase=phase,next=state['next'],reason=state.get('reason',''),
+                       checked_at=g.ts(),counts=count(state),last=state['last_write'],
+                       total=len(state['jobs']),gap=GAP,limit=LIMIT,interval=INTERVAL))
+
+def stop_for(s,reason,delay=0):
+    now=g.ts()
+    mark=dict(at=now,reason=reason,after=max(COLD,delay))
+    atomic(MARKER,mark)
+    s.update(phase='cooldown',blocked_at=now,next=slot(now+mark['after']),reason=reason)
+    log('restricted',**mark)
+    save(s)
+
+def gates(s):
+    if PAUSE.exists():return 'paused'
+    if MARKER.exists():
+        m=g.read(MARKER)
+        if not is_limit(m['reason']):return 'paused'
+        if m['at']>s['completed_probe']:
+            s['phase']='cooldown'
+            s['blocked_at']=m['at']
+            s['reason']=m['reason']
+            s['next']=max(s['next'],slot(m['at']+max(COLD,m.get('after',0))))
+    return s['phase']
+
+def kind_for(gs,p,preferred):
+    kinds=['owned_pages','client_pages']
+    if preferred=='client_pages':kinds.reverse()
+    for kind in kinds:
+        if gs['1'].pages(g.BM+'/'+kind,p):return kind
+    return ''
+
+def publish(p,r,job):
+    atomic(g.RECEIPTS/(p+'.json'),r)
+    if verified(r):
+        update(job,'granted')
+        log('read_verified',page=p,posts=r['probe']['posts'],comments=r['probe']['comments'])
+    else:update(job,'pending',REVIEW_DELAY,'readback_pending')
+
+def check_result(gs,p,r,job):
+    # No assignment is retried here, even if the process crashed after creating the intent.
+    tasks=g.pair(gs,p)
+    r.update(observed=tasks,confirmed=set(r['desired'])<=set(tasks),verified_at=g.ts())
+    r.pop('probe',None)
+    publish(p,r,job)
+    if r['confirmed']:
+        r['probe']=g.comments(gs['379'],p)
+        publish(p,r,job)
+    return verified(r)
+
+def release(s,p):
+    now=g.ts()
+    s.update(phase='active',reason='',completed_probe=now)
+    log('probe_verified',page=p)
+    save(s)
+    # The previous restriction remains in the audit. Never clear it based on elapsed time.
+    if MARKER.exists():
+        mark=g.read(MARKER)
+        if mark['at']==s['blocked_at']:
+            os.replace(MARKER,g.ROOT/('restriction-'+str(mark['at'])+'.json'))
+
+def process(s,gs,d,live,disabled,p,can_write):
+    """Return true only if an actual assignment request was sent."""
+    job=s['jobs'][p]
+    r=previous(p)
+    if verified(r):
+        update(job,'granted')
+        return False
+    if (r and r.get('revoked')) or p in disabled or p not in live:
+        update(job,'revoked')
+        return False
+    if r and not retryable(r.get('result','')):
+        # Unknown, accepted or partially verified: reconcile using the original receipt only.
+        update(job,'pending',REVIEW_DELAY)
+        if check_result(gs,p,r,job) and r.get('recovery_probe') and r['at']>s['blocked_at']:
+            release(s,p)
+        return False
+    if not g.current(d,p):
+        row=d.execute('select status from accounts where id=?',(p,)).fetchone()
+        if row and row[0]=='ok':update(job,'resolved')
+        else:update(job,'retry',REVIEW_DELAY,'status_changed')
+        return False
+    kind=kind_for(gs,p,job['kind'])
+    job['kind']=kind
+    if not kind:
+        update(job,'outside',DAY)
+        return False
+    if not can_write:
+        update(job,'ready')
+        return False
+    before=g.pair(gs,p)
+    desired=g.tasks_for(before)
+    pilot=s['phase']=='cooldown'
+    path=g.RECEIPTS/(p+'.json')
+    if r:log('previous',page=p,receipt=r)
+    entry=dict(page=p,business=g.BM,system_user=g.USER,source=kind,at=g.ts(),
+               before=before,desired=desired,result='existing')
+    if desired==before:
+        check_result(gs,p,entry,job)
+        return False
+    g.require(not PAUSE.exists() and g.current(d,p),'status_changed')
+    if MARKER.exists():
+        m=g.read(MARKER)
+        g.require(pilot and s['blocked_at']==m['at'] and
+                  g.ts()>=m['at']+max(COLD,m.get('after',0)),'new_restriction')
+    g.require(g.ts()-s['last_write']>=GAP,'spacing')
+    entry.update(result='intent',recovery_probe=pilot)
+    update(job,'pending',REVIEW_DELAY,'intent')
+    s['last_write']=g.ts()
+    save(s)
+    log('intent',page=p,receipt=entry)
+    atomic(path,entry)
+    try:
+        ok=g.assign(gs['1'],p,desired)
+        entry['result']='accepted' if ok else 'unknown'
+    except g.Failure as e:
+        entry['result']=str(e)
+        atomic(path,entry)
+        log('response',page=p,result=str(e))
+        if is_limit(str(e)):
+            if retryable(str(e)):update(job,'ready',COLD,str(e))
+            stop_for(s,str(e),getattr(e,'retry_after',0))
+            return True
+        if str(e).startswith(('graph_400_','graph_403_')):
+            update(job,'review',REVIEW_DELAY,str(e))
+        if '_190_' in str(e):raise
+    else:
+        atomic(path,entry)
+        log('response',page=p,result=entry['result'])
+    time.sleep(2)
+    if check_result(gs,p,entry,job) and pilot and entry['result'] in ('accepted','unknown'):
+        release(s,p)
+    return True
+
+def order(s,now):
+    due=[p for p,j in s['jobs'].items() if j['status'] in ('ready','retry','pending','review','outside') and j['due']<=now]
+    def priority(p):
+        j=s['jobs'][p]
+        return (j['due'],j.get('priority',1),p)
+    work=sorted((p for p in due if s['jobs'][p]['status'] in ('ready','retry')),key=priority)
+    pending=sorted((p for p in due if s['jobs'][p]['status'] in ('pending','review')),key=priority)
+    outside=sorted((p for p in due if s['jobs'][p]['status']=='outside'),key=priority)
+    # Keep the six preflight-only receipts and the previously refused Page eligible.
+    return [(p,False) for p in pending[:5]]+[(p,True) for p in work[:LIMIT]]+[(p,False) for p in outside[:5]]
+
+def tick():
+    allowed=g.scope()
+    s=g.read(STATE) if STATE.exists() else seed(allowed)
+    g.require(set(s['jobs'])==allowed and s['scope']==g.SNAPSHOT,'frozen_scope_changed')
+    now=g.ts()
+    if gates(s)=='paused':
+        save(s)
+        atomic(PUBLIC,dict(phase='paused',next=0,checked_at=now,counts=count(s),total=len(allowed)))
+        return
+    if s['phase']=='complete' or now<s['next']:
+        if (not STATE.exists() or not PUBLIC.exists() or g.read(STATE)!=s or
+            g.read(PUBLIC).get('phase')=='paused'):save(s)
+        return
+    batch=order(s,now)
+    if not batch:
+        future=[j['due'] for j in s['jobs'].values() if j['status'] in ('outside','retry','pending','ready','review')]
+        if future:s['next']=slot(min(future))
+        else:s.update(phase='complete',next=0)
+        save(s)
+        return
+    # Reserve the next slot durably before attempting any network writes.
+    s['next']=slot(now+1)
+    s['rounds']+=1
+    if s['phase']=='active':s['reason']=''
+    save(s)
+    gs={}
+    disabled=set()
+    try:
+        live=inventory()[0]
+        gs=g.connections(disabled)
+        with closing(source(BASE/'fb'/'events.sqlite3')) as d:
+            for p,can_write in batch:
+                if PAUSE.exists():break
+                job=s['jobs'][p]
+                is_probe=s['phase']=='cooldown'
+                if can_write and s['last_write']:
+                    remaining=s['last_write']+GAP+1-g.ts()
+                    if remaining>0:time.sleep(remaining)
+                if PAUSE.exists():break
+                sent_before=s['last_write']
+                try:
+                    with g.lock():process(s,gs,d,live,disabled,p,can_write)
+                except Exception as e:
+                    error=str(e) if isinstance(e,g.Failure) else type(e).__name__
+                    if is_limit(error) or '_190_' in error:raise
+                    if job['status'] not in ('pending','review'):update(job,'retry',INTERVAL,error)
+                    log('page_error',page=p,error=error)
+                    if error=='new_restriction':break
+                finally:
+                    if s['last_write']!=sent_before:
+                        s['next']=max(s['next'],slot(s['last_write']+900))
+                    save(s)
+                if s['phase']=='cooldown' and s['next']>slot(g.ts()+1):break
+                if is_probe and (s['last_write']!=sent_before or s['phase']=='active'):
+                    if s['phase']=='cooldown' and job['status']=='pending':
+                        s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
+                    break
+    except Exception as e:
+        error=str(e) if isinstance(e,g.Failure) else type(e).__name__
+        if is_limit(error):stop_for(s,error,getattr(e,'retry_after',0))
+        else:
+            s['reason']=error
+            s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
+            log('check_error',reason=error)
+    finally:
+        for c in gs.values():c.c.close()
+        save(s)
+
+if __name__=='__main__':
+    import fcntl
+    os.umask(0o077)
+    with (g.ROOT/'schedule.lock').open('a') as handle:
+        fcntl.flock(handle,fcntl.LOCK_NB|fcntl.LOCK_EX)
+        tick()
+        print(json.dumps(g.read(PUBLIC)))

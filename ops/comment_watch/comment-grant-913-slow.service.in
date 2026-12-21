@@ -1,0 +1,16 @@
+[Unit]
+Description=Facebook Page moderation grants for 913 (fixed 20261221 scope)
+RequiresMountsFor=/mnt/data-disk/comment-watch
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=@RELEASE@
+EnvironmentFile=/etc/fb-auto-post.env
+ExecStart=/usr/bin/python3 -B -u schedule_913.py
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

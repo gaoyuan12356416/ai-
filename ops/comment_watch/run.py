@@ -94,6 +94,10 @@ def status(lane,db,items,waiting,global_error,running,pace=None):
             checked=sum(t["last"]>=now-900 for t in rows),
             successful=sum((t["ok"] or 0)>=now-900 for t in rows),
             oldest=min((t["last"] for t in rows),default=0))
+        try:
+            grant=json.loads((BASE/lane/"grant913.json").read_text("utf8"))
+            if isinstance(grant.get("counts"),dict):detail["grant913"]=grant
+        except (ValueError,OSError,AttributeError):pass
     atomic(BASE/lane/"summary.json",dict(heartbeat=now,accounts=len(items),waiting=waiting,**detail,
         visited=len(rows),ok=len(rows)-sum(errors.values()),scanned=sum(t["scanned"] for t in rows),
         recent=sum(t["eligible"] for t in rows),last=max([t["last"] for t in rows] or [0]),

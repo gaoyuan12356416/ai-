@@ -1,0 +1,10 @@
+[Unit]
+Description=Evaluate the 913 comment grant queue every 30 minutes (Beijing time)
+[Timer]
+OnCalendar=*-*-* *:05,35:00 Asia/Shanghai
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=true
+Unit=comment-grant-913-slow.service
+[Install]
+WantedBy=timers.target

@@ -59,6 +59,15 @@ function draw(){
   }
   box.append(node("p","待核实 "+((n.pending||0)+(n.accepted||0))+" · 处置失败 "+(n.failed||0)));
   box.append(node("p",v.fault||("最近巡检 "+date(v.last))));
+  if(lane==="fb"&&state.admin&&v.grant913){
+   const a=v.grant913,n=a.counts,waiting=(n.ready||0)+(n.retry||0);
+   const title={cooldown:"等待单页试授权",active:"分批授权",paused:"已暂停",complete:"已处理完毕",assets:"等待主页分配"}[a.phase]||"待核实";
+   box.append(node("hr",""),node("strong","913 主页授权 · "+title));
+   box.append(node("p","已验证可读 "+(n.granted||0)+" · 待授权 "+waiting+" · 等待资产 "+(n.outside||0)));
+   if(n.pending||n.review||n.resolved||n.revoked)box.append(node("p","待回查 "+((n.pending||0)+(n.review||0))+" · 已恢复或跳过 "+((n.resolved||0)+(n.revoked||0))));
+   if(a.next&&a.phase!=="complete")box.append(node("p",(a.phase==="cooldown"?"最早试授权 ":"下次检查 ")+date(a.next)));
+   if(a.reason&&a.phase!=="cooldown")box.append(node("p","上次检查异常 "+a.reason));
+  }
   if(v.sweep){
    const h=v.sweep,j=h.counts,sum=Object.values(j).reduce((s,v)=>s+v,0);
    box.append(node("hr",""),node("strong","历史补扫 · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
