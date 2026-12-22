@@ -9,6 +9,7 @@ LABELS = {
     "manual": "手动发布", "material_pool": "素材池", "drama_pool": "短剧池",
     "unknown": "未识别发布模板", "shared": "多模板共用",
     "youtube_auto": "YouTube 自动发布", "system": "系统自动发布",
+    "youtube_global_pool": "YouTube 全局素材池",
 }
 
 NAMES = {

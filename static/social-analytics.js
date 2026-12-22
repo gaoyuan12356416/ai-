@@ -510,6 +510,12 @@
     $('#page-number').textContent = pages > 0 ? page + ' / ' + pages : '0 / 0';
   }
   const ganttStates = {enabled:'开启',disabled:'关闭',deleted:'已删除',unknown:'历史状态未知',not_created:'尚未创建',future:'尚未发生',not_applicable:'无模板开关'};
+  function ganttStatus(row, summary = false) {
+    if (row.template === 'youtube_global_pool' && !row.intervals?.length) return '未记录素材池启停时段';
+    if (!summary) return ganttStates[row.current_state] || '历史状态未知';
+    const duration = finite(row.enabled_hours) ? ` · 期内开启 ${Number(row.enabled_hours).toLocaleString('zh-CN',{maximumFractionDigits:1})} 小时` : '';
+    return `当前${ganttStates[row.current_state] || '未知'}${duration}${row.history_status === 'partial' ? ' · 部分历史未知' : ''}`;
+  }
   function ganttMoney(value, key) {
     return format(value?.[key], key) + (finite(value?.[key]) && value?.data_status === 'partial' ? '*' : '');
   }
@@ -522,7 +528,7 @@
       const from = new Date(item.from).toISOString().slice(11,16);
       const to = item.to === end ? '24:00' : new Date(item.to).toISOString().slice(11,16);
       return from + '–' + to + ' ' + (ganttStates[item.state] || '未知');
-    }).join('；') : (ganttStates[row.current_state] || '历史状态未知');
+    }).join('；') : ganttStatus(row);
     const label = row.label + ' · ' + day + ' UTC · 成功发布 ' + (finite(count) ? count + ' 条' : '待同步')
       + (row.counts_partial ? '（已确认部分，数据待完整）' : '')
       + ' · 收入 ' + ganttMoney(income,'revenue') + ' · 每帖收入 ' + ganttMoney(income,'revenue_per_publish') + ' USD'
@@ -567,9 +573,8 @@
       + timeline.dates.map(day => `<th scope="col" class="${day === today ? 'gantt-today' : ''}"><span>${esc(day.slice(5))}</span><small>${['日','一','二','三','四','五','六'][new Date(day+'T00:00:00Z').getUTCDay()]}</small></th>`).join('') + '</tr></thead><tbody>'
       + rows.map(row => {
         const total = row.counts.some(finite) ? row.counts.reduce((sum,value) => sum + (finite(value) ? Number(value) : 0),0) : null;
-        const duration = finite(row.enabled_hours) ? `期内开启 ${Number(row.enabled_hours).toLocaleString('zh-CN',{maximumFractionDigits:1})} 小时` : '';
         const period = row.period_metrics;
-        return `<tr><th scope="row" class="gantt-template"><strong title="${esc(row.label)}">${esc(row.label)}</strong><small>${esc(platformLabel(row.platform))} · 当前${esc(ganttStates[row.current_state] || '未知')}${duration ? ' · ' + duration : ''}${row.history_status === 'partial' ? ' · 部分历史未知' : ''}</small><div class="gantt-summary"><span><small>发布${row.counts_partial ? '（部分）' : ''}</small><b class="gantt-period-count">${finite(total) ? format(total) : '—'}</b></span><span><small>收入</small><b class="gantt-period-income">${esc(ganttMoney(period,'revenue'))}</b></span><span><small>每帖收入</small><b class="gantt-period-per-post">${esc(ganttMoney(period,'revenue_per_publish'))}</b></span></div></th>`
+        return `<tr><th scope="row" class="gantt-template"><strong title="${esc(row.label)}">${esc(row.label)}</strong><small>${esc(platformLabel(row.platform))} · ${esc(ganttStatus(row,true))}</small><div class="gantt-summary"><span><small>发布${row.counts_partial ? '（部分）' : ''}</small><b class="gantt-period-count">${finite(total) ? format(total) : '—'}</b></span><span><small>收入</small><b class="gantt-period-income">${esc(ganttMoney(period,'revenue'))}</b></span><span><small>每帖收入</small><b class="gantt-period-per-post">${esc(ganttMoney(period,'revenue_per_publish'))}</b></span></div></th>`
           + timeline.dates.map((day,index) => {const count = row.counts[index],income = row.daily_metrics?.[index],cell = ganttCell(row,day,count,income); return `<td class="gantt-day ${day === today ? 'gantt-today' : ''}"><button type="button" class="gantt-cell ${Number(count) > 0 ? 'has-posts' : ''}" title="${esc(cell.label)}" aria-label="${esc(cell.label)}" data-gantt-detail="${esc(cell.label)}"><span class="gantt-band" aria-hidden="true">${cell.bars}</span><span class="gantt-count">${finite(count) ? format(count) : '—'}<em> 帖</em></span><span class="gantt-income"><em>收入 </em>${esc(ganttMoney(income,'revenue'))}</span><span class="gantt-per-post"><em>每帖 </em>${esc(ganttMoney(income,'revenue_per_publish'))}</span></button></td>`;}).join('') + '</tr>';
       }).join('') + '</tbody></table>';
   }

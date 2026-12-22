@@ -422,6 +422,40 @@ class YouTubeCatalogTests(unittest.TestCase):
         self.assertEqual(rows["1"]["publications"][0]["id"], "youtube:v0000000001")
         self.assertFalse(rows["4"]["publications"])
 
+    def test_global_pool_uses_frozen_task_within_tenant_and_channel(self):
+        from features.social_analytics.publish_templates import freeze_labels
+
+        for number in range(1, 9):
+            self.insert(number, manual=number == 3, privacy="unlisted" if number == 4 else "public")
+        with closing(sqlite3.connect(self.path)) as c, c:
+            c.execute("CREATE TABLE youtube_channel_pool_item(preparation_id,tenant,channel_id,global_pool)")
+            c.executemany("INSERT INTO youtube_channel_pool_item VALUES(?,?,?,?)", [
+                ("1", "t", "UC123", 1), ("2", "t", "UC123", 0), ("3", "t", "UC123", 1),
+                ("4", "t", "UC123", 1), ("5", "other", "UC123", 1), ("6", "t", "UC456", 1),
+                ("7", "t", "UC123", 1), (None, "t", "UC123", 1)])
+            c.execute("INSERT INTO youtube_auto_preparation VALUES(?,?,?,?)",
+                      ("7", "t", "alice", json.dumps({"shorts": {"task_id": "7"}})))
+        rows = adapters.read_youtube(self.path)
+        freeze_labels(rows, {})
+        pool = "youtube_global_pool"
+        self.assertEqual({r["key"][0] for r in rows if r["publish_template"] == pool}, {"1", "4"})
+        self.assertTrue(all(r["link_type"] == "auto" for r in rows if r["publish_template"] == pool))
+        facts = [metric(campaign=str(i), cents=100 * i) for i in (1, 2, 3)]
+        query = dict(group_by=["publish_template"], platform=["youtube"])
+        result = summarize(rows, facts, ACTOR, **query)
+        timeline = {r["template"]: r for r in result["template_timeline"]["rows"]}
+        self.assertEqual(timeline[pool]["label"], "YouTube 全局素材池")
+        self.assertEqual(timeline[pool]["counts"], [1])
+        self.assertEqual(timeline[pool]["period_metrics"]["revenue_per_publish"], 1)
+        self.assertEqual(timeline["youtube_auto"]["period_metrics"]["revenue_cents"], 200)
+        self.assertEqual(timeline["manual"]["period_metrics"]["revenue_cents"], 300)
+        self.assertEqual(result["totals"]["revenue_cents"], 600)
+        scoped = summarize(rows, facts, ACTOR, publish_template=[pool], **query)
+        self.assertEqual(scoped["totals"]["published_count"], 1)
+        self.assertEqual(scoped["totals"]["revenue_cents"], 100)
+        hidden = summarize(rows, facts, dict(ACTOR, role="user", user_id="bob"), publish_template=[pool], **query)
+        self.assertEqual(hidden["rows"], [])
+
     def test_legacy_owner_tenant_requires_unique_mapping(self):
         self.insert(1, frozen=False)
         self.assertEqual(adapters.read_youtube(self.path)[0]["tenant"], "t")

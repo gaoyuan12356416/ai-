@@ -114,6 +114,17 @@ def normalized(platform, row):
     return result
 
 
+def _youtube_global_tasks(connection):
+    # Older publication snapshots predate the global pool. The binding is
+    # unique per preparation and survives pool setting and schedule changes.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(youtube_channel_pool_item)")}
+    if "global_pool" not in columns:
+        return set()
+    return {tuple(row) for row in connection.execute(
+        "SELECT preparation_id,tenant,channel_id FROM youtube_channel_pool_item "
+        "WHERE global_pool=1 AND preparation_id IS NOT NULL")}
+
+
 def read_youtube(path):
     """Use the existing frozen YT identity rules, in one publication/link snapshot."""
     with snapshot(path) as connection:
@@ -121,6 +132,7 @@ def read_youtube(path):
         links = rows(connection, "SELECT id,job_id,material_kind,content_id,long_url,"
                      "created_at_utc FROM drama_material_short_link WHERE publish_state='published'")
         automatic = rows(connection, "SELECT task_id,link_id,context FROM youtube_link_attribution")
+        global_tasks = _youtube_global_tasks(connection)
         manual = rows(connection, "SELECT link_id,tenant,owner,operation_id,context_json FROM youtube_manual_short_link")
         publications = rows(connection, "SELECT id,job_id,source_kind,operator_user_id,operator_name,"
                             "channel_id,preparation_id,content_id,video_id,privacy_status,video_state,"
@@ -212,9 +224,11 @@ def read_youtube(path):
             # The frozen Shorts task and automatic link carry the same ID.
             # Keep the physical site, campaign and video IDs for reconciliation.
             task = context.get("task_id")
-            if (context["link_type"] == "auto" and task
-                    and prep.get(task, {}).get("shorts_task_id") == task):
-                item["youtube_shorts"] = True
+            if context["link_type"] == "auto" and task:
+                if prep.get(task, {}).get("shorts_task_id") == task:
+                    item["youtube_shorts"] = True
+                elif (task, tenant, channel) in global_tasks:
+                    item["publish_template"] = "youtube_global_pool"
             catalog.append(item)
     return catalog
 

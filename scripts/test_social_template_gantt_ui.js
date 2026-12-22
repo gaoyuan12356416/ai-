@@ -28,7 +28,9 @@ async function main() {
               {start:'2026-11-25T12:00:00Z',end:'2026-11-26T00:00:00Z',state:'disabled'},
               {start:'2026-11-26T00:00:00Z',end:'2026-11-27T00:00:00Z',state:'enabled'}]},
             {platform:'x',template:'x:2',label:'X #2 零发布模板',current_state:'disabled',counts:[0,0,0],enabled_hours:0,intervals:[{start:'2026-11-24',end:'2026-11-27',state:'disabled'}]},
-            {platform:'x',template:'x:3',label:'X #3 历史缺失',current_state:'unknown',counts:[null,1,0],counts_partial:true,intervals:[]}
+            {platform:'x',template:'x:3',label:'X #3 历史缺失',current_state:'unknown',counts:[null,1,0],counts_partial:true,intervals:[]},
+            {platform:'youtube',template:'youtube_global_pool',label:'YouTube 全局素材池',current_state:'not_applicable',enabled_hours:0,counts:[2,0,1],intervals:[],
+              period_metrics:{revenue:12.6,revenue_per_publish:4.2},daily_metrics:[{revenue:10,revenue_per_publish:5},{revenue:0.6,revenue_per_publish:null},{revenue:2,revenue_per_publish:2}]}
           ]};
         return route.fulfill({json:value});
       }
@@ -37,7 +39,7 @@ async function main() {
     });
     await page.goto('http://report.test/social-analytics.html?start=2026-11-24&end=2026-11-26&group_by=publish_template');
     await page.locator('#template-gantt tbody tr').first().waitFor();
-    assert.equal(await page.locator('#template-gantt tbody tr').count(),3);
+    assert.equal(await page.locator('#template-gantt tbody tr').count(),4);
     assert.equal(await page.locator('#template-gantt tbody tr').first().locator('.gantt-count').nth(1).textContent(),'0 帖');
     assert.equal(await page.locator('.gantt-period-income').first().textContent(),'$33.33');
     assert.equal(await page.locator('.gantt-period-per-post').first().textContent(),'$6.6660');
@@ -51,7 +53,14 @@ async function main() {
     assert.match(await page.locator('#template-gantt-note').textContent(),/同期收入/,'Definition stays visible after selecting a cell');
     assert.equal(await page.locator('#template-gantt tbody tr').nth(2).locator('.gantt-count').first().textContent(),'— 帖');
     await page.locator('#gantt-hide-zero').check();
-    assert.equal(await page.locator('#template-gantt tbody tr').count(),2);
+    assert.equal(await page.locator('#template-gantt tbody tr').count(),3);
+    const pool = page.locator('#template-gantt tbody tr').filter({hasText:'YouTube 全局素材池'});
+    assert.equal(await pool.locator('.gantt-period-count').textContent(),'3');
+    assert.equal(await pool.locator('.gantt-period-income').textContent(),'$12.60');
+    assert.equal(await pool.locator('.gantt-period-per-post').textContent(),'$4.2000');
+    assert.doesNotMatch(await pool.textContent(),/开启 0 小时/);
+    await pool.locator('.gantt-cell').nth(1).click();
+    assert.match(await page.locator('#template-gantt-detail').textContent(),/收入 \$0.60 · 每帖收入 —.*未记录素材池启停时段/);
     const requestCount=requests.length;
     await page.locator('#gantt-hide-zero').uncheck();
     assert.equal(requests.length,requestCount,'Local chart toggle should not re-query');
@@ -64,7 +73,7 @@ async function main() {
     await page.locator('#apply-filters').click();
     await page.waitForFunction(() => document.querySelector('#template-gantt').hidden);
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({status:'PASS',checks:19,mutations:0}));
+    console.log(JSON.stringify({status:'PASS',checks:24,mutations:0}));
   } finally { await browser.close(); }
 }
 main().catch(error => {console.error(error.stack);process.exitCode=1;});
