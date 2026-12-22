@@ -35,8 +35,12 @@ class Comparison:
         g.require(self.actor not in trials and page not in trials.values(),'already_attempted')
         if self.actor=='1':
             previous=queue.previous(trials['9']) if '9' in trials else None
-            g.require(queue.verified(previous) and previous.get('operator')=='9' and
-                      previous['result']=='accepted','first_not_verified')
+            # A Page-token failure for 9 does not change the confirmed BM grant.
+            g.require(previous and previous.get('operator')=='9' and previous.get('comparison')
+                      and previous.get('writer')=='1' and previous.get('result')=='accepted'
+                      and previous.get('confirmed') and not previous.get('revoked')
+                      and 'MODERATE' in previous['desired'] and
+                      set(previous['desired'])<=set(previous['observed']),'first_not_verified')
 
 def one(actor,page):
     state=g.read(queue.STATE)
@@ -50,6 +54,9 @@ def one(actor,page):
         gs=rotation.connect(disabled)
         t=TARGETS[actor]
         g.require(actor in gs.actors and (t.graph,page) not in disabled,'unavailable')
+        if actor=='1':
+            first=state['member_trials']['9']
+            g.require('MODERATE' in g.pair(gs,first,TARGETS['9'].member),'first_changed')
         with closing(source(BASE/'fb'/'events.sqlite3')) as d:
             live=fb.inventory()[0]
             g.require(live.get(page) and d.execute('select status from accounts where id=?',(page,)).fetchone()[0]
@@ -67,7 +74,14 @@ def one(actor,page):
             g.atomic(backup/'before.json',dict(writer='1',recipient=actor,page=page,tasks=before,
                                                scope=state['scope'],at=g.ts(),post_count=len(live[page])))
             print('snapshot',backup,'writer 1','recipient',actor,'page',page,'before',before,flush=True)
-            sent=queue.process(state,gs,d,live,disabled,page,True,comparison=trial)
+            try:
+                sent=queue.process(state,gs,d,live,disabled,page,True,comparison=trial)
+            except g.Failure as exc:
+                receipt=queue.previous(page)
+                if not (str(exc)=='graph_400_100_0' and receipt and receipt['result']=='accepted'
+                        and receipt.get('confirmed') and receipt['operator']==actor):raise
+                sent=True
+                print('comment_read_pending',str(exc),flush=True)
             g.require(sent,'not_sent')
     except g.Failure as exc:
         if queue.is_limit(str(exc)):queue.stop_for(state,str(exc),getattr(exc,'retry_after',0))

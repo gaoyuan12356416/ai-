@@ -113,6 +113,26 @@ class Rotation(unittest.TestCase):
             self.assertEqual(self.state['blocked_at'],ORIGINAL+80000)
             with self.assertRaises(g.Failure):Comparison('1','1001',[]).check(self.state,'1001',[])
             self.assign.assert_called_once()
+    def test_bm_confirmation_does_not_depend_on_other_recipients_page_token(self):
+        self.state.update(phase='cooldown',blocked_at=ORIGINAL,next=ORIGINAL+175000)
+        g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008'))
+        self.check.side_effect=g.Failure('graph_400_100_0')
+        with patch.object(g,'ts',return_value=ORIGINAL+80000):
+            with self.assertRaisesRegex(g.Failure,'graph_400_100_0'):
+                s.process(self.state,self.gs,self.db,self.pages,set(),'1000',True,
+                          comparison=Comparison('9','1000',['ANALYZE']))
+        with patch.object(g,'ts',return_value=ORIGINAL+80200):
+            r=s.previous('1000')
+            self.assertFalse(s.verified(r))
+            self.assertEqual(self.state['jobs']['1000']['status'],'pending')
+            second=Comparison('1','1001',[])
+            second.check(self.state,'1001',[])
+            for edit in (dict(result='unknown'),dict(confirmed=False),dict(revoked=True),
+                         dict(observed=['ANALYZE'])):
+                g.atomic(g.RECEIPTS/'1000.json',dict(r,**edit))
+                with self.assertRaisesRegex(g.Failure,'first_not_verified'):
+                    second.check(self.state,'1001',[])
+            self.assign.assert_called_once()
     def test_sealed_ai_scope_and_migration(self):
         old=dict(self.state,scope=g.SNAPSHOT)
         with patch.object(g,'scope',return_value=set(self.pages)):
