@@ -302,6 +302,16 @@ def _detail_url(value):
     return value if not parsed.scheme and not parsed.netloc and re.fullmatch(r"/[A-Za-z0-9][A-Za-z0-9_./-]*\.html", parsed.path) else ""
 
 
+def _job_statuses(conn):
+    # The existing time index starts with status. Jump between its distinct
+    # prefixes instead of scanning all history or assuming only UI statuses
+    # exist (e.g. archived tasks can have a finish time in this window).
+    status = conn.execute("SELECT MIN(status) FROM pipeline_job").fetchone()[0]
+    while status is not None:
+        yield status
+        status = conn.execute("SELECT MIN(status) FROM pipeline_job WHERE status>?", (status,)).fetchone()[0]
+
+
 def _tasks(conn, scope, args, common, filters, start, end):
     clause, values = scope, list(args)
     for key, column in (("stage", "stage"), ("host_id", "node_id")):
@@ -314,21 +324,7 @@ def _tasks(conn, scope, args, common, filters, start, end):
         else:
             clause += " AND j.status=?"
             values.append(filters["status"])
-    # Window and live jobs can use the channel/time index. Only old failures
-    # need receipt checks. Keep the two sets disjoint and page IDs before
-    # fetching labels, messages and timestamps from the full job rows.
-    matches = (
-        "SELECT j.id FROM pipeline_job j WHERE " + clause +
-        " AND (j.status IN ('queued','ready','running','legacy_running','backlog_paused') "
-        "OR j.finished_at BETWEEN ? AND ?) UNION ALL "
-        "SELECT j.id FROM pipeline_job j WHERE " + clause +
-        " AND j.status IN ('failed','unknown') AND j.finished_at NOT BETWEEN ? AND ? "
-        "AND (j.status='unknown' OR (j.source_status NOT IN "
-        "('skipped','cancelled','canceled','abandoned','duplicate','no_candidate') "
-        "AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)))")
-    values = (values + [start, end]) * 2
-    total = conn.execute("SELECT COUNT(*) FROM (" + matches + ")", values).fetchone()[0]
-    page = "SELECT id FROM (" + matches + ")"
+    cursor = None
     if filters.get("cursor"):
         try:
             cursor = int(base64.urlsafe_b64decode(str(filters["cursor"]).encode("ascii")).decode("ascii"))
@@ -336,11 +332,31 @@ def _tasks(conn, scope, args, common, filters, start, end):
                 raise ValueError()
         except (ValueError, UnicodeError):
             raise DispatchError("monitor_cursor_invalid", status=400) from None
-        page += " WHERE id<?"
-        values.append(cursor)
     limit = filters.get("limit", 50)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise DispatchError("monitor_limit_invalid", status=400)
+    statuses = list(_job_statuses(conn)) if scope != "0" else []
+    if not statuses:
+        return dict(common, items=[], total=0, next_cursor="")
+    # Keep these scopes disjoint. Constrain the time/status index before
+    # applying node or owner filters, then load full rows only for this page.
+    recent = "SELECT j.id FROM pipeline_job j INDEXED BY pipeline_job_status_finished WHERE "
+    matches = (
+        recent + "j.status IN (" + ",".join("?" * len(statuses)) + ") "
+        "AND j.finished_at BETWEEN ? AND ? AND " + clause + " UNION ALL " +
+        recent + "j.status IN ('queued','ready','running','legacy_running','backlog_paused') "
+        "AND j.finished_at NOT BETWEEN ? AND ? AND " + clause + " UNION ALL "
+        "SELECT j.id FROM pipeline_job j INDEXED BY pipeline_monitor_exceptions "
+        "WHERE j.status IN ('failed','unknown') AND j.finished_at NOT BETWEEN ? AND ? AND " + clause +
+        " AND (j.status='unknown' OR (j.source_status NOT IN "
+        "('skipped','cancelled','canceled','abandoned','duplicate','no_candidate') "
+        "AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)))")
+    values = statuses + ([start, end] + values) * 3
+    total = conn.execute("SELECT COUNT(*) FROM (" + matches + ")", values).fetchone()[0]
+    page = "SELECT id FROM (" + matches + ")"
+    if cursor is not None:
+        page += " WHERE id<?"
+        values.append(cursor)
     fields = ("id,source_key,source_id,channel,family,stage,status,node_id,worker_id,account_label,owner_name,scheduled_at,source_created_at,started_at,finished_at,updated_at,error_code,error_message,detail_url")
     rows = conn.execute("SELECT " + fields + " FROM pipeline_job WHERE id IN (" + page +
                         " ORDER BY id DESC LIMIT ?) ORDER BY id DESC", values + [limit + 1]).fetchall()
