@@ -151,7 +151,7 @@ def release(s,p):
         if mark['at']==s['blocked_at']:
             os.replace(MARKER,g.ROOT/('restriction-'+str(mark['at'])+'.json'))
 
-def process(s,gs,d,live,disabled,p,can_write,*,requested_probe=None):
+def process(s,gs,d,live,disabled,p,can_write):
     """Return true only if an actual assignment request was sent."""
     job=s['jobs'][p]
     rotating=s.get('mode')=='ai'
@@ -190,7 +190,7 @@ def process(s,gs,d,live,disabled,p,can_write,*,requested_probe=None):
     actor,next_cursor=rotation.candidate(s,gs,p,disabled,r) if rotating else ('913',0)
     if not actor:
         if s['phase']=='cooldown':update(job,'retry',INTERVAL,'pilot_not_eligible')
-        elif rotating and any((t.graph,p) not in disabled for t in TARGETS.values()):
+        elif rotating and any((TARGETS[a].graph,p) not in disabled for a in rotation.ROTATION):
             update(job,'retry',REVIEW_DELAY,'no_eligible_recipient')
         else:update(job,'revoked')
         return False
@@ -209,11 +209,12 @@ def process(s,gs,d,live,disabled,p,can_write,*,requested_probe=None):
         if rotating:s['cursor']=next_cursor
         check_result(gs,p,entry,job,ids)
         return False
+    if rotating:
+        g.require(actor in rotation.ROTATION and p in rotation.validate_scope(s) and
+                  inventory()[0].get(p)==ids,'scope_changed')
+        g.require(g.pair(gs,p,target.member)==before,'tasks_changed')
     g.require(not PAUSE.exists() and needs_grant(),'status_changed')
-    if requested_probe:
-        requested_probe(s,gs,p,actor,before,r)
-        entry.update(requested=True,writer='1')
-    elif MARKER.exists():
+    if MARKER.exists():
         m=g.read(MARKER)
         g.require(pilot and s['blocked_at']==m['at'] and
                   g.ts()>=m['at']+max(COLD,m.get('after',0)),'new_restriction')
@@ -222,6 +223,7 @@ def process(s,gs,d,live,disabled,p,can_write,*,requested_probe=None):
     update(job,'pending',REVIEW_DELAY,'intent')
     s['last_write']=g.ts()
     if rotating:s['cursor']=next_cursor
+    if rotating:entry['writer']='1'
     save(s)
     log('intent',page=p,receipt=entry)
     atomic(path,entry)
@@ -256,7 +258,8 @@ def order(s,now):
     pending=sorted((p for p in due if s['jobs'][p]['status'] in ('pending','review')),key=priority)
     outside=sorted((p for p in due if s['jobs'][p]['status']=='outside'),key=priority)
     # Keep the six preflight-only receipts and the previously refused Page eligible.
-    return [(p,False) for p in pending[:5]]+[(p,True) for p in work[:LIMIT]]+[(p,False) for p in outside[:5]]
+    limit=len(rotation.ROTATION) if s.get('mode')=='ai' and s.get('rounds')==0 and s['phase']=='active' else LIMIT
+    return [(p,False) for p in pending[:5]]+[(p,True) for p in work[:limit]]+[(p,False) for p in outside[:5]]
 
 def tick():
     s=g.read(STATE) if STATE.exists() else seed(g.scope())
@@ -282,7 +285,8 @@ def tick():
         save(s)
         return
     # Reserve the next slot durably before attempting any network writes.
-    s['next']=slot(now+1)
+    initial_pair=rotating and s['rounds']==0 and s['phase']=='active'
+    s['next']=slot(now+(INTERVAL if initial_pair else 1))
     s['rounds']+=1
     if s['phase']=='active':s['reason']=''
     save(s)
@@ -290,8 +294,11 @@ def tick():
     disabled=set()
     try:
         live=inventory()[0]
-        gs=rotation.connect(disabled) if rotating else g.connections(disabled)
-        if rotating:s['operator_errors']=gs.errors
+        if rotating:
+            reviewers={owner(r) for p,write in batch if not write and (r:=previous(p))}
+            gs=rotation.connect(disabled,reviewers)
+            s['operator_errors']=gs.errors
+        else:gs=g.connections(disabled)
         with closing(source(BASE/'fb'/'events.sqlite3')) as d:
             for p,can_write in batch:
                 if PAUSE.exists():break
@@ -309,11 +316,17 @@ def tick():
                     if is_limit(error) or '_190_' in error:raise
                     if job['status'] not in ('pending','review'):update(job,'retry',INTERVAL,error)
                     log('page_error',page=p,error=error)
-                    if error=='new_restriction':break
+                    if error in ('new_restriction','disagreement','tasks_changed') or error.startswith(('graph_400_200_','graph_403_200_')):break
                 finally:
                     if s['last_write']!=sent_before:
                         s['next']=max(s['next'],slot(s['last_write']+900))
                     save(s)
+                # A new assignment with no usable readback must end this batch.
+                # Pending receipts can only be reconciled on their original member.
+                if rotating and s['last_write']!=sent_before and job['status'] in ('pending','review'):
+                    if is_probe:s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
+                    log('batch_stopped',page=p,reason=job.get('error') or 'check_assignment')
+                    break
                 if s['phase']=='cooldown' and s['next']>slot(g.ts()+1):break
                 if is_probe and (s['last_write']!=sent_before or s['phase']=='active'):
                     if s['phase']=='cooldown' and job['status']=='pending':

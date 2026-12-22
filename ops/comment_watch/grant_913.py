@@ -27,14 +27,16 @@ def scope():
     require(s['user']==USER and s['operator']=='913' and len(set(s['pages']))==1878,'scope_invalid')
     return set(s['pages'])
 
-def fetch(disabled=None,rotate=False):
+def fetch(disabled=None,rotate=False,actors=None):
     require(env["FB_AUTO_MYSQL_HOST"]=="101.32.56.53" and env["FB_AUTO_MYSQL_PORT"]=="63350","source")
     q="""SET SESSION MAX_EXECUTION_TIME=8000;START TRANSACTION READ ONLY;SELECT @@read_only;
     SELECT id,user_id,facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info
     WHERE id IN (1,76,379) AND trim(accessToken)<>'';"""
     if rotate:
-        q=q.replace("IN (1,76,379)","IN (1,8,58,76,379)")
-        ids=",".join("'"+t.graph+"'" for t in TARGETS.values())
+        targets=[TARGETS[a] for a in (actors or TARGETS)]
+        auth_ids=sorted({'1','76'}|{t.info for t in targets})
+        q=q.replace("IN (1,76,379)","IN ("+",".join(auth_ids)+")")
+        ids=",".join("'"+t.graph+"'" for t in targets)
         q+="SELECT DISTINCT 'disabled',page_id,fb_user_id,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id IN ("+ids+") AND status=1;"
     elif disabled is not None:
         q+="SELECT DISTINCT 'disabled',page_id,0,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id='"+USER+"' AND status=1;"
@@ -50,7 +52,8 @@ def fetch(disabled=None,rotate=False):
         if k=='disabled' and disabled is not None:
             disabled.add((fb,u) if rotate else u)
         else:credentials[k]=(u,fb,bytes.fromhex(h).decode())
-    require(credentials['379'][:2]==('913',USER) and len({credentials[k][1] for k in ('1','76','379')})==3,'identity')
+    if not rotate:
+        require(credentials['379'][:2]==('913',USER) and len({credentials[k][1] for k in ('1','76','379')})==3,'identity')
     return credentials
 
 class Graph:

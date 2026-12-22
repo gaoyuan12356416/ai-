@@ -182,7 +182,7 @@ function draw(){
    const title={cooldown:"等待单页试授权",active:"分批授权",paused:"已暂停",complete:"已处理完毕",assets:"等待主页分配"}[a.phase]||"待核实";
    box.append(node("hr",""),node("strong",(a.operators?"主页轮询授权":"913 主页授权")+" · "+title));
    if(a.operators){
-    box.append(node("p","授权顺序为 913、1、9/73。9 和 73 共用一个身份，交替使用。"));
+    box.append(node("p","轮询授权账号 "+a.operators.join("、")+" · 每 "+(a.interval/60)+" 分钟合计最多 "+a.limit+" 个主页 · 间隔至少 "+a.gap+" 秒"));
     if(Object.keys(a.unavailable||{}).length)box.append(node("p","授权账号暂不可用 "+Object.keys(a.unavailable).join("、")));
     if(v.ai_scope)box.append(node("p","授权后已补扫 "+(v.ai_scope.rescanned||0)+" 个主页 · "+(v.ai_scope.rescan_posts||0).toLocaleString("zh-CN")+" 帖 · "+(v.ai_scope.rescan_comments||0).toLocaleString("zh-CN")+" 条评论和回复"));
    }

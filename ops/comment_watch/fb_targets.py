@@ -10,12 +10,12 @@ BM="163392938074395"
 TARGETS={
     "913":Target("379","122149606988021303","122149606988021303"),
     "1":Target("1","3338038559568732","1384372466600595"),
+    "248":Target("177","122094967262155884","122208239738283278"),
     "9":Target("8","224702779666334","122242947560142743"),
     "73":Target("58","224702779666334","122242947560142743"),
 }
-# Three different assignees. Alternate the two authorizations of the same
-# person on successive turns. Never submit two grants for a shared identity.
-ROTATION=("913","1","9","913","1","73")
+# Keep earlier owners above for signed-in reads and pending receipt checks only.
+ROTATION=("1","248")
 
 def owner(r):
     actor=r.get("operator","913")

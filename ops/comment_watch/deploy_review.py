@@ -28,7 +28,7 @@ def switch(previous,target,scope=""):
               (previous/p.name).read_bytes()!=(target/p.name).read_bytes())}
     youtube_only=changed<={"youtube.py","backfill_text.py","test_review.py","deploy_review.py"}
     lanes=("youtube",) if youtube_only else ("fb",) if scope else LANES
-    units=lanes if youtube_only or scope in ("fb-owner","fb-rotation") else (*lanes,"web")
+    units=lanes if youtube_only or scope in ("fb-owner","fb-rotation","fb-pair") else (*lanes,"web")
     assets=[] if youtube_only else [name for name in ASSETS if name in changed]
     link=LIVE.with_name("next-review-"+str(os.getpid()))
     link.symlink_to(target)
@@ -77,19 +77,36 @@ def deploy(old,scope=""):
         with closing(source(BASE/lane/"events.sqlite3")) as db, closing(sqlite3.connect(str(dest/(lane+".sqlite3")))) as snap:
             db.backup(snap)
             if snap.execute("pragma quick_check").fetchone()[0]!="ok":raise RuntimeError("backup "+lane)
-    if scope=="fb-rotation":
+    if scope in ("fb-rotation","fb-pair"):
         import grant_913 as grant
         import schedule_913 as schedule
         import install_913 as installer
         from install import UNITS
+        queue=grant.read(schedule.STATE)
         if (output("systemctl","show",installer.SERVICE,"-p","MainPID","--value")!="0" or
-            grant.read(schedule.STATE)["phase"]!="cooldown" or not schedule.MARKER.exists()):
+            (scope=="fb-rotation" and (queue["phase"]!="cooldown" or not schedule.MARKER.exists())) or
+            (scope=="fb-pair" and (queue["phase"]!="active" or queue["next"]<=grant.ts()
+                                   or schedule.MARKER.exists() or schedule.PAUSE.exists()))):
             raise RuntimeError("grant service or restriction state changed")
         shutil.copytree(grant.ROOT,dest/"grants")
         shutil.copy2(UNITS/installer.SERVICE,dest/installer.SERVICE)
         shutil.copy2(schedule.PUBLIC,dest/"grant913.json")
     print("backup",dest,flush=True)
     switch(previous,SRC,scope)
+    if scope=="fb-pair":
+        import fcntl
+        with (grant.ROOT/'schedule.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if ((UNITS/installer.SERVICE).read_bytes()!=(dest/installer.SERVICE).read_bytes()
+                    or grant.read(schedule.STATE)!=queue):raise RuntimeError("concurrent change")
+            copy_file(UNITS/installer.SERVICE,installer.FILES[installer.SERVICE])
+            run("systemctl","daemon-reload")
+            run("systemd-analyze","verify",UNITS/installer.SERVICE)
+            run("systemctl","is-active",installer.TIMER,unit("fb"))
+            if output("systemctl","show",installer.SERVICE,"-p","WorkingDirectory","--value")!=str(SRC):
+                raise RuntimeError("grant service directory")
+            schedule.rotation.start_pair(schedule,"1449123458287939")
+        print("ready",grant.read(schedule.PUBLIC),flush=True)
     if scope=="fb-rotation":
         # The old timer is still in local cooldown. Bind just its oneshot to
         # this release. Activation must finish without any remote grant call.
@@ -115,12 +132,13 @@ if __name__=="__main__":
     elif op=="deploy-cards":deploy(arg,"fb-cards")
     elif op=="deploy-owner":deploy(arg,"fb-owner")
     elif op=="deploy-rotation":deploy(arg,"fb-rotation")
+    elif op=="deploy-pair":deploy(arg,"fb-pair")
     elif op=="rollback":
         dest=Path(arg).resolve()
         if dest.parent!=BACK or (dest/"new").read_text()!=SRC.name:raise RuntimeError("wrong backup")
         scope=(dest/"scope").read_text() if (dest/"scope").exists() else ""
-        if scope=="fb-rotation":
-            # Do not expose the multi-recipient queue to the earlier 913-only writer.
+        if scope in ("fb-rotation","fb-pair"):
+            # Older code cannot handle the new recipients. Keep live state intact.
             # Pause this timer only, keep all receipts and let any active job drain.
             import install_913 as installer
             run("systemctl","disable","--now",installer.TIMER)
