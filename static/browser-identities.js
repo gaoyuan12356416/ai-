@@ -419,7 +419,7 @@ function disconnect() {
     clearTimeout(old.timer);
     if (old.rfb) {
       old.rfb.viewOnly = true;
-      old.rfb.disconnect();
+      if (old.socket?.readyState === WebSocket.OPEN) old.rfb.disconnect();
     }
     old.socket?.close();
   }
@@ -468,10 +468,12 @@ async function connect(action, prior) {
   $("controlText").textContent = "正在连接远程画面…";
   $("controlState").className = "between info";
   $("screen").textContent = "正在连接 Chrome";
-  s.timer = setTimeout(()=>streamFailure(s,"画面连接超时，请重新连接。"),25000);
+  s.timer = setTimeout(()=>streamFailure(s,"远程组件加载超时，请重新连接。"),45000);
   try {
     const {default:RFB} = await import("/browser-client/core/rfb.js");
     if (!isLive(s)) return;
+    clearTimeout(s.timer);
+    s.timer = setTimeout(()=>streamFailure(s,"画面连接超时，请重新连接。"),25000);
     const grant = await api(profilePath(s.id)+"/connections","POST",{
       action, version:prior?.version, connection_id:prior?.connection_id
     });
@@ -517,7 +519,7 @@ async function connect(action, prior) {
   } finally { if (prior) disposePrior(prior); }
 }
 function disposePrior(s) {
-  s.rfb?.disconnect();
+  if (s.socket?.readyState === WebSocket.OPEN) s.rfb?.disconnect();
   s.socket?.close();
   s.rfb = s.socket = null;
 }

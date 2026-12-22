@@ -211,6 +211,14 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.items(ADMIN, "/proxies"), [])
         self.fails(400, LI, "POST", person + "/start")
 
+    def test_new_request_prefers_free_same_country_endpoint(self):
+        self.proxy(1)
+        second = self.node(2)
+        request = self.call(LI, "POST", "/profiles", name="更多", country="JP",
+                            request_id="spare", ip_mode="new")["request"]
+        self.assertEqual(request["node_id"], second["id"])
+        self.assertEqual(self.items(ADMIN, "/proxies")[0]["bound_count"], 0)
+
     def test_unknown_instance_and_cancel(self):
         p = self.profile(self.proxy())
         path = "/profiles/" + p["id"]
@@ -228,4 +236,3 @@ class StoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

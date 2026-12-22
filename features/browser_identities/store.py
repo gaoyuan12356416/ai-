@@ -479,8 +479,15 @@ class Store:
 
     def _new_request(self, db, actor, profile):
         tenant = actor_scope(actor)
-        node = db.execute("SELECT id,name FROM nodes WHERE tenant=? AND country=? AND enabled=1 "
-                          "ORDER BY created_at LIMIT 1", (tenant, profile["country"])).fetchone()
+        # Prefer a free registered endpoint. A country with only occupied
+        # endpoints may still submit an order; fulfillment must await capacity.
+        node = db.execute(
+            """SELECT n.id,n.name FROM nodes n
+               WHERE n.tenant=? AND n.country=? AND n.enabled=1
+               ORDER BY EXISTS(SELECT 1 FROM proxies p WHERE p.node_id=n.id),
+                        EXISTS(SELECT 1 FROM ip_requests r WHERE r.node_id=n.id
+                               AND r.status IN ('pending','approved')),
+                        n.created_at,n.id LIMIT 1""", (tenant, profile["country"])).fetchone()
         require(node, "该国暂无已启用的出口服务器，暂不能申请新 IP", 409)
         req_id = uid()
         db.execute("INSERT INTO ip_requests(id,tenant,profile_id,profile_name,owner_id,owner_name,"
@@ -703,4 +710,3 @@ class Store:
                            (state, desired, detail, target, ua, as_json(pending) if pending else None,
                             int(pending != profile["pending"]), now(), profile_id))
             return self._profile(db, profile_id)
-

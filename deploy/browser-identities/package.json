@@ -1,0 +1,11 @@
+{
+  "name": "browser-identities-desktop",
+  "private": true,
+  "scripts": {
+    "build": "esbuild node_modules/@novnc/novnc/core/rfb.js --bundle --format=esm --minify --legal-comments=inline --outfile=public/core/rfb.js"
+  },
+  "dependencies": {
+    "@novnc/novnc": "1.7.0",
+    "esbuild": "0.25.12"
+  }
+}
