@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 from dataclasses import dataclass
 
 import requests
@@ -67,6 +67,13 @@ def setup(lane):
             version integer, primary key(account,cid));
         create index if not exists due on events(account,state,check_at);
         create index if not exists activity on events(updated);
+        create table if not exists comment_text(
+            account text, cid text, fingerprint text, body text, origin text, review_key text,
+            primary key(account,cid));
+        create table if not exists restore_log(
+            id integer primary key, account text, cid text, actor text, requested integer,
+            review_key text, state text, detail text, updated integer, recheck integer);
+        create index if not exists restored_comment on restore_log(account,cid,id);
     """)
     return db
 
@@ -89,6 +96,24 @@ class Comment:
     parent: str=""
     hidden: bool=False
     extra: tuple=()
+    original: str=None
+
+    @property
+    def body(self):
+        return self.text if self.original is None else self.original
+
+    def review_key(self):
+        # Facebook re-signs attachment redirects on every read. Compare the
+        # actual destination, without persisting the temporary redirect.
+        links=[]
+        for link in self.extra:
+            try:
+                u=urlsplit(link)
+                if u.hostname in ("l.facebook.com","lm.facebook.com","l.messenger.com"):
+                    link=parse_qs(u.query).get("u",[link])[0]
+            except ValueError:pass
+            links.append(link)
+        return hashlib.sha256(json.dumps([self.body,links,self.when]).encode()).hexdigest()
 
     def blocked(self, names):
         hosts=domains(self.text)
@@ -140,24 +165,44 @@ class Monitor:
             return
         key=(self.account,c.id)
         previous=self.db.execute("select state,check_at from events where account=? and cid=?",key).fetchone()
-        if previous and (previous[0] in ("verified","accepted","pending") or previous[1]>clock()):
+        if previous and (previous[0] in ("verified","accepted","pending","restoring") or previous[1]>clock()):
             return
+        restored=previous and previous[0]=="restored"
+        if restored and not self.changed(c):return
         try:
             current=self.lookup(c)
             if current is None:
                 raise Fault("not_visible")
         except Exception as e:
             self.err=reason(e)
-            self.save(c,"failed",reason(e),900)
+            if not restored:self.save(c,"failed",reason(e),900)
             return
         # A storage failure after submit must leave the durable pending record intact.
         self.apply(current)
 
+    def changed(self,c):
+        old=self.db.execute("select review_key from comment_text where account=? and cid=?",
+                            (self.account,c.id)).fetchone()
+        return old and old[0]!=c.review_key()
+
+    def capture(self,c):
+        self.db.execute("insert or replace into comment_text values (?,?,?,?,?,?)",
+            (self.account,c.id,c.key(),c.body,"original",c.review_key()))
+
     def save(self,c,state,error="",delay=0,blocked=None):
         bad=blocked or c.blocked(self.config["domains"])
-        self.db.execute("insert or replace into events values (?,?,?,?,?,?,?,?,?,?,?,?)",
+        self.db.execute("""insert into events values (?,?,?,?,?,?,?,?,?,?,?,?)
+            on conflict(account,cid) do update set parent=excluded.parent,post=excluded.post,
+            published=excluded.published,domain=excluded.domain,fingerprint=excluded.fingerprint,
+            state=excluded.state,reason=excluded.reason,updated=excluded.updated,
+            check_at=excluded.check_at,version=excluded.version
+            where events.state not in ('restoring','restored','verified')""",
             (self.account,c.id,c.parent,c.post,c.when,", ".join(bad)[:512],c.key(),state,error,
              int(clock()),int(clock())+delay,self.config["version"]))
+        if state=="failed":
+            self.db.execute("""insert or replace into comment_text select account,cid,fingerprint,?,'original',?
+                from events where account=? and cid=? and state='failed' and fingerprint=?""",
+                (c.body,c.review_key(),self.account,c.id,c.key()))
 
     def apply(self,c):
         self.config=policy()
@@ -167,7 +212,10 @@ class Monitor:
         if not bad:
             return
         # This durable write precedes the network request. Never replay an ambiguous attempt.
-        if not self.reserve(c,bad):return
+        self.db.execute("begin immediate")
+        with self.db:
+            if not self.reserve(c,bad):return
+            self.capture(c)
         try:
             result=self.hide(c)
         except Exception as e:
@@ -190,9 +238,11 @@ class Monitor:
         q=self.db.execute("""insert into events values(?,?,?,?,?,?,?,?,?,?,?,?)
             on conflict(account,cid) do update set state='pending',reason='awaiting_receipt',
             check_at=excluded.check_at,updated=excluded.updated,version=excluded.version,
-            domain=excluded.domain,fingerprint=excluded.fingerprint where events.state in ('failed','skipped')""",
+            domain=excluded.domain,fingerprint=excluded.fingerprint where events.state in ('failed','skipped')
+            or (events.state='restored' and exists (select 1 from comment_text t
+                where t.account=events.account and t.cid=events.cid and t.review_key<>?))""",
             (self.account,c.id,c.parent,c.post,c.when,", ".join(bad)[:512],c.key(),
-            "pending","awaiting_receipt",now,now+120,self.config["version"]))
+            "pending","awaiting_receipt",now,now+120,self.config["version"],c.review_key()))
         return q.rowcount==1
 
     def confirm(self,c):
@@ -206,16 +256,17 @@ class Monitor:
         for row in rows:
             c=Comment(row['cid'],row['published'],"",row['post'],row['parent'])
             key=(self.account,c.id)
-            self.db.execute("update events set check_at=? where account=? and cid=?",(self.now+1800,*key))
+            if not self.db.execute("""update events set check_at=? where account=? and cid=?
+                and state=? and check_at=?""",(self.now+1800,*key,row["state"],row['check_at'])).rowcount:continue
             try:
                 if row["state"]!="failed":
                     if self.confirm(c):
-                        self.db.execute("update events set state='verified',reason='',updated=? where account=? and cid=?",(self.now,*key))
+                        self.db.execute("update events set state='verified',reason='',updated=? where account=? and cid=? and state in ('pending','accepted')",(self.now,*key))
                     continue
                 fresh=self.lookup(c)
                 if not fresh:continue
                 if fresh.hidden or not fresh.blocked(policy()["domains"]):
-                    self.db.execute("update events set state='skipped',reason='already_handled_or_allowed',updated=? where account=? and cid=?",(self.now,*key))
+                    self.db.execute("update events set state='skipped',reason='already_handled_or_allowed',updated=? where account=? and cid=? and state='failed'",(self.now,*key))
                 else:self.apply(fresh)
             except Exception as e:
                 self.err=reason(e)

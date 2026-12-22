@@ -35,7 +35,7 @@ def parse(t):
             continue
         links.append(v)
     return Comment(t["id"],timestamp(t["created_at"]),text,t["conversation_id"],
-        next((k["id"] for k in t.get("referenced_tweets",[]) if k["type"]=="replied_to"),""),False,tuple(links))
+        next((k["id"] for k in t.get("referenced_tweets",[]) if k["type"]=="replied_to"),""),False,tuple(links),b.get("text",""))
 
 class X(Monitor):
     def preflight(self):
@@ -73,11 +73,24 @@ class X(Monitor):
         return fresh
 
     def hide(self,c):
+        return "verified" if self.set_hidden(c,True) else "pending"
+
+    def set_hidden(self,c,hidden):
         self.preflight()
         with self.grant() as (account,token):
             self.verify(account,token)
-            j=self.request(API+"tweets/"+c.id+"/hidden","PUT",json={"hidden":True})
-            return "verified" if j.get("data",{}).get("hidden") is True else "pending"
+            j=self.request(API+"tweets/"+c.id+"/hidden","PUT",json={"hidden":hidden})
+            return j.get("data",{}).get("hidden") is hidden
+
+    def inspect_comment(self,c,writing=False):
+        fresh=self.lookup(c)
+        if not fresh:raise Fault("not_visible")
+        # Visibility is unknown on lookup. Only the PUT receipt can confirm it.
+        fresh.hidden=None
+        return fresh
+
+    def unhide(self,c):
+        return self.set_hidden(c,False)
 
     def confirm(self,c):
         # X does not expose a reliable hidden flag on lookup. Never infer success from absence.

@@ -165,6 +165,34 @@ class Facebook(Monitor):
     def posts(self,after=None):
         return self.api(self.account+"/"+self.edge,fields=self.fields,limit=90,**({"after":after} if after else {}))
 
+    def review_login(self):
+        # No cursor advance or post scan for a single comment.
+        self.client.hooks["response"].append(self.observe)
+        self.creds=credentials(self.account)
+        self.preferred=OP913 if self.resolve_grant() else self.pos.get("operator")
+
+    def inspect_comment(self,c,writing=False):
+        if not c.post.startswith(self.account+"_"):raise Fault("post_mismatch")
+        last=Fault("no_page_authorization")
+        for key in sorted(self.creds,key=lambda k:k!=self.preferred):
+            self.client.headers["Authorization"]="Bearer "+self.creds[key]
+            try:
+                if self.api("me",fields="id").get("id")!=self.account:raise Fault("page_mismatch")
+                t=self.api(c.id,fields=FIELDS)
+                if t.get("id")!=c.id:raise Fault("comment_mismatch")
+                if type(t.get("is_hidden"))!=bool:raise Fault("visibility_unknown")
+                if writing and t["is_hidden"] and t.get("can_hide") is False:
+                    raise Fault("hide_permission")
+                self.preferred=key
+                return fbcomment(t,c.post)
+            except Fault as e:
+                if self.limited:raise
+                last=e
+        raise last
+
+    def unhide(self,c):
+        self.api(c.id,"POST",is_hidden="false")
+
     def lookup(self,c):
         t=self.api(c.id,fields=FIELDS)
         if t.get("id")!=c.id:raise Fault("comment_mismatch")

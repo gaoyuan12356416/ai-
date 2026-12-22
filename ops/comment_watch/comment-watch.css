@@ -15,9 +15,37 @@
 .watch textarea{resize:vertical;width:100%;font:14px/1.65 Consolas,monospace;margin-bottom:8px}
 .watch textarea:focus{outline:2px solid #98bcee}.watch #preview{padding:15px 18px;background:#f5f8fc;border-radius:10px}
 .watch #result,.watch #verdict{font-size:13px;padding:7px 0;overflow-wrap:anywhere}
-.watch .scroll{overflow:auto}.watch table{font-size:13px;width:100%;border-collapse:collapse;min-width:800px}
-.watch td,.watch th{padding:12px 10px;text-align:left;max-width:320px;overflow-wrap:anywhere;border-bottom:1px solid #e3e9ee}
+.watch .scroll{overflow:auto}.watch table{font-size:13px;width:100%;border-collapse:collapse;min-width:965px;table-layout:fixed}
+.watch td,.watch th{padding:10px;text-align:left;overflow-wrap:anywhere;white-space:normal;border-bottom:1px solid #e3e9ee;line-height:1.55}
+.watch .col-time{width:clamp(106px,10vw,160px)}.watch .col-network{width:86px}
+.watch .col-owner{width:clamp(130px,10vw,200px)}.watch .col-id{width:clamp(166px,14vw,310px)}
+.watch .col-domain{width:clamp(130px,10vw,200px)}.watch .col-state{width:106px}.watch .col-action{width:86px}
+.watch tbody tr:hover{background:#f8faff}.watch .comment-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;text-align:start;unicode-bidi:plaintext}
+.watch .clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.watch .expand{background:transparent;color:#2457cf;cursor:pointer;padding:3px 0;border:0;font-size:12px}
+.watch .expand:hover{text-decoration:underline}.watch .source-note{font-size:11px;display:inline-block;margin:3px 0 0;color:#718196}
+.watch .expand:not([hidden])+.source-note{margin-left:12px}
+.watch .restore{color:#2457cf;border-color:#cbdafb;cursor:pointer;padding:6px 13px;border-radius:8px}
+.watch .restore:hover{background:#ecf3ff}.watch .restored{color:#146e55}
+.watch .restore-failed,.watch #actionMessage{color:#aa440c}.watch #actionMessage{font-size:13px;padding:8px;overflow-wrap:anywhere;background:#fff5e9}
+.watch dialog{width:min(500px,94vw);border:none;border-radius:16px;color:inherit;box-shadow:0 20px 60px #11254e42;padding:24px;overflow-wrap:anywhere;margin:auto}
+.watch dialog::backdrop{background:#0e1f3b75}.watch dialog .toolbar{justify-content:flex-end;margin-top:22px}
+.watch #restoreBody{font-size:14px;padding:12px 14px;border-radius:8px;background:#f4f7fb;max-height:35vh;overflow:auto;margin:16px 0}
 .watch th{color:#516781;background:#f7f9fb}.watch td[colspan]{text-align:center;color:#6a8094;padding:28px}
 .watch details{padding-top:15px;font-size:13px}.watch summary{cursor:pointer}.watch #problems{max-height:260px;overflow:auto}
 @media(max-width:1300px){.watch #platforms{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1021px) and (max-width:1650px){
+ .watch .col-time{width:102px}.watch .col-owner{width:134px}.watch .col-id{width:160px}
+ .watch .col-domain{width:135px}.watch .col-action{width:78px}.watch .col-state{width:96px}
+ .watch td,.watch th{padding:10px 8px}
+}
 @media(max-width:800px){.watch .grid,.watch #platforms{grid-template-columns:minmax(0,1fr)}.watch{padding:14px}.watch .box{padding:15px}}
+@media(max-width:1020px){
+ .watch table,.watch tbody,.watch tr{display:block;min-width:0}
+ .watch thead,.watch colgroup{display:none}
+ .watch tr{padding:12px 0;border-top:1px solid #e3e9ee}
+ .watch td:not([colspan]){display:grid;grid-template-columns:84px minmax(0,1fr);border:0;padding:4px 0}
+ .watch td::before{content:attr(data-label);color:#677b92;font-size:12px}
+ .watch td>*{grid-column:2;justify-self:start}.watch .comment-body{width:100%}
+ .watch .expand:not([hidden])+.source-note{margin-left:0}.watch .restore{padding:9px 22px}
+}

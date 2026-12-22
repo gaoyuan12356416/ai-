@@ -5,6 +5,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
 import requests
+import review
 from engine import BASE, LANES, POLICY, atomic, policy, clock, source
 from rules import allowlist, allowed, domains
 
@@ -30,6 +31,9 @@ def read_status(admin):
             if lane in ("fb","youtube"):d["sweep"]=sweep_status(lane)
             if not admin:
                 d["problems"]=[];d["rows"]=[]
+            else:
+                try:d["rows"]=review.admin_rows(lane)
+                except (OSError,sqlite3.Error):d["review_error"]=True
             data[lane]=d
         except (OSError,ValueError):
             data[lane]={"fault":"waiting"}
@@ -80,12 +84,15 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             if self.command=="GET" and path=="/api/comment-watch/status":
                 return self.send(200,read_status(admin))
-            if self.command=="POST" and path in ("/api/comment-watch/rules","/api/comment-watch/check"):
+            if self.command=="POST" and path in ("/api/comment-watch/rules","/api/comment-watch/check","/api/comment-watch/restore"):
                 if not admin or self.headers.get("Origin")!="https://ai.yingliangads.com" or self.headers.get("X-Comment-Watch")!="1":
-                    return self.send(403,dict(error="仅管理员可在后台修改全站规则。"))
+                    return self.send(403,dict(error="仅管理员可在后台执行此操作。"))
                 size=int(self.headers.get("Content-Length",0))
                 if not 0<size<=65536:return self.send(400,dict(error="请求大小无效。"))
                 obj=json.loads(self.rfile.read(size))
+                if path.endswith("/restore") and isinstance(obj,dict):
+                    with LOCK:result=review.enqueue(obj,u)
+                    return self.send(*result)
                 if not isinstance(obj,dict) or not isinstance(obj.get("domains"),str):return self.send(400,dict(error="需要域名列表。"))
                 try:
                     if path.endswith("/rules"):

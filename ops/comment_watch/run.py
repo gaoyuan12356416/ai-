@@ -8,7 +8,7 @@ import time
 import threading
 from collections import Counter
 from engine import BASE, LANES, policy, setup, atomic, reason, clock
-import facebook, youtube, xnet, tiktok
+import facebook, youtube, xnet, tiktok, review
 
 OPTIONS={
     # Reserve 30 seconds of the 15-minute window for variable API and queue latency.
@@ -110,7 +110,8 @@ def run(lane,dry):
     db=setup(lane)
     lock=open(BASE/lane/"worker.lock","a")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    check=publish=0
+    check=publish=review_at=0
+    action=None
     running={}
     started={}
     pace=FacebookPace(parallel,time.monotonic()) if lane=="fb" else None
@@ -163,6 +164,10 @@ def run(lane,dry):
             if now>=publish:
                 status(lane,db,items,waiting,fault,len(running),pace)
                 publish=now+15
+            if not dry and not stop.is_set() and now>=review_at and (action is None or action.done()):
+                review_at=now+2
+                if (items or not fault) and review.inbox(lane).is_file():
+                    action=loaders.submit(review.process_one,lane,cls,items)
             stop.wait((.18 if running else .5) if pace else (.35 if running else 3))
     status(lane,db,items,waiting,"stopped",0,pace)
 

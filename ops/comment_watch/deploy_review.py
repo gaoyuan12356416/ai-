@@ -1,0 +1,78 @@
+"""Code-only release / rollback. Never restore a database or resend a request."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import sys
+import time
+from install import APP,BACK,BASE,HTML,LANES,LIVE,POLICY,SRC,copy_file,output,run,source,unit
+
+ASSETS=["comment-watch."+ext for ext in ("css","js","html")]
+ROOTS=[APP/"static",HTML]
+
+def check(previous,target):
+    if not LIVE.is_symlink() or LIVE.resolve()!=previous or not (target/"run.py").is_file():
+        raise RuntimeError("release changed")
+    for root in ROOTS:
+        for name in ASSETS:
+            if (root/name).read_bytes()!=(previous/name).read_bytes():
+                raise RuntimeError("concurrent asset change: "+name)
+
+def switch(previous,target):
+    check(previous,target)
+    link=LIVE.with_name("next-review-"+str(os.getpid()))
+    link.symlink_to(target)
+    os.replace(link,LIVE)
+    try:
+        # SIGTERM stops intake. systemd waits for outstanding accounts and restores.
+        run("systemctl","restart",*(unit(lane) for lane in LANES))
+        run("systemctl","restart",unit("web"))
+        for lane in (*LANES,"web"):
+            pid=output("systemctl","show",unit(lane),"-p","MainPID","--value")
+            if Path("/proc",pid,"cwd").resolve()!=target:raise RuntimeError("service "+lane)
+        for root in ROOTS:
+            for name in ASSETS:
+                if (root/name).read_bytes()!=(previous/name).read_bytes():raise RuntimeError("asset changed")
+                copy_file(root/name,(target/name).read_bytes())
+        check(target,target)
+    except Exception:
+        if LIVE.resolve()==target:
+            link.symlink_to(previous)
+            os.replace(link,LIVE)
+            for root in ROOTS:
+                for name in ASSETS:
+                    if (root/name).read_bytes()==(target/name).read_bytes():
+                        copy_file(root/name,(previous/name).read_bytes())
+            run("systemctl","restart",*(unit(lane) for lane in (*LANES,"web")))
+        raise
+    print("active",target,flush=True)
+
+def deploy(old):
+    if not re.fullmatch("[a-f0-9]{40}",old):raise ValueError("old")
+    previous=BASE/"releases"/old
+    check(previous,SRC)
+    dest=BACK/("review-"+str(int(time.time())))
+    dest.mkdir(mode=0o700)
+    (dest/"previous").write_text(old)
+    (dest/"new").write_text(SRC.name)
+    for name in ASSETS:shutil.copy2(HTML/name,dest/name)
+    shutil.copy2(POLICY,dest/POLICY.name)
+    for lane in LANES:
+        with closing(source(BASE/lane/"events.sqlite3")) as db, closing(sqlite3.connect(str(dest/(lane+".sqlite3")))) as snap:
+            db.backup(snap)
+            if snap.execute("pragma quick_check").fetchone()[0]!="ok":raise RuntimeError("backup "+lane)
+    print("backup",dest,flush=True)
+    switch(previous,SRC)
+
+if __name__=="__main__":
+    if output("findmnt","-no","UUID","/mnt/data-disk")!="3e8ac4e8-7770-456d-9e89-2ec5dd405fa8":raise RuntimeError("data disk")
+    op,arg=sys.argv[1:]
+    if op=="deploy":deploy(arg)
+    elif op=="rollback":
+        dest=Path(arg).resolve()
+        if dest.parent!=BACK or (dest/"new").read_text()!=SRC.name:raise RuntimeError("wrong backup")
+        switch(SRC,BASE/"releases"/(dest/"previous").read_text())
+    else:raise ValueError("operation")

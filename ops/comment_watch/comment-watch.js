@@ -2,13 +2,80 @@
 "use strict";
 const el=id=>document.getElementById(id);
 const labels={fb:"Facebook",youtube:"YouTube",tt:"TikTok",x:"X"};
-const status={verified:"已确认屏蔽",pending:"待核实",accepted:"已受理，待回查",failed:"失败",skipped:"已处理或放行"};
+const status={verified:"已确认屏蔽",pending:"待核实",accepted:"已受理，待回查",failed:"失败",skipped:"已处理或放行",restoring:"恢复中",restored:"已手动恢复"};
+const expanded=new Set(),sending=new Set();
+let selected,pollTimer;
 let auth={},state,dirty=false;
 function node(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
 function date(t){return t?new Date(t*1000).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"尚未完成"}
 async function api(path,body){
  const res=await fetch("/api/comment-watch/"+path,{credentials:"same-origin",cache:"no-store",...(body?{method:"POST",headers:{"Content-Type":"application/json","X-Comment-Watch":"1"},body:JSON.stringify(body)}:{})});
  const data=await res.json();if(!res.ok)throw Error(data.error||"读取失败");return data
+}
+function commentCell(r){
+ const td=node("td","","comment-cell"),key=[r.lane,r.account,r.cid].join("/");
+ if(!r.body){td.append(node("small",r.body===""?"无文字内容":"未获取原文"));return td}
+ const body=node("div",r.body,"comment-body");
+ body.dir="auto";td.append(body);
+ const toggle=node("button","","expand");
+ function show(open){
+  body.classList.toggle("clamp",!open);
+  toggle.textContent=open?"收起":"展开全文";
+  toggle.setAttribute("aria-expanded",String(open));
+ }
+ show(expanded.has(key));toggle.hidden=true;
+ toggle.onclick=()=>{expanded.has(key)?expanded.delete(key):expanded.add(key);show(expanded.has(key))};
+ td.append(toggle);
+ if(r.origin==="readback")td.append(node("small","平台回查","source-note"));
+ return td
+}
+function measure(){
+ for(const n of el("rows").querySelectorAll(".comment-body")){
+  n.nextElementSibling.hidden=n.classList.contains("clamp")&&n.scrollHeight<=n.clientHeight+1
+ }
+}
+function outcome(r){
+ const note={own_first_preserved:"自营首评已保留",owner_reply_public:"自营回复仍公开",restored_non_link:"已恢复 · 非链接",restore_check:"恢复待核实",restore_visible:"已恢复 · 原已可见"}[r.reason];
+ if(note)return note;
+ if(r.state==="verified"&&r.reason?.startsWith("restore_")){
+  const code=r.reason.slice(8);
+  const why={changed:"内容已变更",reauthorize:"需重新授权",hide_permission:"权限不足",not_visible:"无法读取评论",visibility_unknown:"可见状态未知",comment_mismatch:"评论不匹配"}[code]||code;
+  return "恢复失败 · "+why
+ }
+ return (status[r.state]||r.state)+(r.reason&&r.state==="failed"?" · "+r.reason:"")
+}
+function askRestore(r){
+ selected=r;
+ el("restoreTarget").textContent=[labels[r.lane],r.account,"评论 "+r.cid].join(" · ");
+ el("restoreBody").textContent=r.body||"无文字内容";
+ el("restoreWarning").textContent="恢复后，其他人将可以看到这条评论。仅放行本条当前内容，域名 "+r.domain+" 仍按白名单规则处理。";
+ el("restoreDialog").showModal()
+}
+el("cancelRestore").onclick=()=>el("restoreDialog").close();
+el("confirmRestore").onclick=async()=>{
+ const {lane,account,cid,ticket}=selected;
+ if(sending.has(ticket))return;
+ sending.add(ticket);el("restoreDialog").close();renderRows();
+ const msg=el("actionMessage");msg.hidden=true;
+ try{
+  await api("restore",{lane,account,cid,ticket});
+  const row=state.lanes[lane].rows.find(v=>v.ticket===ticket);
+  if(row)Object.assign(row,{state:"restoring",reason:"queued",ticket:null,updated:state.now})
+ }catch(e){
+  msg.textContent="评论 "+cid+" · "+e.message+" 请核对最新状态。";msg.hidden=false
+ }finally{
+  sending.delete(ticket);renderRows();scheduleCheck()
+ }
+};
+function scheduleCheck(){
+ clearTimeout(pollTimer);
+ pollTimer=setTimeout(async()=>{
+  try{
+   const next=await api("status");
+   if(dirty)next.config=state.config;
+   state=next;draw()
+  }catch(e){el("actionMessage").textContent=e.message;el("actionMessage").hidden=false}
+ },3000)
 }
 function renderRows(){
  const rows=el("rows"),errors=el("problems"),all=[],filter=el("filter").value;
@@ -21,12 +88,23 @@ function renderRows(){
  el("summary").textContent="账号异常样本（"+errors.childElementCount+"）";
  for(const r of all.sort((a,b)=>b.updated-a.updated).slice(0,80)){
   const tr=node("tr","");
-  const note={own_first_preserved:"自营首评已保留",owner_reply_public:"自营回复仍公开",restored_non_link:"已恢复 · 非链接",restore_check:"恢复待核实"}[r.reason];
-  for (const v of [date(r.updated),labels[r.lane],r.account,r.cid,r.domain,note||(status[r.state]||r.state)+(r.reason&&r.state==="failed"?" · "+r.reason:"")])tr.append(node("td",v));
+  for(const v of [date(r.updated),labels[r.lane],r.account,r.cid])tr.append(node("td",v));
+  const op=node("td",""),result=node("td",outcome(r));
+  if(r.state==="restored")result.className="restored";
+  if(r.state==="verified"&&r.reason?.startsWith("restore_"))result.className="restore-failed";
+  if(state.admin&&r.state==="verified"&&r.ticket){
+   const b=node("button",sending.has(r.ticket)?"提交中":"恢复","btn btn-secondary btn-sm restore");
+   b.disabled=sending.has(r.ticket);b.onclick=()=>askRestore(r);op.append(b)
+  }else op.append(node("small","—"));
+  tr.append(commentCell(r),node("td",r.domain),result,op);
+  Array.from(tr.cells).forEach((td,i)=>td.dataset.label=rows.closest("table").tHead.rows[0].cells[i].textContent);
   rows.append(tr)
  }
- if(!rows.children.length){const tr=node("tr",""),td=node("td","暂无处置记录");td.colSpan=6;tr.append(td);rows.append(tr)}
+ if(!rows.children.length){const tr=node("tr",""),td=node("td","暂无处置记录");td.colSpan=8;tr.append(td);rows.append(tr)}
+ measure();
+ if(all.some(r=>r.state==="restoring"&&state.now-r.updated<35))scheduleCheck()
 }
+new ResizeObserver(measure).observe(el("rows"));
 function edit(){
  dirty=el("names").value.trim()!==state.config.domains.join("\n");
  el("undo").disabled=el("save").disabled=!dirty;
@@ -58,6 +136,8 @@ function draw(){
    if(e.no_page_authorization)box.append(node("p",e.no_page_authorization+" 个主页无可用发布授权"));
   }
   box.append(node("p","待核实 "+((n.pending||0)+(n.accepted||0))+" · 处置失败 "+(n.failed||0)));
+  if(n.restored||n.restoring)box.append(node("p","手动恢复 "+(n.restored||0)+" · 恢复待核实 "+(n.restoring||0)));
+  if(v.review_error)box.append(node("p","评论原文暂不可用，请稍后刷新。","restore-failed"));
   box.append(node("p",v.fault||("最近巡检 "+date(v.last))));
   if(lane==="fb"&&state.admin&&v.grant913){
    const a=v.grant913,n=a.counts,waiting=(n.ready||0)+(n.retry||0);
@@ -82,7 +162,8 @@ function draw(){
   }
   el("platforms").append(box)
  }
- if(!dirty)reset();renderRows()
+ if(!dirty)reset();
+ if(state.admin)renderRows();else{el("rows").replaceChildren();el("problems").replaceChildren();el("restoreDialog").close()}
 }
 async function refresh(){
  try{
@@ -108,5 +189,5 @@ el("test").onclick=async()=>{
  try{const r=await api("check",{domains:el("names").value,text:el("sample").value});el("verdict").textContent=r.blocked.length?"会屏蔽 · "+r.blocked.join("、"):r.hosts.length?"会放行 · "+r.hosts.join("、"):"未识别到链接"}
  catch(e){el("verdict").textContent=e.message}
 };
-refresh();setInterval(()=>{if(!document.hidden&&!dirty)refresh()},60000)
+refresh();setInterval(()=>{if(!document.hidden&&!dirty&&!el("restoreDialog").open)refresh()},60000)
 })();

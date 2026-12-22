@@ -62,6 +62,18 @@ class TikTok(Monitor):
         self.api("comment/hide","POST",video_id=c.post,comment_id=c.id,action="HIDE")
         return "accepted"
 
+    def inspect_comment(self,c,writing=False):
+        data=self.api("comment/list",video_id=c.post,comment_ids=json.dumps([c.id]))
+        for t in data.get("comments",[]):
+            if str(t['comment_id'])==c.id and str(t.get("video_id",c.post))==c.post:
+                if t.get("status") not in ("PUBLIC","HIDDEN"):raise Fault("visibility_unknown")
+                return parse(t,c.post)
+        raise Fault("not_visible")
+
+    def unhide(self,c):
+        if self.row()["token"]!=self.grant_blob:raise Fault("account_changed")
+        self.api("comment/hide","POST",video_id=c.post,comment_id=c.id,action="UNHIDE")
+
     def scan(self):
         videos=self.pos.setdefault("videos",[])
         with db() as con:

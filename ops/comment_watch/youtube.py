@@ -70,17 +70,43 @@ class YouTube(Monitor):
         self.api("comments/setModerationStatus","POST",id=c.id,moderationStatus="heldForReview")
         return "accepted"
 
+    def inspect_comment(self,c,writing=False):
+        def read(t):
+            sp=t["snippet"]
+            if sp.get("channelId")!=self.account or sp.get("videoId")!=c.post:raise Fault("thread_mismatch")
+            if sp.get('moderationStatus') not in ('published','heldForReview'):raise Fault("visibility_unknown")
+            if writing and not sp.get("parentId") and (t["id"] in self.first_ids or
+                    (sp.get("authorChannelId") or {}).get("value")==self.account):
+                raise Fault("own_first_preserved")
+            return ytcomment(t,c.post)
+        try:
+            reply=self.api("comments",part="snippet",id=c.id,textFormat="plainText")
+        except Fault as e:
+            if not e.code.startswith("http_404"):raise
+            reply={}
+        for t in reply.get("items",[]):
+            if t.get("id")==c.id:return read(t)
+        held=self.held_item(c)
+        if held:return read(held)
+        raise Fault("not_visible")
+
+    def unhide(self,c):
+        self.api("comments/setModerationStatus","POST",id=c.id,moderationStatus="published")
+
     def confirm(self,c):
+        return self.held_item(c) is not None
+
+    def held_item(self,c):
         token=None
         for _ in range(3):
             j=self.api("commentThreads",part="snippet,replies",videoId=c.post,
                 moderationStatus="heldForReview",maxResults=100,pageToken=token,textFormat="plainText")
             for th in j.get("items",[]):
                 for item in [th["snippet"]["topLevelComment"]]+th.get("replies",{}).get("comments",[]):
-                    if item["id"]==c.id and item["snippet"].get("moderationStatus")=="heldForReview":return True
+                    if item["id"]==c.id and item["snippet"].get("moderationStatus")=="heldForReview":return item
             token=j.get("nextPageToken")
             if not token:break
-        return False
+        return None
 
     def threads(self,token=None):
         return self.api("commentThreads",allThreadsRelatedToChannelId=self.account,
