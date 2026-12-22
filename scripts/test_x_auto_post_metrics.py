@@ -296,6 +296,8 @@ class ReadOnlyRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(dramas[0].content_id, "C1")
         drama_sql, drama_params = drama_connection.cursor_value.executions[0]
+        self.assertIn("ads_drama_info i FORCE INDEX (app_id)", drama_sql)
+        self.assertIn("ORDER BY i.content_id,i.app,i.id", drama_sql)
         self.assertIn("i.release_status=%s", drama_sql)
         self.assertIn("i.deploy_time<=%s", drama_sql)
         self.assertIn("resource_type_v2 AS CHAR) IN (%s)", drama_sql)

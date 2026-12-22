@@ -529,6 +529,9 @@ class ReadOnlyMySQLRepository:
                 % ",".join("%s" for _ in normalized_types)
             )
             params.extend(normalized_types)
+        # For DramaWave nearly every app_id match is already released. The
+        # replica's index merge also walked ~3.2M release_status entries per
+        # lookup without materially reducing the matching rows.
         sql = """
             SELECT CAST(i.id AS CHAR) AS source_row_id,
                    i.content_id,i.series_code,i.language,
@@ -536,7 +539,7 @@ class ReadOnlyMySQLRepository:
                    i.deploy_time,i.app_id,i.release_status,
                    COALESCE(i.name,'') AS name,
                    COALESCE(i.app,'') AS app
-              FROM `{schema}`.ads_drama_info i
+              FROM `{schema}`.ads_drama_info i FORCE INDEX (app_id)
              WHERE {where}
              ORDER BY i.content_id,i.app,i.id
         """.format(schema=self.schema, where=" AND ".join(predicates))
