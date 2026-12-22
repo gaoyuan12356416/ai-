@@ -208,11 +208,13 @@ def sweep(store, limit=150):
         for row in old:
             if not blocking_service(row, maintenance):
                 consider(c, row, now, due_only=True)
+        # Drive from the active preparation queue. Starting from every old
+        # selected ticket kept the dispatch writer busy on every one-second tick.
         rows = c.execute(
-            """SELECT j.* FROM pipeline_media_gate g JOIN pipeline_job j
-                ON j.source_key=g.source_key AND j.stage='prepare'
+            """SELECT j.* FROM pipeline_job j INDEXED BY pipeline_job_ready
+                CROSS JOIN pipeline_media_gate g ON j.source_key=g.source_key
                 WHERE g.phase IN ('waiting','selected') AND g.publish_at>'' AND g.publish_at<=?
-                AND j.status IN ('queued','ready') AND j.hold_reason='' AND j.external_intent=0
+                AND j.stage='prepare' AND j.status IN ('queued','ready') AND j.hold_reason='' AND j.external_intent=0
                 AND j.channel IN (SELECT value FROM json_each(?))
                 ORDER BY g.publish_at,j.id LIMIT ?""",
             (after_seconds(now, 300), channels, limit),

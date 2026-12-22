@@ -214,6 +214,8 @@ class DispatchStore:
             CREATE TABLE IF NOT EXISTS pipeline_legacy_resource (
               resource_key TEXT NOT NULL,job_id INTEGER NOT NULL REFERENCES pipeline_job(id),
               PRIMARY KEY(resource_key,job_id));
+            CREATE INDEX IF NOT EXISTS pipeline_resource_job ON pipeline_resource(job_id);
+            CREATE INDEX IF NOT EXISTS pipeline_legacy_resource_job ON pipeline_legacy_resource(job_id);
             CREATE TABLE IF NOT EXISTS pipeline_operation (
               operation_id TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES pipeline_job(id),
               generation INTEGER NOT NULL, node_id TEXT NOT NULL, operation TEXT NOT NULL,
@@ -647,7 +649,7 @@ class DispatchStore:
             self.event(c, row["id"], "queue_isolation_refreshed",
                        {"task_resource": resource, "shared_resources_released": released}, self.now())
 
-    def offer(self, offer):
+    def offer(self, offer, *, _connection=None):
         now = self.now()
         channel = channel_key(offer["channel"])
         quarantine_resources = offer.get("resource_keys", [])
@@ -673,7 +675,7 @@ class DispatchStore:
                              and not offer.get("legacy_inflight") and not offer.get("unknown_outcome")
                              and bool(continuation.get("video_id")) and continuation.get("video_id") == offer.get("publish_id")
                              and bool(continuation.get("scheduled_at")))
-        with self.transaction() as c:
+        with self.transaction() if _connection is None else contextlib.nullcontext(_connection) as c:
             backlog_action = offer_disposition(c, offer)
             # Archived observations never become another executable phase.
             # Retain real terminal publication facts for existing published rows.
@@ -1823,10 +1825,10 @@ class DispatchStore:
                 if key.endswith("_seconds") and isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds) and 0 <= seconds <= 86400 * 30:
                     c.execute("INSERT INTO pipeline_phase_metric VALUES(?,?,?,?,NULL,?) ON CONFLICT(job_id,generation,phase) DO UPDATE SET seconds=MAX(seconds,excluded.seconds)", (row["id"], row["generation"], key[:-8][:80], seconds, self.now()))
 
-    def record_publication(self, job_id, proof, canonical_verified=False):
+    def record_publication(self, job_id, proof, canonical_verified=False, *, _connection=None):
         if not canonical_verified or not isinstance(proof, dict) or not proof.get("publish_id"):
             raise DispatchError("canonical_publication_required")
-        with self.transaction() as c:
+        with self.transaction() if _connection is None else contextlib.nullcontext(_connection) as c:
             row = c.execute("SELECT * FROM pipeline_job WHERE id=?", (job_id,)).fetchone()
             if not row or row["stage"] != "publish" or proof.get("source_key") != row["source_key"]:
                 raise DispatchError("canonical_identity_conflict")

@@ -668,13 +668,21 @@ class LedgerAdapter:
             # while historical IDs continue to advance in independent pages.
             columns = {r[1]: str(r[2]).upper() for r in conn.execute(f"PRAGMA table_info({table})")}
             time_fields = [name for name in ("created_at_utc", "created_at", "updated_at_utc", "updated_at", "completed_at_utc", "finished_at", "video_published_at_utc") if name in columns]
+            # A nullable OR on the cursor forces a scan from the first row on
+            # SQLite 3.26. Seek to each independent page's actual lower bound.
+            def page(predicate, params, cursor):
+                seek = "" if cursor is None else f" AND {identity}>?"
+                values = () if cursor is None else (cursor,)
+                return conn.execute(f"SELECT * FROM {table} WHERE ({predicate}){seek} ORDER BY {identity} LIMIT ?",
+                                    (*params, *values, limit)).fetchall()
+
             recent = []
             if time_fields:
                 since = datetime.fromisoformat(stamp(now).replace("Z", "+00:00")) - timedelta(days=7)
                 recent_filter = " OR ".join(name + ">=?" for name in time_fields)
                 recent_args = [since.timestamp() if columns[name] in {"REAL", "INTEGER", "NUMERIC"} else since.strftime("%Y-%m-%d") for name in time_fields]
                 cursor = self.cursor_state.get("recent")
-                recent = conn.execute(f"SELECT * FROM {table} WHERE ({recent_filter}) AND (? IS NULL OR {identity}>?) ORDER BY {identity} LIMIT ?", (*recent_args, cursor, cursor, limit)).fetchall()
+                recent = page(recent_filter, recent_args, cursor)
                 self.cursor_state["recent"] = recent[-1][identity] if recent else None
                 if len(recent) < limit:
                     self.cursor_state["recent_complete"] = True
@@ -682,7 +690,7 @@ class LedgerAdapter:
             else:
                 self.cursor_state["recent_complete"] = True
             cursor = self.cursor_state.get("active")
-            rows = conn.execute(f"SELECT * FROM {table} WHERE {state} NOT IN ({marks}) AND (? IS NULL OR {identity}>?) ORDER BY {identity} LIMIT ?", (*terminal, cursor, cursor, limit)).fetchall()
+            rows = page(f"{state} NOT IN ({marks})", terminal, cursor)
             if not rows and cursor is not None:
                 rows = conn.execute(f"SELECT * FROM {table} WHERE {state} NOT IN ({marks}) ORDER BY {identity} LIMIT ?", (*terminal, limit)).fetchall()
             self.cursor_state["active"] = rows[-1][identity] if rows else None
@@ -696,7 +704,7 @@ class LedgerAdapter:
             still_active = [row[identity] for row in refreshed if row[state] not in terminal_states]
             self.cursor_state["observed_active"] = list(dict.fromkeys([*waiting, *still_active, *(row[identity] for row in rows)]))
             history = self.cursor_state.get("history")
-            historical = conn.execute(f"SELECT * FROM {table} WHERE {state} IN ({marks}) AND (? IS NULL OR {identity}>?) ORDER BY {identity} LIMIT ?", (*terminal, history, history, limit)).fetchall()
+            historical = page(f"{state} IN ({marks})", terminal, history)
             if len(historical) < limit:
                 self.cursor_state["history_complete"] = True
             if not historical and history is not None:
@@ -766,12 +774,16 @@ class AdapterRegistry:
             raise AdapterError("canonical_adapter_missing") from None
 
     def scan(self, limit=200, now=None):
-        result, self.errors = [], {}
+        result, self.errors, self.offer_sources = [], {}, {}
         # Each family gets a bounded page: a busy channel cannot hide all others.
         per_family = max(1, min(int(limit), 1000))
         for key, adapter in self.adapters.items():
             try:
-                result.extend(adapter.scan(per_family, now))
+                page = adapter.scan(per_family, now)
+                # Some native families share a logical job family (X tags).
+                # Keep provenance out of the business payload and receipts.
+                self.offer_sources.update((id(item), ":".join(key)) for item in page)
+                result.extend(page)
             except (OSError, sqlite3.Error, AdapterError) as exc:
                 self.errors[":".join(key)] = getattr(exc, "code", "canonical_ledger_unavailable")
         return sorted(result, key=lambda x: (x["scheduled_at"], x["source_key"]))

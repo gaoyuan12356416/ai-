@@ -149,12 +149,11 @@ def add_summary(conn, scope, args, by, totals, common, now, start, end):
         item["oldest_pending_seconds"] = None
     # Keep receipt/closure semantics, including unresolved post-publication
     # comments, while scoping both counts and their reason details to the window.
-    outcomes = conn.execute("SELECT j.id,j.channel,j.stage,j.status,j.error_code,j.error_message "
-        "FROM pipeline_job j WHERE " + scope +
-        " AND j.status IN ('failed','unknown') AND j.hold_reason<>'metadata_only'"
-        " AND (j.status='unknown' OR (j.source_status NOT IN ('skipped','cancelled','canceled','abandoned','duplicate','no_candidate')"
-        " AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)))"
-        " AND " + anomaly_time + ">=? AND " + anomaly_time + "<=?", args + [start, end]).fetchall()
+    outcomes = [] if scope == "0" else conn.execute("SELECT j.id,j.channel,j.stage,j.status,j.error_code,j.error_message "
+        "FROM pipeline_monitor_open o INDEXED BY pipeline_monitor_open_time "
+        "CROSS JOIN pipeline_job j ON j.id=o.id WHERE " + scope +
+        " AND o.status IN ('failed','unknown') AND j.hold_reason<>'metadata_only'"
+        " AND o.anomaly_at BETWEEN ? AND ?", args + [start, end]).fetchall()
     from .failure_context import phases_for, display_code
     phases = phases_for(conn, outcomes)
     for outcome in outcomes:

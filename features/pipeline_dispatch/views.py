@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from .core import DispatchError, stamp
 from .monitor_contract import CHANNELS, CHANNEL_MODULES, STAGES, TOTAL_KEYS
+from .snapshots import OPEN_STATUSES
 
 _CACHE = OrderedDict()
 _LOCK = threading.Lock()
@@ -31,6 +32,8 @@ ACTIVE = ("queued", "ready", "running", "legacy_running", "unknown", "backlog_pa
 
 
 def invalidate_cache(store):
+    if getattr(store, "monitor_snapshots", None):
+        store.monitor_snapshots.invalidate()
     with _LOCK:
         for key in list(_CACHE):
             if key[0] == str(store.path):
@@ -114,6 +117,10 @@ def _common(conn, actor, channels, now):
     collected = min((r["collected_at"] for r in sources if r["collected_at"]), default=None)
     missing = set(channels) - {r["channel"] for r in sources}
     warnings = []
+    observed = _datetime(collected)
+    delayed = bool(observed and (now - observed).total_seconds() >= 60)
+    if delayed:
+        warnings.append("采集延迟预警，最早的来源已超过 60 秒未更新，请留意采集时间")
     if missing:
         warnings.append("部分渠道尚未完成采集，缺失计数与耗时不按零统计")
     if any(row["state"] == "unavailable" for row in sources):
@@ -122,7 +129,7 @@ def _common(conn, actor, channels, now):
         warnings.append("正在加载近期账本，当前计数尚未完整")
     elif any(row["state"] == "backfilling" for row in sources):
         warnings.append("近期账本已采集，较早历史记录仍在后台补齐")
-    return {"generated_at": stamp(now), "collected_at": collected,
+    return {"generated_at": stamp(now), "collected_at": collected, "collection_delayed": delayed,
             "stale": bool(missing or any(r["state"] != "healthy" for r in sources)),
             "scope": "all" if actor.get("is_admin") else "mine",
             "allowed_channels": [c for c in CHANNELS if c in actor.get("allowed_channels", [])],
@@ -335,31 +342,29 @@ def _tasks(conn, scope, args, common, filters, start, end):
     limit = filters.get("limit", 50)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise DispatchError("monitor_limit_invalid", status=400)
-    statuses = list(_job_statuses(conn)) if scope != "0" else []
-    if not statuses:
+    if scope == "0":
         return dict(common, items=[], total=0, next_cursor="")
-    # Keep these scopes disjoint. Constrain the time/status index before
-    # applying node or owner filters, then load full rows only for this page.
-    recent = "SELECT j.id FROM pipeline_job j INDEXED BY pipeline_job_status_finished WHERE "
-    matches = (
-        recent + "j.status IN (" + ",".join("?" * len(statuses)) + ") "
-        "AND j.finished_at BETWEEN ? AND ? AND " + clause + " UNION ALL " +
-        recent + "j.status IN ('queued','ready','running','legacy_running','backlog_paused') "
-        "AND j.finished_at NOT BETWEEN ? AND ? AND " + clause + " UNION ALL "
-        "SELECT j.id FROM pipeline_job j INDEXED BY pipeline_monitor_exceptions "
-        "WHERE j.status IN ('failed','unknown') AND j.finished_at NOT BETWEEN ? AND ? AND " + clause +
-        " AND (j.status='unknown' OR (j.source_status NOT IN "
-        "('skipped','cancelled','canceled','abandoned','duplicate','no_candidate') "
-        "AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)))")
-    values = statuses + ([start, end] + values) * 3
-    total = conn.execute("SELECT COUNT(*) FROM (" + matches + ")", values).fetchone()[0]
-    page = "SELECT id FROM (" + matches + ")"
-    if cursor is not None:
-        page += " WHERE id<?"
-        values.append(cursor)
+    # Count open work from transactional buckets. Only closed rows inside
+    # this window need a time-range seek. Bound each side before merging IDs.
+    total = conn.execute("SELECT COALESCE(SUM(j.n),0) FROM pipeline_monitor_open_counts j WHERE "
+                         + clause, values).fetchone()[0]
+    seek = " AND j.id<?" if cursor is not None else ""
+    tail = ([cursor] if cursor is not None else []) + [limit + 1]
+    page = ("SELECT id FROM (SELECT j.id FROM pipeline_monitor_open j WHERE " + clause + seek +
+            " ORDER BY j.id DESC LIMIT ?)")
+    params = values + tail
+    statuses = [s for s in _job_statuses(conn) if s not in OPEN_STATUSES]
+    if statuses and filters.get("status") not in OPEN_STATUSES:
+        closed = (" FROM pipeline_job j INDEXED BY pipeline_job_status_finished WHERE j.status IN ("
+                  + ",".join("?" * len(statuses)) + ") AND j.finished_at BETWEEN ? AND ? AND " + clause +
+                  " AND (j.status<>'failed' OR NOT EXISTS (SELECT 1 FROM pipeline_monitor_open o WHERE o.id=j.id))")
+        recent = statuses + [start, end] + values
+        total += conn.execute("SELECT COUNT(*)" + closed, recent).fetchone()[0]
+        page += " UNION ALL SELECT id FROM (SELECT j.id" + closed + seek + " ORDER BY j.id DESC LIMIT ?)"
+        params += recent + tail
     fields = ("id,source_key,source_id,channel,family,stage,status,node_id,worker_id,account_label,owner_name,scheduled_at,source_created_at,started_at,finished_at,updated_at,error_code,error_message,detail_url")
     rows = conn.execute("SELECT " + fields + " FROM pipeline_job WHERE id IN (" + page +
-                        " ORDER BY id DESC LIMIT ?) ORDER BY id DESC", values + [limit + 1]).fetchall()
+                        " ORDER BY id DESC LIMIT ?) ORDER BY id DESC", params + [limit + 1]).fetchall()
     items = []
     for row in rows[:limit]:
         item = dict(row)
@@ -474,6 +479,8 @@ def query(store, view, actor, filters):
     if view not in ("summary", "workers", "tasks"):
         raise DispatchError("monitor_view_invalid", status=400)
     safe_actor = {k: actor.get(k) for k in ("tenant_key", "user_id", "is_admin", "allowed_channels", "allowed_modules", "fb_owner_user_id")}
+    if view in ("summary", "tasks") and getattr(store, "monitor_snapshots", None):
+        return store.monitor_snapshots.read(view, safe_actor, filters)
     key = (str(store.path), view, json.dumps(safe_actor, sort_keys=True), json.dumps(filters, sort_keys=True))
     with _LOCK:
         cached = _CACHE.get(key)
@@ -499,11 +506,16 @@ def query(store, view, actor, filters):
 
 
 def _query_snapshot(store, view, safe_actor, filters):
+    from .monitor_refresh import QUERY_SECONDS
+    deadline = time.monotonic() + QUERY_SECONDS
     now = store.clock().astimezone(dt.timezone.utc)
     start, end = _window(filters, now)
     scope, args, channels = _scope(safe_actor, filters)
     with contextlib.closing(store.connect()) as conn:
         conn.execute("PRAGMA query_only=ON")
+        if view in ("summary", "tasks") and getattr(store, "monitor_snapshots", None):
+            conn.execute("PRAGMA busy_timeout=1500")
+            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
         conn.execute("BEGIN")
         common, sources = _common(conn, safe_actor, channels, now)
         if view == "summary":

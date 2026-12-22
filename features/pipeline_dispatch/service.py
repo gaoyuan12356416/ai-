@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import signal
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,7 @@ class Coordinator:
         self.stopping = threading.Event()
         self._last_capacity = 0
         self._reconcile_cursor = 0
+        self._reconcile_due = None
         with contextlib.closing(self.store.connect()) as c:
             c.execute("CREATE TABLE IF NOT EXISTS pipeline_collector_state (id INTEGER PRIMARY KEY CHECK(id=1), value_json TEXT NOT NULL)")
             state = c.execute("SELECT value_json FROM pipeline_collector_state WHERE id=1").fetchone()
@@ -103,25 +105,80 @@ class Coordinator:
         job = self.store.offer(offer)
         return {"offered": bool(job)}
 
+    def _project(self, offers):
+        """Short local transactions. Never wait for a native RPC under the writer lock."""
+        if not offers:
+            return {}
+        errors = {}
+        pos = 0
+        with contextlib.closing(self.store.connect()) as c:
+            while pos < len(offers):
+                with c:
+                    c.execute("BEGIN IMMEDIATE")
+                    deadline = time.monotonic() + 0.020
+                    for _ in range(min(16, len(offers) - pos)):
+                        offer = offers[pos]
+                        pos += 1
+                        c.execute("SAVEPOINT observe_job")
+                        try:
+                            projected = self.store.offer(offer, _connection=c)
+                            if projected and offer.get("publish_id") and (offer.get("status") == "published" or offer.get("video_published")):
+                                proof = {"source_key": offer["source_key"], "publish_id": offer["publish_id"],
+                                         "published_at": offer.get("finished_at"),
+                                         "video_published_at": offer.get("video_published_at"), "historical": True}
+                                self.store.record_publication(projected["id"], proof, canonical_verified=True, _connection=c)
+                        except (DispatchError, ValueError, KeyError, sqlite3.IntegrityError) as exc:
+                            c.execute("ROLLBACK TO observe_job")
+                            source = getattr(self.registry, "offer_sources", {}).get(id(offer))
+                            if not source:
+                                raise
+                            if source not in errors:
+                                print("pipeline_collection_item_failed", source, type(exc).__name__, flush=True)
+                            errors[source] = "projection_failed"
+                        c.execute("RELEASE observe_job")
+                        if time.monotonic() >= deadline:
+                            break
+                # Yield to claims/heartbeats already waiting for this writer.
+                time.sleep(0.001)
+        return errors
+
     def scan(self):
+        started = time.monotonic()
         offers = self.registry.scan(limit=200)
         if self.owner_resolver:
             offers = self.owner_resolver.resolve(offers)
-        for offer in offers:
-            projected = self.store.offer(offer)
-            if projected and offer.get("publish_id") and (offer.get("status") == "published" or offer.get("video_published")):
-                self.store.record_publication(projected["id"], {"source_key": offer["source_key"], "publish_id": offer["publish_id"], "published_at": offer.get("finished_at"), "video_published_at": offer.get("video_published_at"), "historical": True}, canonical_verified=True)
+        scanned = time.monotonic()
+        errors = {**self.registry.errors, **self._project(offers)}
         collection = self.registry.collection_status() if hasattr(self.registry, "collection_status") else {}
         for channel, family in self.registry.adapters:
             progress = collection.get(channel + ":" + family, {})
             state = "collecting" if progress.get("recent_complete") is False else "backfilling" if progress.get("history_complete") is False else "ready"
-            self.store.source_health(channel, family, self.registry.errors.get(channel + ":" + family, ""), state)
+            self.store.source_health(channel, family, errors.get(channel + ":" + family, ""), state)
+        projected = time.monotonic()
         self.store.expire()
+        if hasattr(self.registry, "export_cursors"):
+            with self.store.transaction() as c:
+                c.execute("INSERT INTO pipeline_collector_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json", (dumps(self.registry.export_cursors()),))
+        if time.monotonic() - self._last_capacity >= 60:
+            self.store.adapt_capacity()
+            self._last_capacity = time.monotonic()
+        if self._reconcile_due is not None:
+            self._reconcile_due.set()
+        else:
+            self._reconcile()
+        elapsed = time.monotonic() - started
+        print("pipeline_collection_slow" if elapsed >= 45 else "pipeline_collection",
+              "rows=%d errors=%d read=%.2fs project=%.2fs total=%.2fs" %
+              (len(offers), len(errors), scanned-started, projected-scanned, elapsed), flush=True)
+
+    def _reconcile(self):
         # Read back the owning ledger for submitted platform work. A node loss
         # never causes another publish claim, even when the lease is expired.
         pending = self.store.reconciliation_jobs(limit=100, after_id=self._reconcile_cursor)
         self._reconcile_cursor = pending[-1]["id"] if pending else 0
         for job in pending:
+            if self.stopping.is_set():
+                break
             try:
                 result = self.registry.reconcile(job)
                 self.observe_fb(job, result)
@@ -133,20 +190,30 @@ class Coordinator:
                     self.store.rearm_native_schedule(job, result)
             except Exception:
                 pass
-        if hasattr(self.registry, "export_cursors"):
-            with self.store.transaction() as c:
-                c.execute("INSERT INTO pipeline_collector_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json", (dumps(self.registry.export_cursors()),))
-        if time.monotonic() - self._last_capacity >= 60:
-            self.store.adapt_capacity()
-            self._last_capacity = time.monotonic()
+
+    def run_reconciler(self):
+        # One serialized read-back loop. Multiple collector ticks during a
+        # slow native call coalesce into one wakeup, never parallel replays.
+        while not self.stopping.is_set():
+            if not self._reconcile_due.wait(1):
+                continue
+            self._reconcile_due.clear()
+            started = time.monotonic()
+            try:
+                self._reconcile()
+            except Exception as exc:
+                print("pipeline_reconciliation_failed", type(exc).__name__, flush=True)
+            elapsed = time.monotonic() - started
+            if elapsed >= 45:
+                print("pipeline_reconciliation_slow seconds=%.1f" % elapsed, flush=True)
 
     def run_collector(self):
         while not self.stopping.is_set():
             try:
                 self.scan()
-            except Exception:
+            except Exception as exc:
                 # Never expose source URLs, tokens, or raw driver exception text.
-                print("pipeline_collection_failed", flush=True)
+                print("pipeline_collection_failed", type(exc).__name__, flush=True)
             self.stopping.wait(15)
 
     def deliver_media(self, job, ticket, decision):
@@ -628,7 +695,14 @@ def main():
     signal.signal(signal.SIGINT, stop)
     thread = threading.Thread(target=coordinator.run_collector, daemon=True)
     media_thread = threading.Thread(target=coordinator.run_media_dispatch, daemon=True)
+    reconcile_thread = threading.Thread(target=coordinator.run_reconciler, daemon=True)
     if not args.standby_port:
+        from .monitor_refresh import ScheduledSnapshots
+        from .views import _query_snapshot
+        store.monitor_snapshots = ScheduledSnapshots(store, _query_snapshot)
+        store.monitor_snapshots.start(coordinator.stopping)
+        coordinator._reconcile_due = threading.Event()
+        reconcile_thread.start()
         thread.start()
         media_thread.start()
     try:
@@ -639,6 +713,10 @@ def main():
             thread.join()
         if media_thread.is_alive():
             media_thread.join()
+        if reconcile_thread.is_alive():
+            reconcile_thread.join()
+        if not args.standby_port:
+            store.monitor_snapshots.join()
         server.server_close()
 
 
