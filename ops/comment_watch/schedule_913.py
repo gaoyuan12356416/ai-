@@ -151,7 +151,7 @@ def release(s,p):
         if mark['at']==s['blocked_at']:
             os.replace(MARKER,g.ROOT/('restriction-'+str(mark['at'])+'.json'))
 
-def process(s,gs,d,live,disabled,p,can_write):
+def process(s,gs,d,live,disabled,p,can_write,*,requested_probe=None):
     """Return true only if an actual assignment request was sent."""
     job=s['jobs'][p]
     rotating=s.get('mode')=='ai'
@@ -210,7 +210,10 @@ def process(s,gs,d,live,disabled,p,can_write):
         check_result(gs,p,entry,job,ids)
         return False
     g.require(not PAUSE.exists() and needs_grant(),'status_changed')
-    if MARKER.exists():
+    if requested_probe:
+        requested_probe(s,gs,p,actor,before,r)
+        entry.update(requested=True,writer='1')
+    elif MARKER.exists():
         m=g.read(MARKER)
         g.require(pilot and s['blocked_at']==m['at'] and
                   g.ts()>=m['at']+max(COLD,m.get('after',0)),'new_restriction')
