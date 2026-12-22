@@ -127,6 +127,40 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.profile(proxy)["exit_ip"], "203.0.113.2")
         self.assertTrue(self.s.set_proxy_health(self.proxy(3), "203.0.113.2", "JP")["duplicate_ip"])
 
+    def test_confirmed_exit_drift_targets_only_affected_profiles(self):
+        for i, cc, health in [(1, "DE", "mismatch"), (2, "JP", "changed")]:
+            with self.subTest(health=health):
+                proxy = self.proxy(i)
+                self.call(ADMIN, "PATCH", "/proxies/" + proxy, max_bindings=4)
+                active, starting, lost, stopped = [self.profile(proxy)["id"] for _ in range(4)]
+                other = self.profile(self.proxy(i + 10))["id"]
+                for pid in (active, starting, lost, other):
+                    self.call(LI, "POST", f"/profiles/{pid}/start")
+                self.s.set_runtime(active, "running")
+                self.s.set_runtime(other, "running")
+                self.s.set_runtime(lost, "unknown", "节点待核实")
+                before = {p["id"]: p for p in self.s.profiles_for_runtime()}
+                for country, error in [("", ""), ("DE", "timeout")]:
+                    self.s.set_proxy_health(proxy, "203.0.113.99", country, error)
+                    self.assertEqual({p["id"]: p["desired"] for p in self.s.profiles_for_runtime()},
+                                     {pid: p["desired"] for pid, p in before.items()})
+                for _ in range(2):  # repeat observations must not create more stop requests
+                    observed = self.s.set_proxy_health(proxy, "203.0.113.99", cc)
+                    self.assertEqual(observed["health"], health)
+                    self.assertEqual(observed["bound_count"], 4)
+                after = {p["id"]: p for p in self.s.profiles_for_runtime()}
+                for pid in (active, starting, lost):
+                    self.assertEqual(after[pid]["desired"], "stopped")
+                    self.assertEqual(after[pid]["state"], "unknown" if pid == lost else "stopping")
+                    self.assertEqual(after[pid]["version"], before[pid]["version"] + 1)
+                    self.assertEqual(after[pid]["proxy_id"], proxy)
+                self.assertEqual(after[lost]["detail"], "节点待核实")
+                self.assertEqual(after[stopped]["version"], before[stopped]["version"])
+                self.assertEqual(after[other], before[other])
+                audit = [r["target"] for r in self.items(ADMIN, "/audit")
+                         if r["action"] == "profile.proxy_stop" and r["detail"] == f"{health}:{proxy}"]
+                self.assertCountEqual(audit, [active, starting, lost])
+
     def test_last_slot_is_atomic_and_stopped_still_bound(self):
         proxy = self.proxy()
         def enter(actor):

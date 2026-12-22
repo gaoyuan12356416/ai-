@@ -348,6 +348,22 @@ class Store:
             db.execute("UPDATE proxies SET health=?,exit_ip=?,confirmed_ip=?,detected_country=?,"
                        "checked_at=? WHERE id=?", (state, observed or old["exit_ip"], confirmed,
                                                   cc, now(), proxy_id))
+            if state in ("mismatch", "changed"):
+                # Ask the supervisor to stop only affected instances. Do not
+                # release a binding or invent a known state for a missing node.
+                affected = db.execute(
+                    """SELECT id FROM profiles WHERE tenant=? AND proxy_id=?
+                       AND (desired='running' OR state IN ('starting','running'))""",
+                    (old["tenant"], proxy_id)).fetchall()
+                reason = "出口国家不符" if state == "mismatch" else "出口地址变化"
+                system = {"id": "system", "name": "系统", "tenant": old["tenant"]}
+                for row in affected:
+                    db.execute("""UPDATE profiles SET desired='stopped',
+                               state=CASE WHEN state='unknown' THEN state ELSE 'stopping' END,
+                               detail=CASE WHEN state='unknown' THEN detail ELSE ? END,
+                               version=version+1,updated_at=? WHERE id=?""",
+                               (reason, now(), row["id"]))
+                    self._log(db, system, "profile.proxy_stop", row["id"], f"{state}:{proxy_id}")
             return self._proxy_dict(self._proxy(db, proxy_id))
 
     def _proxies(self, db, actor, method, item, op, data):

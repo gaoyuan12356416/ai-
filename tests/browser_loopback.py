@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from features.browser_identities.runtime import Runtime
+from features.browser_identities.pool import Pool
 from features.browser_identities.server import Manager
 from features.browser_identities.store import Store
 
@@ -30,7 +30,7 @@ async def start(app):
 
 async def run(root, secret):
     auth, store = web.Application(), Store(root)
-    runtime = Runtime(root / "desktops")
+    runtime = Pool(root / "desktops", {"local_capacity": 2})
     actors = {name: dict(id="demo:" + name, tenant="demo", name=name, admin=name == "admin")
               for name in ("alice", "bob", "admin")}
 

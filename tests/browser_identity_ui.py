@@ -3,7 +3,7 @@
 Requires manager Python dependencies (including pycryptodome), Playwright >= 1.48
 and installed Chrome. Set PLAYWRIGHT_CHANNEL=chromium to use bundled Chromium.
 All requests are intercepted. Uses the real Store and Gateway with a temporary
-database, simulated Feishu session, egress probe, runtime and RFB display.
+database, simulated Feishu session, egress probe, worker API, runtime and RFB display.
 Tests receipt of access grants, not the VNC protocol or remote browser itself.
 """
 import json
@@ -47,11 +47,28 @@ class Fixture:
         self.gateway = Gateway(self.store, None)
         self.actor = ADMIN
         self.actions = []
+        self.workers_offline = False
+        self.workers = [
+            dict(id="local", name="本地 CPU", local=True, healthy=True, paused=False,
+                 capacity=None, assigned=3, running=2, reserved=1, checked_at="2026-12-22T12:00:00Z"),
+            dict(id="remote", name="远程 CPU", local=False, healthy=False, paused=True,
+                 capacity=12, assigned=7, running=0, reserved=2, checked_at=None),
+        ]
 
     def dispatch(self, request, path, query):
         data = request.post_data_json if request.post_data else {}
         if path == "/session":
             return {"actor": self.actor}
+        if path == "/workers":
+            assert self.actor == ADMIN and request.method == "GET"
+            if self.workers_offline:
+                raise DomainError(503, "运行节点查询暂不可用")
+            return {"items": self.workers}
+        if path == "/workers/local":
+            assert self.actor == ADMIN and request.method == "PATCH"
+            assert data == {"paused": not self.workers[0]["paused"]}
+            self.workers[0]["paused"] = data["paused"]
+            return {"item": self.workers[0]}
         if path.endswith("/check"):
             address = path.split("/")[-2]
             return {"proxy": self.store.set_proxy_health(address, "192.0.2.19", "JP")}
@@ -124,6 +141,21 @@ def exercise(page, fixture):
             page.wait_for_selector('[data-act="new"]')
 
     visit(ADMIN)
+    act("section", "workers")
+    local = page.locator("#workerPanel tr").filter(has_text="本地 CPU")
+    remote = page.locator("#workerPanel tr").filter(has_text="远程 CPU")
+    expect(local).to_contain_text("未设上限")
+    expect(local.locator("td").nth(4)).to_have_text("2")
+    expect(remote).to_contain_text("异常")
+    expect(remote.locator("td").nth(6)).to_have_text("12")
+    act("toggleWorker", "local")
+    expect(local).to_contain_text("暂停新分配")
+    expect(local.locator("td").nth(4)).to_have_text("2")
+    act("toggleWorker", "local")
+    expect(local).to_contain_text("允许新分配")
+    fixture.workers_offline = True
+    click("刷新节点")
+    expect(page.locator("#workerPanel")).to_contain_text("暂时无法读取运行节点")
     act("section", "nodes")
     act("node")
     page.fill("#nodeName", "东京")
@@ -145,6 +177,7 @@ def exercise(page, fixture):
     page.get_by_text("0 / 2").first.wait_for()
 
     visit(STAFF, 375)
+    expect(page.locator('[data-act="section"][data-id="workers"]')).to_have_count(0)
     act("new")
     page.fill("#name", "<b>X</b> & 草稿")
     page.select_option("#country", "BR")

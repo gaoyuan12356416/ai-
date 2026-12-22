@@ -1,0 +1,197 @@
+"""Pool invariants. Fixtures use memory-only workers and private loopback mTLS."""
+import asyncio
+import hashlib
+import ipaddress
+import os
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from features.browser_identities import agent, pool
+
+PROXY = dict(host="127.0.0.1", port=9988)
+
+
+class InMemoryRuntime:
+    def __init__(self):
+        self.active = set()
+
+    def inspect(self, pid):
+        return dict(profile_id=pid, state="running" if pid in self.active else "stopped")
+
+    def ensure(self, profile, proxy):
+        self.active.add(profile["id"])
+        return self.inspect(profile["id"])
+
+    def stop(self, pid):
+        self.active.discard(pid)
+        return self.inspect(pid)
+
+
+class PoolTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(pool, "_healthy", return_value=True))
+        self.runtime = pool.Pool(self.root, {"local_capacity": 1})
+        self.runtime.local = InMemoryRuntime()
+
+    def test_default_remains_local(self):
+        with patch.dict(os.environ, BROWSER_POOL_CONFIG=""):
+            self.assertIsInstance(pool.configured_runtime(self.root / "new"), pool.Runtime)
+
+    def test_capacity_is_concurrent_not_lifetime(self):
+        pool1 = self.runtime
+        pool1.ensure({"id": "a"}, PROXY)
+        with self.assertRaises(RuntimeError):
+            pool1.ensure({"id": "b"}, PROXY)
+        pool1.stop("a")
+        pool1.ensure({"id": "b"}, PROXY)
+        stats = pool1.nodes()[0]
+        self.assertEqual((2, 1, 0), (stats["assigned"], stats["running"], stats["reserved"]))
+        self.assertEqual(pool1.pause("local", True)["running"], 1)
+        pool2 = pool.Pool(self.root, {"local_capacity": 1})
+        pool2.local = pool1.local
+        self.assertTrue(pool2.nodes()[0]["paused"])
+        self.assertEqual("running", pool2.inspect("b")["state"])
+        pool2.stop("b")
+        with self.assertRaises(RuntimeError):
+            pool2.ensure({"id": "c"}, PROXY)
+        self.assertEqual("running", pool2.ensure({"id": "a"}, PROXY)["state"])
+
+    def test_racing_requests_and_uncertain_outcome(self):
+        gate = threading.Barrier(2)
+        self.runtime.local.ensure = lambda *_: (_ for _ in ()).throw(TimeoutError())
+
+        def attempt(pid):
+            gate.wait(timeout=3)
+            try:
+                self.runtime.ensure({"id": pid}, PROXY)
+            except TimeoutError:
+                return pid
+            except RuntimeError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            winners = list(filter(None, executor.map(attempt, ("a", "b"))))
+        self.assertEqual(1, len(winners))
+        self.assertEqual(1, self.runtime.nodes()[0]["reserved"])
+        self.runtime.inspect(winners[0])
+        self.assertEqual(0, self.runtime.nodes()[0]["reserved"])
+
+    def test_existing_local_profile_is_not_migrated(self):
+        (self.root / hashlib.sha256(b"existing").hexdigest()[:24] / "home").mkdir(parents=True)
+        self.runtime.pause("local", True)
+        self.assertEqual("local", self.runtime.inspect("existing")["node_id"])
+        self.assertEqual("local", self.runtime.ensure({"id": "existing"}, PROXY)["node_id"])
+
+
+def issue_certificates(root):
+    # A fixture CA with separate client and server certificates. No real credentials.
+    now = datetime.now(timezone.utc)
+    keys, certificates, pin = {}, {}, {}
+    for name in ["ca", "operator", "worker"]:
+        key = keys[name] = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+        issuer = subject if name == "ca" else certificates["ca"].subject
+        cert = certificates[name] = (
+            x509.CertificateBuilder().serial_number(x509.random_serial_number())
+            .subject_name(subject).issuer_name(issuer).public_key(key.public_key())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(minutes=30))
+            .add_extension(x509.BasicConstraints(ca=name == "ca", path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .sign(keys["ca"], hashes.SHA256()))
+        (root / f"{name}.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        (root / f"{name}.key").write_bytes(key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        pin[name] = cert.fingerprint(hashes.SHA256()).hex()
+    return pin
+
+
+class RemoteWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pinned_tls_placement_offline_and_replacement(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pins = issue_certificates(root)
+        self.enterContext(patch.object(pool, "_healthy", return_value=True))
+        self.enterContext(patch.object(agent, "_healthy", return_value=True))
+
+        def tls(name):
+            return {"ca": str(root / "ca.crt"), "cert": str(root / f"{name}.crt"),
+                    "key": str(root / f"{name}.key")}
+
+        worker = agent.Worker(root / "worker-data", pins["operator"])
+        worker.runtime = InMemoryRuntime()
+        host = "127.0.0.1"
+        server = await asyncio.start_server(
+            worker.handle, host, 0, ssl=pool.tls_context(tls("worker"), server=True))
+        async with server:
+            remote = dict(id="cpu-2", host=host, port=server.sockets[0].getsockname()[1],
+                          capacity=2, sha256=pins["worker"])
+            config = {"local_capacity": 1, "workers": [remote], "tls": tls("operator")}
+            manager = pool.Pool(root / "db", config)
+            await asyncio.to_thread(manager.pause, "local", True)
+            profile = {"id": "a", "ua": "fixture"}
+            result = await asyncio.to_thread(manager.ensure, profile, PROXY)
+            self.assertEqual("cpu-2", result["node_id"])
+            self.assertIn("a", worker.runtime.active)
+            await asyncio.to_thread(manager.pause, "local", False)
+            restarted = pool.Pool(root / "db", config)
+            restarted.local = InMemoryRuntime()
+            self.assertEqual("cpu-2", (await asyncio.to_thread(restarted.inspect, "a"))["node_id"])
+            # Substitute only the final local Unix socket on Windows. The
+            # stream between manager and worker still uses real mutual TLS.
+            async def fake_rfb(reader, writer):
+                writer.write(b"RFB 003.008\n")
+                writer.write(await reader.readexactly(4))
+                await writer.drain()
+                writer.close()
+
+            async with await asyncio.start_server(fake_rfb, host, 0) as desktop:
+                async def unix_fixture(path):
+                    return await asyncio.open_connection(host, desktop.sockets[0].getsockname()[1])
+
+                worker.runtime.target = lambda pid, view_only: ("fixture", 0, "viewer" if view_only else "ctrl")
+                with patch.object(agent.asyncio, "open_unix_connection", unix_fixture, create=True):
+                    reader, writer, role = await restarted.open_desktop("a", True)
+                    self.assertEqual("viewer", role)
+                    self.assertEqual(b"RFB 003.008\n", await reader.readexactly(12))
+                    writer.write(b"test")
+                    await writer.drain()
+                    self.assertEqual(b"test", await reader.readexactly(4))
+                    writer.close()
+                    await writer.wait_closed()
+            remote["sha256"] = "0" * 64
+            wrong_server = pool.Pool(root / "db", config)
+            with self.assertRaises(OSError):
+                await asyncio.to_thread(wrong_server.inspect, "a")
+            worker.pin = "0" * 64
+            self.assertFalse((await asyncio.to_thread(restarted.nodes))[1]["healthy"])
+            worker.pin = pins["operator"]
+            worker.storage_id = "different-disk"
+            self.assertFalse((await asyncio.to_thread(restarted.nodes))[1]["healthy"])
+            with self.assertRaises((OSError, RuntimeError)):
+                await asyncio.to_thread(restarted.ensure, profile, PROXY)
+        with self.assertRaises(OSError):
+            await asyncio.to_thread(restarted.ensure, profile, PROXY)
+        self.assertFalse(restarted.local.active)
+        self.assertEqual("local", (await asyncio.to_thread(restarted.ensure, {"id": "b"}, PROXY))["node_id"])
+        with patch.dict(os.environ, BROWSER_POOL_CONFIG=""):
+            removed = pool.configured_runtime(root / "db")
+        removed.local = restarted.local
+        self.assertEqual("running", removed.inspect("b")["state"])
+        self.assertFalse(removed.nodes()[1]["healthy"])
+        with self.assertRaises(RuntimeError):
+            removed.inspect("a")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -125,7 +125,6 @@ class Gateway:
         # A stale reconnect must never steal input, even after a disconnect.
         control = action in ("takeover", "resume") or (
             action == "open" and room.controller is None and profile["owner_id"] == actor["id"])
-        require(len(room.links) < 32, "同一身份连接过多，请关闭不用的页面", 429)
         if control:
             room.version += 1
         cid, ticket = secrets.token_urlsafe(20), secrets.token_urlsafe(32)
@@ -158,11 +157,14 @@ class Gateway:
             link.ws = ws
             await revalidate(link)
             async with asyncio.timeout(12):
-                sock, _, password = await asyncio.to_thread(
-                    self.runtime.target, link.profile, not link.control)
-                if link.dead:
-                    return ws
-                reader, writer = await asyncio.open_unix_connection(sock)
+                if hasattr(self.runtime, "open_desktop"):
+                    reader, writer, password = await self.runtime.open_desktop(link.profile, not link.control)
+                else:
+                    sock, _, password = await asyncio.to_thread(
+                        self.runtime.target, link.profile, not link.control)
+                    if link.dead:
+                        return ws
+                    reader, writer = await asyncio.open_unix_connection(sock)
                 if link.dead:
                     writer.close()
                     return ws

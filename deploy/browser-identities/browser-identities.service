@@ -1,0 +1,21 @@
+[Unit]
+Description=AI browser identity manager
+Wants=docker.service
+After=network-online.target docker.service
+RequiresMountsFor=/mnt/data-disk/browser-identities
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/data-disk/browser-identities/current
+Environment=BROWSER_DATA=/mnt/data-disk/browser-identities/state
+Environment=BROWSER_POOL_CONFIG=/mnt/data-disk/browser-identities/pool.json
+EnvironmentFile=/mnt/data-disk/browser-identities/manager.env
+ExecStart=/mnt/data-disk/browser-identities/venv/bin/python -B -m features.browser_identities.server
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

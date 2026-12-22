@@ -1,7 +1,6 @@
 """Single-loop browser manager. Public access is via the same-origin nginx route."""
 import asyncio
 import hashlib
-import json
 import logging
 import os
 import re
@@ -11,7 +10,6 @@ import aiohttp
 from aiohttp import web
 
 from .gateway import Gateway
-from .runtime import Runtime
 from .store import DomainError, Store, require
 from .supervisor import Supervisor
 
@@ -103,6 +101,19 @@ class Manager:
             require(isinstance(data, dict), "请求参数无效")
         if method == "GET":
             data = dict(req.query)
+        if path == "/workers" or path.startswith("/workers/"):
+            require(actor["admin"], "仅管理员可查看运行节点", 403)
+            require(hasattr(self.runtime, "nodes"), "本机运行，未启用多节点管理", 409)
+            if method == "GET" and path == "/workers":
+                return web.json_response({"items": await asyncio.to_thread(self.runtime.nodes)})
+            node = re.fullmatch(r"/workers/([a-zA-Z0-9_.-]+)", path)
+            require(method == "PATCH" and node and isinstance(data.get("paused"), bool), "节点操作无效")
+            try:
+                item = await asyncio.to_thread(self.runtime.pause, node[1], data["paused"])
+            except KeyError:
+                raise DomainError(404, "运行节点不存在") from None
+            self.store.audit(actor, "worker.pause" if data["paused"] else "worker.resume", node[1])
+            return web.json_response({"item": item})
         profile_action = re.fullmatch(r"/profiles/([a-z0-9_-]+)/([a-z-]+)", path)
         check = re.fullmatch(r"/proxies/([a-z0-9_-]+)/check", path)
         if profile_action:
@@ -146,13 +157,14 @@ class Manager:
 
 
 def main():
+    from .pool import configured_runtime
     import fcntl
     os.umask(0o077)
     root = Path(os.environ["BROWSER_DATA"])
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(root / "manager.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        manager = Manager(Store(root), Runtime(root / "profiles"),
+        manager = Manager(Store(root), configured_runtime(root / "profiles"),
                           os.getenv("BROWSER_ORIGIN", "https://ai.yingliangads.com"),
                           os.getenv("BROWSER_EGRESS_CHECK_URL", "https://www.cloudflare.com/cdn-cgi/trace"),
                           "http://127.0.0.1:8787/api/ui/browser-session")

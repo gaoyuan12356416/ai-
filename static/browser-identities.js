@@ -35,7 +35,7 @@ function table(headers, rows, responsive = true) {
 }
 
 let auth, actor, current = "profiles", page = 0, busy = false, denied = false;
-let data = {profiles:[], proxies:[], nodes:[], requests:[], audit:[]};
+let data = {profiles:[], proxies:[], nodes:[], workers:[], requests:[], audit:[]};
 let filters = {name:"", country:"", state:"", owner:"", scope:"", request:""};
 let editor = null, review = null, stream = null, activeId = "", opened = [], clipboardTarget = null;
 const standalone = new URLSearchParams(location.search).get("open");
@@ -52,7 +52,7 @@ function gate(message, login) {
   ++page;
   disconnect();
   closeModal();
-  data = {profiles:[], proxies:[], nodes:[], requests:[], audit:[]};
+  data = {profiles:[], proxies:[], nodes:[], workers:[], requests:[], audit:[]};
   $("sections").hidden = true;
   $("content").innerHTML = empty(message, login ? "登录后可继续使用浏览器身份。" : "请联系管理员检查浏览器身份权限。",
     row(login ? button("飞书登录","login","","primary") : "", '<a class="btn" href="/">返回首页</a>'));
@@ -85,7 +85,7 @@ async function load(keys, token) {
 }
 function tabs() {
   const sections = {profiles:"身份列表", viewer:"操作窗口", proxies:"代理池", requests:actor.admin ? "IP 审批" : "我的申请"};
-  if (actor.admin) Object.assign(sections, {nodes:"出口节点",audit:"操作记录"});
+  if (actor.admin) Object.assign(sections, {nodes:"出口节点",workers:"运行节点",audit:"操作记录"});
   const pending = data.requests.filter(r => r.status === "pending").length;
   $("sections").hidden = false;
   $("sections").innerHTML = Object.entries(sections).map(([id,label]) =>
@@ -110,6 +110,7 @@ async function go(view, id) {
   editor = review = null;
   current = view;
   tabs();
+  if (view==="workers") return workersPage(token);
   $("content").innerHTML = empty("正在读取…");
   const keys = {profiles:["profiles","requests"],proxies:["proxies","nodes"],requests:["requests"],nodes:["nodes"],audit:["audit"]};
   if (!await load(keys[view], token)) return;
@@ -380,6 +381,56 @@ function proxySettings(q) {
     ${q.health==="changed" ? `<div class="info amber"><label><input type="checkbox" id="acceptIP"> 确认接受变化后的 IP · ${esc(q.exit_ip)}</label></div>`:""}
     <div class="rule"></div><div class="actions"><button class="primary">保存</button></div></form>`);
 }
+function workerTable(items) {
+  if (!items.length) return empty("暂无运行节点","请由运维人员在服务端接入 CPU 节点。");
+  return table(["CPU 节点","健康状态","分配策略","已分配","运行中","已预留","容量","检查时间","操作"],items.map(w=>{
+    const checked = typeof w.checked_at==="number" && w.checked_at<1e12 ? 1000*w.checked_at : w.checked_at;
+    return [
+      esc(w.name || w.id) + small(w.local ? "本机" : "远端"),
+      w.healthy == null ? tag("待核实","amber") : w.healthy ? tag("正常","good") : tag("异常","bad"),
+      w.paused ? tag("暂停新分配","amber") : tag("允许新分配","good"),
+      esc(w.assigned ?? "—"),esc(w.running ?? "—"),esc(w.reserved ?? "—"),esc(w.capacity ?? "未设上限"),
+      esc(dt(checked)),row(button(w.paused ? "恢复分配" : "暂停分配", "toggleWorker", w.id))
+    ];
+  }));
+}
+// CPU placement and egress are independent. Slow worker probes must not lock navigation.
+async function loadWorkers(token, update) {
+  if (!actor.admin || token!==page || denied) return;
+  const path = update ? "/workers/"+part(update.id) : "/workers";
+  const panel = $("workerPanel");
+  panel.setAttribute("aria-busy","true");
+  for (const b of $("content").querySelectorAll("button")) b.disabled = true;
+  try {
+    const result = await fetchJSON("/api/browser"+path, {
+      signal:AbortSignal.timeout(15000),
+      ...(update ? {method:"PATCH",body:JSON.stringify({paused:!update.paused})} : {})
+    });
+    if (page!==token || denied) return;
+    if (update) {
+      if (result.item?.id!==update.id) throw new Error("无法核实分配状态。");
+      data.workers = data.workers.map(w=>w.id===update.id ? result.item : w);
+    } else data.workers = result.items;
+    panel.innerHTML = workerTable(data.workers);
+  } catch (error) {
+    if (page!==token || denied) return;
+    const single = !update && error.message.includes("未启用多节点管理");
+    panel.innerHTML = empty(update?"分配状态未确认，请刷新核实":single?"单机模式":"暂时无法读取运行节点",
+      error.name==="TimeoutError" ? "节点查询超时，其他功能仍可使用。" : error.message);
+  } finally {
+    if (page===token && !denied) {
+      panel.removeAttribute("aria-busy");
+      for (const b of $("content").querySelectorAll("button")) b.disabled = false;
+    }
+  }
+}
+function workersPage(token) {
+  if (!actor.admin) return;
+  $("content").innerHTML = heading("CPU 运行节点","运行节点承载 Chrome 实例，出口节点负责各国家的代理线路。",button("刷新节点","section","workers","small")) +
+    '<div class="info">暂停分配只停止向该节点分配新身份，已分配身份保留原节点，正在运行的 Chrome 不会被关闭。节点接入由运维人员在服务端配置。</div>' +
+    '<div id="workerPanel" role="status">'+empty("正在读取运行节点…")+'</div>';
+  loadWorkers(token);
+}
 function nodesPage() {
   const items = data.nodes;
   return heading("出口节点","仅登记已部署的腾讯云出口。每个节点地址和端口组合只登记一次。",button("登记节点","node","","primary"))+
@@ -398,7 +449,7 @@ function nodeDialog() {
     <div class="actions"><button class="primary">确认登记</button></div></form>`);
 }
 function auditPage() {
-  const names = {"node.create":"登记节点","node.enable":"启用节点","node.disable":"暂停节点","proxy.import":"导入代理",
+  const names = {"node.create":"登记节点","node.enable":"启用节点","node.disable":"暂停出口节点","worker.pause":"暂停 CPU 节点分配","worker.resume":"恢复 CPU 节点分配","proxy.import":"导入代理",
     "proxy.update":"更新代理","proxy.check":"检测出口","profile.create":"创建身份","profile.edit":"修改身份","profile.start":"启动身份",
     "profile.stop":"停止身份","profile.idle_stop":"空闲停止","ip.pending":"新 IP 申请","ip.approved":"批准新 IP",
     "ip.rejected":"驳回申请","ip.cancelled":"撤回申请"};
@@ -649,6 +700,11 @@ async function act(action,id) {
     case "check": return checkProxies(id);
     case "checkPending": return checkProxies();
     case "proxySettings": return proxySettings(find(data.proxies,id));
+    case "toggleWorker": {
+      const worker = find(data.workers,id);
+      if (actor.admin && current==="workers" && worker) loadWorkers(page,worker);
+      return;
+    }
     case "node": return nodeDialog();
     case "toggleNode": {
       const n = find(data.nodes,id);

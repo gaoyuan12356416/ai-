@@ -1,6 +1,7 @@
 """Keep Chrome alive independently of the operator's browser and of publish jobs."""
 import asyncio
 import ipaddress
+import json
 import time
 from collections import defaultdict
 
@@ -36,12 +37,11 @@ class Supervisor:
             ) as response:
                 if response.status != 200:
                     raise ValueError("probe failed")
-                import json
-                raw = await response.content.readexactly(response.content_length) if (
-                    response.content_length and response.content_length <= 16384
-                ) else await response.content.read(16385)
-                if len(raw) > 16384:
-                    raise ValueError("oversized probe response")
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(4096):
+                    raw.extend(chunk)
+                    if len(raw) > 16384:
+                        raise ValueError("oversized probe response")
                 if self.check_url.endswith("/cdn-cgi/trace"):
                     values = dict(part.split("=", 1) for part in raw.decode().splitlines() if "=" in part)
                     cc = values.get("loc", "")
@@ -82,7 +82,7 @@ class Supervisor:
                 current = await asyncio.to_thread(self.runtime.inspect, pid)
                 if current["state"] == "stopped":
                     self.gateway.disconnect(pid)
-                    if profile["state"] in ("unknown", "starting") and pid in self.restarts:
+                    if profile["state"] == "unknown" and pid in self.restarts:
                         self.store.set_runtime(pid, "error", "启动失败，请检查运行节点或代理")
                         return
                     if not self._can_restart(pid):
