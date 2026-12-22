@@ -86,6 +86,12 @@ ANCESTOR_KEY = (
 
 
 def install_lookup_indexes(connection):
+    # Cover the publication-to-job timing join. Including hold_reason is
+    # necessary for SQLite 3.26 to avoid reading the large payload rows.
+    connection.execute("CREATE INDEX IF NOT EXISTS pipeline_monitor_clock "
+                       "ON pipeline_job(id,hold_reason,started_at,scheduled_at)")
+    connection.execute("CREATE INDEX IF NOT EXISTS pipeline_monitor_publications "
+                       "ON pipeline_publication(channel,published_at,job_id,owner_tenant_key,owner_user_id,required_module)")
     connection.execute("CREATE INDEX IF NOT EXISTS pipeline_monitor_ancestor ON pipeline_job(("
                        + ANCESTOR_KEY + ")) WHERE (" + ANCESTOR_KEY + ") IS NOT NULL")
     # Only exceptional rows need historical source/receipt checks. Keep this

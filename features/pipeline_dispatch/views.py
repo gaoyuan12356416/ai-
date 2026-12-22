@@ -210,7 +210,16 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
         by[(row["channel"], row["stage"])]["throughput_per_hour"] = row["n"]
     for row in conn.execute("SELECT j.channel,COUNT(*) n FROM pipeline_publication j WHERE " + scope + " AND j.published_at>=? AND j.published_at<=? GROUP BY j.channel", args + [hour, end]):
         by[(row["channel"], "publish")]["throughput_per_hour"] = row["n"]
-    timing_rows = conn.execute("SELECT j.channel,j.stage,j.started_at,j.finished_at,j.scheduled_at FROM pipeline_job j WHERE " + scope + " AND j.hold_reason<>'metadata_only' AND j.stage='prepare' AND j.status='completed' AND j.finished_at>=? AND j.finished_at<=? AND j.started_at<>'' UNION ALL SELECT j.channel,'publish' stage,t.started_at,j.published_at finished_at,t.scheduled_at FROM pipeline_publication j JOIN pipeline_job t ON t.id=j.job_id WHERE " + scope + " AND t.hold_reason<>'metadata_only' AND j.published_at>=? AND j.published_at<=? AND t.started_at<>'' ORDER BY finished_at DESC LIMIT ?", args + [start, end] + args + [start, end, MAX_TIMING_SAMPLES + 1]).fetchall()
+    timing_rows = conn.execute(
+        "SELECT j.channel,j.stage,j.started_at,j.finished_at,j.scheduled_at FROM pipeline_job j WHERE "
+        + scope + " AND j.hold_reason<>'metadata_only' AND j.stage='prepare' AND j.status='completed' "
+        "AND j.finished_at>=? AND j.finished_at<=? AND j.started_at<>'' UNION ALL "
+        "SELECT j.channel,'publish' stage,t.started_at,j.published_at finished_at,t.scheduled_at "
+        "FROM pipeline_publication j INDEXED BY pipeline_monitor_publications "
+        "CROSS JOIN pipeline_job t INDEXED BY pipeline_monitor_clock ON t.id=j.job_id WHERE "
+        + scope + " AND t.hold_reason<>'metadata_only' AND j.published_at>=? AND j.published_at<=? "
+        "AND t.started_at<>'' ORDER BY finished_at DESC LIMIT ?",
+        args + [start, end] + args + [start, end, MAX_TIMING_SAMPLES + 1]).fetchall()
     samples = {}
     for row in timing_rows[:MAX_TIMING_SAMPLES]:
         seconds = _seconds(row["started_at"], row["finished_at"])
