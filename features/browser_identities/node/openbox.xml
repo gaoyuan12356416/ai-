@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <desktops><number>1</number></desktops>
+  <focus><focusNew>yes</focusNew></focus>
+  <keyboard><keybind key="A-Tab"><action name="NextWindow"/></keybind></keyboard>
+  <mouse><context name="Titlebar">
+    <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+    <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+  </context></mouse>
+</openbox_config>
