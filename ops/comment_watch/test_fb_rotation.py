@@ -8,6 +8,7 @@ import grant_913 as g
 import schedule_913 as s
 import grant_rotation as rot
 from fb_targets import TARGETS, BM, choose
+from compare_grant import Comparison,ORIGINAL
 import engine
 
 class Rotation(unittest.TestCase):
@@ -82,6 +83,36 @@ class Rotation(unittest.TestCase):
         self.assertEqual(self.assign.call_args.args[-1],TARGETS["913"].member)
         self.assertEqual(self.state['phase'],'cooldown')
         self.assertIsNone(fb.grant("1000"))
+    def test_single_requested_comparison_never_releases_batch(self):
+        self.state.update(phase='cooldown',blocked_at=ORIGINAL,next=ORIGINAL+175000)
+        g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008'))
+        def submit(actor,page):
+            return s.process(self.state,self.gs,self.db,self.pages,set(),page,True,
+                             comparison=Comparison(actor,page,['ANALYZE']))
+        with patch.object(g,'ts',return_value=ORIGINAL+80000):
+            with self.assertRaises(g.Failure):submit('1','1002')
+            self.assertTrue(submit('9','1000'))
+            with self.assertRaises(g.Failure):submit('1','1002')
+            self.assertEqual(self.state['phase'],'cooldown')
+            self.assertFalse(s.previous('1000')['recovery_probe'])
+        with patch.object(g,'ts',return_value=ORIGINAL+80200):
+            with self.assertRaises(g.Failure):submit('9','1001')
+            self.assertTrue(submit('1','1002'))
+        self.assertEqual(self.sent,[('1000',TARGETS['9'].member),('1002',TARGETS['1'].member)])
+        self.assertEqual(self.state['cursor'],0)
+        self.assertTrue(s.MARKER.exists())
+    def test_new_limit_cancels_comparison(self):
+        self.state.update(phase='cooldown',blocked_at=ORIGINAL,next=ORIGINAL+175000)
+        trial=Comparison('9','1000',['ANALYZE'])
+        with patch.object(g,'ts',return_value=ORIGINAL+80000):
+            g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008',after=100000))
+            with self.assertRaises(g.Failure):trial.check(self.state,'1000',['ANALYZE'])
+            g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008'))
+            self.assign.side_effect=g.Failure('graph_400_368_1390008')
+            s.process(self.state,self.gs,self.db,self.pages,set(),'1000',True,comparison=trial)
+            self.assertEqual(self.state['blocked_at'],ORIGINAL+80000)
+            with self.assertRaises(g.Failure):Comparison('1','1001',[]).check(self.state,'1001',[])
+            self.assign.assert_called_once()
     def test_sealed_ai_scope_and_migration(self):
         old=dict(self.state,scope=g.SNAPSHOT)
         with patch.object(g,'scope',return_value=set(self.pages)):
