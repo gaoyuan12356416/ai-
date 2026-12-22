@@ -97,6 +97,9 @@ def status(lane,db,items,waiting,global_error,running,pace=None):
     if pace:
         detail["ai_scope"]=dict(receipts=sum(map(len,items.values())),
             posts=sum(json.loads(r["position"]).get("ai_posts",0) for r in rows))
+        rescans=[json.loads(r["position"]) for r in rows if '"rescan_done"' in r['position']]
+        detail["ai_scope"].update(rescanned=len(rescans),rescan_posts=sum(p["rescan_posts"] for p in rescans),
+            rescan_comments=sum(p["rescan_comments"] for p in rescans))
         detail["cycle"]=dict(period=OPTIONS[lane][3],cap=pace.cap,maximum=pace.maximum,limits=pace.hits,
             checked=sum(t["last"]>=now-900 for t in rows),
             successful=sum((t["ok"] or 0)>=now-900 for t in rows),
@@ -136,12 +139,14 @@ def run(lane,dry):
                     items,waiting=inventory()
                     check=now+180
                     fault=""
-                    for row in db.execute("select id,last,status from accounts"):
+                    for row in db.execute("select id,last,status,position from accounts"):
+                        first=row["id"] not in due
                         if row["id"] not in due:
                             due[row["id"]]=row["last"]+(period if row["status"]=="ok" else min(period,900))
-                        if (pace and row["status"]=="missing_pages_read_user_content" and
-                            facebook.granted_at(row["id"])>row["last"]):
-                            due[row["id"]]=min(now,due[row["id"]])
+                        if pace and row["id"] in items:
+                            at=facebook.granted_at(row["id"])
+                            if at and (at>row["last"] or (first and at>json.loads(row["position"]).get("rescan_at",0))):
+                                due[row["id"]]=0
                     if dry:
                         priority=["873564875837952","1005548559301584","UCu-Ir5fhgdon-ukPYmhWZuA"]
                         ids=sorted(items,key=lambda x:x not in priority)[:2]

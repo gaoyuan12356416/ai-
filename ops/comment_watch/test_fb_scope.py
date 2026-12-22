@@ -26,7 +26,7 @@ class ReceiptScope(unittest.TestCase):
     def test_id_resolution_and_visibility_before_visiting(self):
         m=object.__new__(Facebook)
         m.account="1111";m.video_ids=("2222","3333","4444","5555","6666","1111_8000")
-        m.mapped={};m.valid_posts=set();m.fields="comments";m.pos={}
+        m.mapped={};m.valid_posts=set();m.fields="comments";m.pos={};m.err=""
         def video(vid,page="1111",live=True):
             return {"id":vid,"post_id":"9"+vid,"published":live,"from":{"id":page}}
         def post(pid,live=True):

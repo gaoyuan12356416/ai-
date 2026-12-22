@@ -20,9 +20,9 @@ class Test913(TestCase):
     def test_only_resolve_grant_for_eligible(self):
         env=dict(FB_AUTO_MYSQL_HOST='101.32.56.53',FB_AUTO_MYSQL_PORT='63350',
                  FB_AUTO_MYSQL_USER='read',FB_AUTO_MYSQL_PASSWORD='test')
-        with patch.dict(fb.env,env),patch.object(fb,'granted_at',side_effect=lambda p:p!='9876'),patch.object(fb.subprocess,'run') as sql:
+        with patch.dict(fb.env,env),patch.object(fb,'grant',side_effect=lambda p:('913',100) if p!='9876' else None),patch.object(fb.subprocess,'run') as sql:
             sql.return_value.returncode=0
-            sql.return_value.stdout=('1\n1234\t123\t6666\noperator\t'+g.USER+'\t6162\n5678\tblocked\t00\n').encode()
+            sql.return_value.stdout=('1\n1234\t123\t6666\nop:913\t'+g.USER+'\t6162\n5678\toff:'+g.USER+'\t00\n').encode()
             result=fb.credentials_many(['1234','5678','9876'])
             self.assertEqual(result['1234'].delegate,'ab')
             self.assertEqual(list(result['1234'].values()),['ff'])

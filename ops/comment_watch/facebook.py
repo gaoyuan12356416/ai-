@@ -4,6 +4,7 @@ import re
 import subprocess
 import time
 import fb_scope
+from fb_targets import TARGETS,owner
 from urllib.parse import urlsplit,parse_qs
 from engine import BASE, Monitor, Comment, Fault, source, env, clock, timestamp, reason
 
@@ -16,21 +17,24 @@ DELEGATE="122149606988021303"
 OP913=hashlib.sha256(DELEGATE.encode()).hexdigest()
 RECEIPTS=BASE/"ops"/"fb-913-20261221"/"receipts"
 
-def granted_at(page):
-    if not re.fullmatch("[0-9]{4,28}",page):return 0
+def grant(page):
+    if not re.fullmatch("[0-9]{4,28}",page):return None
     try:
         r=json.loads((RECEIPTS/(page+".json")).read_text())
-        if (r.get("page")==page and r.get("system_user")==DELEGATE and
-            r.get("business")=="163392938074395" and r.get("confirmed") is True and
+        if (r.get("page")==page and owner(r) and r.get("confirmed") is True and
             "MODERATE" in r.get("observed",[]) and r.get("probe",{}).get("read_ok") is True
             and not r.get("revoked")):
-            return int(r["verified_at"])
-    except (OSError,ValueError,KeyError,TypeError,AttributeError):pass
-    return 0
+            return owner(r),int(r["verified_at"])
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):return None
+
+def granted_at(page):
+    return (grant(page) or (None,0))[1]
 
 class Credentials(dict):
     # A system-user token is never an entry in the Page token map.
     delegate=None
+    actor=None
+    verified_at=0
 
 def inventory():
     return fb_scope.receipts(),0
@@ -43,13 +47,16 @@ def credentials_many(pages,with_grants=True):
     if not 1<=len(pages)<=FETCH_SIZE or any(not re.fullmatch("[0-9]{4,28}",p) for p in pages) or env["FB_AUTO_MYSQL_PORT"]!="63350" or env["FB_AUTO_MYSQL_HOST"]!="101.32.56.53":
         raise Fault("source_invalid")
     ids=",".join("'"+p+"'" for p in pages)
-    granted={p for p in pages if granted_at(p)} if with_grants else set()
+    granted={p:grant(p) for p in pages} if with_grants else {}
+    granted={p:v for p,v in granted.items() if v}
     extra=""
     if granted:
-        extra=("SELECT 'operator',facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info "
-               "WHERE id=379 AND user_id=913 AND facebookUserID='"+DELEGATE+"' AND TRIM(accessToken)<>''; "
-               "SELECT page_id,'blocked','00' FROM kunlunads_dev.ads_facebook_page_post WHERE page_id IN ("+ids+") "
-               "AND fb_user_id='"+DELEGATE+"' AND status=1; ")
+        actors=set(a for a,_ in granted.values())
+        filters=" OR ".join(f"(id={TARGETS[a].info} AND user_id={a} AND facebookUserID='{TARGETS[a].graph}')" for a in actors)
+        extra=("SELECT concat('op:',user_id),facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info "
+               "WHERE ("+filters+") AND TRIM(accessToken)<>''; "
+               "SELECT page_id,concat('off:',fb_user_id),'00' FROM kunlunads_dev.ads_facebook_page_post "
+               "WHERE page_id IN ("+ids+") AND status=1; ")
     cmd=["/usr/bin/mysql","--protocol=tcp","-h","101.32.56.53","-P","63350","-u",env["FB_AUTO_MYSQL_USER"],
          "-N","-B","--connect-timeout=4","-e",
          "SET SESSION MAX_EXECUTION_TIME=5000; START TRANSACTION READ ONLY; SELECT @@read_only; "
@@ -66,17 +73,22 @@ def credentials_many(pages,with_grants=True):
             raise Fault("readonly_source")
         time.sleep(.4)
     result={p:Credentials() for p in pages}
-    operator=None
+    operators={}
     for line in rows[1:]:
         page,k,v=line.split(b"\t")
-        if page==b"operator":
-            if k==DELEGATE.encode():operator=bytes.fromhex(v.decode()).decode()
+        if page.startswith(b"op:"):
+            a=page[3:].decode()
+            if a in TARGETS and k.decode()==TARGETS[a].graph:operators[a]=bytes.fromhex(v.decode()).decode()
             continue
-        if k==b"blocked":
-            granted.discard(page.decode())
+        if k.startswith(b"off:"):
+            p=page.decode()
+            if p in granted and k[4:].decode()==TARGETS[granted[p][0]].graph:del granted[p]
             continue
         result[page.decode()][hashlib.sha256(k).hexdigest()]=bytes.fromhex(v.decode()).decode()
-    for page in granted:result[page].delegate=operator
+    for page,(a,at) in granted.items():
+        result[page].delegate=operators.get(a)
+        result[page].actor=a
+        result[page].verified_at=at
     return result
 
 SHARE_TYPES=("share","link","external_context","external_link","url")
@@ -147,13 +159,15 @@ class Facebook(Monitor):
 
     def resolve_grant(self):
         if not getattr(self.creds,"delegate",None):return False
+        actor=TARGETS[self.creds.actor or "913"]
+        self.grant_key=hashlib.sha256(actor.graph.encode()).hexdigest()
         self.client.headers["Authorization"]="Bearer "+self.creds.delegate
         self.creds.delegate=None
         try:
-            if self.api("me",fields="id").get("id")!=DELEGATE:return False
+            if self.api("me",fields="id").get("id")!=actor.graph:return False
             j=self.api(self.account,fields="id,access_token")
             if j.get("id")!=self.account or not j.get("access_token"):return False
-            self.creds[OP913]=j['access_token']
+            self.creds[self.grant_key]=j['access_token']
             return True
         except Fault:
             if self.limited or not self.creds:raise
@@ -169,9 +183,12 @@ class Facebook(Monitor):
         self.creds=batch.result()[self.account] if batch is not None else credentials(self.account)
         self.info=None
         self.client.hooks["response"].append(self.observe)
+        resolved=self.resolve_grant()
+        self.rescan_at=getattr(self.creds,"verified_at",0) if resolved else 0
+        if self.rescan_at>self.pos.get("rescan_at",0):self.start=0
         since=f".since({self.start-1})" if self.start else ""
         self.fields=f"id,is_published,comments.filter(stream).order(reverse_chronological){since}.limit(8){{{FIELDS}}}"
-        preferred=OP913 if self.resolve_grant() else self.pos.get('operator')
+        preferred=self.grant_key if resolved else self.pos.get('operator')
         order=sorted(self.creds,key=lambda k:(k!=preferred,-PREFERRED.get(k,0)))
         last=Fault("no_page_authorization")
         for key in order:
@@ -228,7 +245,7 @@ class Facebook(Monitor):
         # No cursor advance or post scan for a single comment.
         self.client.hooks["response"].append(self.observe)
         self.creds=credentials(self.account)
-        self.preferred=OP913 if self.resolve_grant() else self.pos.get("operator")
+        self.preferred=self.grant_key if self.resolve_grant() else self.pos.get("operator")
 
     def inspect_comment(self,c,writing=False):
         if not c.post.startswith(self.account+"_"):raise Fault("post_mismatch")
@@ -298,18 +315,24 @@ class Facebook(Monitor):
                 if e.uncertain or e.code.split(":")[-1] not in ("10","190","200","283"):raise
         raise Fault("hide_permission")
 
+    def in_window(self,c):
+        if not self.start and getattr(self,"rescan_at",0):return 0<c.when<=clock()+120
+        return super().in_window(c)
+
     def comments(self,pid,j):
-        for _ in range(30):
+        seen=set()
+        while True:
             for t in j.get("data",[]):
                 try:self.visit(fbcomment(t,pid))
                 except Exception as e:self.err=reason(e)
             paging=j.get("paging",{})
             if not paging.get("next"):return
             after=paging.get("cursors",{}).get("after")
-            if not after:raise Fault("comments_cursor")
+            if not after or after in seen:raise Fault("comments_cursor")
+            seen.add(after)
+            if self.start and len(seen)>=30:raise Fault("comments_more")
             j=self.api(pid+"/comments",fields=FIELDS,filter="stream",order="reverse_chronological",
-                since=self.start-1,limit=100,after=after)
-        raise Fault("comments_more")
+                limit=100,after=after,**({"since":self.start-1} if self.start else {}))
 
     def scan(self):
         for post in self.batches():
@@ -318,3 +341,6 @@ class Facebook(Monitor):
                 except Exception as e:self.err=reason(e)
             if self.limited:raise Fault("limited")
         if not self.valid_posts:self.err="no_live_ai_post"
+        if not self.err and getattr(self,"rescan_at",0) and not self.start:
+            self.pos.update(rescan_at=self.rescan_at,rescan_done=int(clock()),rescan_posts=len(self.valid_posts),
+                            rescan_comments=self.checked,rescan_actor=self.creds.actor)

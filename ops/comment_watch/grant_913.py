@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 from engine import BASE,env,source,atomic
 from facebook import FIELDS,inventory
+import fb_scope
+from fb_targets import TARGETS
 
 ROOT=BASE/'ops'/'fb-913-20261221'
 BM='163392938074395'
@@ -25,12 +27,16 @@ def scope():
     require(s['user']==USER and s['operator']=='913' and len(set(s['pages']))==1878,'scope_invalid')
     return set(s['pages'])
 
-def fetch(disabled=None):
+def fetch(disabled=None,rotate=False):
     require(env["FB_AUTO_MYSQL_HOST"]=="101.32.56.53" and env["FB_AUTO_MYSQL_PORT"]=="63350","source")
     q="""SET SESSION MAX_EXECUTION_TIME=8000;START TRANSACTION READ ONLY;SELECT @@read_only;
     SELECT id,user_id,facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info
     WHERE id IN (1,76,379) AND trim(accessToken)<>'';"""
-    if disabled is not None:
+    if rotate:
+        q=q.replace("IN (1,76,379)","IN (1,8,58,76,379)")
+        ids=",".join("'"+t.graph+"'" for t in TARGETS.values())
+        q+="SELECT DISTINCT 'disabled',page_id,fb_user_id,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id IN ("+ids+") AND status=1;"
+    elif disabled is not None:
         q+="SELECT DISTINCT 'disabled',page_id,0,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id='"+USER+"' AND status=1;"
     q+="COMMIT;"
     p=subprocess.run(['/usr/bin/mysql','--protocol=tcp','-h',env['FB_AUTO_MYSQL_HOST'],'-P','63350','-u',
@@ -42,9 +48,9 @@ def fetch(disabled=None):
     for line in rows[1:]:
         k,u,fb,h=line.split('\t')
         if k=='disabled' and disabled is not None:
-            disabled.add(u)
+            disabled.add((fb,u) if rotate else u)
         else:credentials[k]=(u,fb,bytes.fromhex(h).decode())
-    require(credentials['379'][:2]==('913',USER) and len({v[1] for v in credentials.values()})==3,'identity')
+    require(credentials['379'][:2]==('913',USER) and len({credentials[k][1] for k in ('1','76','379')})==3,'identity')
     return credentials
 
 class Graph:
@@ -72,15 +78,15 @@ class Graph:
         return j
 
     def pages(self,edge,p):
-        j=self.api(edge,fields='id,tasks' if edge.startswith(USER) else 'id',
+        j=self.api(edge,fields='id,tasks' if edge.endswith('/assigned_pages') else 'id',
              business=BM,filtering=json.dumps([dict(field='id',operator='EQUAL',value=p)]),limit=2)
         rows=j.get('data')
         require(isinstance(rows,list) and len(rows)<=1 and not j.get('paging',{}).get('next')
                 and all(str(r['id'])==p for r in rows),'invalid_readback')
         return rows
 
-    def tasks(self,p):
-        rows=self.pages(USER+'/assigned_pages',p)
+    def tasks(self,p,user=USER):
+        rows=self.pages(user+'/assigned_pages',p)
         if not rows:return []
         require(isinstance(rows[0].get('tasks'),list) and rows[0]['tasks'],'unknown_existing_tasks')
         return sorted(set(rows[0]['tasks']))
@@ -103,9 +109,9 @@ def validate(row):
 def connections(disabled=None):
     with ThreadPoolExecutor(3) as pool:return dict(pool.map(validate,fetch(disabled).items()))
 
-def pair(gs,p):
+def pair(gs,p,user=USER):
     with ThreadPoolExecutor(2) as pool:
-        a,b=pool.map(lambda k:gs[k].tasks(p),['1','76'])
+        a,b=pool.map(lambda k:gs[k].tasks(p,user),['1','76'])
     require(a==b,'disagreement')
     return a
 
@@ -114,25 +120,34 @@ def page_token(target,p):
     require(j.get('id')==p and j.get('access_token'),'no_page_token')
     return j['access_token']
 
-def comments(target,p):
+def comments(target,p,ids=None):
+    # Probe only a live Page post resolved from an AI publishing receipt.
+    ids=ids if ids is not None else inventory()[0].get(p)
+    require(ids,'no_ai_receipts')
     g=Graph(page_token(target,p))
     try:
         require(g.api('me',fields='id').get('id')==p,'page_mismatch')
-        res=g.api(p+'/published_posts',fields='id,comments.filter(stream).order(reverse_chronological).limit(8){'+FIELDS+'}',limit=20)
-        require(isinstance(res.get('data'),list),'unknown_response')
-        items=[c for t in res['data'] for c in t.get('comments',{}).get('data',[])]
-        if res['data'] and not items:
-            j=g.api(res['data'][0]['id']+'/comments',fields=FIELDS,filter='stream',limit=5)
-            require(isinstance(j.get('data'),list),'no_comment_response')
-            items=j['data']
-        return dict(posts=len(res['data']),comments=len(items),with_text=sum(bool(x.get('message')) for x in items),
-            can_hide=sum(x.get('can_hide') is True for x in items),read_ok=True)
+        def read(vids,fields):return g.api('',ids=','.join(vids),fields=fields)
+        for i in range(0,len(ids),fb_scope.CHUNK):
+            posts=fb_scope.post_ids(p,ids[i:i+fb_scope.CHUNK],read)
+            if not posts:continue
+            rows=read(posts,'id,is_published')
+            for pid in posts:
+                r=rows.get(pid) or {}
+                if r.get('id')!=pid or r.get('is_published') is not True:continue
+                result=g.api(pid+'/comments',fields=FIELDS,filter='stream',limit=5)
+                items=result.get('data')
+                require(isinstance(items,list),'no_comment_response')
+                return dict(posts=1,comments=len(items),with_text=sum(bool(x.get('message')) for x in items),
+                    can_hide=sum(x.get('can_hide') is True for x in items),read_ok=True)
+        raise Failure('no_live_ai_post')
     finally:g.c.close()
 
 def tasks_for(existing):return sorted(set(existing)|{'MODERATE'})
 
-def assign(admin,p,tasks):
-    return admin.api(p+'/assigned_users','POST',business=BM,user=USER,tasks=','.join(tasks)).get('success') is True
+def assign(admin,p,tasks,user=USER):
+    require(user in {t.member for t in TARGETS.values()},'wrong_recipient')
+    return admin.api(p+'/assigned_users','POST',business=BM,user=user,tasks=','.join(tasks)).get('success') is True
 
 def verify(gs,p,receipt,path):
     tasks=pair(gs,p)

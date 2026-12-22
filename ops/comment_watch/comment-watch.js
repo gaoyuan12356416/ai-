@@ -162,7 +162,7 @@ function draw(){
   box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
   if(lane==="fb"&&v.cycle){
    const r=v.cycle,e=v.errors||{};
-   if(v.ai_scope)box.append(node("p","仅巡检 AI 后台发布的帖子 · 回执 "+v.ai_scope.receipts.toLocaleString("zh-CN")+" 条 · 已核实在发 "+v.ai_scope.posts.toLocaleString("zh-CN")+" 帖"));
+   if(v.ai_scope)box.append(node("p","仅巡检 AI 后台发布的帖子 · 发布回执 "+v.ai_scope.receipts.toLocaleString("zh-CN")+" 条 · 已核实存活 "+v.ai_scope.posts.toLocaleString("zh-CN")+" 帖"));
    box.append(node("p","近 15 分钟已检查 "+r.checked+" / "+v.accounts+" 个主页，成功 "+r.successful+" 个"));
    box.append(node("p","在查 "+v.running+" · 并发上限 "+r.cap+" · 本次启动后限流 "+r.limits+" 次"));
    if(e.missing_pages_read_user_content)box.append(node("p",e.missing_pages_read_user_content+" 个主页缺少评论读取权限"));
@@ -180,7 +180,12 @@ function draw(){
   if(lane==="fb"&&state.admin&&v.grant913){
    const a=v.grant913,n=a.counts,waiting=(n.ready||0)+(n.retry||0);
    const title={cooldown:"等待单页试授权",active:"分批授权",paused:"已暂停",complete:"已处理完毕",assets:"等待主页分配"}[a.phase]||"待核实";
-   box.append(node("hr",""),node("strong","913 主页授权 · "+title));
+   box.append(node("hr",""),node("strong",(a.operators?"主页轮询授权":"913 主页授权")+" · "+title));
+   if(a.operators){
+    box.append(node("p","授权顺序为 913、1、9/73。9 和 73 共用一个身份，交替使用。"));
+    if(Object.keys(a.unavailable||{}).length)box.append(node("p","授权账号暂不可用 "+Object.keys(a.unavailable).join("、")));
+    if(v.ai_scope)box.append(node("p","授权后已补扫 "+(v.ai_scope.rescanned||0)+" 个主页 · "+(v.ai_scope.rescan_posts||0).toLocaleString("zh-CN")+" 帖 · "+(v.ai_scope.rescan_comments||0).toLocaleString("zh-CN")+" 条评论和回复"));
+   }
    box.append(node("p","已验证可读 "+(n.granted||0)+" · 待授权 "+waiting+" · 等待资产 "+(n.outside||0)));
    if(n.pending||n.review||n.resolved||n.revoked)box.append(node("p","待回查 "+((n.pending||0)+(n.review||0))+" · 已恢复或跳过 "+((n.resolved||0)+(n.revoked||0))));
    if(a.next&&a.phase!=="complete")box.append(node("p",(a.phase==="cooldown"?"最早试授权 ":"下次检查 ")+date(a.next)));
