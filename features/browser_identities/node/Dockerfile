@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin browser
 WORKDIR /opt/browser
 COPY desktop.py relay.py openbox.xml ./
+RUN chmod 0755 /opt/browser && chmod 0644 desktop.py relay.py openbox.xml
 USER 10001:10001
 ENV DISPLAY=:1 HOME=/home/browser
 CMD ["python3", "/opt/browser/desktop.py"]
