@@ -5,10 +5,11 @@ import logging
 import secrets
 
 from .channel_pool import BJ, HHMM, classify, fingerprint, iso, utc, release_claims
+from .channel_languages import LANGUAGE_NAMES
 from .channel_removal import removal_states
 from .pool_history import content
 from .pool_titles import PoolTitles
-from .pool_profiles import profile_meta, SCHEMA as PROFILE_SCHEMA
+from .pool_profiles import language, profile_meta, SCHEMA as PROFILE_SCHEMA
 from .templates import WorkflowError, global_title_template
 
 SCHEMA = """
@@ -22,6 +23,21 @@ CREATE TABLE IF NOT EXISTS youtube_global_plan(
 CREATE INDEX IF NOT EXISTS yt_global_items ON youtube_channel_pool_item(tenant,global_pool,state,position);
 """
 TABS = ('pending','unmatched','assigned','review','scheduled','published','failed','removed')
+
+
+def empty_counts():
+    return dict.fromkeys((*TABS, 'resolved', 'all'), 0)
+
+
+def published_in_window(value, start, now):
+    # Only confirmed, timezone-aware public receipts can be placed on a date.
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return stamp.tzinfo is not None and start <= stamp <= now
+    except ValueError:
+        return False
 
 
 def settings(c,tenant):
@@ -102,17 +118,26 @@ class GlobalPool:
         with workflow.db() as c:
             c.executescript(SCHEMA + PROFILE_SCHEMA)
 
-    def listing(self,actor,tab,page):
-        if tab not in (*TABS,'all') or not 1 <= page <= 100000:
-            raise WorkflowError('invalid_filter','请选择有效的状态和页码')
+    def listing(self,actor,tab,page,*,language_filter=None,published_period='all'):
+        if tab not in (*TABS,'all') or not 1 <= page <= 100000 or published_period not in ('all','7d'):
+            raise WorkflowError('invalid_filter','请选择有效的状态、页码和发布范围')
         tenant,owner = self.w._actor(actor)
+        # No filter includes every language. An explicit empty code selects unlabelled items.
+        selected = language(language_filter) if language_filter is not None else None
         start = (page-1)*50
-        items,counts = [],dict.fromkeys((*TABS,'resolved','all'),0)
+        items,counts,filtered_count = [],empty_counts(),0
         with self.w.db() as c:
             c.execute('BEGIN')
             config = settings(c,tenant)
-            plans = calendar(c,tenant,config,utc())
+            now = utc()
+            since = now.astimezone(BJ).replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=6)
+            plans = calendar(c,tenant,config,now)
             meta = profile_meta(c)
+            # Keep zero-stock languages visible for the saved channel selection.
+            channels = set(config['channels'])
+            by_language = {language(code): empty_counts() for ch,code in c.execute(
+                "SELECT channel_id,language FROM youtube_channel_template WHERE tenant=?", (tenant,))
+                if ch in channels and language(code)}
             # Resolve earlier failures against a later public receipt in this tenant's
             # global pool. The window covers the whole queue regardless of tab or page.
             query = """SELECT i.id,i.material_id,i.app_id,i.content_id,i.name,i.language,i.state,i.reason,i.assignment,
@@ -142,9 +167,24 @@ class GlobalPool:
                 if (row['state']=='failed' and row['preparation_id'] is None
                         and row['id'] < row['published_item_id']):
                     group,label = 'resolved','已解决 · 重新入池后已公开'
-                counts[group] += 1
+                code = language(row['language'])
+                if code not in by_language:
+                    by_language[code] = empty_counts()
+                bucket = by_language[code]
+                # The date range belongs only to the published tab, never to all history.
                 counts['all'] += 1
-                if tab not in ('all',group) or not start < counts[tab] <= start+50:
+                bucket['all'] += 1
+                in_period = (group != 'published' or published_period == 'all' or
+                             published_in_window(row['video_published_at_utc'], since, now))
+                if in_period:
+                    counts[group] += 1
+                    bucket[group] += 1
+                if tab != 'all' and (tab != group or not in_period):
+                    continue
+                if selected is not None and selected != code:
+                    continue
+                filtered_count += 1
+                if not start < filtered_count <= start+50:
                     continue
                 item = {k:row[k] for k in ('id','material_id','app_id','content_id','name','language','reason','assignment',
                         'channel_name','channel_id','owner_name','publish_at','created_at')}
@@ -161,7 +201,11 @@ class GlobalPool:
                     item.update(video_id=row['video_id'],published_at=row['video_published_at_utc'])
                 items.append(item)
         self.titles.enrich(items)
-        return dict(pool=config,plans=plans,counts=counts,items=items,page=page,profile_meta=meta)
+        languages = [dict(language=code, language_label=LANGUAGE_NAMES.get(code, code) or '未设语种',
+                          counts=values) for code,values in by_language.items()]
+        languages.sort(key=lambda r: (r['counts']['pending'], r['language']))
+        return dict(pool=config,plans=plans,counts=counts,items=items,page=page,profile_meta=meta,
+                    language_counts=languages,filtered_count=filtered_count)
 
     def requeue(self, actor, item_id):
         """Recheck the original material outside the write lock and return it to the tail."""

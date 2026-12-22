@@ -84,6 +84,31 @@ def test(page, directory):
     page.locator('#yp-commit').click()
     page.wait_for_function("document.querySelectorAll('.yg-entry').length===8")
     page.locator('.yg-english').get_by_text('The Story of 6',exact=True).wait_for()
+    # Drill down without changing the full status totals or the unsaved plan.
+    el('daily').fill('4')
+    el('totals').get_by_role('button',name='日语 待分配 1 条').click()
+    page.wait_for_function("document.querySelectorAll('.yg-entry').length===1")
+    assert page.locator('.yg-entry strong').first.inner_text()=='Drama 3'
+    assert page.locator('[data-up]').is_disabled() and page.locator('[data-pin]').is_enabled()
+    assert el('move-note').is_visible() and el('daily').input_value()=='4'
+    assert el('tabs').locator('[data-tab=pending] b').inner_text()=='8'
+    el('tabs').locator('[data-tab=published]').click()
+    page.locator('.yg-empty').wait_for()
+    assert '日语' in el('result').inner_text()
+    with page.expect_request('**/global-pool?*published_period=7d') as recent:
+        el('range').get_by_text('近 7 天').click()
+    assert 'language=ja' in recent.value.url
+    page.locator('#yg-range [data-period="7d"][aria-pressed=true]').wait_for()
+    assert '近7天发布' in el('result').inner_text()
+    el('range').get_by_text('累计').click()
+    el('tabs').locator('[data-tab=pending]').click()
+    el('languages').get_by_role('button',name='全部语言').click()
+    page.wait_for_function("document.querySelectorAll('.yg-entry').length===8")
+    assert not el('move-note').is_visible()
+    # Discard the intentional draft before the original plan activation checks.
+    page.reload()
+    page.wait_for_function("document.querySelectorAll('.yg-entry').length===8")
+    assert el('daily').input_value()=='3'
     page.locator('[data-up]').nth(1).click()
     page.wait_for_function("document.querySelector('.yg-entry strong').textContent==='Drama 2'")
     assert '英文剧名' in el('head').inner_text()
@@ -122,6 +147,12 @@ def test(page, directory):
     page.wait_for_function("document.querySelector('#yg-tabs [data-tab=pending] b').textContent==='220'")
     el('next').click()
     page.wait_for_function("document.querySelector('#yg-page').textContent==='2 / 5'")
+    el('languages').locator('[data-code=ja]').click()
+    page.wait_for_function("document.querySelector('#yg-page').textContent==='1 / 1'")
+    assert page.locator('.yg-entry').count()==1 and el('next').is_disabled()
+    el('languages').get_by_role('button',name='全部语言').click()
+    el('next').click()
+    page.wait_for_function("document.querySelector('#yg-page').textContent==='2 / 5'")
     first_on_page_two=page.locator('.yg-entry strong').first.inner_text()
     page.locator('[data-pin]').first.click()
     page.wait_for_function("document.querySelector('#yg-page').textContent==='1 / 5' && document.querySelector('.yg-pinned')")
@@ -139,6 +170,8 @@ def test(page, directory):
     el('selection').scroll_into_view_if_needed()
     page.screenshot(path=directory/'global-mobile.png')
     assert el('channels').evaluate('t=>t.parentNode.parentNode.scrollWidth<=t.parentNode.parentNode.clientWidth+1')
+    el('summary').screenshot(path=directory/'summary-mobile.png')
+    assert el('summary').evaluate('t=>t.scrollWidth<=t.clientWidth+1')
     page.locator('.yg-pinned').scroll_into_view_if_needed()
     assert page.locator('.yg-pinned .yg-english span').is_visible()
     page.screenshot(path=directory/'queue-mobile.png')

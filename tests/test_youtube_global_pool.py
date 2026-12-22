@@ -72,6 +72,66 @@ class GlobalTests(unittest.TestCase):
             c.execute("INSERT OR REPLACE INTO youtube_pool_classification VALUES('a','en',?,0)",
                       (json.dumps(dict(audience='women',themes=['love'],matchable=True)),))
 
+    def test_language_totals_before_paging_and_after_final_classification(self):
+        self.case.save_template('2',language='pl')
+        self.add(*(str(i) for i in range(100,160)))
+        with self.w.db(True) as c:
+            c.execute("UPDATE youtube_channel_pool_item SET language='JP' WHERE material_id='101'")
+            c.execute("UPDATE youtube_channel_pool_item SET language='ja' WHERE material_id='102'")
+            c.execute("UPDATE youtube_channel_pool_item SET language=' ' WHERE material_id='103'")
+            c.execute("UPDATE youtube_channel_pool_item SET reason='等频道' WHERE material_id='104'")
+            c.execute("UPDATE youtube_channel_pool_item SET state='removed' WHERE material_id='105'")
+            c.execute("UPDATE youtube_channel_pool_item SET tenant='other', language='es' WHERE material_id='106'")
+        def view(code, page=1):
+            return self.pool.listing(self.actor,'pending',page,language_filter=code)
+        first,second = view('en'),view('en',2)
+        self.assertEqual(first['language_counts'],second['language_counts'])
+        self.assertEqual((first['counts']['pending'],first['filtered_count']),(57,54))
+        self.assertEqual((len(first['items']),len(second['items'])),(50,4))
+        self.assertEqual([r['material_id'] for r in second['items']],['156','157','158','159'])
+        groups = {r['language']:r for r in first['language_counts']}
+        self.assertEqual(list(groups),['pl','','ja','en'])
+        self.assertEqual(groups['pl']['counts']['all'],0)
+        self.assertEqual(groups['ja']['language_label'],'日语')
+        self.assertEqual(groups['en']['counts']['unmatched'],1)
+        self.assertEqual(groups['en']['counts']['removed'],1)
+        self.assertEqual([r['material_id'] for r in view('jp')['items']],['101','102'])
+        self.assertEqual([r['material_id'] for r in view('')['items']],['103'])
+        self.assertEqual(view('pl')['items'],[])
+        for key,count in first['counts'].items():
+            self.assertEqual(sum(g['counts'][key] for g in groups.values()),count)
+
+    def test_recent_publications_use_beijing_days_and_leave_other_views_intact(self):
+        self.add('10')
+        self.post('enable')
+        self.case.planner.tick()
+        task,=self.case.tasks()
+        self.w.run_once()
+        self.w.run_once()
+        self.w.review(self.actor,task['id'],dict(action='approve',version=1))
+        self.w.run_once()
+        self.add('3')
+        self.case.now = datetime.fromisoformat('2026-12-22T15:30:00+08:00')
+        def recent(tab):
+            return self.pool.listing(self.actor,tab,1,published_period='7d')
+        with self.w.db(True) as c:
+            c.execute("UPDATE drama_youtube_publish SET status='scheduled',video_published_at_utc='2026-12-20T04:00:00Z'")
+        self.assertEqual(recent('scheduled')['filtered_count'],1)
+        self.assertEqual(recent('published')['items'],[])
+        for stamp,n in [('2026-12-15T15:59:59Z',0),('2026-12-15T16:00:00Z',1),
+                        ('2026-12-22T07:30:00Z',1),('2026-12-22T07:30:01Z',0),
+                        ('2026-12-19T23:00:00+08:00',1),('',0),('bad',0)]:
+            with self.subTest(stamp=stamp):
+                with self.w.db(True) as c:
+                    c.execute("""UPDATE drama_youtube_publish SET status='published',public_status='succeeded',
+                                 video_state='published',comment_status='failed',video_published_at_utc=?""",(stamp,))
+                view=recent('published')
+                self.assertEqual((view['counts']['published'],view['filtered_count'],len(view['items'])),(n,n,n))
+                self.assertEqual(sum(r['counts']['published'] for r in view['language_counts']),n)
+                self.assertEqual(recent('all')['filtered_count'],2)
+                self.assertEqual(recent('pending')['filtered_count'],1)
+                self.assertEqual(self.listing('published')['filtered_count'],1)
+
     def test_global_title_lengths_and_macro_protection(self):
         for prefix, length, expected in (
             ('🎄Les Incontournables de Noël：Nos Meilleures Sélections | ⭐ ',42,64),
@@ -209,6 +269,8 @@ class GlobalTests(unittest.TestCase):
         self.assertEqual((resolved['group'],resolved['reason']),('resolved',''))
         self.assertFalse(resolved.get('can_requeue'))
         self.assertIn('首评需处理',self.listing('published')['items'][0]['label'])
+        english=next(r for r in failed['language_counts'] if r['language']=='en')['counts']
+        self.assertEqual((english['published'],english['resolved'],english['failed']),(1,1,50))
         with self.w.db(True) as c:
             self.assertEqual(tuple(c.execute("SELECT state,reason FROM youtube_channel_pool_item WHERE id=?",
                                              (old['id'],)).fetchone()),('failed','old error'))

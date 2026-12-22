@@ -17,13 +17,17 @@ def dispatch(handler, parsed, actor, match, app):
             from .pool_profiles import details
             result = details(workflow,actor,local_id)
         elif handler.command == 'GET' and not action:
-            query = parse_qs(parsed.query, max_num_fields=6)
+            query = parse_qs(parsed.query, keep_blank_values=shared, max_num_fields=6)
             page = query.get('page', ['1'])[0]
             if not page.isascii() or not page.isdigit() or len(page) > 6:
                 raise WorkflowError('invalid_page', '页码无效')
             state = query.get('state', ['pending'])[0]
-            result = (workflow.global_pool.listing(actor,state,int(page)) if shared else
-                      workflow.pools.listing(actor,local_id,state,int(page)))
+            if shared:
+                result = workflow.global_pool.listing(actor,state,int(page),
+                    language_filter=query.get('language',[None])[0],
+                    published_period=query.get('published_period',['all'])[0])
+            else:
+                result = workflow.pools.listing(actor,local_id,state,int(page))
         elif handler.command == 'POST' and action in ACTIONS:
             payload = handler._youtube_auto_json(32768)
             if payload is None:

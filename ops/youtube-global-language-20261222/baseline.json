@@ -1,0 +1,7 @@
+{
+  "features/youtube_auto_publish/global_pool.py": "e56fcb3793a6e478caac179b23ddce8babb383be2baf7536294ed0afe1f57074",
+  "features/youtube_auto_publish/pool_routes.py": "f102aba2ca001d719e7ff8de07178ca8763091b241113cbad78633a4dcde8073",
+  "static/youtube-global-pool.css": "b2e1ec6c900df6e34d402662a921f3e3885b50d37131d4808959829d7c97f8f6",
+  "static/youtube-global-pool.js": "7f202f567d49cf5d7fc0c71fa64a54dc86a1ddb147f507699013c0118a59b695",
+  "static/youtube-channels.html": "0ef2730e997e99974a061003583694dc86941a27ab6e06b6f5aeb37abc426c77"
+}

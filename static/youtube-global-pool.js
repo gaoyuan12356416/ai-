@@ -43,6 +43,7 @@
     }
 
     let rows=[], directoryReady=false, data, editVersion, selected=new Set(), dirty=false, tab='pending', page=1, serial=0, busy=false;
+    let queueLanguage=null, publishedPeriod='all';
     function notice(text='',error=false) {
       $('notice').textContent=text;
       $('notice').hidden=!text;
@@ -137,6 +138,8 @@
     }
     function item(r,index) {
       const canMove=step=>{
+        // A visible neighbour in a language view may not be adjacent in the global queue.
+        if (queueLanguage!==null) return false;
         if (tab==='all' && !r.pinned) return true;
         const other=data.items[index+step];
         return other ? other.pinned===r.pinned : step<0 ? page>1 : page*50<data.counts[tab];
@@ -156,6 +159,36 @@
         <button class="yg-link" data-down="${r.id}" ${canMove(1)?'':'disabled'}>下移</button><button class="yg-link yg-warning" data-remove="${r.id}">移除</button>`:''}</div>
         </article>`;
     }
+    function renderLanguages() {
+      const languages=data.language_counts || [];
+      const recent=publishedPeriod==='7d';
+      const published=recent?'近7天发布':'累计发布';
+      const name=key=>key==='published' && recent ? published : tabs[key];
+      $('tabs').innerHTML=Object.keys(tabs).map(key=>`<button type="button" data-tab="${key}" aria-pressed="${tab===key}">${name(key)}<b>${data.counts[key]}</b></button>`).join('');
+      $('summary').hidden=!languages.length;
+      $('published').textContent=published;
+      for (const button of $('range').querySelectorAll('button')) {
+        button.setAttribute('aria-pressed',String(button.dataset.period===publishedPeriod));
+      }
+      $('window').hidden=!recent;
+      $('totals').innerHTML=languages.map(({language,language_label,counts})=>{
+        const chosen=language===queueLanguage;
+        const cells=['pending','unmatched','scheduled','published'].map(key=>{
+          const n=counts[key];
+          return `<td><button type="button" data-code="${esc(language)}" data-group="${key}"
+            class="${key==='pending' && !n?'yg-zero':''}" aria-pressed="${chosen && tab===key}"
+            aria-label="${esc(language_label)} ${key==='published'?published:name(key)} ${n} 条">${n}</button></td>`;
+        });
+        return `<tr class="${chosen?'yg-selected':''}"><th scope="row">${esc(language_label)}</th>${cells.join('')}</tr>`;
+      }).join('');
+      const all=`<button type="button" aria-pressed="${queueLanguage===null}">全部语言<b>${data.counts[tab]}</b></button>`;
+      $('languages').hidden=!languages.length && queueLanguage===null;
+      $('languages').innerHTML=all+languages.map(r=>`<button type="button" data-code="${esc(r.language)}"
+        aria-pressed="${queueLanguage===r.language}">${esc(r.language_label)}<b>${r.counts[tab]}</b></button>`).join('');
+      const label=queueLanguage===null?'全部语言':languages.find(r=>r.language===queueLanguage)?.language_label || queueLanguage || '未设语种';
+      $('result').textContent=`${label} · ${tab==='published'?published:name(tab)}　共 ${data.filtered_count ?? data.counts[tab]} 条`;
+      $('move-note').hidden=queueLanguage===null || !data.items.some(r=>r.queued);
+    }
     function render(reset) {
       const p=data.pool;
       if (reset || !dirty) {
@@ -168,10 +201,10 @@
       }
       const meta=data.profile_meta;
       $('asof').textContent=meta.end?'画像统计至 '+meta.end+'（UTC） · 更新于 '+time(meta.updated_at):'收入画像正在准备';
-      $('tabs').innerHTML=Object.entries(tabs).map(([key,name])=>`<button type="button" data-tab="${key}" aria-pressed="${tab===key}">${name}<b>${data.counts[key]}</b></button>`).join('');
+      renderLanguages();
       $('head').hidden=!data.items.length;
       $('list').innerHTML=data.items.map(item).join('') || `<div class="yg-empty">${data.counts.all?'暂无「'+tabs[tab]+'」素材':'还没有素材，可从素材库选择视频或批量粘贴素材 ID。'}</div>`;
-      const pages=Math.max(1,Math.ceil(data.counts[tab]/50));
+      const pages=Math.max(1,Math.ceil((data.filtered_count ?? data.counts[tab])/50));
       $('prev').disabled=page<=1;
       $('next').disabled=page>=pages;
       $('page').textContent=page+' / '+pages;
@@ -201,15 +234,22 @@
       }
       for (const cell of waiting.values()) cell.textContent='暂时无法读取';
     }
-    async function read(reset=false,text='') {
+    async function read(reset=false,text='',{state=tab,number=page,language=queueLanguage,period=publishedPeriod}={}) {
       const token=++serial;
-      const url='/global-pool?'+new URLSearchParams({state:tab,page});
+      const query=new URLSearchParams({state,page:number});
+      if (language!==null) query.set('language',language);
+      if (period!=='all') query.set('published_period',period);
+      const url='/global-pool?'+query;
       lock(true);
       try {
         const result=await api(url);
         if (token!==serial) return;
-        data=result;
-        if (!data.items.length && page>1) { page--; return await read(reset,text); }
+        if (!result.items.length && number>1) {
+          const last=Math.max(1,Math.ceil((result.filtered_count ?? result.counts[state])/50));
+          return await read(reset,text,{state,number:Math.min(number-1,last),language,period});
+        }
+        // Commit the selection with its matching response, including after a failed refresh.
+        data=result; tab=state; page=number; queueLanguage=language; publishedPeriod=period;
         render(reset); notice(text);
         void fillTitles(token,url);
       } catch(err) { notice(err.message,true); }
@@ -269,14 +309,32 @@
           <small>置顶素材优先安排到符合条件的最早空档。已分配和已预约的任务保持不变。</small>
           <div id="yg-pastebox" hidden><textarea id="yg-ids" class="textarea" rows="4" placeholder="粘贴素材 ID，支持换行或逗号分隔" aria-label="素材 ID"></textarea>
           <div class="yp-actions">${btn('preview','校验并预览',true)}<small>按输入顺序入池，大批量自动拆分，统一确认。</small></div></div>
+          <section id="yg-summary" aria-label="各语言素材统计" hidden>
+            <div class="yg-line">
+              <h3>各语言素材统计</h3>
+              <div id="yg-range" role="group" aria-label="已发布统计范围">
+                <span>已发布</span><button type="button" data-period="all">累计</button><button type="button" data-period="7d">近 7 天</button>
+              </div>
+            </div>
+            <small id="yg-window" hidden>按后台确认公开的时间统计，含北京时间今天和前 6 天。</small>
+            <div class="yg-summary-scroll">
+              <table aria-label="各语言素材条数">
+                <thead><tr><th scope="col">素材语言</th><th scope="col" aria-sort="ascending">待分配 ↑</th><th scope="col">暂未匹配</th><th scope="col">已预约</th><th scope="col" id="yg-published"></th></tr></thead>
+                <tbody id="yg-totals"></tbody>
+              </table>
+            </div>
+          </section>
           <nav id="yg-tabs" aria-label="全局素材状态"></nav>
+          <nav id="yg-languages" aria-label="当前状态下的素材语言" hidden></nav>
+          <div class="yg-result-line"><strong id="yg-result" role="status"></strong>
+            <span id="yg-move-note" hidden>切回「全部语言」可上下移动素材，置顶对全局队列生效。</span></div>
           <div id="yg-head" hidden><span>素材信息</span><span>英文剧名</span><span>分配频道</span><span>发布状态</span><span>操作</span></div>
           <div id="yg-list"></div>
           <footer class="yp-actions">${btn('prev','上一页')}<span id="yg-page"></span>${btn('next','下一页')}</footer>
         </fieldset></section>`;
       const options = {notice,lock,done:async(n,skipped)=>{
-        $('pastebox').hidden=true; $('ids').value=''; tab='pending'; page=1;
-        await read(false,`已添加 ${n} 条素材，跳过 ${skipped} 条。`);
+        $('pastebox').hidden=true; $('ids').value='';
+        await read(false,`已添加 ${n} 条素材，跳过 ${skipped} 条。`,{state:'pending',number:1,language:null});
       }};
       $('choose').onclick=()=>pool.globalImport(options);
       $('paste').onclick=()=>{ $('pastebox').hidden=!$('pastebox').hidden; $('ids').focus(); };
@@ -311,7 +369,21 @@
       $('toggle').onclick=()=>data.pool.enabled?change('pause',{},'已暂停。已有审核和预约任务继续保留。'):change('enable',{},'已启用。系统将按已保存的排期自动分配。');
       $('tabs').onclick=e=>{
         const key=e.target.closest('[data-tab]')?.dataset.tab;
-        if (key) {tab=key;page=1;void read();}
+        if (key) void read(false,'',{state:key,number:1});
+      };
+      $('totals').onclick=async e=>{
+        const cell=e.target.closest('button');
+        if (!cell) return;
+        await read(false,'',{state:cell.dataset.group,language:cell.dataset.code,number:1});
+        $('result').scrollIntoView({block:'nearest'});
+      };
+      $('languages').onclick=e=>{
+        const button=e.target.closest('button');
+        if (button) void read(false,'',{language:button.dataset.code ?? null,number:1});
+      };
+      $('range').onclick=e=>{
+        const period=e.target.closest('button')?.dataset.period;
+        if (period && period!==publishedPeriod) void read(false,'',{period,number:tab==='published'?1:page});
       };
       $('list').onclick=e=>{
         const {remove,up,down,pin,requeue}=e.target.dataset;
@@ -330,8 +402,8 @@
         if (remove && window.confirm('确定从全局池移除这条素材？')) void change('remove',{item_ids:[Number(remove)]},'已移除。');
         if (up||down) void change('move',{item_id:Number(up||down),direction:up?'up':'down'},'已更新队列顺序。');
       };
-      $('prev').onclick=()=>{page--;void read();};
-      $('next').onclick=()=>{page++;void read();};
+      $('prev').onclick=()=>read(false,'',{number:page-1});
+      $('next').onclick=()=>read(false,'',{number:page+1});
       $('refresh').onclick=()=>read();
       await read(true);
       $('selection').open=!data?.pool.channels.length;
