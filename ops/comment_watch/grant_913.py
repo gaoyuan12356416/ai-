@@ -127,19 +127,26 @@ def comments(target,p,ids=None):
     g=Graph(page_token(target,p))
     try:
         require(g.api('me',fields='id').get('id')==p,'page_mismatch')
-        def read(vids,fields):return g.api('',ids=','.join(vids),fields=fields)
-        for i in range(0,len(ids),fb_scope.CHUNK):
-            posts=fb_scope.post_ids(p,ids[i:i+fb_scope.CHUNK],read)
-            if not posts:continue
-            rows=read(posts,'id,is_published')
-            for pid in posts:
-                r=rows.get(pid) or {}
-                if r.get('id')!=pid or r.get('is_published') is not True:continue
+        # The grant service uses v26, where multi-ID lookups are unavailable.
+        # A single live AI receipt suffices for this check. The worker scans the rest.
+        def read(vids,fields):
+            vid,=vids
+            return {vid:g.api(vid,fields=fields)}
+        for vid in ids:
+            try:
+                posts=fb_scope.post_ids(p,(vid,),read)
+                if not posts:continue
+                pid=posts[0]
+                obj=g.api(pid,fields='id,is_published')
+                if obj.get('id')!=pid or obj.get('is_published') is not True:continue
                 result=g.api(pid+'/comments',fields=FIELDS,filter='stream',limit=5)
-                items=result.get('data')
-                require(isinstance(items,list),'no_comment_response')
-                return dict(posts=1,comments=len(items),with_text=sum(bool(x.get('message')) for x in items),
-                    can_hide=sum(x.get('can_hide') is True for x in items),read_ok=True)
+            except Failure as exc:
+                if str(exc) in ('graph_400_100_33','graph_400_33_0'):continue
+                raise
+            items=result.get('data')
+            require(isinstance(items,list),'no_comment_response')
+            return dict(posts=1,comments=len(items),with_text=sum(bool(x.get('message')) for x in items),
+                can_hide=sum(x.get('can_hide') is True for x in items),read_ok=True)
         raise Failure('no_live_ai_post')
     finally:g.c.close()
 

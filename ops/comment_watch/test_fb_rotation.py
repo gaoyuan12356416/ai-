@@ -95,12 +95,13 @@ class Rotation(unittest.TestCase):
     def test_probe_needs_an_actual_receipt_post(self):
         with patch.object(g,'Graph') as graph,patch.object(g,'page_token',return_value='test'):
             client=graph.return_value
-            client.api.side_effect=[{'id':'1000'},
-                {'9999':dict(id='9999',published=True,post_id='1111',**{'from':{'id':'1000'}})},
-                {'1000_1111':dict(id='1000_1111',is_published=True)},
+            client.api.side_effect=[{'id':'1000'},g.Failure('graph_400_100_33'),
+                dict(id='9999',published=True,post_id='1111',**{'from':{'id':'1000'}}),
+                dict(id='1000_1111',is_published=True),
                 {'data':[]}]
-            self.assertTrue(self.real_comments(Mock(),'1000',('9999',))['read_ok'])
+            self.assertTrue(self.real_comments(Mock(),'1000',('8888','9999'))['read_ok'])
             self.assertEqual(client.api.call_args.args[0],'1000_1111/comments')
+            self.assertTrue(all('ids' not in c.kwargs for c in client.api.call_args_list))
             with self.assertRaises(g.Failure):self.real_comments(Mock(),'1000',())
     def test_operator_to_page_only_and_rescan_once(self):
         m=object.__new__(fb.Facebook)
