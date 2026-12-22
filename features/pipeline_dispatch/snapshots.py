@@ -4,6 +4,27 @@ FIELDS = ("channel", "owner_tenant_key", "owner_user_id", "required_module", "st
 VERSION = 2
 TRIGGERS = ("pipeline_monitor_count_insert", "pipeline_monitor_count_update", "pipeline_monitor_count_delete")
 
+# One predecessor is the common case. Keep multi-parent jobs in a separate
+# bucket so that every parent can be checked, even if it is not the first.
+# Missing/empty/malformed metadata has no links and needs no index entry.
+ANCESTOR_KEY = (
+    "CASE WHEN json_valid(source_meta_json) THEN CASE "
+    "WHEN json_array_length(source_meta_json,'$.ancestor_source_keys')>1 THEN '' "
+    "ELSE json_extract(source_meta_json,'$.ancestor_source_keys[0]') END END"
+)
+
+
+def install_lookup_indexes(connection):
+    connection.execute("CREATE INDEX IF NOT EXISTS pipeline_monitor_ancestor ON pipeline_job(("
+                       + ANCESTOR_KEY + ")) WHERE (" + ANCESTOR_KEY + ") IS NOT NULL")
+    # Only exceptional rows need historical source/receipt checks. Keep this
+    # index small and avoid fetching payloads to classify old failures.
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS pipeline_monitor_exceptions ON pipeline_job("
+        "channel,status,finished_at,source_status,source_key,stage,hold_reason,"
+        "started_at,scheduled_at,source_created_at,owner_tenant_key,owner_user_id,required_module,node_id) "
+        "WHERE status IN ('failed','unknown')")
+
 
 def install(connection):
     names = ",".join(FIELDS)
@@ -17,6 +38,7 @@ def install(connection):
         rebuild = not existed or not version or version[0] != VERSION or not set(TRIGGERS).issubset(installed)
         connection.execute("CREATE INDEX IF NOT EXISTS pipeline_monitor_counts_time ON pipeline_monitor_counts(channel,status,finished_at)")
         connection.execute("CREATE INDEX IF NOT EXISTS pipeline_monitor_counts_owner_time ON pipeline_monitor_counts(owner_tenant_key,owner_user_id,channel,status,finished_at)")
+        install_lookup_indexes(connection)
         if rebuild:
             for trigger in TRIGGERS:
                 connection.execute("DROP TRIGGER IF EXISTS " + trigger)

@@ -149,7 +149,8 @@ def add_summary(conn, scope, args, by, totals, common, now, start, end):
         item["oldest_pending_seconds"] = None
     # Keep receipt/closure semantics, including unresolved post-publication
     # comments, while scoping both counts and their reason details to the window.
-    outcomes = conn.execute("SELECT j.id,j.channel,j.stage,j.status,j.error_code,j.error_message FROM pipeline_job j WHERE " + scope +
+    outcomes = conn.execute("SELECT j.id,j.channel,j.stage,j.status,j.error_code,j.error_message "
+        "FROM pipeline_job j WHERE " + scope +
         " AND j.status IN ('failed','unknown') AND j.hold_reason<>'metadata_only'"
         " AND (j.status='unknown' OR (j.source_status NOT IN ('skipped','cancelled','canceled','abandoned','duplicate','no_candidate')"
         " AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)))"
@@ -171,11 +172,8 @@ def add_summary(conn, scope, args, by, totals, common, now, start, end):
         return
     # This is the same read transaction as the task snapshot. Reuse its blocker
     # set instead of doing one resource lookup for every due task/account.
-    blocked_resources = {r[0] for r in conn.execute(
-        "SELECT r.resource_key FROM pipeline_resource r JOIN pipeline_job b ON b.id=r.job_id "
-        "WHERE b.status='unknown' OR r.quarantined=1 UNION "
-        "SELECT r.resource_key FROM pipeline_legacy_resource r JOIN pipeline_job b ON b.id=r.job_id "
-        "WHERE b.status='unknown'")}
+    from features.post_daily_report.accounting import blocked_resources as read_blockers
+    blocked_resources = read_blockers(conn, ('pipeline_resource', 'pipeline_legacy_resource'))
     begin, finish = _time(start), _time(end)
     for row in rows:
         item = by[(row["channel"], row["stage"])]

@@ -181,6 +181,31 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(load.call_args.kwargs['source_keys'], {'mine'})
         self.assertEqual([row['source_key'] for row in result['items']], ['mine'])
 
+    def test_paged_details_disjoint_window_unknown_and_historical_failures(self):
+        jobs = {key: self.offer(key, owner='bob' if key == 'hidden' else 'alice')
+                for key in ('old', 'confirmed', 'closed', 'today', 'uncertain', 'archived', 'hidden')}
+        with self.store.transaction() as c:
+            c.execute("UPDATE pipeline_job SET status='failed',finished_at='2026-10-01T00:00:00.000+00:00'")
+            c.execute("UPDATE pipeline_job SET source_status='skipped' WHERE source_key='closed'")
+            c.execute("UPDATE pipeline_job SET status='unknown',finished_at='' WHERE source_key='uncertain'")
+            c.execute("UPDATE pipeline_job SET finished_at=created_at WHERE source_key IN ('today','archived')")
+            c.execute("UPDATE pipeline_job SET status='archived' WHERE source_key='archived'")
+        self.store.record_publication(jobs['confirmed'], {"source_key": "confirmed", "publish_id": "receipt",
+                                      "published_at": "2026-10-01T00:01:00+00:00"}, canonical_verified=True)
+        first = views.query(self.store, 'tasks', self.alice, {'limit': 2})
+        second = views.query(self.store, 'tasks', self.alice, {'limit': 2, 'cursor': first['next_cursor']})
+        self.assertEqual((first['total'], second['total'], second['next_cursor']), (4, 4, ''))
+        self.assertEqual([r['source_key'] for r in first['items'] + second['items']],
+                         ['archived', 'uncertain', 'today', 'old'])
+        failed = views.query(self.store, 'tasks', self.alice, {'status': 'failed', 'stage': 'publish'})
+        self.assertEqual([r['source_key'] for r in failed['items']], ['today', 'old'])
+
+    def test_empty_permission_scope_returns_no_tasks_or_totals(self):
+        self.offer('private')
+        actor = dict(self.alice, allowed_channels=[])
+        self.assertEqual(views.query(self.store, 'tasks', actor, {})['total'], 0)
+        self.assertEqual(views.query(self.store, 'summary', actor, {})['channels'], [])
+
     def test_unknown_and_backlog_are_visible_independent_of_window(self):
         self.offer("unknown", status="unknown")
         self.offer("old-pause", status="backlog_paused")

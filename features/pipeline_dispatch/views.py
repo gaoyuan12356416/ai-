@@ -168,7 +168,10 @@ def _efficiency_window(scope, args, channels, start, end):
 
 def _summary(conn, scope, args, common, sources, channels, start, end, now):
     active = "('queued','ready','running','legacy_running','unknown','backlog_paused')"
-    grouped = "SELECT j.channel,j.stage,j.status,SUM(j.n) n FROM pipeline_monitor_counts j WHERE " + scope
+    # SQLite 3.26 otherwise chooses the primary key on channel alone, reading
+    # all historical finish times for every refresh.
+    counts = " FROM pipeline_monitor_counts j INDEXED BY pipeline_monitor_counts_time WHERE " + scope
+    grouped = "SELECT j.channel,j.stage,j.status,SUM(j.n) n" + counts
     rows = conn.execute(grouped + " AND j.status IN " + active + " GROUP BY j.channel,j.stage,j.status UNION ALL " +
                         grouped + " AND j.status IN ('completed','published','failed') AND j.finished_at>=? AND j.finished_at<=? GROUP BY j.channel,j.stage,j.status", args + args + [start, end]).fetchall()
     published = conn.execute("SELECT j.channel,COUNT(*) n FROM pipeline_publication j WHERE " + scope + " AND j.published_at>=? AND j.published_at<=? GROUP BY j.channel", args + [start, end]).fetchall()
@@ -219,7 +222,7 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
         common["warnings"].append("耗时分位数使用所选范围内最近10000条已完成任务；计数保持完整")
     for row in conn.execute("SELECT j.channel,j.stage,MIN(j.scheduled_at) oldest FROM pipeline_job j WHERE " + scope + " AND j.hold_reason<>'metadata_only' AND j.status IN ('queued','ready') AND j.scheduled_at<=? GROUP BY j.channel,j.stage", args + [end]):
         by[(row["channel"], row["stage"])]["oldest_wait_seconds"] = _seconds(row["oldest"], end)
-    missing_times = conn.execute("SELECT SUM(j.n) FROM pipeline_monitor_counts j WHERE " + scope + " AND j.status IN ('completed','published','failed') AND j.finished_at=''", args).fetchone()[0]
+    missing_times = conn.execute("SELECT SUM(j.n)" + counts + " AND j.status IN ('completed','published','failed') AND j.finished_at=''", args).fetchone()[0]
     missing_publication_times = conn.execute("SELECT COUNT(*) FROM pipeline_publication j WHERE " + scope + " AND j.published_at=''", args).fetchone()[0]
     if missing_times or missing_publication_times:
         common["warnings"].append("部分历史回执缺少完成时间，未计入分时完成量和耗时")
@@ -300,8 +303,7 @@ def _detail_url(value):
 
 
 def _tasks(conn, scope, args, common, filters, start, end):
-    clause = scope + " AND (j.status IN ('queued','ready','running','legacy_running','unknown','backlog_paused') OR (j.status='failed' AND j.source_status NOT IN ('skipped','cancelled','canceled','abandoned','duplicate','no_candidate') AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)) OR (j.finished_at>=? AND j.finished_at<=?))"
-    values = list(args) + [start, end]
+    clause, values = scope, list(args)
     for key, column in (("stage", "stage"), ("host_id", "node_id")):
         if filters.get(key):
             clause += " AND j." + column + "=?"
@@ -312,7 +314,21 @@ def _tasks(conn, scope, args, common, filters, start, end):
         else:
             clause += " AND j.status=?"
             values.append(filters["status"])
-    total = conn.execute("SELECT COUNT(*) FROM pipeline_job j WHERE " + clause, values).fetchone()[0]
+    # Window and live jobs can use the channel/time index. Only old failures
+    # need receipt checks. Keep the two sets disjoint and page IDs before
+    # fetching labels, messages and timestamps from the full job rows.
+    matches = (
+        "SELECT j.id FROM pipeline_job j WHERE " + clause +
+        " AND (j.status IN ('queued','ready','running','legacy_running','backlog_paused') "
+        "OR j.finished_at BETWEEN ? AND ?) UNION ALL "
+        "SELECT j.id FROM pipeline_job j WHERE " + clause +
+        " AND j.status IN ('failed','unknown') AND j.finished_at NOT BETWEEN ? AND ? "
+        "AND (j.status='unknown' OR (j.source_status NOT IN "
+        "('skipped','cancelled','canceled','abandoned','duplicate','no_candidate') "
+        "AND NOT EXISTS (SELECT 1 FROM pipeline_publication p WHERE p.source_key=j.source_key)))")
+    values = (values + [start, end]) * 2
+    total = conn.execute("SELECT COUNT(*) FROM (" + matches + ")", values).fetchone()[0]
+    page = "SELECT id FROM (" + matches + ")"
     if filters.get("cursor"):
         try:
             cursor = int(base64.urlsafe_b64decode(str(filters["cursor"]).encode("ascii")).decode("ascii"))
@@ -320,13 +336,14 @@ def _tasks(conn, scope, args, common, filters, start, end):
                 raise ValueError()
         except (ValueError, UnicodeError):
             raise DispatchError("monitor_cursor_invalid", status=400) from None
-        clause += " AND j.id<?"
+        page += " WHERE id<?"
         values.append(cursor)
     limit = filters.get("limit", 50)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise DispatchError("monitor_limit_invalid", status=400)
     fields = ("id,source_key,source_id,channel,family,stage,status,node_id,worker_id,account_label,owner_name,scheduled_at,source_created_at,started_at,finished_at,updated_at,error_code,error_message,detail_url")
-    rows = conn.execute("SELECT " + fields + " FROM pipeline_job j WHERE " + clause + " ORDER BY j.id DESC LIMIT ?", values + [limit + 1]).fetchall()
+    rows = conn.execute("SELECT " + fields + " FROM pipeline_job WHERE id IN (" + page +
+                        " ORDER BY id DESC LIMIT ?) ORDER BY id DESC", values + [limit + 1]).fetchall()
     items = []
     for row in rows[:limit]:
         item = dict(row)

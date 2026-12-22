@@ -112,6 +112,20 @@ def _native_reasons(paths, result, cutoff):
             result['warnings'].append(name.upper()+' 原始错误码暂不可读，保留调度状态并标注原因未记录')
 
 
+def blocked_resources(conn, present):
+    # Read the unknown IDs once from the status index. Probing the job table
+    # for each resource pulls thousands of unrelated payload pages into memory.
+    blocked = set()
+    for table in ('pipeline_resource', 'pipeline_legacy_resource'):
+        if table not in present:
+            continue
+        quarantine = ' OR r.quarantined=1' if table == 'pipeline_resource' else ''
+        blocked.update(row[0] for row in conn.execute(
+            'SELECT r.resource_key FROM ' + table + " r WHERE r.job_id IN "
+            "(SELECT id FROM pipeline_job WHERE status='unknown')" + quarantine))
+    return blocked
+
+
 def load_dispatch(paths, cutoff=None, conn=None, *, source_keys=None, skip_confirmed=False):
     """Load display facts only; never expose payloads, credentials or raw errors."""
     result = {'available': False, 'jobs': {}, 'publications': {}, 'blocked_resources': set(), 'warnings': [], 'aliases': {}}
@@ -178,11 +192,22 @@ def load_dispatch(paths, cutoff=None, conn=None, *, source_keys=None, skip_confi
     if alias_keys:
         # A successor may lie outside this page. Keep its suppression of the
         # original target without loading every historical task and receipt.
-        for row in conn.execute("SELECT source_key,source_meta_json,created_at FROM pipeline_job WHERE source_meta_json LIKE '%\"ancestor_source_keys\"%'"):
+        # Most jobs carry an empty ancestor list. Project only real ancestry
+        # instead of decoding every historical metadata document in Python.
+        lookup, params = "", []
+        if selected is not None and len(alias_keys) <= 400:
+            from features.pipeline_dispatch.snapshots import ANCESTOR_KEY
+            params = [*sorted(alias_keys), '']
+            lookup = "(" + ANCESTOR_KEY + ") IN (" + ",".join("?" * len(params)) + ") AND "
+        for row in conn.execute("SELECT source_key,created_at,"
+                "json_extract(CASE WHEN json_valid(source_meta_json) THEN source_meta_json ELSE '{}' END,"
+                "'$.ancestor_source_keys') ancestors FROM pipeline_job "
+                "WHERE " + lookup + "source_meta_json LIKE '%\"ancestor_source_keys\"%' "
+                "AND ancestors IS NOT NULL AND ancestors<>'[]' ORDER BY id", params):
             created = parse_time(row['created_at'])
             if created and created >= cutoff:
                 continue
-            for ancestor in (object_value(row['source_meta_json'], {}) or {}).get('ancestor_source_keys', []):
+            for ancestor in object_value(row['ancestors'], []) or []:
                 if ancestor in alias_keys:
                     result['aliases'][ancestor] = row['source_key']
     if 'pipeline_publication' in present:
@@ -190,12 +215,7 @@ def load_dispatch(paths, cutoff=None, conn=None, *, source_keys=None, skip_confi
             at = parse_time(row['published_at'])
             if row['publish_id'] and at and at < cutoff:
                 result['publications'][row['source_key']] = dict(row)
-    for table in ('pipeline_resource', 'pipeline_legacy_resource'):
-        if table not in present:
-            continue
-        quarantine = ' OR r.quarantined=1' if table == 'pipeline_resource' else ''
-        for r in conn.execute('SELECT r.resource_key FROM ' + table + " r JOIN pipeline_job j ON j.id=r.job_id WHERE j.status='unknown'" + quarantine):
-            result['blocked_resources'].add(r[0])
+    result['blocked_resources'] = blocked_resources(conn, present)
     _native_reasons(paths, result, cutoff)
     result['available'] = True
     return result

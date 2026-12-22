@@ -123,7 +123,9 @@ class MonitorIntegrationTests(unittest.TestCase):
             tasks=views.query(store,'tasks',actor,{'window':'today'})
             self.assertEqual(tasks['total'],1)
             self.assertEqual(tasks['items'][0]['effective_state'],'blocked')
-            self.assertEqual(data['backlog']['channels'][0]['states'],{'blocked':1})
+            # Historical unresolved tasks remain visible in details only.
+            self.assertNotIn('backlog', data)
+            self.assertIsNone(data['totals']['abnormal'])  # source health not yet collected
             self.assertNotIn('bob',json.dumps(data)+json.dumps(tasks))
             with closing(store.connect()) as db:after=[tuple(r) for r in db.execute('SELECT * FROM pipeline_job')]
             self.assertEqual(before,after)
