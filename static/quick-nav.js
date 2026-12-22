@@ -37,12 +37,19 @@
     const path = String(item.href || "").split(/[?#]/, 1)[0];
     return RETIRED_X_KEYS.has(item.key) || RETIRED_X_KEYS.has(item.view) || RETIRED_X_PAGES.has(path);
   }
+  const BROWSER_GROUP = {
+    key: "browser_tools", label: "浏览器管理", order: 18, enabled: true,
+    items: [{ key: "browserIdentities", label: "浏览器身份", order: 10, kind: "page",
+      href: "/browser-identities.html", module: "browser_identities", enabled: true }]
+  };
   const DEFAULT_NAV = [
+    BROWSER_GROUP,
     {key:"partner_libraries", label:"合作方剧库", order:16, enabled:true,
      items:[{key:"moboreelsLibrary", label:"Moboreels 短剧库", order:10,
        href:"/moboreels-library.html", module:"moboreels_library", enabled:true},
        {key:"moboreelsRecommendations",label:"Moboreels 推荐剧单",order:20,href:"/moboreels-recommendations.html",module:"moboreels_library",enabled:true},
-       {key:"moboreelsMediaAccounts",label:"Moboreels 媒体账号报备",order:30,href:"/moboreels-media-accounts.html",module:"moboreels_library",enabled:true}]},
+      {key:"moboreelsMediaAccounts",label:"Moboreels 媒体账号报备",order:30,href:"/moboreels-media-accounts.html",module:"moboreels_library",enabled:true},
+      {key:"vividDramaLibrary",label:"VividDrama 短剧库",order:40,href:"/vividdrama-library.html",module:"vividdrama_library",enabled:true}]},
     {
       key: "pipeline_overview", label: "运行监测", order: 1,
       items: [{ key: "pipelineMonitor", label: "制作与发布监测", order: 1,
@@ -56,7 +63,13 @@
         href: "/video-editing.html", module: "video_editing", enabled: true },
         { key: "videoEditingAi", label: "AI 智能剪辑", order: 20,
           description: "分析原片、调整剪辑方案并制作成片", kind: "page",
-          href: "/video-editing-ai.html", module: "video_editing", enabled: true }],
+          href: "/video-editing-ai.html", module: "video_editing", enabled: true },
+        { key: "clipTemplates", label: "剪辑任务模板", order: 30,
+          description: "配置投放素材制作规则，按剧 ID 或资源 ID 发起制作", kind: "page",
+          href: "/clip-batches.html#templates", module: "video_editing", enabled: true },
+        { key: "clipBatches", label: "制作任务", order: 40,
+          description: "查看剪辑进度、审核成片和核对素材入库", kind: "page",
+          href: "/clip-batches.html#tasks", module: "video_editing", enabled: true }],
     },
     {
       key: "ad_control",
@@ -364,7 +377,6 @@
       key: "youtube_platform",
       label: "YouTube 社媒",
       order: 45,
-      module: "youtube_auto_publish",
       items: [
         {
           key: "youtubeAutoPublish",
@@ -375,6 +387,16 @@
           module: "youtube_auto_publish",
           enabled: true,
           order: 10,
+        },
+        {
+          key: "youtubeShorts",
+          label: "Shorts 自动发布",
+          description: "按频道选材、生成追剧码并定时发布短视频",
+          kind: "page",
+          href: "/youtube-shorts.html",
+          module: "youtube_shorts",
+          enabled: true,
+          order: 15,
         },
         {
           key: "youtubeChannelList",
@@ -588,6 +610,8 @@
     pipelineMonitor: "/pipeline-monitor.html",
     videoEditing: "/video-editing.html",
     videoEditingAi: "/video-editing-ai.html",
+    clipTemplates: "/clip-batches.html#templates",
+    clipBatches: "/clip-batches.html#tasks",
     tasks: "/drama-synthesis.html",
     screenshots: "/screenshots.html",
     adMaterials: "/ad-material-tasks.html",
@@ -596,6 +620,7 @@
     fbAutoPublishRuns: "/fb-auto-publish-runs.html",
     ttAccounts: "/tt-accounts.html",
     xAccounts: "/x-accounts.html",
+    browserIdentities: "/browser-identities.html",
     xAccountList: "/x-account-list.html",
     xVideoPublish: "/x-video-publish.html",
     xVideoPublishRecords: "/x-video-publish.html?view=records",
@@ -606,6 +631,7 @@
     socialAnalytics: "/social-analytics.html",
     socialkitAnalytics: "/socialkit-analytics.html",
     xMaterialEffects: "/x-material-effects.html",
+    aiCutEffects: "/x-material-effects.html?view=ai_cuts",
     adControl: "/ad-control.html",
     adControlRules: "/ad-control-rules.html",
     adControlPools: "/ad-control-account-pools.html",
@@ -622,27 +648,28 @@
 
   // These entries still authorize legacy API requests in navigation.json.
   // Apply this rule only when projecting that configuration into sidebar links.
-  const RETIRED_TT_SHORTCUTS = new Map([
+  const RETIRED_SHORTCUTS = new Map([
+    ["youtubeAnalytics", "/youtube-analytics.html"],
     ["ttAccountSettings", "/tt-account-settings.html"],
     ["ttPostPool", "/tt-post-pool.html"],
     ["ttAutoPublishTemplates", "/tt-auto-publish-templates.html"],
     ["ttAutoPublishRuns", "/tt-publish-logs.html"],
   ]);
-  const retiredTtPaths = new Set([
-    ...RETIRED_TT_SHORTCUTS.values(),
+  const retiredShortcutPaths = new Set([
+    ...RETIRED_SHORTCUTS.values(),
     "/tt-auto-publish-template.html",
     "/tt-auto-publish-runs.html",
   ]);
 
-  function retiredTtShortcut(item) {
-    if (RETIRED_TT_SHORTCUTS.has(item.key) || RETIRED_TT_SHORTCUTS.has(item.view)) return true;
+  function retiredShortcut(item) {
+    if (RETIRED_SHORTCUTS.has(item.key) || RETIRED_SHORTCUTS.has(item.view)) return true;
     const href = navItemHref(item);
     if (!href || href === "#") return false;
     try {
       const target = new URL(href, window.location.href);
       if (target.origin !== window.location.origin) return false;
-      if (target.hash && RETIRED_TT_SHORTCUTS.has(target.hash.slice(1))) return true;
-      return !href.startsWith("#") && retiredTtPaths.has(target.pathname);
+      if (target.hash && RETIRED_SHORTCUTS.has(target.hash.slice(1))) return true;
+      return !href.startsWith("#") && retiredShortcutPaths.has(target.pathname);
     } catch {
       return false;
     }
@@ -735,12 +762,37 @@
       }
       group.items = [];
     }
+    // Two views of the same report, with Mobo financial permission required on the AI tab.
+    const effects = reports.items.find(item => item.key === "xMaterialEffects");
+    if (effects) {
+      reports.items = reports.items.filter(item => item.key !== "aiCutEffects" && item.view !== "aiCutEffects");
+      reports.items.push({
+        ...effects, key: "aiCutEffects", view: "aiCutEffects", label: "AI 素材社媒效果",
+        description: "同期比较 MoboReels 的 AI 剪辑和其他素材", order: Number(effects.order || 40) + 1,
+        href: INTERNAL_VIEW_HREFS.aiCutEffects,
+        requiredModules: [...new Set([...(effects.requiredModules || []), "moboreels_report"])],
+      });
+    }
     return reports;
   }
 
   function normalizeNavConfig(config) {
     if (!Array.isArray(config)) return null;
     const normalized = cloneNav(config);
+    if (!normalized.some(g => (g.items || []).some(i => i.key === "browserIdentities"))) {
+      const target = normalized.find(g => g.key === BROWSER_GROUP.key);
+      if (target) (target.items ||= []).push({...BROWSER_GROUP.items[0]});
+      else normalized.push(cloneNav([BROWSER_GROUP])[0]);
+    }
+    if (!normalized.some(g => (g.items || []).some(i => i.key === "vividDramaLibrary"))) {
+      const source = DEFAULT_NAV.find(g => g.key === "partner_libraries");
+      let partner = normalized.find(g => g.key === source.key);
+      if (!partner) {
+        partner = {...source, items: []};
+        normalized.push(partner);
+      }
+      (partner.items ||= []).push({...source.items.find(i => i.key === "vividDramaLibrary")});
+    }
     const reports = consolidateReportNavigation(normalized);
     // DRAMA_PAY_RANK_NAV_V1
     if (!normalized.some(g => (g.items || []).some(i => i.key === "dramaPayRank"))) {
@@ -1005,7 +1057,7 @@
   function buildNavHtml(config, options) {
     return sortItems(config).map(group => {
       if (!visibleFor(options.auth || {}, group)) return "";
-      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredTtShortcut(item));
+      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredShortcut(item));
       if (!items.length) return "";
       // The global pool inherits the channel list's existing module and visibility.
       const source = items.findIndex(item => item.key === "youtubeChannelList");
