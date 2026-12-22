@@ -1,4 +1,6 @@
+import hashlib
 import unittest
+import zlib
 from unittest.mock import Mock, patch
 
 from features.social_analytics import warehouse_refresh as refresh
@@ -12,6 +14,36 @@ def page(value, **kwargs):
 
 
 class WarehouseBatches(unittest.TestCase):
+    def test_replica_verification_covers_full_keyspace_and_checks_each_batch(self):
+        table = refresh.FACT_TABLES['youtube']
+        rows = [('v', key, DAY, '2284', b'id', 1, 2, 3, 4, 5, 6, '{}') for key in 'edacb']
+        values = {table: rows, refresh.CATALOG_TABLE: []}
+        def aggregate(batch):
+            checksum = 0
+            for row in batch:
+                checksum ^= zlib.crc32((row[1] + ':' + hashlib.sha256(b'{}').hexdigest()).encode())
+            return dict(table=table, rows=len(batch), checksum=checksum,
+                        **{key: len(batch) * n for n, key in enumerate(refresh.METRICS, 1)})
+        ordered = sorted(rows)
+        valid = [aggregate(ordered[:2]), aggregate(ordered[2:4]), aggregate(ordered[4:]),
+                 dict(table=refresh.CATALOG_TABLE, rows=0, checksum=0)]
+        reader = Mock()
+        reader.query.return_value = valid
+        with patch.object(refresh, 'VERIFY_BATCH', 2):
+            refresh.verify(reader, 'v', values)
+            reader.query.assert_called_once()
+            sql, = reader.query.call_args.args
+            self.assertEqual([q.split('WHERE version=0x76')[1] for q in sql],
+                             [' AND row_key<0x63', ' AND row_key>=0x63 AND row_key<0x65',
+                              ' AND row_key>=0x65', ''])
+            for bad in (valid[:-1], valid + valid[:1], [dict(valid[0], rows=3)] + valid[1:],
+                        [dict(valid[0], checksum=valid[0]['checksum'] ^ 1)] + valid[1:],
+                        [dict(valid[0], revenue_cents=11), dict(valid[1], revenue_cents=9)] + valid[2:]):
+                reader.query.return_value = bad
+                with patch.object(refresh.time, 'monotonic', side_effect=[0, 91]), \
+                     self.assertRaisesRegex(RuntimeError, 'replica_verification_failed'):
+                    refresh.verify(reader, 'v', values)
+
     def test_exact_page_ranges_and_once_per_day_coverage(self):
         shared = dict(page('A', date='2026-10-25'), link_type='auto_template')
         shared['publications'].append(dict(date=DAY))

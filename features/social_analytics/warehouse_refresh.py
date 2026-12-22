@@ -497,22 +497,33 @@ class Writer:
                         break
 
 
+VERIFY_BATCH = 25000
+
+
 def verify(reader, version, values):
     literal = '0x' + version.encode('ascii').hex()
-    statements = []
-    for table in values:
+    statements, batches = [], []
+    for table, rows in values.items():
         sums = (',' + ','.join("'%s',COALESCE(SUM(%s),0)" % (field, field) for field in METRICS)
                 if table in FACT_TABLES.values() else '')
-        statements.append("SELECT HEX(JSON_OBJECT('table','%s','rows',COUNT(*),'checksum',"
-                          "BIT_XOR(CRC32(CONCAT(row_key,':',SHA2(payload_json,256))))%s)) FROM ads_ai.%s WHERE version=%s"
-                          % (table, sums, table, literal))
+        sql = ("SELECT HEX(JSON_OBJECT('table','%s','rows',COUNT(*),'checksum',"
+               "BIT_XOR(CRC32(CONCAT(row_key,':',SHA2(payload_json,256))))%s)) "
+               "FROM ads_ai.%s FORCE INDEX(PRIMARY) WHERE version=%s" % (table, sums, table, literal))
+        # Keep every range in one read-only transaction. Open outer bounds
+        # catch unexpected keys even for an empty table or gaps between batches.
+        ordered = sorted(rows, key=lambda row: row[1])
+        for start in range(0, len(ordered) or 1, VERIFY_BATCH):
+            stop = start + VERIFY_BATCH
+            lower = ' AND row_key>=0x' + ordered[start][1].encode('ascii').hex() if start else ''
+            upper = ' AND row_key<0x' + ordered[stop][1].encode('ascii').hex() if stop < len(ordered) else ''
+            statements.append(sql + lower + upper)
+            batches.append((table, ordered[start:stop]))
     deadline = time.monotonic() + 90
     while True:
-        actual = {row['table']: row for row in reader.query(statements)}
-        matched = True
-        for table, rows in values.items():
-            value = actual.get(table, {})
-            matched &= value.get('rows') == len(rows)
+        actual = reader.query(statements)
+        matched = len(actual) == len(batches)
+        for (table, rows), value in zip(batches, actual):
+            matched &= value.get('table') == table and value.get('rows') == len(rows)
             checksum = 0
             for row in rows:
                 checksum ^= zlib.crc32((row[1] + ':' + hashlib.sha256(row[-1].encode('utf-8')).hexdigest()).encode('ascii'))
