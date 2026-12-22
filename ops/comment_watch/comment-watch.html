@@ -4,7 +4,7 @@
 <title>评论巡检 · AI 自动后台</title>
 <link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
 <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-<link rel="stylesheet" href="/comment-watch.css?v=1222-review">
+<link rel="stylesheet" href="/comment-watch.css?v=1222-cards">
 </head><body>
 <div class="app"><aside class="sidebar"><div class="brand"><div class="brand-mark">剧</div><div><strong>AI自动后台</strong><small>内容制作与发布管理</small></div></div>
 <nav id="quickNav" class="nav" aria-label="后台主导航"></nav></aside>
@@ -26,7 +26,7 @@
 </section>
 <section class="box" id="activity"><div class="line"><h2>近期处置</h2>
 <select id="filter" aria-label="筛选平台"><option value="">全部平台</option><option value="fb">Facebook</option><option value="youtube">YouTube</option><option value="tt">TikTok</option><option value="x">X</option></select></div>
-<p>手动恢复只放行这条评论的当前内容，不修改域名白名单。标记“平台回查”的正文可能与处置时不同。</p>
+<p>手动恢复只放行这条评论的当前内容，不修改域名白名单。标记“平台回查”的内容可能与处置时不同。分享卡片显示解析出的目标网址，不会自动访问。</p>
 <div id="actionMessage" role="status" hidden></div>
 <div class="scroll"><table><colgroup><col class="col-time"><col class="col-network"><col class="col-owner"><col class="col-id"><col><col class="col-domain"><col class="col-state"><col class="col-action"></colgroup>
 <thead><tr><th>北京时间</th><th>平台</th><th>账号 / 主页</th><th>评论 ID</th><th>评论原文</th><th>名单外域名</th><th>处置结果</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div>
@@ -34,11 +34,11 @@
 </div>
 <dialog id="restoreDialog" aria-labelledby="restoreTitle">
 <h2 id="restoreTitle">恢复这条评论？</h2>
-<p id="restoreTarget"></p><div id="restoreBody" class="comment-body" dir="auto"></div>
+<p id="restoreTarget"></p><div id="restoreBody"></div>
 <p id="restoreWarning"></p>
 <div class="toolbar"><button class="btn btn-secondary" id="cancelRestore" autofocus>取消</button>
 <button class="btn btn-primary" id="confirmRestore">确认恢复</button></div>
 </dialog>
 </main></div>
 <script src="/quick-nav.js?v=1221cw"></script><script src="/ui-topbar.js?v=128bb66e533b"></script>
-<script src="/comment-watch.js?v=1222-review"></script></body></html>
+<script src="/comment-watch.js?v=1222-cards"></script></body></html>

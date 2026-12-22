@@ -10,11 +10,16 @@ def inbox(lane):
     if lane not in LANES:raise ValueError("unknown lane")
     return engine.POLICY.parent/("restore-"+lane+".sqlite3")
 
-def recent(db):
-    return db.execute("""select e.*,t.body,t.origin,t.review_key,
+def recent(db,with_cards=False,before=None):
+    extra="a.title,a.destination,a.origin as card_origin," if with_cards else ""
+    join="""left join fb_cards a on a.account=e.account and a.cid=e.cid
+            and a.fingerprint=t.fingerprint""" if with_cards else ""
+    cutoff="where e.updated<=?" if before is not None else ""
+    return db.execute(f"""select e.*,t.body,t.origin,t.review_key,{extra}
         (select max(id) from restore_log a where a.account=e.account and a.cid=e.cid) as attempt
         from events e left join comment_text t on t.account=e.account and t.cid=e.cid
-        and t.fingerprint=e.fingerprint order by e.updated desc,e.rowid desc limit 50""").fetchall()
+        and t.fingerprint=e.fingerprint {join} {cutoff} order by e.updated desc,e.rowid desc limit 50""",
+        (int(before),) if before is not None else ()).fetchall()
 
 def ticket(row):
     if row["state"]!="verified" or not row["review_key"]:return None
@@ -23,7 +28,7 @@ def ticket(row):
 
 def admin_rows(lane):
     with closing(source(engine.BASE/lane/"events.sqlite3")) as db:
-        rows=recent(db)
+        rows=recent(db,with_cards=lane=="fb")
     waiting={}
     if rows and inbox(lane).is_file():
         with closing(source(inbox(lane))) as queue:
@@ -32,6 +37,8 @@ def admin_rows(lane):
     result=[]
     for r in rows:
         item={k:r[k] for k in ("account","cid","post","domain","state","reason","updated","published","body","origin")}
+        if lane=="fb" and r["card_origin"]:
+            item["card"]=dict(title=r["title"],url=r["destination"],origin=r["card_origin"])
         token=ticket(r)
         if token in waiting:
             item.update(state="restoring",reason="queued",updated=waiting[token])

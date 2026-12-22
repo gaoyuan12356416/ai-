@@ -75,6 +75,10 @@ def setup(lane):
             review_key text, state text, detail text, updated integer, recheck integer);
         create index if not exists restored_comment on restore_log(account,cid,id);
     """)
+    if lane=="fb":
+        db.execute("""create table if not exists fb_cards(
+            account text, cid text, fingerprint text, title text, destination text, origin text,
+            primary key(account,cid))""")
     return db
 
 class Fault(Exception):
@@ -97,6 +101,8 @@ class Comment:
     hidden: bool=False
     extra: tuple=()
     original: str=None
+    # Display metadata is separate from link detection and existing receipt keys.
+    share_card: tuple=()
 
     @property
     def body(self):
@@ -123,6 +129,18 @@ class Comment:
 
     def key(self):
         return hashlib.sha256(json.dumps([self.text,self.extra,self.when],ensure_ascii=False).encode()).hexdigest()
+
+def save_card(db,account,c,origin="original"):
+    if not c.share_card:return False
+    # Never pair a later edit or a different destination with the saved text.
+    title,destination=c.share_card
+    return db.execute("""insert into fb_cards
+        select account,cid,fingerprint,?,?,? from comment_text
+        where account=? and cid=? and review_key=?
+        on conflict(account,cid) do update set fingerprint=excluded.fingerprint,
+        title=excluded.title,destination=excluded.destination,origin=excluded.origin
+        where fb_cards.fingerprint<>excluded.fingerprint or excluded.origin='original'""",
+        (title,destination,origin,account,c.id,c.review_key())).rowcount==1
 
 class Monitor:
     def __init__(self,lane,account,config,dry=False):
@@ -188,6 +206,7 @@ class Monitor:
     def capture(self,c):
         self.db.execute("insert or replace into comment_text values (?,?,?,?,?,?)",
             (self.account,c.id,c.key(),c.body,"original",c.review_key()))
+        if self.lane=="fb":save_card(self.db,self.account,c)
 
     def save(self,c,state,error="",delay=0,blocked=None):
         bad=blocked or c.blocked(self.config["domains"])
@@ -200,9 +219,10 @@ class Monitor:
             (self.account,c.id,c.parent,c.post,c.when,", ".join(bad)[:512],c.key(),state,error,
              int(clock()),int(clock())+delay,self.config["version"]))
         if state=="failed":
-            self.db.execute("""insert or replace into comment_text select account,cid,fingerprint,?,'original',?
+            saved=self.db.execute("""insert or replace into comment_text select account,cid,fingerprint,?,'original',?
                 from events where account=? and cid=? and state='failed' and fingerprint=?""",
                 (c.body,c.review_key(),self.account,c.id,c.key()))
+            if saved.rowcount and self.lane=="fb":save_card(self.db,self.account,c)
 
     def apply(self,c):
         self.config=policy()

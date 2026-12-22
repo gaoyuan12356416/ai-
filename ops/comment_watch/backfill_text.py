@@ -1,8 +1,8 @@
-"""Recover text only for the visible history. No scans or moderation writes."""
+"""Recover visible text and Facebook share cards. No scans or moderation writes."""
 import sys
 from collections import Counter,defaultdict
 from contextlib import closing
-from engine import ledger,reason
+from engine import ledger,reason,save_card
 from review import client,inspect,recent
 from run import OPTIONS
 
@@ -12,6 +12,7 @@ def recover(db,r,worker):
     n=db.execute("""insert or ignore into comment_text
         select account,cid,fingerprint,?,?,? from events where account=? and cid=? and fingerprint=?""",
         (c.body,origin,c.review_key(),r["account"],r["cid"],r["fingerprint"])).rowcount
+    if c.share_card and save_card(db,r["account"],c,"readback"):return "card"
     return origin if n else "unchanged"
 
 def main(lane,before=None):
@@ -19,14 +20,12 @@ def main(lane,before=None):
     inventory,cls,*_=OPTIONS[lane]
     stats=Counter()
     with closing(ledger(lane)) as db:
-        rows=recent(db)
-        if before:
-            rows+=db.execute("""select e.*,t.body from events e left join comment_text t
-                using(account,cid,fingerprint) where e.updated<=?
-                order by e.updated desc,e.rowid desc limit 50""",(int(before),)).fetchall()
+        rows=recent(db,with_cards=lane=="fb")
+        if before:rows+=recent(db,with_cards=lane=="fb",before=before)
         groups=defaultdict(dict)
         for r in rows:
-            if r["body"] is None:groups[r["account"]][r["cid"]]=r
+            if r["body"] is None or (lane=="fb" and not r["card_origin"]):
+                groups[r["account"]][r["cid"]]=r
         items=inventory()[0] if groups else {}
         for account,records in groups.items():
             try:

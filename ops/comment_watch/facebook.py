@@ -84,11 +84,43 @@ def credentials_many(pages,with_grants=True):
     for page in granted:result[page].delegate=operator
     return result
 
+SHARE_TYPES=("share","link","external_context","external_link","url")
+
+def card_destination(link):
+    """Decode known redirect parameters locally. Do not follow untrusted URLs."""
+    if not isinstance(link,str):return ""
+    try:
+        for _ in range(5):
+            link=link.strip()
+            if link.startswith("//"):link="https:"+link
+            u=urlsplit(link)
+            if u.scheme not in ("http","https") or not u.hostname or u.username is not None:return ""
+            host=u.hostname.rstrip(".")
+            if host in ("l.facebook.com","lm.facebook.com","l.messenger.com") or (
+                host in ("facebook.com","www.facebook.com","m.facebook.com") and u.path=="/l.php"):
+                param="u"
+            elif host in ("www.youtube.com","youtube.com","m.youtube.com") and u.path.rstrip("/")=="/redirect":
+                param="q"
+            else:return link
+            link=parse_qs(u.query).get(param,[""])[0]
+    except (ValueError,UnicodeError):pass
+    return ""
+
+def share_card(a):
+    if a.get("type") not in SHARE_TYPES:return ()
+    target=a.get("target") or {}
+    title=a.get("title")
+    title=title.strip() if isinstance(title,str) else ""
+    destination=card_destination(a.get("url"))
+    if not destination and isinstance(target,dict):destination=card_destination(target.get("url"))
+    return title,destination
+
 def fbcomment(t,post):
     a=t.get("attachment") or {}
-    link=a.get("url") if a.get("type") in ("share","link","external_context","external_link","url") else ""
+    link=a.get("url") if a.get("type") in SHARE_TYPES else ""
     return Comment(t["id"],timestamp(t["created_time"]),t.get("message",""),post,
-        (t.get("parent") or {}).get("id",""),t.get("is_hidden") is True, (link,) if link else ())
+        (t.get("parent") or {}).get("id",""),t.get("is_hidden") is True, (link,) if link else (),
+        share_card=share_card(a))
 
 class Facebook(Monitor):
     limited=False

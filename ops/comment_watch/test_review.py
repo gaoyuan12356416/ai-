@@ -157,7 +157,52 @@ class Review(unittest.TestCase):
         self.tick()
         self.assertEqual(self.db.execute("select actor from restore_log").fetchone()[0],"admin")
 
+    def test_card_snapshot_and_text_only_row(self):
+        from urllib.parse import quote
+        url="https://example.org/story?a=%2F&key=1#part"
+        card=dict(type="share",title="<img> 👋",url="https://l.facebook.com/l.php?u="+quote(url,safe="")+"&h=temporary")
+        c=facebook.fbcomment(dict(id="attached",created_time=123,attachment=card),"post")
+        self.m.visit(c)
+        rows={r["cid"]:r for r in review.admin_rows("fb")}
+        self.assertNotIn("card",rows["cid"])
+        self.assertEqual(rows["attached"]["body"],"")
+        self.assertEqual(rows["attached"]["card"],dict(title="<img> 👋",url=url,origin="original"))
+        self.assertNotIn("temporary",json.dumps(rows))
+        self.assertIn("ticket",rows["attached"])
+        self.assertNotIn("card",json.dumps(web.read_status(False)))
+        self.db.execute("update events set fingerprint='different' where cid='attached'")
+        self.assertFalse(any("card" in r for r in review.admin_rows("fb")))
+
+    def test_card_recovery_keeps_existing_receipt_and_ticket(self):
+        c=facebook.fbcomment(dict(id="attached",created_time=123,message="hello",
+            attachment=dict(type="share",title="tap",url="https://lm.facebook.com/l.php?u=https%3A%2F%2Fexample.org&h=1")),"post")
+        self.m.visit(c)
+        self.db.execute("delete from fb_cards")
+        r=next(x for x in review.recent(self.db,True) if x["cid"]==c.id)
+        before=review.ticket(r)
+        c.extra=(c.extra[0]+"23",)
+        with patch.object(self.m,"inspect_comment",return_value=c):
+            c.text="later edit"
+            self.assertEqual(recover(self.db,r,self.m),"unchanged")
+            c.text="hello"
+            self.assertEqual(recover(self.db,r,self.m),"card")
+            self.assertEqual(recover(self.db,r,self.m),"unchanged")
+        after=next(x for x in review.admin_rows("fb") if x["cid"]==c.id)
+        self.assertEqual(after["ticket"],before)
+        self.assertEqual(after["card"],dict(title="tap",url="https://example.org",origin="readback"))
+
 class Platform(unittest.TestCase):
+    def test_card_destinations(self):
+        from urllib.parse import quote
+        url="https://example.org/a%2Bb?x=a+b&y=42#hello"
+        inner="https://l.facebook.com/l.php?u="+quote(url,safe="")+"&h=private"
+        self.assertEqual(facebook.card_destination("https://lm.facebook.com/l.php?u="+quote(inner,safe="")),url)
+        self.assertEqual(facebook.card_destination(url),url)
+        self.assertEqual(facebook.share_card(dict(type="link",target=dict(url=inner))),("",url))
+        self.assertEqual(facebook.share_card(dict(type="photo",url=url)),())
+        for invalid in (None,"javascript:alert(1)","data:abc","https://l.facebook.com/l.php?h=secret","https://[bad","https://user:pass@example.org"):
+            self.assertEqual(facebook.card_destination(invalid),"")
+
     def test_facebook_visibility_and_dynamic_link(self):
         m=object.__new__(facebook.Facebook)
         m.account='1234';m.client=requests.Session();self.addCleanup(m.client.close)

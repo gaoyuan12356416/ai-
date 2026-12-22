@@ -12,9 +12,39 @@ async function api(path,body){
  const res=await fetch("/api/comment-watch/"+path,{credentials:"same-origin",cache:"no-store",...(body?{method:"POST",headers:{"Content-Type":"application/json","X-Comment-Watch":"1"},body:JSON.stringify(body)}:{})});
  const data=await res.json();if(!res.ok)throw Error(data.error||"读取失败");return data
 }
+function appendCard(container,card){
+ if(!card)return;
+ const panel=node("div","","share-card"),head=node("div","","share-heading");
+ head.append(node("span","分享卡片"));
+ if(card.origin==="readback")head.append(node("span","平台回查","card-source"));
+ const title=node("div",card.title||"未提供标题","share-title");
+ title.dir="auto";
+ const link=node("div",card.url||"未获取目标网址","share-url");link.dir="ltr";
+ const line=node("div","","share-heading");
+ line.append(node("span","实际跳转链接"));
+ if(card.url){
+  const copy=node("button","复制链接","copy-card");
+  copy.type="button";
+  copy.onclick=async()=>{
+   try{await navigator.clipboard.writeText(card.url);copy.textContent="已复制"}
+   catch{
+    const sel=window.getSelection(),range=document.createRange();
+    range.selectNodeContents(link);sel.removeAllRanges();sel.addRange(range);
+    copy.textContent="已选中，请复制"
+   }
+   setTimeout(()=>{copy.textContent="复制链接"},2200)
+  };
+  line.append(copy)
+ }
+ panel.append(head,title,line,link);
+ container.append(panel)
+}
 function commentCell(r){
  const td=node("td","","comment-cell"),key=[r.lane,r.account,r.cid].join("/");
- if(!r.body){td.append(node("small",r.body===""?"无文字内容":"未获取原文"));return td}
+ if(!r.body){
+  if(!r.card)td.append(node("small",r.body===""?"无文字内容":"未获取原文"));
+  appendCard(td,r.card);return td
+ }
  const body=node("div",r.body,"comment-body");
  body.dir="auto";td.append(body);
  const toggle=node("button","","expand");
@@ -26,7 +56,8 @@ function commentCell(r){
  show(expanded.has(key));toggle.hidden=true;
  toggle.onclick=()=>{expanded.has(key)?expanded.delete(key):expanded.add(key);show(expanded.has(key))};
  td.append(toggle);
- if(r.origin==="readback")td.append(node("small","平台回查","source-note"));
+ if(r.origin==="readback"&&r.card?.origin!=="readback")td.append(node("small","平台回查","source-note"));
+ appendCard(td,r.card);
  return td
 }
 function measure(){
@@ -47,7 +78,8 @@ function outcome(r){
 function askRestore(r){
  selected=r;
  el("restoreTarget").textContent=[labels[r.lane],r.account,"评论 "+r.cid].join(" · ");
- el("restoreBody").textContent=r.body||"无文字内容";
+ const body=node("div",r.body||"无文字内容","comment-body");body.dir="auto";
+ el("restoreBody").replaceChildren(body);appendCard(el("restoreBody"),r.card);
  el("restoreWarning").textContent="恢复后，其他人将可以看到这条评论。仅放行本条当前内容，域名 "+r.domain+" 仍按白名单规则处理。";
  el("restoreDialog").showModal()
 }

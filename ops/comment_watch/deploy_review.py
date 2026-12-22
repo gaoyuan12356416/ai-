@@ -21,13 +21,13 @@ def check(previous,target):
             if (root/name).read_bytes()!=(previous/name).read_bytes():
                 raise RuntimeError("concurrent asset change: "+name)
 
-def switch(previous,target):
+def switch(previous,target,cards=False):
     check(previous,target)
     changed={p.name for p in (*previous.iterdir(),*target.iterdir()) if p.is_file() and
              (not (previous/p.name).exists() or not (target/p.name).exists() or
               (previous/p.name).read_bytes()!=(target/p.name).read_bytes())}
     youtube_only=changed<={"youtube.py","backfill_text.py","test_review.py","deploy_review.py"}
-    lanes=("youtube",) if youtube_only else LANES
+    lanes=("youtube",) if youtube_only else ("fb",) if cards else LANES
     units=lanes if youtube_only else (*lanes,"web")
     assets=[] if youtube_only else ASSETS
     link=LIVE.with_name("next-review-"+str(os.getpid()))
@@ -62,7 +62,7 @@ def switch(previous,target):
         raise
     print("active",target,flush=True)
 
-def deploy(old):
+def deploy(old,cards=False):
     if not re.fullmatch("[a-f0-9]{40}",old):raise ValueError("old")
     previous=BASE/"releases"/old
     check(previous,SRC)
@@ -70,21 +70,24 @@ def deploy(old):
     dest.mkdir(mode=0o700)
     (dest/"previous").write_text(old)
     (dest/"new").write_text(SRC.name)
+    if cards:(dest/"scope").write_text("fb-cards")
     for name in ASSETS:shutil.copy2(HTML/name,dest/name)
     shutil.copy2(POLICY,dest/POLICY.name)
-    for lane in LANES:
+    for lane in (("fb",) if cards else LANES):
         with closing(source(BASE/lane/"events.sqlite3")) as db, closing(sqlite3.connect(str(dest/(lane+".sqlite3")))) as snap:
             db.backup(snap)
             if snap.execute("pragma quick_check").fetchone()[0]!="ok":raise RuntimeError("backup "+lane)
     print("backup",dest,flush=True)
-    switch(previous,SRC)
+    switch(previous,SRC,cards)
 
 if __name__=="__main__":
     if output("findmnt","-no","UUID","/mnt/data-disk")!="3e8ac4e8-7770-456d-9e89-2ec5dd405fa8":raise RuntimeError("data disk")
     op,arg=sys.argv[1:]
     if op=="deploy":deploy(arg)
+    elif op=="deploy-cards":deploy(arg,cards=True)
     elif op=="rollback":
         dest=Path(arg).resolve()
         if dest.parent!=BACK or (dest/"new").read_text()!=SRC.name:raise RuntimeError("wrong backup")
-        switch(SRC,BASE/"releases"/(dest/"previous").read_text())
+        cards=(dest/"scope").exists() and (dest/"scope").read_text()=="fb-cards"
+        switch(SRC,BASE/"releases"/(dest/"previous").read_text(),cards)
     else:raise ValueError("operation")
