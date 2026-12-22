@@ -1,10 +1,12 @@
 """Runtime boundary tests. Docker smoke is opt-in and never forwards requests."""
+import asyncio
 import base64
 import contextlib
 import json
 import os
 import queue
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -96,7 +98,7 @@ class FixtureProxy(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
-        if url.path in ("/login", "/status"):
+        if url.path in ("/login", "/status", "/typed", "/viewer", "/copied", "/injected"):
             self.server.events.put((url.path, self.headers.get("User-Agent"),
                                     self.headers.get("Proxy-Authorization"),
                                     self.headers.get("Cookie")))
@@ -133,6 +135,79 @@ class DockerSmoke(unittest.TestCase):
             self.assertEqual("demo=" + server.uid, cookie)
         elif path == "/login":
             self.assertIsNone(cookie)
+
+    def test_rfb_roles_enforced_without_web_client(self):
+        """Both clients send raw RFB, independent of noVNC's UI viewOnly option."""
+        with tempfile.TemporaryDirectory(dir=os.environ["BROWSER_DOCKER_TEST_ROOT"]) as root, \
+                fixture("keyboard") as server, contextlib.ExitStack() as cleanup:
+            service = runtime.Runtime(root)
+            cleanup.callback(service.stop, "keys")
+            service.ensure({"id": "keys"}, dict(host="127.0.0.1", port=server.server_port))
+            asyncio.run(self._exercise_input(service, server))
+
+    async def _exercise_input(self, service, server):
+        from features.browser_identities.gateway import authenticate_desktop
+
+        async def connect(view_only):
+            path, _, password = service.target("keys", view_only)
+            reader, writer = await asyncio.open_unix_connection(path)
+            await authenticate_desktop(reader, writer, password)
+            writer.write(b"\x01")  # ClientInit: shared
+            init = await reader.readexactly(24)
+            await reader.readexactly(int.from_bytes(init[-4:], "big"))
+            return writer
+
+        def key(writer, code, down):
+            writer.write(struct.pack("!BBHI", 4, down, 0, code))
+
+        def press(writer, code, ctrl=False):
+            if ctrl:
+                key(writer, 0xFFE3, True)
+            key(writer, code, True)
+            key(writer, code, False)
+            if ctrl:
+                key(writer, 0xFFE3, False)
+
+        async def navigate(writer, url=None):
+            press(writer, ord("l"), ctrl=True)
+            await asyncio.sleep(0.15)
+            if url:
+                for char in url:
+                    press(writer, ord(char))
+            else:
+                press(writer, ord("v"), ctrl=True)
+            await asyncio.sleep(0.2)
+            press(writer, 0xFF0D)
+            await writer.drain()
+
+        async def clipboard(writer, url):
+            writer.write(struct.pack("!B3xI", 6, len(url)) + url)
+            await writer.drain()
+            await asyncio.sleep(0.25)
+
+        async def expect(path):
+            received = await asyncio.to_thread(server.events.get, True, 5)
+            self.assertEqual(path, received[0])
+
+        async with asyncio.timeout(30):
+            control = await connect(False)
+            viewer = await connect(True)
+            try:
+                await asyncio.sleep(1.3)
+                await navigate(control, "http://identity.test/typed")
+                await expect("/typed")
+                await navigate(viewer, "http://identity.test/viewer")
+                await asyncio.sleep(0.6)
+                self.assertTrue(server.events.empty(), "viewer keyboard input was accepted")
+                await clipboard(control, b"http://identity.test/copied")
+                await clipboard(viewer, b"http://identity.test/injected")
+                await navigate(control)
+                await expect("/copied")
+                self.assertTrue(server.events.empty())
+            finally:
+                viewer.close()
+                control.close()
+                await asyncio.gather(viewer.wait_closed(), control.wait_closed())
 
     def test_two_desktops_restart_and_verified_exit(self):
         with tempfile.TemporaryDirectory(dir=os.environ["BROWSER_DOCKER_TEST_ROOT"]) as root, \
