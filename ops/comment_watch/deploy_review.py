@@ -38,8 +38,13 @@ def switch(previous,target):
         run("systemctl","restart",*(unit(lane) for lane in lanes))
         if "web" in units:run("systemctl","restart",unit("web"))
         for lane in units:
-            pid=output("systemctl","show",unit(lane),"-p","MainPID","--value")
-            if Path("/proc",pid,"cwd").resolve()!=target:raise RuntimeError("service "+lane)
+            # Type=simple may report a PID before the child has changed cwd.
+            for _ in range(80):
+                pid=output("systemctl","show",unit(lane),"-p","MainPID","--value")
+                if pid!="0" and Path("/proc",pid,"cwd").resolve()==target:
+                    if lane!="web" or output("systemctl","is-active",unit(lane))=="active":break
+                time.sleep(.2)
+            else:raise RuntimeError("service "+lane)
         for root in ROOTS:
             for name in assets:
                 if (root/name).read_bytes()!=(previous/name).read_bytes():raise RuntimeError("asset changed")
