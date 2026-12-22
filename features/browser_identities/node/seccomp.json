@@ -57,7 +57,7 @@
 	"syscalls": [
 		{
 			"comment": "Modified from Moby v26.1.3: permit Chrome's unprivileged user namespace sandbox under cap-drop ALL.",
-			"names": ["clone", "unshare", "setns"],
+			"names": ["clone", "unshare", "setns", "chroot"],
 			"action": "SCMP_ACT_ALLOW"
 		},
 		{
