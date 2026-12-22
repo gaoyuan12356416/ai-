@@ -162,6 +162,7 @@ function draw(){
   box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
   if(lane==="fb"&&v.cycle){
    const r=v.cycle,e=v.errors||{};
+   if(v.ai_scope)box.append(node("p","仅巡检 AI 后台发布的帖子 · 回执 "+v.ai_scope.receipts.toLocaleString("zh-CN")+" 条 · 已核实在发 "+v.ai_scope.posts.toLocaleString("zh-CN")+" 帖"));
    box.append(node("p","近 15 分钟已检查 "+r.checked+" / "+v.accounts+" 个主页，成功 "+r.successful+" 个"));
    box.append(node("p","在查 "+v.running+" · 并发上限 "+r.cap+" · 本次启动后限流 "+r.limits+" 次"));
    if(e.missing_pages_read_user_content)box.append(node("p",e.missing_pages_read_user_content+" 个主页缺少评论读取权限"));
@@ -187,7 +188,7 @@ function draw(){
   }
   if(v.sweep){
    const h=v.sweep,j=h.counts,sum=Object.values(j).reduce((s,v)=>s+v,0);
-   box.append(node("hr",""),node("strong","历史补扫 · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
+   box.append(node("hr",""),node("strong",(lane==="fb"?"原范围历史补扫":"历史补扫")+" · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
    box.append(node("p","已扫帖子内 "+h.comments.toLocaleString("zh-CN")+" 条评论和回复"));
    box.append(node("p","账号完成 "+(j.done||0)+" / "+sum+" · 部分完成 "+(j.partial||0)+" · 异常 "+(j.error||0)));
    box.append(node("p","排队 "+(j.queued||0)+" · 处理中 "+(j.running||0)+" · 等待额度 "+(j.quota||0)));

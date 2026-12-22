@@ -75,7 +75,7 @@ class TestFacebookCycle(unittest.TestCase):
                 with self.assertRaises(Fault):w.api("1234","POST",is_hidden="true")
                 w.request.assert_called_once()
             w.request=Mock(side_effect=Fault("http_400:10"))
-            with self.assertRaises(Fault):w.api("1234/published_posts")
+            with self.assertRaises(Fault):w.api("1234_5678/comments")
             w.request.assert_called_once()
 
     def test_separate_page_credentials(self):

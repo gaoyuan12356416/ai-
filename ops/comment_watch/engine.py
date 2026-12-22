@@ -286,6 +286,8 @@ class Monitor:
             ('failed','pending','accepted') and check_at<=? order by check_at limit 20""",
             (self.account,self.now)).fetchall()
         for row in rows:
+            if self.lane=="fb" and hasattr(self,"valid_posts") and row["post"] not in self.valid_posts:
+                continue
             c=Comment(row['cid'],row['published'],"",row['post'],row['parent'])
             key=(self.account,c.id)
             if not self.db.execute("""update events set check_at=? where account=? and cid=?
@@ -306,8 +308,9 @@ class Monitor:
     def process(self):
         try:
             self.login()
-            if not self.dry:self.reconcile()
+            if not self.dry and self.lane!="fb":self.reconcile()
             self.scan()
+            if not self.dry and self.lane=="fb":self.reconcile()
         except Exception as e:
             self.err=reason(e)
         finally:

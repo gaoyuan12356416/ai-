@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import time
+import fb_scope
 from urllib.parse import urlsplit,parse_qs
 from engine import BASE, Monitor, Comment, Fault, source, env, clock, timestamp, reason
 
@@ -32,13 +33,7 @@ class Credentials(dict):
     delegate=None
 
 def inventory():
-    with source(env["FB_AUTO_POST_DB_PATH"]) as db:
-        ids=db.execute("""select page_id from fb_auto_task where status='published'
-            union select page_id from fb_video_task where status='published'
-            union select page_id from fb_video_page where deleted=0
-            except select page_id from fb_video_page where deleted<>0
-            and page_id not in (select page_id from fb_video_page where deleted=0)""")
-        return {str(r[0]):None for r in ids if re.fullmatch("[0-9]{4,28}",str(r[0]))},0
+    return fb_scope.receipts(),0
 
 def credentials(page):
     return credentials_many([page])[page]
@@ -139,7 +134,8 @@ class Facebook(Monitor):
         except (ValueError,AttributeError,TypeError):pass
 
     def api(self,path,method="GET",**p):
-        if not re.fullmatch(r"me|[0-9_]+(?:/comments|/published_posts|/videos)?",path):raise Fault("invalid_id")
+        if not re.fullmatch(r"me|[0-9_]+(?:/comments)?",path) and not (path=="" and method=="GET" and p.get("ids")):
+            raise Fault("invalid_id")
         url=URL+env['FB_GRAPH_API_VERSION']+"/"+path
         if method!="GET":return self.request(url,method,data=p)
         try:return self.request(url,method,params=p)
@@ -165,13 +161,16 @@ class Facebook(Monitor):
         finally:self.client.headers.pop("Authorization",None)
 
     def login(self):
+        self.pos.pop("after",None)
+        self.pos.update(ai_posts=0,scope="ai")
+        self.valid_posts=set()
+        self.mapped={}
         batch=getattr(self,"info",None)
         self.creds=batch.result()[self.account] if batch is not None else credentials(self.account)
         self.info=None
         self.client.hooks["response"].append(self.observe)
-        self.edge="published_posts"
-        self.fields=f"id,comments.filter(stream).order(reverse_chronological).since({self.start-1}).limit(8){{{FIELDS}}}"
-        self.after=self.pos.get('after')
+        since=f".since({self.start-1})" if self.start else ""
+        self.fields=f"id,is_published,comments.filter(stream).order(reverse_chronological){since}.limit(8){{{FIELDS}}}"
         preferred=OP913 if self.resolve_grant() else self.pos.get('operator')
         order=sorted(self.creds,key=lambda k:(k!=preferred,-PREFERRED.get(k,0)))
         last=Fault("no_page_authorization")
@@ -179,23 +178,51 @@ class Facebook(Monitor):
             self.client.headers["Authorization"]="Bearer "+self.creds[key]
             try:
                 if self.api("me",fields="id").get("id")!=self.account:raise Fault("page_mismatch")
-                self.batch=self.posts(self.after)
+                self.batch=self.posts(0)
                 self.pos["operator"]=key
                 PREFERRED[key]=min(PREFERRED.get(key,0)+1,1000)
                 return
             except Fault as e:
                 last=e
-                if e.code in ("http_400:100","http_400:33") and self.after:
-                    self.pos.pop("after",None)
-                    raise
                 if e.code.split(":")[-1] not in ("10","190","200","283","page_mismatch"):
                     raise
                 PREFERRED[key]=max(PREFERRED.get(key,0)-1,-1000)
         if self.missing_content:raise Fault("missing_pages_read_user_content")
         raise last
 
-    def posts(self,after=None):
-        return self.api(self.account+"/"+self.edge,fields=self.fields,limit=90,**({"after":after} if after else {}))
+    def many(self,ids,fields):
+        try:return self.api("",ids=",".join(ids),fields=fields)
+        except Fault as e:
+            if self.limited or e.code not in ("http_400:100","http_400:33","http_400:12"):raise
+            if len(ids)==1:return {}
+            mid=len(ids)//2
+            return {**self.many(ids[:mid],fields),**self.many(ids[mid:],fields)}
+
+    def posts(self,offset):
+        ids=self.video_ids
+        while offset<len(ids):
+            if offset not in self.mapped:
+                self.mapped[offset]=fb_scope.post_ids(self.account,ids[offset:offset+fb_scope.CHUNK],self.many)
+            wanted=self.mapped[offset]
+            offset+=fb_scope.CHUNK
+            if not wanted:continue
+            rows=self.many(wanted,self.fields)
+            data=[rows[p] for p in wanted if (rows.get(p) or {}).get('id')==p
+                  and rows[p].get('is_published') is True]
+            if data:return dict(data=data,offset=offset)
+        return dict(data=[],offset=offset)
+
+    def batches(self):
+        batch=self.batch
+        while batch["data"]:
+            for t in batch["data"]:
+                pid=t["id"]
+                if pid in self.valid_posts:continue
+                self.valid_posts.add(pid)
+                self.pos["ai_posts"]=len(self.valid_posts)
+                yield t
+            if batch["offset"]>=len(self.video_ids):break
+            batch=self.posts(batch["offset"])
 
     def review_login(self):
         # No cursor advance or post scan for a single comment.
@@ -285,15 +312,9 @@ class Facebook(Monitor):
         raise Fault("comments_more")
 
     def scan(self):
-        batches=[self.batch]
-        if self.after:batches.insert(0,self.posts())
-        seen=set()
-        for batch in batches:
-            for post in batch["data"]:
-                if post["id"] in seen:continue
-                seen.add(post["id"])
-                if post.get("comments"):
-                    try:self.comments(post["id"],post["comments"])
-                    except Exception as e:self.err=reason(e)
-        page=self.batch.get("paging",{})
-        self.pos["after"]=page.get("cursors",{}).get("after") if page.get("next") else None
+        for post in self.batches():
+            if post.get("comments"):
+                try:self.comments(post["id"],post["comments"])
+                except Exception as e:self.err=reason(e)
+            if self.limited:raise Fault("limited")
+        if not self.valid_posts:self.err="no_live_ai_post"

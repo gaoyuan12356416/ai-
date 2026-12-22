@@ -7,7 +7,7 @@ import sys
 import time
 import threading
 from collections import Counter
-from engine import BASE, LANES, policy, setup, atomic, reason, clock
+from engine import BASE, LANES, policy, setup, atomic, reason, clock, Fault
 import facebook, youtube, xnet, tiktok, review
 
 OPTIONS={
@@ -19,9 +19,13 @@ OPTIONS={
 }
 stop=threading.Event()
 
-def execute(cls,lane,account,info,dry):
+def execute(cls,lane,account,info,dry,video_ids=None):
     try:
         worker=cls(lane,account,policy(),dry)
+        if lane=="fb":
+            worker.video_ids=info if dry else video_ids
+            if not worker.video_ids:raise Fault("missing_ai_receipts")
+            if dry:info=None
         worker.info=info
         answer=worker.process()
         if lane=="fb":answer["limited"]=worker.limited
@@ -82,7 +86,8 @@ def next_due(lane,period,started,finished,error):
     return finished+(min(period,900) if error else period)
 
 def status(lane,db,items,waiting,global_error,running,pace=None):
-    rows=[r for r in db.execute("select id,last,ok,status,scanned,eligible from accounts") if r["id"] in items]
+    rows=[r for r in db.execute("select id,last,ok,status,scanned,eligible,position from accounts") if r["id"] in items]
+    if lane=="fb":rows=[r for r in rows if json.loads(r["position"]).get("scope")=="ai"]
     errors=Counter(t["status"] for t in rows if t["status"]!="ok")
     latest=[dict(r) for r in db.execute("""select account,cid,post,domain,state,reason,updated,published
                  from events order by updated desc limit 50""")]
@@ -90,6 +95,8 @@ def status(lane,db,items,waiting,global_error,running,pace=None):
     now=int(clock())
     detail={}
     if pace:
+        detail["ai_scope"]=dict(receipts=sum(map(len,items.values())),
+            posts=sum(json.loads(r["position"]).get("ai_posts",0) for r in rows))
         detail["cycle"]=dict(period=OPTIONS[lane][3],cap=pace.cap,maximum=pace.maximum,limits=pace.hits,
             checked=sum(t["last"]>=now-900 for t in rows),
             successful=sum((t["ok"] or 0)>=now-900 for t in rows),
@@ -160,7 +167,7 @@ def run(lane,dry):
                     batch={x:items[x] for x in ready[:slots]}
                 for x,info in batch.items():
                     started[x]=now
-                    running[x]=pool.submit(execute,cls,lane,x,info,False)
+                    running[x]=pool.submit(execute,cls,lane,x,info,False,items[x] if pace else None)
             if now>=publish:
                 status(lane,db,items,waiting,fault,len(running),pace)
                 publish=now+15

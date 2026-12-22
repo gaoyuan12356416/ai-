@@ -54,7 +54,7 @@ def seed(d,lane,items):
                     vid=v.split('_')[-1]
                     m=re.fullmatch(r"https://www\.facebook\.com/"+a+r"/posts/(\d+)/?",url or "")
                     if m and vid.isdecimal():
-                        d.execute("insert or replace into fb_receipts values(?,?,?)",(a,vid,a+'_'+m[1]))
+                        d.execute("update fb_receipts set post=? where account=? and video=?",(a+'_'+m[1],a,vid))
     else:
         with source(engine.env['DRAMA_JOB_DB_PATH']) as src:
             for a,n in src.execute("select channel_id,count(*) from drama_youtube_publish where status='published' group by channel_id"):
@@ -116,8 +116,11 @@ class Once:
         return self.work.execute("select 1 from posts where account=? and id=? and done=1",(self.account,pid)).fetchone()
 
 class Page(Once,Facebook):
-    def posts(self,after=None):
-        return self.api(self.account+"/published_posts",fields="id,is_published,comments.filter(stream).order(reverse_chronological).limit(8){"+FIELDS+"}",limit=75,after=after)
+    def prepare(self):
+        self.video_ids=self.info
+        self.info=None
+        self.start=0
+        self.login()
 
     def verify_post(self,c):
         if c.post in self.confirmed:return
@@ -150,43 +153,12 @@ class Page(Once,Facebook):
         except Halt:raise
         except Exception as e:self.issue(pid,reason(e))
 
-    def videos(self,ids):
-        if not ids:return
-        checkpoint()
-        try:
-            params=dict(ids=','.join(ids),fields="id,from,published,post_id,comments.filter(stream).order(reverse_chronological).limit(5){"+FIELDS+"}")
-            results=self.request(facebook.URL+engine.env['FB_GRAPH_API_VERSION']+'/',params=params)
-        except Fault as e:
-            if len(ids)>1 and e.code in ("http_400:100","http_400:33","http_400:12"):
-                mid=len(ids)//2
-                self.videos(ids[:mid]);self.videos(ids[mid:]);return
-            for vid in ids:self.issue(vid,e.code)
-            return
-        for vid in ids:
-            t=results.get(vid) or {}
-            if t.get("id")!=vid or t.get("from",{}).get("id")!=self.account or t.get('published') is not True or not str(t.get('post_id','')).isdecimal():
-                self.issue(vid,'video_not_confirmed');continue
-            self.thread(self.account+'_'+str(t["post_id"]),t.get("comments",{"data":[]}))
-
     def walk(self,cursor):
-        self.pos={'after':cursor} if cursor else {}
-        self.login()
-        j=self.batch
-        while True:
+        self.prepare()
+        for p in self.batches():
             checkpoint()
             self.config=policy()
-            for p in j['data']:
-                if p.get("is_published") is True:
-                    self.thread(p["id"],p.get("comments",{"data":[]}))
-            pg=j.get('paging',{})
-            if not pg.get('next'):break
-            n=pg.get("cursors",{}).get('after')
-            if not n or n==cursor:raise Fault("post_cursor")
-            self.advance(n);cursor=n
-            j=self.posts(cursor)
-        ids=[r[0] for r in self.work.execute("""select v.video from fb_receipts v where v.account=? and not exists
-              (select 1 from posts p where p.account=v.account and p.id=v.post and p.done=1)""",(self.account,))]
-        for i in range(0,len(ids),35):self.videos(ids[i:i+35])
+            self.thread(p["id"],p.get("comments",{"data":[]}))
         self.advance('')
 
 class Channel(Once,YouTube):
