@@ -88,6 +88,21 @@ class Coordinator:
             raise DispatchError("authentication_required", status=401)
         return node
 
+    def offer_youtube_cover(self, task_id):
+        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+            raise DispatchError("invalid_youtube_preparation_id", status=400)
+        adapter = self.registry.adapters[("youtube", "preparation")]
+        row = adapter.read(task_id)
+        if not row or row.get("state") != "queued_generation":
+            return {"offered": False}
+        offer = adapter.project(row)
+        if not offer:
+            return {"offered": False}
+        if self.owner_resolver:
+            offer, = self.owner_resolver.resolve([offer])
+        job = self.store.offer(offer)
+        return {"offered": bool(job)}
+
     def scan(self):
         offers = self.registry.scan(limit=200)
         if self.owner_resolver:
@@ -168,6 +183,17 @@ class Coordinator:
                     context = selection.get("context") or selection.get("media_context")
                     if context and context.get("source_identity"):
                         offer["media_context"] = context
+                    if (job["channel"], job["family"]) == ("tt", "auto"):
+                        from .adapters import canonical_fingerprint
+                        before = (job.get("payload") or {}).get("canonical_fingerprint")
+                        # Selection legitimately adds material/content, before a
+                        # renderer has ever claimed this task. Nothing else in
+                        # its account/template/source identity may change.
+                        if (row.get("status") == "reserved" and row.get("material_id") and row.get("content_id")
+                                and not any(row.get(k) for k in ("gpu_job_id", "source_media_url", "prepared_media_url",
+                                    "claim_token", "unknown_outcome", "publish_id", "publish_attempt_count", "preparation_attempt_count"))
+                                and canonical_fingerprint(dict(row, material_id="", content_id=""), adapter.spec.identity) == before):
+                            offer["tt_selection_from_fingerprint"] = before
                 if applied_here:
                     artifact = (offer or {}).get("artifact") or {}
                     expected = result.get("artifact") or decision.get("artifact") or {}
@@ -281,6 +307,8 @@ class Coordinator:
         if action.startswith("admin/"):
             if not auth.get("internal"):
                 raise DispatchError("internal_gateway_required", status=403)
+            if action == "admin/offer-youtube-cover":
+                return self.offer_youtube_cover(payload.get("task_id"))
             from .cutover import Cutover
             controller = Cutover(self)
             if action == "admin/stop-claims":
@@ -313,6 +341,9 @@ class Coordinator:
             rejected = self.store.acknowledge_preparation_rejection(payload, delivery_id, payload, action)
             if rejected:
                 return rejected
+            obsolete = self.store.acknowledge_obsolete_no_write_delivery(payload, delivery_id, payload, action)
+            if obsolete:
+                return obsolete
             if action in ("jobs/complete", "jobs/fail"):
                 historical = self.store.historical_receipt_claim(payload)
                 if historical:

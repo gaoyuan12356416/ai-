@@ -238,6 +238,9 @@ class DispatchStore:
               checkpoint_id TEXT PRIMARY KEY, job_id INTEGER NOT NULL,
               generation INTEGER NOT NULL, phase TEXT NOT NULL,
               body_sha256 TEXT NOT NULL, received_at TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS pipeline_operation_job_generation ON pipeline_operation(job_id,generation);
+            CREATE INDEX IF NOT EXISTS pipeline_receipt_job_generation ON pipeline_receipt(job_id,generation);
+            CREATE INDEX IF NOT EXISTS pipeline_checkpoint_job_generation ON pipeline_checkpoint(job_id,generation);
             CREATE TABLE IF NOT EXISTS pipeline_fairness (
               scope TEXT NOT NULL, item TEXT NOT NULL, last_seq INTEGER NOT NULL,
               PRIMARY KEY(scope,item));
@@ -703,6 +706,23 @@ class DispatchStore:
                 return None  # Planning a queue is not a completed media render.
             if existing:
                 meta = json.loads(existing["source_meta_json"])
+                selected_from = offer.get("tt_selection_from_fingerprint")
+                if (selected_from and (channel, offer.get("family"), stage) == ("tt", "auto", "prepare")
+                        and existing["generation"] == 0 and existing["status"] in ("queued", "ready", "legacy_running")
+                        and not existing["external_intent"] and not existing["claim_hash"] and not existing["canonical_receipt"]
+                        and offer.get("source_status") == "reserved"
+                        and meta.get("canonical_fingerprint") == selected_from):
+                    gate = c.execute("SELECT phase,decision FROM pipeline_media_gate WHERE source_key=?", (existing["source_key"],)).fetchone()
+                    history = any(c.execute("SELECT 1 FROM " + table + " WHERE job_id=? LIMIT 1", (existing["id"],)).fetchone()
+                                  for table in ("pipeline_claim_history", "pipeline_operation", "pipeline_checkpoint", "pipeline_receipt", "pipeline_delivery"))
+                    if gate and gate["phase"] == "pending" and json.loads(gate["decision"]).get("kind") == "select_source" and not history:
+                        payload = json.loads(existing["payload_json"])
+                        payload["canonical_fingerprint"] = offer["canonical_fingerprint"]
+                        meta["canonical_fingerprint"] = offer["canonical_fingerprint"]
+                        c.execute("UPDATE pipeline_job SET status='queued',payload_json=?,source_meta_json=?,resource_keys_json=?,updated_at=? WHERE id=?",
+                                  (dumps(payload), dumps(meta), dumps(offer.get("resource_keys", [])), now, existing["id"]))
+                        c.execute("DELETE FROM pipeline_legacy_resource WHERE job_id=?", (existing["id"],))
+                        self.event(c, existing["id"], "tt_media_selection_adopted", {"before": selected_from, "after": offer["canonical_fingerprint"]}, now)
                 if offer.get("fb_skipped_recovery"):
                     self._rearm_fb_skipped_observation(c, existing, offer, meta)
                     # A rejected recovery must preserve its earlier receipt and
@@ -1143,11 +1163,19 @@ class DispatchStore:
             # Apply immediately to cached registrations as well as future node
             # heartbeats. An unavailable tool must not interrupt other node work.
             capabilities = set(json.loads(node["capabilities_json"])) - self.capability_exclusions.get(node_id, set())
-            rows = c.execute("""SELECT j.* FROM pipeline_job j
+            # Publish admission needs identities, rules and resource fences,
+            # not frozen request bodies or media artifacts. Sorting all of those
+            # bodies under the writer lock delayed unrelated lease renewals.
+            # Fetch the complete winning row below, in this same transaction.
+            columns = ("j.id,j.source_key,j.source_id,j.channel,j.family,j.batch_key,"
+                       "j.stage,j.scheduled_at,j.status,j.hold_reason,j.generation,"
+                       "j.external_intent,j.resource_keys_json,j.capabilities_json,j.source_meta_json"
+                       if stage == "publish" else "j.*")
+            rows = c.execute("""SELECT %s FROM pipeline_job j
               LEFT JOIN pipeline_fairness fc ON fc.scope=? AND fc.item=j.channel
               LEFT JOIN pipeline_fairness fb ON fb.scope=?||j.channel AND fb.item=j.batch_key
               WHERE j.stage=? AND j.status IN ('queued','ready') AND j.hold_reason='' AND j.scheduled_at<=?
-              ORDER BY COALESCE(fc.last_seq,0),COALESCE(fb.last_seq,0),j.scheduled_at,j.id""",
+              ORDER BY COALESCE(fc.last_seq,0),COALESCE(fb.last_seq,0),j.scheduled_at,j.id""" % columns,
               (stage, stage + ":", stage, now)).fetchall()
             # Priority applies only at admission. Existing claims, account locks,
             # time gates and per-batch fairness remain authoritative. Unlisted
@@ -1426,6 +1454,43 @@ class DispatchStore:
     def validate_receipt_claim(self, claim):
         with contextlib.closing(self.connect()) as c:
             return _job(self._validate_claim(c, claim, allow_expired=True), True)
+
+    def acknowledge_obsolete_no_write_delivery(self, claim, delivery_id, request, action):
+        """ACK transport of an obsolete local fact, never apply it to a successor.
+
+        Claims and every original receipt remain durable. An operation permit or
+        unknown outcome excludes this path, even when a newer generation exists.
+        """
+        if (not delivery_id or request.get("unknown_outcome") or action not in {"jobs/fail", "jobs/checkpoint"}
+                or (action == "jobs/checkpoint" and request.get("phase") != "x_preflight")):
+            return None
+        with self.transaction() as c:
+            job_id, generation = claim.get("job_id", claim.get("id")), claim.get("generation")
+            row = c.execute("SELECT * FROM pipeline_job WHERE id=?", (job_id,)).fetchone()
+            if not row or not isinstance(generation, int) or generation > row["generation"]:
+                return None
+            old = generation < row["generation"]
+            rejected_image = (row["channel"] == "x" and row["stage"] == "prepare"
+                              and row["status"] == "failed" and not row["external_intent"]
+                              and row["error_code"] == "x_random_requires_video"
+                              and (action == "jobs/checkpoint" or request.get("error_code") in
+                                   {"x_random_requires_video", "coordinator_operation_failed", "claim_conflict"}))
+            if not old and not rejected_image and (action != "jobs/fail" or row["status"] != "failed" or row["external_intent"]
+                            or not row["error_code"] or row["error_code"] != request.get("error_code")):
+                return None
+            if not old and not c.execute("SELECT 1 FROM pipeline_claim_history WHERE job_id=? AND generation<? LIMIT 1", (job_id, generation)).fetchone():
+                return None  # Initial failures retain the existing native reconciliation path.
+            if action == "jobs/checkpoint" and (row["channel"] != "x" or row["stage"] != "prepare"):
+                return None
+            history = c.execute("SELECT * FROM pipeline_claim_history WHERE job_id=? AND generation=?", (job_id, generation)).fetchone()
+            if (not history or history["node_id"] != claim.get("node_id") or history["worker_id"] != claim.get("worker_id")
+                    or not secrets.compare_digest(history["claim_hash"], digest(claim.get("claim_token", "")))
+                    or c.execute("SELECT 1 FROM pipeline_operation WHERE job_id=? AND generation=? LIMIT 1", (job_id, generation)).fetchone()):
+                return None
+            response = {"accepted": True, "delivery_only": True, "duplicate": not old, "superseded": old, "status_unchanged": True}
+            c.execute("INSERT INTO pipeline_delivery VALUES(?,?,?,?,?,?)", (delivery_id, job_id, generation,
+                digest(claim["claim_token"]), digest(dumps(request)), dumps(response)))
+            return response
 
     def historical_receipt_claim(self, claim):
         with contextlib.closing(self.connect()) as c:
