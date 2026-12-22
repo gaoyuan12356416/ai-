@@ -202,3 +202,18 @@ class Platform(unittest.TestCase):
         t.api.assert_not_called()
         t.grant_blob="changed";t.unhide(c)
         t.api.assert_called_once_with("comment/hide","POST",video_id="3",comment_id="7",action="UNHIDE")
+
+    def test_yt_public_omits_video_and_status(self):
+        m=object.__new__(youtube.YouTube);m.account="chan";m.first_ids=set()
+        c=Comment("reply",120,"","post","parent")
+        comment=dict(items=[dict(id="reply",snippet=dict(parentId="parent",channelId="chan",textOriginal="hi",publishedAt=120))])
+        thread=dict(items=[dict(snippet=dict(channelId="chan",videoId="post",topLevelComment=dict(id="parent")))])
+        m.api=Mock(side_effect=[comment,thread]*3+[comment,dict(items=[])])
+        m.public_readback=Mock(side_effect=[False,True])
+        m.dry=True
+        self.assertIsNone(m.inspect_comment(c).hidden)
+        m.public_readback.assert_not_called()
+        m.dry=False
+        with self.assertRaisesRegex(Fault,"visibility_unknown"):m.inspect_comment(c)
+        self.assertIs(m.inspect_comment(c).hidden,False)
+        with self.assertRaisesRegex(Fault,"thread_mismatch"):m.inspect_comment(c)

@@ -23,18 +23,25 @@ def check(previous,target):
 
 def switch(previous,target):
     check(previous,target)
+    changed={p.name for p in (*previous.iterdir(),*target.iterdir()) if p.is_file() and
+             (not (previous/p.name).exists() or not (target/p.name).exists() or
+              (previous/p.name).read_bytes()!=(target/p.name).read_bytes())}
+    youtube_only=changed<={"youtube.py","backfill_text.py","test_review.py","deploy_review.py"}
+    lanes=("youtube",) if youtube_only else LANES
+    units=lanes if youtube_only else (*lanes,"web")
+    assets=[] if youtube_only else ASSETS
     link=LIVE.with_name("next-review-"+str(os.getpid()))
     link.symlink_to(target)
     os.replace(link,LIVE)
     try:
         # SIGTERM stops intake. systemd waits for outstanding accounts and restores.
-        run("systemctl","restart",*(unit(lane) for lane in LANES))
-        run("systemctl","restart",unit("web"))
-        for lane in (*LANES,"web"):
+        run("systemctl","restart",*(unit(lane) for lane in lanes))
+        if "web" in units:run("systemctl","restart",unit("web"))
+        for lane in units:
             pid=output("systemctl","show",unit(lane),"-p","MainPID","--value")
             if Path("/proc",pid,"cwd").resolve()!=target:raise RuntimeError("service "+lane)
         for root in ROOTS:
-            for name in ASSETS:
+            for name in assets:
                 if (root/name).read_bytes()!=(previous/name).read_bytes():raise RuntimeError("asset changed")
                 copy_file(root/name,(target/name).read_bytes())
         check(target,target)
@@ -43,10 +50,10 @@ def switch(previous,target):
             link.symlink_to(previous)
             os.replace(link,LIVE)
             for root in ROOTS:
-                for name in ASSETS:
+                for name in assets:
                     if (root/name).read_bytes()==(target/name).read_bytes():
                         copy_file(root/name,(previous/name).read_bytes())
-            run("systemctl","restart",*(unit(lane) for lane in (*LANES,"web")))
+            run("systemctl","restart",*(unit(lane) for lane in units))
         raise
     print("active",target,flush=True)
 

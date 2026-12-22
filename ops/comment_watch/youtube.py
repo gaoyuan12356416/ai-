@@ -73,12 +73,27 @@ class YouTube(Monitor):
     def inspect_comment(self,c,writing=False):
         def read(t):
             sp=t["snippet"]
-            if sp.get("channelId")!=self.account or sp.get("videoId")!=c.post:raise Fault("thread_mismatch")
-            if sp.get('moderationStatus') not in ('published','heldForReview'):raise Fault("visibility_unknown")
+            if sp.get("channelId")!=self.account or sp.get("parentId","")!=c.parent:raise Fault("thread_mismatch")
+            if "videoId" not in sp:
+                # Public comments.list responses may omit both video and moderation fields.
+                root=c.parent or c.id
+                threads=self.api("commentThreads",part="snippet",id=root,textFormat="plainText")
+                if not any(s.get("channelId")==self.account and s.get("videoId")==c.post and
+                           s["topLevelComment"]["id"]==root for s in (v["snippet"] for v in threads.get("items",[]))):
+                    raise Fault("thread_mismatch")
+            elif sp["videoId"]!=c.post:raise Fault("thread_mismatch")
             if writing and not sp.get("parentId") and (t["id"] in self.first_ids or
                     (sp.get("authorChannelId") or {}).get("value")==self.account):
                 raise Fault("own_first_preserved")
-            return ytcomment(t,c.post)
+            fresh=ytcomment(t,c.post)
+            if sp.get("moderationStatus") in ("published","heldForReview"):return fresh
+            if "moderationStatus" not in sp and not writing and self.dry:
+                fresh.hidden=None  # Text-only recovery is not proof of visibility.
+                return fresh
+            if "moderationStatus" not in sp and self.public_readback(fresh):
+                fresh.hidden=False
+                return fresh
+            raise Fault("visibility_unknown")
         try:
             reply=self.api("comments",part="snippet",id=c.id,textFormat="plainText")
         except Fault as e:
@@ -89,6 +104,28 @@ class YouTube(Monitor):
         held=self.held_item(c)
         if held:return read(held)
         raise Fault("not_visible")
+
+    def public_readback(self,c):
+        # An owner may see a non-public comment. Require an independent
+        # public read of the same text and identity if no status was supplied.
+        items=inventory()[0]
+        choices=self.db.execute("select id from accounts where status='ok' and id<>? order by ok desc",(self.account,))
+        viewer=next((x[0] for x in choices if x[0] in items),None)
+        if not viewer:return False
+        other=YouTube("youtube",viewer,self.config,True)
+        try:
+            other.info=items[viewer]
+            other.login()
+            result=other.api("comments",part="snippet",id=c.id,textFormat="plainText")
+            for item in result.get("items",[]):
+                s=item["snippet"]
+                if (item.get("id")==c.id and s.get("channelId")==self.account and
+                    s.get("videoId",c.post)==c.post and s.get("parentId","")==c.parent and
+                    s.get("moderationStatus","published")=="published" and
+                    ytcomment(item,c.post).review_key()==c.review_key()):return True
+            return False
+        finally:
+            other.client.close();other.db.close()
 
     def unhide(self,c):
         self.api("comments/setModerationStatus","POST",id=c.id,moderationStatus="published")

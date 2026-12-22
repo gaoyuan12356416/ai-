@@ -31,6 +31,7 @@ def main(lane,before=None):
         for account,records in groups.items():
             try:
                 with client(cls,lane,account,items) as worker:
+                    worker.dry=True
                     for r in records.values():
                         try:stats[recover(db,r,worker)]+=1
                         except Exception as exc:stats[reason(exc)]+=1
