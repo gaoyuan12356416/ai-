@@ -26,16 +26,14 @@ class SnapshotTests(unittest.TestCase):
         result.pop('stalled', None)
         self.assertEqual(result, dict(ownerHeld=1,custom_pending=3,confirmed=1,pending=1))
 
-    def test_publication_time_is_not_report_date(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(snapshot, 'DATA', Path(tmp)):
-            p = Path(tmp)/'ai-image-daily-v3'/'status.json'
-            p.parent.mkdir()
-            p.write_text('{"state":"published","report_date":"2026-12-13","published_at":"2026-12-14T03:15:20Z"}')
-            self.assertEqual(snapshot.daily(self.now)['publishedBj'], '12-14 11:15')
-            self.assertEqual(snapshot.daily(self.now)['lag'], 0)
-            p.write_text('{"state":"published","report_date":"2026-12-12"}')
-            self.assertNotIn('publishedBj',snapshot.daily(self.now))
-            self.assertEqual(snapshot.daily(self.now)['lag'], 1)
+    def test_workbench_without_retired_image_report(self):
+        def sample(name, *args):
+            return ({}, []) if name == 'fb' else {}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(snapshot, 'read', sample):
+            out = Path(tmp)
+            data = snapshot.collect(out, self.now)
+            self.assertEqual({p.name for p in out.iterdir()}, {'summary.json', 'pages.json'})
+            self.assertEqual(set(data), {'checked', 'weekStart', 'weekEnd', 'tt', 'x', 'fb', 'main', 'sync'})
 
     def test_beijing_periods(self):
         self.assertEqual(snapshot.windows(self.now), ('2026-12-06T16:00:00','2026-12-13T16:00:00','2026-12-14T16:00:00'))

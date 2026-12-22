@@ -162,9 +162,6 @@
     card("封面合成",m?.queued,"条排队中",m &&
       (m.done ? `今天创建并完成 ${fmt(m.done)} 条，平均等待 ${mins(m.wait)}，处理 ${mins(m.processing)}。` : "今日暂无完整耗时样本。"),
       "screenshots","查看任务",m?.wait > m?.processing);
-    card("AI 图片日报",data.daily?.lag,"天延迟",data.daily &&
-      `数据日 ${data.daily.date}，应到 ${data.daily.expected}。${data.daily.publishedBj ? "北京时间 " + data.daily.publishedBj + " 发布。" : "北京时间 09:00 后按昨日核对。"}`,
-      "aiImageDaily","查看日报",data.daily?.lag);
     panel.append(grid);
     if (showHolds && previousScroll) {
       const list = panel.querySelector("[data-hold-list]");

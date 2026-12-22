@@ -426,12 +426,6 @@
           enabled: true,
           order: 10,
         },
-        {
-          key: "aiImageDaily", label: "AI 图片素材日报",
-          description: "查看三产品 AI 图片产出、投放效果及历史日报",
-          kind: "page", href: "/ai-image-daily.html",
-          module: "social_analytics", enabled: true, order: 20,
-        },
       ],
     },
     {
@@ -747,11 +741,6 @@
     delete reports.module;
     const analytics = reports.items.find(item => item.key === "socialAnalytics");
     if (analytics) analytics.label = "社媒效果分析";
-    if (!reports.items.some(item => item.key === "aiImageDaily")) {
-      const daily = { ...defaults.items.find(item => item.key === "aiImageDaily") };
-      inheritNavAccess(daily, sourceReports);
-      reports.items.push(daily);
-    }
     // Older releases could create a second group when the main one was absent.
     for (const group of groups) {
       if (!["socialkit_reports", "drama_reports", "moboreels_reports"].includes(group.key)) continue;
@@ -825,6 +814,8 @@
     let assetItem;
     normalized.forEach(group => {
       group.items = (group.items || []).filter(item => {
+        if (item.key === "aiImageDaily" || item.view === "aiImageDaily" ||
+            String(item.href || "").split(/[?#]/, 1)[0] === "/ai-image-daily.html") return false;
         if (item.key !== "fbPostAdDelete") return true;
         assetItem = item;
         return false;

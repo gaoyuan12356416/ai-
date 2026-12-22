@@ -42,7 +42,8 @@ const server = http.createServer((req, res) => {
     const page = await context.newPage(), errors = []; page.on("pageerror", error => errors.push(error.message));
     await page.goto(origin + "/pipeline-monitor.html"); await page.waitForSelector(".pm-stat-value"); await page.waitForFunction(() => document.querySelectorAll(".pm-worker").length === 3);
     await page.waitForSelector('[data-quick-nav-key="videoEditing"]', { state: "attached" });
-    for (const key of ["pipelineMonitor", "videoEditing", "aiImageDaily", "fbPostMaterialPool", "fbPostAdDelete", "socialkitAnalytics"]) assert.equal(await page.locator(`[data-quick-nav-key="${key}"]`).count(), 1);
+    assert.equal(await page.locator('[data-quick-nav-key="aiImageDaily"]').count(), 0);
+    for (const key of ["pipelineMonitor", "videoEditing", "fbPostMaterialPool", "fbPostAdDelete", "socialkitAnalytics"]) assert.equal(await page.locator(`[data-quick-nav-key="${key}"]`).count(), 1);
     for (const group of ["ad_control", "ad_control_v3", "ad_material", "ad_material_test"]) assert.equal(await page.locator(`[data-quick-nav-group="${group}"]`).count(), 0);
     assert.equal(await page.locator("#pmChannelRows tr").count(), 8);
     assert.match(await page.locator("#pmTotals .pm-stat").first().innerText(), /排队中\s*22/);

@@ -164,23 +164,6 @@ def cover_totals(conn):
     return states
 
 
-def daily(now):
-    status = json.loads((DATA/'ai-image-daily-v3/status.json').read_text())
-    if status['state'] != 'published':
-        raise ValueError('unverified')
-    date = datetime.strptime(status['report_date'], '%Y-%m-%d').date()
-    expected = (now-timedelta(days=1 if now.hour >= 9 else 2)).date()
-    result = dict(date=str(date), expected=str(expected), lag=max(0, (expected-date).days), checked=now.isoformat())
-    # Older manifests do not guarantee a timestamp with a timezone.
-    try:
-        published = datetime.fromisoformat(str(status.get('published_at') or '').replace('Z', '+00:00'))
-        if published.tzinfo is not None:
-            result['publishedBj'] = published.astimezone(BJ).strftime('%m-%d %H:%M')
-    except ValueError:
-        pass
-    return result
-
-
 def write(path, value):
     draft = path.with_suffix('.tmp')
     draft.write_bytes(json.dumps(value, separators=(',',':')).encode())
@@ -196,7 +179,6 @@ def collect(out, now):
         'tt': lambda: read('tt', tt, dates), 'x': lambda: read('x', x, dates),
         'fb': lambda: read('fb', fb, dates), 'main': lambda: read('main', main_stats, dates),
         'sync': lambda: read('sync', cover_totals),
-        'daily': lambda: daily(now),
     }
     for name, build in sources.items():
         started = time.monotonic()
@@ -210,7 +192,6 @@ def collect(out, now):
         except (sqlite3.Error, OSError, KeyError, ValueError, TypeError) as error:
             print(name, type(error).__name__, file=sys.stderr)
             data[name] = None
-    write(out/'daily.json', data['daily'] or {'unavailable':True})
     write(out/'summary.json', data)
     return data
 
