@@ -114,7 +114,7 @@ class MySQLSource:
         if isinstance(pool_id, bool) or not isinstance(pool_id, int) or pool_id <= 0:
             raise SourceError("account pool is not configured")
         rows = self.query("""
-SELECT g.id, a.id, a.account_id
+SELECT g.id, a.id, a.account_id, a.platform
 FROM kunlunads_dev.ads_alternative_account_group g
 LEFT JOIN kunlunads_dev.ads_alternative_accounts a
   ON a.group_id = g.id AND COALESCE(a.deleted_at, 0) = 0
@@ -125,7 +125,7 @@ ORDER BY a.account_id, a.id
             raise SourceError("account pool does not exist")
         accounts = set()
         for row in rows:
-            if len(row) != 3 or str(row[0]) != str(pool_id):
+            if len(row) != 4 or str(row[0]) != str(pool_id):
                 raise SourceError("invalid account pool result")
             if row[1] is None:
                 if row[2] is not None:
@@ -133,18 +133,77 @@ ORDER BY a.account_id, a.id
                 continue
             value = row[2]
             _account_literal(value)
-            accounts.add(value)
+            # Qualify the private snapshot membership, including its hash.
+            # Never infer a platform from a numeric ID or strip Google hyphens.
+            platform = str(row[3])
+            if not re.fullmatch(r"[0-9]{1,3}", platform):
+                raise SourceError("invalid account platform")
+            accounts.add(platform + ":" + value)
         return tuple(sorted(accounts))
 
     def read_daily(self, account_ids, start_date=None, end_date=None):
-        accounts = tuple(sorted(set(account_ids)))
-        if not accounts:
+        by_platform = {}
+        for member in sorted(set(account_ids)):
+            platform, separator, value = member.partition(":")
+            if not separator or not re.fullmatch(r"[0-9]{1,3}", platform):
+                raise SourceError("invalid qualified account")
+            by_platform.setdefault(int(platform), []).append(_account_literal(value))
+        if not by_platform:
             return []
-        values = ", ".join(_account_literal(value) for value in accounts)
-        # A text comparison enables the advertiser/date index. The additional
-        # binary predicate preserves byte-exact membership despite its collation.
-        text_values = ", ".join("CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci" % _account_literal(value)
-                                for value in accounts)
+        facts = []
+        if 3 in by_platform:
+            # Use the advertiser/date index plus a byte-exact comparison.
+            tt = by_platform[3]
+            text_values = ", ".join(
+                "CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci" % v for v in tt
+            )
+            facts.append("""
+    SELECT start_date AS dt,
+           SUM(show_cnt) AS impression,
+           SUM(click_cnt) AS click,
+           0 AS install,
+           0 AS revenue,
+           SUM(stat_cost) AS cost
+    FROM kunlunads_dev.ads_tiktok_insights FORCE INDEX(ads)
+    WHERE start_date {date_filter}
+      AND category = 0
+      AND advertiser_id IN (%s)
+      AND CAST(advertiser_id AS BINARY) IN (%s)
+    GROUP BY start_date
+""" % (text_values, ", ".join(tt)))
+        if 1 in by_platform:
+            # Campaign-level Google cost is in micros. Round once per day,
+            # not once per campaign. Do not add group, ad or asset totals.
+            facts.append("""
+    SELECT dt,
+           SUM(impressions) AS impression,
+           SUM(clicks) AS click,
+           0 AS install,
+           0 AS revenue,
+           ROUND(SUM(cost) * 0.000001, 2) AS cost
+    FROM kunlunads_dev.ads_google_insights FORCE INDEX(td)
+    WHERE dt {date_filter}
+      AND type = 0
+      AND CAST(account AS BINARY) IN (%s)
+    GROUP BY dt
+""" % ", ".join(by_platform[1]))
+        # Keep conversion-only rows and scan the daily partition once.
+        filters = [
+            "(platform = %d AND CAST(ad_account_id AS BINARY) IN (%s))" % (p, ", ".join(ids))
+            for p, ids in sorted(by_platform.items())
+        ]
+        facts.append("""
+    SELECT dt,
+           0 AS impression,
+           0 AS click,
+           SUM(installs) AS install,
+           SUM(af_revenue0) AS revenue,
+           0 AS cost
+    FROM kunlunads_dev.ads_custom_source_insight FORCE INDEX(stats_date)
+    WHERE dt {date_filter}
+      AND (%s)
+    GROUP BY dt
+""" % " OR ".join(filters))
         template = """
 SELECT dt AS day,
        SUM(impression) AS impression,
@@ -153,33 +212,11 @@ SELECT dt AS day,
        SUM(revenue) AS revenue,
        SUM(cost) AS cost
 FROM (
-    SELECT start_date AS dt,
-           SUM(show_cnt) AS impression,
-           SUM(click_cnt) AS click,
-           0 AS install,
-           0 AS revenue,
-           SUM(stat_cost) AS cost
-    FROM kunlunads_dev.ads_tiktok_insights FORCE INDEX(ads)
-    WHERE %s
-      AND category = 0
-      AND advertiser_id IN (%s)
-      AND CAST(advertiser_id AS BINARY) IN (%s)
-    GROUP BY start_date
-    UNION ALL
-    SELECT dt,
-           0 AS impression,
-           0 AS click,
-           SUM(installs) AS install,
-           SUM(af_revenue0) AS revenue,
-           0 AS cost
-    FROM kunlunads_dev.ads_custom_source_insight FORCE INDEX(stats_date)
-    WHERE %s
-      AND CAST(ad_account_id AS BINARY) IN (%s)
-    GROUP BY dt
+%s
 ) AS facts
 GROUP BY dt
 ORDER BY dt
-""".strip()
+""".strip() % "    UNION ALL\n".join(facts)
         first_day = dt.date(2026, 11, 1)
         if start_date is not None:
             first_day = max(first_day, dt.date.fromisoformat(str(start_date)))
@@ -194,10 +231,7 @@ ORDER BY dt
             # rows and avoiding a race if the refresh spans Beijing midnight.
             comparison = ">=" if day == last_day and end_date is None else "="
             date_value = "'%s'" % day.isoformat()
-            statements.append(template % (
-                "start_date %s %s" % (comparison, date_value), text_values, values,
-                "dt %s %s" % (comparison, date_value), values,
-            ))
+            statements.append(template.format(date_filter=comparison + " " + date_value))
             day += dt.timedelta(days=1)
         rows = self.query(tuple(statements))
         result = []
