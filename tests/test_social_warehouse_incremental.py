@@ -70,6 +70,30 @@ class IncrementalRefresh(unittest.TestCase):
             with self.subTest(end=end, expected=expected):
                 self.assertEqual(self.base().plan(catalog, end), expected)
 
+    def test_pool_relabel_rekeys_evidence_without_reopening_unchanged_effects(self):
+        auto = dict(link('youtube', date=OLD), publish_template='youtube_auto',
+                    publish_template_label='YouTube 自动发布')
+        pool = dict(auto, publish_template='youtube_global_pool', publish_template_label='YouTube 全局素材池')
+        source = dict(catalog=[auto], metrics=[metric('youtube', date=OLD)], titles={})
+        original = job.table_rows(source, 'before')
+        manifest = dict(self.manifest, version='before', tables={t: len(v) for t, v in original.items()})
+        path = job.snapshot(self.root, 'before', source, manifest)
+        base = inc.Baseline(manifest, path)
+        self.assertEqual(base.plan([pool], TODAY), DAY)
+        data = self.recent()
+        data.update(catalog=[pool], metrics=[])
+        base.extend(data)
+        self.assertEqual(data['metrics'], source['metrics'])
+        new = job.table_rows(data, 'after')
+        for table in (job.CATALOG_TABLE, job.PUBLICATION_TABLE):
+            blocks, changed = base.partition(table, new[table])
+            self.assertEqual(list(blocks), [])
+            self.assertEqual(changed, new[table])
+            self.assertNotEqual(new[table][0][1], original[table][0][1])
+        for edits in (dict(owner='other'), dict(key=('other', '')), dict(publications=[]),
+                      dict(tenant='other'), dict(channel='other'), dict(excluded=True)):
+            self.assertEqual(inc.Baseline(manifest, path).plan([dict(pool, **edits)], TODAY), OLD)
+
     def test_mismatched_database_or_snapshot_fails_closed(self):
         self.reader.query.return_value = [dict(self.manifest, version='v0')]
         with self.assertRaisesRegex(RuntimeError, 'not_verified'):

@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import json
 from pathlib import Path
 
+from .publish_templates import LABELS
 from .warehouse_reader import connect, current
 from .warehouse_schema import CATALOG_TABLE, FACT_TABLES, PUBLICATION_TABLE, RUN_TABLE, TABLES, digest
 
@@ -31,6 +32,17 @@ def first_eligible(row):
     return min((fact['date'] for fact in row.get('publications', ())), default=None)
 
 
+def match_pool_relabel(old, pending):
+    # A new presentation group changes catalog and receipt keys, but never
+    # campaign eligibility. Match the entire payload except these two fields.
+    if (old.get('platform') != 'youtube' or old.get('link_type') != 'auto'
+            or old.get('youtube_shorts') or old.get('publish_template') != 'youtube_auto'):
+        return False
+    group = 'youtube_global_pool'
+    key = digest(dict(old, publish_template=group, publish_template_label=LABELS[group]))
+    return pending.pop(key, None) is not None
+
+
 class Baseline:
     def __init__(self, manifest, path):
         self.manifest = manifest
@@ -52,7 +64,8 @@ class Baseline:
                 row = new.pop(key, None)
                 if row is None:
                     row = json.loads(payload)
-                    cut = min(cut, first_eligible(row) or cut)
+                    if not match_pool_relabel(row, new):
+                        cut = min(cut, first_eligible(row) or cut)
                 for fact in row.get('publications', ()):
                     publications.add(digest([key, fact]))
             self.titles = {k: json.loads(v) for k, v in db.execute('SELECT content_id,payload FROM titles')}
