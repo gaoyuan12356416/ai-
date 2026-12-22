@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>浏览器身份 · AI 自动后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css">
+  <link rel="stylesheet" href="/browser-identities.css?v=20261222">
+  <script defer src="/ui-topbar.js"></script>
+  <script defer src="/quick-nav.js?v=20261222-browser"></script>
+  <script type="module" src="/browser-identities.js?v=20261222"></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="/"><span class="brand-mark">AI</span><span>AI 自动后台<small>快捷导航</small></span></a>
+      <nav id="quickNav" class="nav" aria-label="快捷导航"></nav>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div class="row">
+          <button id="sidebarButton" type="button" aria-label="切换快捷导航" aria-controls="sidebar" class="sidebar-button">☰</button>
+          <div><h1>浏览器身份</h1><p id="subtitle">管理远端 Chrome、代理和新 IP 申请</p></div>
+        </div>
+        <div class="top-actions">
+          <div class="user-card" id="userCard"></div>
+          <button type="button" id="refreshPage">刷新</button>
+          <button type="button" id="authButton">登录</button>
+        </div>
+      </header>
+      <nav id="sections" aria-label="浏览器身份功能" hidden></nav>
+      <div id="notice" role="status" aria-live="polite" hidden></div>
+      <section id="content" aria-label="工作区">
+        <div class="panel empty">正在读取身份信息…</div>
+      </section>
+    </main>
+  </div>
+  <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+  <noscript>请开启 JavaScript 后使用浏览器身份管理。</noscript>
+</body>
+</html>

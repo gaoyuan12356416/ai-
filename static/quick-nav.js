@@ -37,7 +37,13 @@
     const path = String(item.href || "").split(/[?#]/, 1)[0];
     return RETIRED_X_KEYS.has(item.key) || RETIRED_X_KEYS.has(item.view) || RETIRED_X_PAGES.has(path);
   }
+  const BROWSER_GROUP = {
+    key: "browser_tools", label: "浏览器管理", order: 18, enabled: true,
+    items: [{ key: "browserIdentities", label: "浏览器身份", order: 10, kind: "page",
+      href: "/browser-identities.html", module: "browser_identities", enabled: true }]
+  };
   const DEFAULT_NAV = [
+    BROWSER_GROUP,
     {key:"partner_libraries", label:"合作方剧库", order:16, enabled:true,
      items:[{key:"moboreelsLibrary", label:"Moboreels 短剧库", order:10,
        href:"/moboreels-library.html", module:"moboreels_library", enabled:true},
@@ -614,6 +620,7 @@
     fbAutoPublishRuns: "/fb-auto-publish-runs.html",
     ttAccounts: "/tt-accounts.html",
     xAccounts: "/x-accounts.html",
+    browserIdentities: "/browser-identities.html",
     xAccountList: "/x-account-list.html",
     xVideoPublish: "/x-video-publish.html",
     xVideoPublishRecords: "/x-video-publish.html?view=records",
@@ -772,6 +779,11 @@
   function normalizeNavConfig(config) {
     if (!Array.isArray(config)) return null;
     const normalized = cloneNav(config);
+    if (!normalized.some(g => (g.items || []).some(i => i.key === "browserIdentities"))) {
+      const target = normalized.find(g => g.key === BROWSER_GROUP.key);
+      if (target) (target.items ||= []).push({...BROWSER_GROUP.items[0]});
+      else normalized.push(cloneNav([BROWSER_GROUP])[0]);
+    }
     if (!normalized.some(g => (g.items || []).some(i => i.key === "vividDramaLibrary"))) {
       const source = DEFAULT_NAV.find(g => g.key === "partner_libraries");
       let partner = normalized.find(g => g.key === source.key);

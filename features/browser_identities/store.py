@@ -93,7 +93,7 @@ def as_json(value):
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nodes(
   id TEXT PRIMARY KEY, tenant TEXT NOT NULL, name TEXT NOT NULL,
-  country TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
+  country TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, protocol TEXT NOT NULL DEFAULT 'http',
   enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
   UNIQUE(tenant,host,port)
 );
@@ -137,7 +137,7 @@ CREATE INDEX IF NOT EXISTS audit_tenant ON audit(tenant,seq);
 """
 
 PROXY_QUERY = """
-SELECT p.*, n.host, n.port, n.name node_name, n.enabled node_enabled, n.country,
+SELECT p.*, n.host, n.port, n.protocol, n.name node_name, n.enabled node_enabled, n.country,
        (SELECT count(*) FROM profiles b WHERE b.proxy_id=p.id) bound_count,
        (p.exit_ip!='' AND EXISTS(
          SELECT 1 FROM proxies x WHERE x.tenant=p.tenant AND x.exit_ip=p.exit_ip AND x.id!=p.id
@@ -175,6 +175,8 @@ class Store:
         with self._db(init=True) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            if not any(c["name"] == "protocol" for c in db.execute("PRAGMA table_info(nodes)")):
+                db.execute("ALTER TABLE nodes ADD COLUMN protocol TEXT NOT NULL DEFAULT 'http'")
 
     @contextmanager
     def _db(self, write=False, init=False):
@@ -242,7 +244,7 @@ class Store:
             hidden()
         if not item and method == "GET":
             return {"items": [dict(r, enabled=bool(r["enabled"])) for r in db.execute(
-                "SELECT id,name,country,host,port,enabled,created_at FROM nodes "
+                "SELECT id,name,country,host,port,protocol,enabled,created_at FROM nodes "
                 "WHERE tenant=? ORDER BY country,name", (tenant,))]}
         require(admin(actor), "仅管理员可维护节点", 403)
         if method == "POST" and not item:
@@ -251,10 +253,12 @@ class Store:
             host = ip(data.get("host"))
             self._permitted_host(host)
             port = integer(data.get("port"), 1, 65535, "端口")
+            protocol = data.get("protocol", "http")
+            require(protocol in ("http", "https"), "请选择 HTTP 或 HTTPS")
             item = uid()
             try:
-                db.execute("INSERT INTO nodes(id,tenant,name,country,host,port,created_at) "
-                           "VALUES(?,?,?,?,?,?,?)", (item, tenant, name, cc, host, port, now()))
+                db.execute("INSERT INTO nodes(id,tenant,name,country,host,port,protocol,created_at) "
+                           "VALUES(?,?,?,?,?,?,?,?)", (item, tenant, name, cc, host, port, protocol, now()))
             except sqlite3.IntegrityError:
                 raise DomainError(409, "该出口地址和端口已登记") from None
             action = "node.create"
@@ -267,7 +271,7 @@ class Store:
         else:
             hidden()
         self._log(db, actor, action, item)
-        row = db.execute("SELECT id,name,country,host,port,enabled,created_at FROM nodes WHERE id=?",
+        row = db.execute("SELECT id,name,country,host,port,protocol,enabled,created_at FROM nodes WHERE id=?",
                          (item,)).fetchone()
         return {"node": dict(row, enabled=bool(row["enabled"]))}
 
@@ -300,7 +304,6 @@ class Store:
         encrypted = result.pop("secret")
         result.pop("confirmed_ip")
         result.pop("tenant")
-        result["protocol"] = "http"
         for field in ("enabled", "node_enabled", "duplicate_ip"):
             result[field] = bool(result[field])
         result["available"] = bool(result["enabled"] and result["node_enabled"]
@@ -314,7 +317,13 @@ class Store:
                 result.update(json.loads(self._fernet.decrypt(encrypted)))
             except InvalidToken:
                 raise DomainError(503, "代理认证信息无法解密，请核对密钥") from None
+            self._protect_auth(result["host"], result["protocol"], result["username"])
         return result
+
+    @staticmethod
+    def _protect_auth(host, protocol, username):
+        require(not username or protocol == "https" or ipaddress.ip_address(host).is_private,
+                "公网代理认证需要 HTTPS 或受保护的内网链路")
 
     def proxy_config(self, actor, proxy_id):
         with self._db() as db:
@@ -397,20 +406,21 @@ class Store:
                 require(isinstance(raw, dict), "每行需要名称、国家、地址、端口和可选用户名、密码")
                 name = string(raw.get("name", ""), 80, "出口名称", required=True)
                 cc = country(raw.get("country"))
-                require(raw.get("protocol", "http") == "http", "当前只支持 HTTP 代理")
                 port = integer(raw.get("port"), 1, 65535, "端口")
                 host = ip(raw.get("host"))
                 self._permitted_host(host)
-                node = db.execute("SELECT id,country,enabled FROM nodes WHERE tenant=? AND host=? AND port=?",
+                node = db.execute("SELECT id,country,enabled,protocol FROM nodes WHERE tenant=? AND host=? AND port=?",
                                   (tenant, host, port)).fetchone()
                 require(node and node["enabled"], "请使用已登记且启用的出口节点地址和端口")
                 require(node["country"] == cc, "国家与出口节点不符")
+                require(raw.get("protocol", node["protocol"]) == node["protocol"], "协议与节点不符")
                 node_id = node["id"]
                 username = string(raw.get("username", ""), 255, "代理用户名")
                 password = raw.get("password", "")
                 require(":" not in username and isinstance(password, str) and len(password) <= 1024
                         and not re.search(r"[\x00-\x1f\x7f]", password) and (username or not password),
                         "代理认证格式不正确")
+                self._protect_auth(host, node["protocol"], username)
                 if node_id in seen or db.execute("SELECT 1 FROM proxies WHERE node_id=?", (node_id,)).fetchone():
                     entry.update(status="duplicate", message="该端点已登记")
                 elif save:

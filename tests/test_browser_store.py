@@ -99,6 +99,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.call(ADMIN, "GET", path)["profile"]["owner_id"], LI["id"])
         self.assertNotIn("secret", self.items(YU, "/proxies")[0])
 
+    def test_public_auth_requires_https_and_respects_registered_protocol(self):
+        # Synthetic addresses for validation only. No sockets are opened.
+        for protocol, port in (("http", 8080), ("https", 8443)):
+            node = dict(name="测试", country="JP", host="1.1.1.1", port=port, protocol=protocol)
+            self.call(ADMIN, "POST", "/nodes", **node)
+            row = dict(node, username="user", password=SECRET)
+            imported = self.call(LI, "POST", "/proxies/import", rows=[row])["items"][0]
+            if protocol == "http":
+                self.assertEqual(imported["status"], "error")
+                self.assertNotIn(SECRET, str(imported))
+            else:
+                self.assertEqual(imported["status"], "imported")
+                self.assertEqual(self.s.proxy_config(LI, imported["id"])["protocol"], "https")
+
     def test_health_recheck_and_country(self):
         proxy = self.proxy()
         for ip, cc, err, state in (("", "", SECRET, "error"), ("203.0.113.2", "", "", "unknown"),

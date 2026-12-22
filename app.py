@@ -3652,6 +3652,7 @@ ADMIN_NAMES = [item.strip() for item in os.environ.get("DRAMA_ADMIN_NAMES", DEFA
 
 
 MODULE_PERMISSIONS = {
+    "browser_identities": "浏览器身份",
     "drama_pay_rank": "短剧付费 TOP100",
     "vividdrama_library": "VividDrama 短剧库（3620）",
     "moboreels_library": "Moboreels 短剧库",
@@ -3744,6 +3745,7 @@ MODULE_PERMISSIONS = {
 
 
 DEFAULT_USER_PERMISSIONS = {
+    "browser_identities": False,
     "drama_pay_rank": False,
     "vividdrama_library": False,
     "moboreels_library": False,
@@ -56007,7 +56009,8 @@ def load_navigation_config():
         from features.x_video_publish.navigation import ensure_navigation as ensure_x_video_navigation
         from features.pipeline_dispatch.monitor import ensure_navigation as ensure_pipeline_navigation
         groups = ensure_drama_pay_navigation(ensure_report_navigation(ensure_moboreels_navigation(ensure_socialkit_navigation(filter_navigation(ensure_pipeline_navigation(ensure_x_video_navigation(ensure_navigation(json.load(handle)))))))))
-        return ensure_vivid_navigation(groups)
+        from features.browser_identities.access import navigation as browser_navigation
+        return browser_navigation(ensure_vivid_navigation(groups))
 
 
 def navigation_item_access(session, item_key, config):
@@ -94544,6 +94547,11 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
             self._send_report_auth_status()
             return
 
+        if parsed.path == "/api/ui/browser-session":
+            from features.browser_identities.access import session_response
+            status, payload = session_response(self, globals())
+            json_response(self, status, payload, no_store=True)
+            return
         if parsed.path == "/api/ui/topbar":
             json_response(self, 200, self._auth_payload())
             return
