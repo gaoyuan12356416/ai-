@@ -8,7 +8,6 @@ import grant_913 as g
 import schedule_913 as s
 import grant_rotation as rot
 from fb_targets import TARGETS, BM, choose
-from compare_grant import Comparison,ORIGINAL
 import engine
 
 class Rotation(unittest.TestCase):
@@ -66,6 +65,57 @@ class Rotation(unittest.TestCase):
         self.assertFalse(self.process("1000"))
         self.assertEqual(fb.grant("1000")[0],'9')
         self.assign.assert_called_once()
+    def test_explicit_page_selection_by_required_scope(self):
+        token=self.gs['8']
+        t=TARGETS['9']
+        token.c.headers={'Authorization':'Bearer unit-test'}
+        selected=dict(user_id=t.graph,is_valid=True,granular_scopes=[
+            dict(scope='business_management',target_ids=['9000']),
+            dict(scope='pages_show_list',target_ids=['1000','1001','1003']),
+            dict(scope='pages_read_engagement',target_ids=['1001','1002','1003']),
+            dict(scope='pages_read_user_content',target_ids=['1001','1002']),
+            dict(scope='pages_manage_engagement')])
+        token.api.side_effect=[dict(id=t.graph),
+            dict(data=[dict(permission=k,status='granted') for k in rot.REQUIRED]),
+            dict(data=[dict(id=t.member,business=dict(id=BM))]),dict(data=selected)]
+        self.assertEqual(rot.check_member(token,'9'),{'1001'})
+        token.api.assert_called_with('debug_token',input_token='unit-test')
+        with self.assertRaises(g.Failure):rot.selected_pages(selected,TARGETS['1'].graph)
+        with self.assertRaises(g.Failure):rot.selected_pages(dict(selected,granular_scopes=None),t.graph)
+        selected['granular_scopes']=[dict(scope='pages_read_user_content')]
+        self.assertIsNone(rot.selected_pages(selected,t.graph))
+        selected['granular_scopes'][0]['target_ids']=[]
+        self.assertEqual(rot.selected_pages(selected,t.graph),set())
+    def test_skip_only_unselected_recipients_and_recheck_after_consent(self):
+        self.gs.selections={'9':{'1001'},'73':{'1001'}}
+        self.state['cursor']=2
+        self.assertTrue(self.process('1000'))
+        self.assertEqual(fb.grant('1000')[0],'913')
+        self.state['cursor']=2
+        self.assertTrue(self.process('1001'))
+        self.assertEqual(fb.grant('1001')[0],'9')
+        self.gs.actors={'9','73'}
+        self.assertFalse(self.process('1002'))
+        self.assertEqual(self.state['jobs']['1002']['status'],'retry')
+        self.gs.selections['73'].add('1002')
+        self.assertTrue(self.process('1002'))
+        self.assertEqual(fb.grant('1002')[0],'73')
+        self.assertEqual(self.assign.call_count,3)
+    def test_accepted_assignment_without_page_scope_stays_bound_until_read(self):
+        self.state['cursor']=2
+        self.check.side_effect=g.Failure('graph_400_100_0')
+        with self.assertRaises(g.Failure):self.process('1000')
+        self.gs.selections['9']=set()
+        self.assertFalse(self.process('1000'))
+        self.assertEqual(s.previous('1000')['probe']['error'],'page_not_selected')
+        self.assertEqual(self.state['jobs']['1000']['status'],'pending')
+        self.assertIsNone(fb.grant('1000'))
+        self.check.assert_called_once()
+        self.gs.selections['9']={'1000'}
+        self.check.side_effect=None
+        self.assertFalse(self.process('1000'))
+        self.assertEqual(fb.grant('1000')[0],'9')
+        self.assign.assert_called_once()
     def test_no_grant_for_non_ai_or_restored_access(self):
         self.pages.pop("1001")
         self.assertFalse(self.process("1001"))
@@ -83,56 +133,6 @@ class Rotation(unittest.TestCase):
         self.assertEqual(self.assign.call_args.args[-1],TARGETS["913"].member)
         self.assertEqual(self.state['phase'],'cooldown')
         self.assertIsNone(fb.grant("1000"))
-    def test_single_requested_comparison_never_releases_batch(self):
-        self.state.update(phase='cooldown',blocked_at=ORIGINAL,next=ORIGINAL+175000)
-        g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008'))
-        def submit(actor,page):
-            return s.process(self.state,self.gs,self.db,self.pages,set(),page,True,
-                             comparison=Comparison(actor,page,['ANALYZE']))
-        with patch.object(g,'ts',return_value=ORIGINAL+80000):
-            with self.assertRaises(g.Failure):submit('1','1002')
-            self.assertTrue(submit('9','1000'))
-            with self.assertRaises(g.Failure):submit('1','1002')
-            self.assertEqual(self.state['phase'],'cooldown')
-            self.assertFalse(s.previous('1000')['recovery_probe'])
-        with patch.object(g,'ts',return_value=ORIGINAL+80200):
-            with self.assertRaises(g.Failure):submit('9','1001')
-            self.assertTrue(submit('1','1002'))
-        self.assertEqual(self.sent,[('1000',TARGETS['9'].member),('1002',TARGETS['1'].member)])
-        self.assertEqual(self.state['cursor'],0)
-        self.assertTrue(s.MARKER.exists())
-    def test_new_limit_cancels_comparison(self):
-        self.state.update(phase='cooldown',blocked_at=ORIGINAL,next=ORIGINAL+175000)
-        trial=Comparison('9','1000',['ANALYZE'])
-        with patch.object(g,'ts',return_value=ORIGINAL+80000):
-            g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008',after=100000))
-            with self.assertRaises(g.Failure):trial.check(self.state,'1000',['ANALYZE'])
-            g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008'))
-            self.assign.side_effect=g.Failure('graph_400_368_1390008')
-            s.process(self.state,self.gs,self.db,self.pages,set(),'1000',True,comparison=trial)
-            self.assertEqual(self.state['blocked_at'],ORIGINAL+80000)
-            with self.assertRaises(g.Failure):Comparison('1','1001',[]).check(self.state,'1001',[])
-            self.assign.assert_called_once()
-    def test_bm_confirmation_does_not_depend_on_other_recipients_page_token(self):
-        self.state.update(phase='cooldown',blocked_at=ORIGINAL,next=ORIGINAL+175000)
-        g.atomic(s.MARKER,dict(at=ORIGINAL,reason='graph_400_368_1390008'))
-        self.check.side_effect=g.Failure('graph_400_100_0')
-        with patch.object(g,'ts',return_value=ORIGINAL+80000):
-            with self.assertRaisesRegex(g.Failure,'graph_400_100_0'):
-                s.process(self.state,self.gs,self.db,self.pages,set(),'1000',True,
-                          comparison=Comparison('9','1000',['ANALYZE']))
-        with patch.object(g,'ts',return_value=ORIGINAL+80200):
-            r=s.previous('1000')
-            self.assertFalse(s.verified(r))
-            self.assertEqual(self.state['jobs']['1000']['status'],'pending')
-            second=Comparison('1','1001',[])
-            second.check(self.state,'1001',[])
-            for edit in (dict(result='unknown'),dict(confirmed=False),dict(revoked=True),
-                         dict(observed=['ANALYZE'])):
-                g.atomic(g.RECEIPTS/'1000.json',dict(r,**edit))
-                with self.assertRaisesRegex(g.Failure,'first_not_verified'):
-                    second.check(self.state,'1001',[])
-            self.assign.assert_called_once()
     def test_sealed_ai_scope_and_migration(self):
         old=dict(self.state,scope=g.SNAPSHOT)
         with patch.object(g,'scope',return_value=set(self.pages)):

@@ -131,6 +131,11 @@ def check_result(gs,p,r,job,ids=None):
     r.pop('probe',None)
     publish(p,r,job)
     if r['confirmed']:
+        if ids and not gs.covers(actor,p):
+            r['probe']=dict(read_ok=False,error='page_not_selected')
+            publish(p,r,job)
+            job['error']='page_not_selected'
+            return False
         r['probe']=g.comments(gs[target.info],p,ids) if ids else g.comments(gs['379'],p)
         publish(p,r,job)
     return verified(r)
@@ -146,7 +151,7 @@ def release(s,p):
         if mark['at']==s['blocked_at']:
             os.replace(MARKER,g.ROOT/('restriction-'+str(mark['at'])+'.json'))
 
-def process(s,gs,d,live,disabled,p,can_write,*,comparison=None):
+def process(s,gs,d,live,disabled,p,can_write):
     """Return true only if an actual assignment request was sent."""
     job=s['jobs'][p]
     rotating=s.get('mode')=='ai'
@@ -182,20 +187,16 @@ def process(s,gs,d,live,disabled,p,can_write,*,comparison=None):
     if not can_write:
         update(job,'ready')
         return False
-    if comparison:
-        actor,next_cursor=comparison.actor,s['cursor']
-        g.require(rotating and not r and actor in gs.actors and
-                  (TARGETS[actor].graph,p) not in disabled,'ineligible_recipient')
-    else:
-        actor,next_cursor=rotation.candidate(s,gs,p,disabled,r) if rotating else ('913',0)
+    actor,next_cursor=rotation.candidate(s,gs,p,disabled,r) if rotating else ('913',0)
     if not actor:
         if s['phase']=='cooldown':update(job,'retry',INTERVAL,'pilot_not_eligible')
+        elif rotating and any((t.graph,p) not in disabled for t in TARGETS.values()):
+            update(job,'retry',REVIEW_DELAY,'no_eligible_recipient')
         else:update(job,'revoked')
         return False
     target=TARGETS[actor]
     before=g.pair(gs,p,target.member) if rotating else g.pair(gs,p)
     desired=g.tasks_for(before)
-    if comparison:comparison.check(s,p,before)
     pilot=s['phase']=='cooldown'
     path=g.RECEIPTS/(p+'.json')
     if r:log('previous',page=p,receipt=r)
@@ -209,18 +210,12 @@ def process(s,gs,d,live,disabled,p,can_write,*,comparison=None):
         check_result(gs,p,entry,job,ids)
         return False
     g.require(not PAUSE.exists() and needs_grant(),'status_changed')
-    if comparison:
-        # A single manually requested comparison does not advance or release
-        # the original 913 batch. The scheduler never supplies this argument.
-        comparison.check(s,p,before)
-        entry.update(comparison=True,writer='1')
-        s.setdefault('member_trials',{})[actor]=p
-    elif MARKER.exists():
+    if MARKER.exists():
         m=g.read(MARKER)
         g.require(pilot and s['blocked_at']==m['at'] and
                   g.ts()>=m['at']+max(COLD,m.get('after',0)),'new_restriction')
     g.require(g.ts()-s['last_write']>=GAP,'spacing')
-    entry.update(result='intent',recovery_probe=pilot and not comparison)
+    entry.update(result='intent',recovery_probe=pilot)
     update(job,'pending',REVIEW_DELAY,'intent')
     s['last_write']=g.ts()
     if rotating:s['cursor']=next_cursor
@@ -245,7 +240,7 @@ def process(s,gs,d,live,disabled,p,can_write,*,comparison=None):
         atomic(path,entry)
         log('response',page=p,result=entry['result'])
     time.sleep(2)
-    if check_result(gs,p,entry,job,ids) and entry['recovery_probe'] and entry['result'] in ('accepted','unknown'):
+    if check_result(gs,p,entry,job,ids) and pilot and entry['result'] in ('accepted','unknown'):
         release(s,p)
     return True
 

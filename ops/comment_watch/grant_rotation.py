@@ -10,7 +10,23 @@ from fb_targets import TARGETS,ROTATION,choose,owner
 
 NEEDS=("missing_pages_read_user_content","no_page_authorization","http_400:190","http_401:190")
 SCOPE=g.ROOT/'scope-ai.json'
-REQUIRED={'pages_show_list','pages_read_user_content','pages_manage_engagement'}
+REQUIRED={'pages_show_list','pages_read_engagement','pages_read_user_content','pages_manage_engagement'}
+
+def selected_pages(data,graph):
+    """Intersect only explicit Page selections. No list still needs a real read."""
+    g.require(isinstance(data,dict) and data.get('is_valid') is True and
+              data.get('user_id')==graph,'scope_identity')
+    selected=None
+    scopes=data.get('granular_scopes',[])
+    g.require(isinstance(scopes,list),'invalid_scope_targets')
+    for item in scopes:
+        g.require(isinstance(item,dict),'invalid_scope_targets')
+        if item.get('scope') not in REQUIRED or 'target_ids' not in item:continue
+        ids=item['target_ids']
+        g.require(isinstance(ids,list) and all(isinstance(p,str) and p.isdecimal() for p in ids),
+                  'invalid_scope_targets')
+        selected=set(ids) if selected is None else selected.intersection(ids)
+    return selected
 
 def check_member(token,actor):
     target=TARGETS[actor]
@@ -21,12 +37,21 @@ def check_member(token,actor):
         memberships=token.api('me/business_users',fields='id,business,role',limit=200).get('data',[])
         g.require(any(x['id']==target.member and x.get('business',{}).get('id')==g.BM
                       for x in memberships),'wrong_member')
+        # Read this user's own scope selections once per batch, never log the request.
+        credential=token.c.headers['Authorization'].removeprefix('Bearer ')
+        data=token.api('debug_token',input_token=credential).get('data') or {}
+        return selected_pages(data,target.graph)
 
 class Sessions(dict):
     def __init__(self):
         super().__init__()
         self.actors=set()
         self.errors={}
+        self.selections={}
+
+    def covers(self,actor,page):
+        selected=self.selections.get(actor)
+        return selected is None or page in selected
 
 def connect(disabled):
     rows=g.fetch(disabled,rotate=True)
@@ -39,7 +64,7 @@ def connect(disabled):
             try:
                 g.require(t.info in rows and rows[t.info][:2]==(a,t.graph),'operator_missing')
                 if t.info not in gs:gs[t.info]=g.Graph(rows[t.info][2])
-                check_member(gs[t.info],a)
+                gs.selections[a]=check_member(gs[t.info],a)
                 gs.actors.add(a)
             except g.Failure as exc:
                 # Never switch recipients on a platform restriction.
@@ -108,9 +133,9 @@ def candidate(s,gs,p,disabled,r):
     if prior or s['phase']=='cooldown':
         a=prior or '913'
         g.require(a in gs.actors,'recipient_unavailable')
-        if (TARGETS[a].graph,p) in disabled:return None,s['cursor']
+        if (TARGETS[a].graph,p) in disabled or not gs.covers(a,p):return None,s['cursor']
         return a,(1 if s['phase']=='cooldown' else s['cursor'])
-    return choose(s['cursor'],gs.actors,disabled,p)
+    return choose(s['cursor'],{a for a in gs.actors if gs.covers(a,p)},disabled,p)
 
 def summary(s):
     return dict(operators=list(TARGETS),by_operator=dict(Counter(
