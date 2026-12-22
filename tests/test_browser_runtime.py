@@ -1,0 +1,177 @@
+"""Runtime boundary tests. Docker smoke is opt-in and never forwards requests."""
+import base64
+import contextlib
+import json
+import os
+import queue
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from features.browser_identities import runtime
+from features.browser_identities.node.relay import upstream_headers
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_docker_failure_is_unknown(self):
+        with tempfile.TemporaryDirectory() as root:
+            service = runtime.Runtime(root)
+            with patch.object(subprocess, "run", side_effect=OSError):
+                with self.assertRaises(RuntimeError):
+                    service.inspect("a")
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 1, stderr="Error: No such object: aib-test-chrome")):
+                self.assertEqual("stopped", service.inspect("a")["state"])
+
+    def test_corrupt_or_foreign_container_never_removed(self):
+        with tempfile.TemporaryDirectory() as root:
+            service = runtime.Runtime(root)
+            for unrelated in ("x", "another-name"):
+                with patch.object(runtime, "_docker", return_value="a" * 64 + " exited " + unrelated) as cli:
+                    with self.assertRaises(RuntimeError):
+                        service.stop("a")
+                    self.assertEqual(1, cli.call_count)
+
+    def test_only_isolated_chrome_mounts_and_no_secrets_in_cli(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(os, "chown", create=True):
+            service = runtime.Runtime(root)
+            service.transient = Path(root) / "run"
+            with service._locked("a") as desktop, patch.object(runtime, "_docker") as cli, \
+                    patch.object(runtime, "_socket", return_value=True):
+                desktop.create("sha256:fixture", {"password": "protected-credential"}, "private-UA")
+                relay, chrome = [" ".join(call.args) for call in cli.call_args_list]
+                self.assertIn("--network none", chrome)
+                self.assertIn("--cap-drop ALL", chrome)
+                self.assertIn("--read-only", chrome)
+                self.assertNotIn("relay.json", chrome)
+                self.assertNotIn("/home/browser", relay)
+                self.assertNotIn("private-UA", chrome + relay)
+                self.assertNotIn("protected-credential", chrome + relay)
+                self.assertIn("dst=/egress,readonly", chrome)
+                self.assertNotIn("docker.sock", chrome + relay)
+                self.assertNotIn("--privileged", chrome + relay)
+
+    def test_proxy_credentials_and_destination_limits(self):
+        incoming = (b"CONNECT identity.test:443 HTTP/1.1\r\nHost: identity.test\r\n"
+                    b"Proxy-Authorization: client-value\r\n\r\n")
+        sent = upstream_headers(incoming, b"user:pass")
+        self.assertNotIn(b"client-value", sent)
+        self.assertIn(b"Proxy-Authorization: Basic " + base64.b64encode(b"user:pass"), sent)
+        self.assertEqual(sent.count(b"Proxy-Authorization:"), 1)
+        for destination in (b"169.254.169.254", b"169.254.0.23", b"127.0.0.1", b"10.0.0.1",
+                            b"localhost.", b"[::1]", b"metadata.tencentyun.com", b"2130706433"):
+            with self.subTest(destination=destination), self.assertRaises(ValueError):
+                upstream_headers(incoming.replace(b"identity.test", destination), b"")
+        for bad in ("metadata.tencentyun.com", "169.254.0.23", "0.0.0.0", "8.8.8.8"):
+            with self.assertRaises(RuntimeError):
+                runtime._proxy_config(dict(host=bad, port=8080, username="user"))
+        self.assertEqual("https", runtime._proxy_config(dict(
+            host="8.8.8.8", port=443, protocol="https", username="user"))["protocol"])
+
+
+class FixtureProxy(BaseHTTPRequestHandler):
+    """Serve identity.test locally. Never connect to a destination or use DNS."""
+    def log_message(self, *_):
+        pass
+
+    def do_CONNECT(self):
+        self.send_error(403)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.hostname != "identity.test":
+            self.send_error(403)
+            return
+        self.send_response(200)
+        if url.path == "/login":
+            self.send_header("Set-Cookie", f"demo={self.server.uid}; Max-Age=3600; Path=/")
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+        if url.path in ("/login", "/status"):
+            self.server.events.put((url.path, self.headers.get("User-Agent"),
+                                    self.headers.get("Proxy-Authorization"),
+                                    self.headers.get("Cookie")))
+
+
+@contextlib.contextmanager
+def fixture(uid):
+    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureProxy) as server:
+        server.uid, server.events = uid, queue.Queue()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@unittest.skipUnless(os.getenv("BROWSER_DOCKER_TEST_ROOT"), "requires isolated Linux Docker test node")
+class DockerSmoke(unittest.TestCase):
+    def visit(self, instance, server, path):
+        subprocess.run([
+            "docker", "exec", instance, "google-chrome-stable",
+            "--user-data-dir=/home/browser/data", "http://identity.test" + path,
+        ], check=True, timeout=20, stdout=subprocess.DEVNULL)
+        while True:
+            requested, ua, creds, cookie = server.events.get(timeout=12)
+            if requested == path:
+                break
+        self.assertEqual("DesktopQA-" + server.uid, ua)
+        expected = base64.b64encode(f"{server.uid}:fixture".encode()).decode()
+        self.assertEqual("Basic " + expected, creds)
+        if path == "/status":
+            self.assertEqual("demo=" + server.uid, cookie)
+        elif path == "/login":
+            self.assertIsNone(cookie)
+
+    def test_two_desktops_restart_and_verified_exit(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["BROWSER_DOCKER_TEST_ROOT"]) as root, \
+                fixture("a") as a, fixture("b") as b, contextlib.ExitStack() as cleanup:
+            service = runtime.Runtime(root)
+            profiles = {}
+            for server in (a, b):
+                uid = server.uid
+                profile = {"id": uid, "ua": "DesktopQA-" + uid}
+                proxy = dict(host="127.0.0.1", port=server.server_port,
+                             username=uid, password="fixture")
+                cleanup.callback(service.stop, uid)
+                started = service.ensure(profile, proxy)
+                self.assertEqual("running", started["state"])
+                ident = started["instance_id"]
+                self.assertEqual(ident, runtime.Runtime(root).ensure(profile, proxy)["instance_id"])
+                path, _, control = service.target(uid, False)
+                self.assertNotEqual(control, service.target(uid, True)[2])
+                with socket.socket(socket.AF_UNIX) as rfb:
+                    rfb.settimeout(5)
+                    rfb.connect(path)
+                    self.assertEqual(b"RFB 003.008\n", rfb.recv(12))
+                info = json.loads(subprocess.check_output(["docker", "inspect", ident]))[0]
+                self.assertEqual("none", info["HostConfig"]["NetworkMode"])
+                self.assertFalse(info["HostConfig"]["Privileged"])
+                self.assertFalse(info["NetworkSettings"]["Ports"])
+                self.visit(ident, server, "/login")
+                profiles[uid] = (ident, profile, proxy)
+            self.assertNotEqual(service.target("a", True)[0], service.target("b", True)[0])
+            for server in (a, b):
+                self.visit(profiles[server.uid][0], server, "/status")
+            self.assertFalse(service.stop("a")["running"])
+            self.assertEqual(profiles["b"][0], service.inspect("b")["instance_id"])
+            old, profile, proxy = profiles["a"]
+            second = service.ensure(profile, proxy)["instance_id"]
+            self.assertNotEqual(old, second)
+            self.visit(second, a, "/status")
+            self.visit(profiles["b"][0], b, "/status")
+
+
+if __name__ == "__main__":
+    unittest.main()
