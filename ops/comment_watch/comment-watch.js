@@ -2,7 +2,7 @@
 "use strict";
 const el=id=>document.getElementById(id);
 const labels={fb:"Facebook",youtube:"YouTube",tt:"TikTok",x:"X"};
-const status={verified:"已确认屏蔽",pending:"待核实",accepted:"已受理，待回查",failed:"失败",skipped:"已处理或放行",restoring:"恢复中",restored:"已手动恢复"};
+const status={verified:"已确认屏蔽",pending:"待核实",accepted:"已受理，待回查",failed:"失败",skipped:"已处理或放行",restoring:"恢复中",restored:"已手动恢复",own_comment:"自营评论已保留",own_reply:"自营回复已保留"};
 const expanded=new Set(),sending=new Set();
 let selected,pollTimer;
 let auth={},state,dirty=false;
@@ -168,6 +168,11 @@ function draw(){
    if(e.no_page_authorization)box.append(node("p",e.no_page_authorization+" 个主页无可用发布授权"));
   }
   box.append(node("p","待核实 "+((n.pending||0)+(n.accepted||0))+" · 处置失败 "+(n.failed||0)));
+  if(lane==="fb"&&v.heartbeat){
+   const roots=n.own_comment||0,replies=n.own_reply||0;
+   box.append(node("p","自营评论已保留 "+(roots+replies)+" 条 · 顶层 "+roots+" · 回复 "+replies));
+   box.append(node("small","仅统计含名单外链接的主页自发评论和回复。"));
+  }
   if(n.restored||n.restoring)box.append(node("p","手动恢复 "+(n.restored||0)+" · 恢复待核实 "+(n.restoring||0)));
   if(v.review_error)box.append(node("p","评论原文暂不可用，请稍后刷新。","restore-failed"));
   box.append(node("p",v.fault||("最近巡检 "+date(v.last))));
@@ -211,7 +216,7 @@ el("authButton").onclick=()=>UiTopbar.handleAuthAction({auth});
 el("names").oninput=edit;el("undo").onclick=reset;el("filter").onchange=renderRows;
 el("save").onclick=async()=>{
  const domains=el("names").value;
- if(!domains.trim()&&!confirm("清空后，所有带链接的新评论都会被屏蔽。确认保存？"))return;
+ if(!domains.trim()&&!confirm("清空后，其他用户带链接的新评论和回复都会被屏蔽。确认保存？"))return;
  el("save").disabled=true;
  try{const s=await api("rules",{domains,version:state.config.version});
  state.config=s.config;dirty=false;draw();el("result").textContent="白名单已更新。"}

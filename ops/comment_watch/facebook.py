@@ -120,7 +120,7 @@ def fbcomment(t,post):
     link=a.get("url") if a.get("type") in SHARE_TYPES else ""
     return Comment(t["id"],timestamp(t["created_time"]),t.get("message",""),post,
         (t.get("parent") or {}).get("id",""),t.get("is_hidden") is True, (link,) if link else (),
-        share_card=share_card(a))
+        share_card=share_card(a),author_id=str((t.get("from") or {}).get("id") or ""))
 
 class Facebook(Monitor):
     limited=False
@@ -226,11 +226,15 @@ class Facebook(Monitor):
         self.api(c.id,"POST",is_hidden="false")
 
     def lookup(self,c):
-        t=self.api(c.id,fields=FIELDS)
+        # Request the author only on the existing per-candidate read. The
+        # parent author and the post owner do not identify a reply's author.
+        t=self.api(c.id,fields=FIELDS+",from{id}")
         if t.get("id")!=c.id:raise Fault("comment_mismatch")
         self.can_hide=t.get("can_hide")
-        if not t.get("is_hidden") and self.can_hide is False and len(self.creds)<2:raise Fault("cannot_hide")
-        return fbcomment(t,c.post)
+        fresh=fbcomment(t,c.post)
+        if not fresh.hidden and self.can_hide is False and len(self.creds)<2 and not self.owner_state(fresh):
+            raise Fault("cannot_hide")
+        return fresh
 
     def hide(self,c):
         # Only use the exact Page identity selected during read. A permission rejection
@@ -242,6 +246,11 @@ class Facebook(Monitor):
                 try:
                     if self.api("me",fields="id").get("id")!=self.account:continue
                     fresh=self.lookup(c)
+                    # A second credential can reveal an author omitted on the first read.
+                    owner=self.owner_state(fresh)
+                    if owner:
+                        self.client.headers["Authorization"]="Bearer "+self.creds[key]
+                        return owner
                     if fresh.hidden:
                         self.pos["operator"]=candidate
                         return "verified"

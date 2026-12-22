@@ -16,6 +16,7 @@ from rules import allowed, domains
 BASE = Path(os.environ.get("WATCH_ROOT","/mnt/data-disk/comment-watch"))
 POLICY = BASE/"policy"/"rules.json"
 LANES = ("fb","youtube","tt","x")
+OWNER_STATES = ("own_comment","own_reply")
 env = os.environ
 clock = time.time
 
@@ -103,6 +104,8 @@ class Comment:
     original: str=None
     # Display metadata is separate from link detection and existing receipt keys.
     share_card: tuple=()
+    # Read-time identity only. Never store a visitor ID or change receipt keys.
+    author_id: str=""
 
     @property
     def body(self):
@@ -174,6 +177,10 @@ class Monitor:
     def in_window(self,c):
         return self.config["start"]<=c.when<=clock()+120
 
+    def owner_state(self,c):
+        if self.lane=="fb" and c.author_id and c.author_id==self.account:
+            return "own_reply" if c.parent else "own_comment"
+
     def visit(self,c):
         self.checked+=1
         if not c.id or c.hidden or not self.in_window(c):
@@ -183,7 +190,7 @@ class Monitor:
             return
         key=(self.account,c.id)
         previous=self.db.execute("select state,check_at from events where account=? and cid=?",key).fetchone()
-        if previous and (previous[0] in ("verified","accepted","pending","restoring") or previous[1]>clock()):
+        if previous and (previous[0] in ("verified","accepted","pending","restoring",*OWNER_STATES) or previous[1]>clock()):
             return
         restored=previous and previous[0]=="restored"
         if restored and not self.changed(c):return
@@ -215,7 +222,7 @@ class Monitor:
             published=excluded.published,domain=excluded.domain,fingerprint=excluded.fingerprint,
             state=excluded.state,reason=excluded.reason,updated=excluded.updated,
             check_at=excluded.check_at,version=excluded.version
-            where events.state not in ('restoring','restored','verified')""",
+            where events.state not in ('restoring','restored','verified','own_comment','own_reply')""",
             (self.account,c.id,c.parent,c.post,c.when,", ".join(bad)[:512],c.key(),state,error,
              int(clock()),int(clock())+delay,self.config["version"]))
         if state=="failed":
@@ -236,6 +243,11 @@ class Monitor:
         with self.db:
             if not self.reserve(c,bad):return
             self.capture(c)
+            # Finalize locally in the same transaction, before any hide request.
+            owner=self.owner_state(c)
+            if owner:
+                self.save(c,owner,blocked=bad)
+                return
         try:
             result=self.hide(c)
         except Exception as e:
@@ -243,8 +255,8 @@ class Monitor:
             self.save(c,"pending" if ambiguous else "failed",reason(e),900,bad)
             self.err=reason(e)
             return
-        if result=="verified":
-            self.save(c,"verified","",0,bad)
+        if result=="verified" or result in OWNER_STATES:
+            self.save(c,result,"",0,bad)
             return
         self.save(c,"accepted" if result=="accepted" else "pending","readback",240,bad)
         try:

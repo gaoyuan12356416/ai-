@@ -16,11 +16,11 @@
 <div id="body" hidden>
 <section id="platforms" aria-label="各平台巡检状态"></section>
 <section class="box"><div class="line"><h2>域名白名单</h2><span id="version"></span></div>
-<p>每行一个域名，同时放行其子域名。同一条评论中只要出现一个名单外链接，就会屏蔽整条评论。修改后不会恢复已屏蔽的评论。</p>
+<p>每行一个域名，同时放行其子域名。Facebook 主页在自己帖子下发的评论和回复一律保留。其他用户的评论和回复只要包含一个名单外链接，就会屏蔽整条。修改白名单不会恢复已屏蔽的评论。</p>
 <div class="grid"><div><textarea id="names" rows="7" spellcheck="false" aria-label="允许的域名" readonly></textarea>
 <div class="line"><small id="count"></small><div id="controls" hidden><button id="undo" class="btn btn-secondary">放弃修改</button> <button id="save" class="btn btn-primary">保存白名单</button></div></div>
 <div id="result" role="status"></div></div><div id="preview" hidden><h3>试判评论</h3>
-<p>按左侧当前内容判断，未保存的修改也可试用。不会打开链接或改变评论。</p>
+<p>按普通用户的评论试判，使用左侧当前白名单。不会打开链接或改变评论。</p>
 <textarea id="sample" rows="3" aria-label="待试判的评论" placeholder="粘贴含链接的评论…"></textarea>
 <button id="test" class="btn btn-secondary">查看判断结果</button><div id="verdict" role="status"></div></div></div>
 </section>
@@ -41,4 +41,4 @@
 </dialog>
 </main></div>
 <script src="/quick-nav.js?v=1221cw"></script><script src="/ui-topbar.js?v=128bb66e533b"></script>
-<script src="/comment-watch.js?v=1222-cards"></script></body></html>
+<script src="/comment-watch.js?v=1222-owner"></script></body></html>
