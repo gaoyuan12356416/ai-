@@ -7,7 +7,7 @@ RequiresMountsFor=/mnt/data-disk/navigation-editor
 User=ai-nav-layout
 Group=ai-nav-layout
 WorkingDirectory=/run/navigation-editor-code
-Environment=NAV_DB=/mnt/data-disk/navigation-editor/data/layout.sqlite3
+Environment=NAV_DB=/run/navigation-editor-data/layout.sqlite3
 ExecStart=/usr/bin/python3 -B layout_server.py
 Restart=on-failure
 RestartSec=3
@@ -22,8 +22,8 @@ RestrictAddressFamilies=AF_INET AF_UNIX
 TemporaryFileSystem=/mnt/data-disk:mode=0755
 TemporaryFileSystem=/var/lib:ro
 BindReadOnlyPaths=@CODE@:/run/navigation-editor-code
-BindPaths=/mnt/data-disk/navigation-editor/data
-ReadWritePaths=/mnt/data-disk/navigation-editor/data
+BindPaths=/mnt/data-disk/navigation-editor/data:/run/navigation-editor-data
+ReadWritePaths=/run/navigation-editor-data
 InaccessiblePaths=-/usr/share/nginx/html -/etc/nginx
 
 [Install]
