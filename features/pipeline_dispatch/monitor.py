@@ -8,7 +8,7 @@ import os
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .monitor_contract import CHANNELS, CHANNEL_MODULES, STAGES, STATUSES, WINDOWS
+from .monitor_contract import CHANNELS, CHANNEL_MODULES, PRODUCTS, STAGES, STATUSES, TIMEZONES, WINDOWS
 
 PREFIX = "/api/pipeline-monitor/"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -108,13 +108,13 @@ def trusted_actor(session, app):
 
 def filters_from_query(query):
     parsed = parse_qs(query, keep_blank_values=True, max_num_fields=12)
-    allowed = {"window", "channel", "stage", "status", "host_id", "cursor", "limit"}
+    allowed = {"window", "timezone", "product", "channel", "stage", "status", "host_id", "cursor", "limit"}
     if set(parsed) - allowed or any(len(values) != 1 for values in parsed.values()):
         raise MonitorError("invalid_request", "查询参数无效")
     result = {key: values[0] for key, values in parsed.items() if values[0] != ""}
     result.setdefault("window", "today")
     for key, choices in (("window", WINDOWS), ("channel", CHANNELS), ("stage", STAGES),
-                         ("status", STATUSES)):
+                         ("status", STATUSES), ("timezone", TIMEZONES), ("product", PRODUCTS)):
         if key in result and result[key] not in choices:
             raise MonitorError("invalid_request", "查询参数无效")
     if "host_id" in result and not valid_host_id(result["host_id"]):

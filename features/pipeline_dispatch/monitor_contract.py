@@ -9,6 +9,8 @@ CHANNELS = ("x", "fb", "tt", "youtube")
 STAGES = ("prepare", "publish")
 # Host IDs are enrolled dynamically; the initial two are not an allowlist.
 WINDOWS = ("today", "hour", "day", "week")
+TIMEZONES = ("Asia/Shanghai", "UTC")
+PRODUCTS = ("dramawave", "mobo")
 STATUSES = (
     "queued", "running", "ready", "completed", "published", "failed",
     "unknown", "backlog_paused",
@@ -16,7 +18,7 @@ STATUSES = (
 CHANNEL_MODULES = {
     "x": ("x_accounts",),
     "fb": ("fb_page_posts", "fb_video_publish"),
-    "tt": ("tt_posts",),
+    "tt": ("tt_posts", "tt_promotion_auto"),
     "youtube": ("youtube_auto_publish",),
 }
 TOTAL_KEYS = (

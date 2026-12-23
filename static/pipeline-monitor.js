@@ -15,7 +15,11 @@
   const e = value => String(value == null ? "" : value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const number = value => value == null || value === "" || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 1 });
   function duration(value) { if (value == null || value === "" || !Number.isFinite(Number(value))) return "—"; const seconds = Math.max(0, Number(value)); return seconds < 60 ? `${Math.round(seconds)}秒` : seconds < 3600 ? `${(seconds / 60).toFixed(1)}分` : `${(seconds / 3600).toFixed(1)}小时`; }
-  function time(value) { const stamp = value ? new Date(value) : null; return stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—"; }
+  const timezone = () => $("pmTimezone")?.value === "UTC" ? "UTC" : "Asia/Shanghai";
+  const zoneLabel = () => timezone() === "UTC" ? "UTC" : "北京时间";
+  const products = { dramawave: "DramaWave", mobo: "Mobo" };
+  const familyLabel = name => name === "promotion" ? "推广任务" : name || "";
+  function time(value) { const stamp = value ? new Date(value) : null; return stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString("zh-CN", { timeZone: timezone(), month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—"; }
   const badge = state => `<span class="pm-badge ${e(String(state || "").replace(/[^a-z_]/g, ""))}">${e(STATES[state] || state || "—")}</span>`;
   function detailUrl(value) { try { const url = new URL(value, location.origin); return value && url.origin === location.origin && /^\/[a-z0-9][a-z0-9_./-]*\.html$/i.test(url.pathname) ? url.pathname + url.search + url.hash : ""; } catch (_) { return ""; } }
   function notice(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
@@ -38,7 +42,7 @@
     if (response.headers?.get("X-AI-Stale") === "true") data.meta = { ...data.meta, offload_cache_stale: true };
     return data;
   }
-  function filters(tasks) { const values = { window: $("pmWindow").value, channel: $("pmChannel").value }; if (tasks) Object.assign(values, { stage: $("pmStage").value, status: $("pmStatus").value, host_id: $("pmHost").value, cursor, limit: "50" }); return new URLSearchParams(Object.entries(values).filter(([, v]) => v !== "")).toString(); }
+  function filters(tasks) { const values = { window: $("pmWindow").value, channel: $("pmChannel").value, timezone: timezone() === "UTC" ? "UTC" : "", product: $("pmProduct")?.value || "" }; if (tasks) Object.assign(values, { stage: $("pmStage").value, status: $("pmStatus").value, host_id: $("pmHost").value, cursor, limit: "50" }); return new URLSearchParams(Object.entries(values).filter(([, v]) => v !== "")).toString(); }
   function totals(data, expired = false) {
     const t = data.totals || {};
     $("pmTotals").innerHTML = [["waiting", "待执行", ""], ["executing", "执行中", ""], ["scheduled", "预约中", ""], ["abnormal", "异常", "alert"], ["prepared", "制作完成", ""], ["published", "发布成功", "accent"], ["backlog_paused", "历史积压暂停", "alert"]].map(([key, label, style]) => `<article class="pm-stat ${style}" data-stat-key="${key}"><span class="pm-stat-label">${label}${expired && ["prepared", "published"].includes(key) ? " · 历史快照" : ""}</span><div class="pm-stat-value">${number(t[key])}</div></article>`).join("");
@@ -53,7 +57,7 @@
     { key: "scheduled", label: "预约中", cell: row => number(row.scheduled) },
     { key: "waiting", label: "待执行", title: "已到期、等待选材或调度执行的任务", cell: row => `${number(row.waiting)}${row.waiting_selection > 0 ? `<small>等待选材 ${number(row.waiting_selection)}</small>` : ""}` },
     { key: "executing", label: "执行中", cell: row => number(row.executing) },
-    { key: "completed", label: "已完成", cell: row => `<strong>${number(row.completed)}</strong>` },
+    { key: "completed", label: "已完成", cell: row => `<strong>${number(row.completed)}</strong>${row.promotion_completed ? `<small>含推广任务 ${number(row.promotion_completed)}</small>` : ""}` },
     { key: "abnormal", label: "范围内异常", title: "仅统计所选时间范围内仍未解决的异常，原因明细采用相同范围", cell: row => `${number(row.abnormal)}${abnormalDetails(row)}` },
     { key: "throughput_per_hour", label: "吞吐", title: "最近 1 小时成功完成数（条/小时）", cell: row => number(row.throughput_per_hour) },
     { key: "avg_duration_seconds", label: "平均耗时", cell: row => duration(row.avg_duration_seconds) },
@@ -77,7 +81,7 @@
   function renderSummarySnapshot() {
     const reason = summaryExpiryReason(), expired = !!reason;
     summaryFreshness = reason;
-    const lastUpdate = Number.isFinite(Date.parse(summarySnapshot?.generated_at)) ? time(summarySnapshot.generated_at) + "（北京时间）" : "尚无可核实的成功更新时间";
+    const lastUpdate = Number.isFinite(Date.parse(summarySnapshot?.generated_at)) ? time(summarySnapshot.generated_at) + "（" + zoneLabel() + "）" : "尚无可核实的成功更新时间";
     notice("pmSummaryStale", expired ? `渠道汇总数据已过期：${reason}。最后成功更新：${lastUpdate}。执行中、待执行等实时计数暂不可用，显示“—”；完成数及耗时仅保留历史快照，不代表当前状态。服务器心跳独立更新。` : "");
     $("pmUpdated").textContent = expired ? `数据已过期 · 最后成功更新：${lastUpdate}` : `汇总更新于 ${lastUpdate}`;
     $("pmLiveDot").classList.toggle("stale", expired || !!summarySnapshot?.stale);
@@ -96,12 +100,12 @@
     if (data.queue_state_version !== 1) warnings.unshift("任务分类数据尚未更新，四类计数暂显示为 —。");
     if (data.stale) warnings.unshift("采集数据有延迟，以下保留最近一次可用快照。");
     notice("pmWarnings", [...new Set(warnings)].join("；"));
-    const windowLabel = data.window?.start && data.window?.end ? `${time(data.window.start)} — ${time(data.window.end)}` : $("pmWindow").selectedOptions[0].textContent;
+    const windowLabel = data.window?.start && data.window?.end ? `${time(data.window.start)} — ${time(data.window.end)} · ${zoneLabel()}` : $("pmWindow").selectedOptions[0].textContent;
     snapshotLabel("summary", expired ? `数据已过期 · 历史快照 ${windowLabel}` : windowLabel);
     const channelRows = $("pmChannelRows");
     channelRows.closest("table").querySelector("thead tr").innerHTML = '<th>渠道 / 阶段</th>' + CHANNEL_COLUMNS.map(column => `<th data-column="${column.key}"${column.title ? ` title="${e(column.title)}"` : ""}>${column.label}</th>`).join("");
     channelRows.innerHTML = (data.channels || []).map(row => `<tr><td><span class="pm-channel"><b class="pm-channel-icon">${e({ x: "X", fb: "FB", tt: "TT", youtube: "YT" }[row.channel] || "·")}</b><span><strong>${e(CHANNELS[row.channel] || row.channel)}</strong><small>${e(STAGES[row.stage] || row.stage)}</small></span></span></td>${CHANNEL_COLUMNS.map(column => `<td data-column="${column.key}">${column.cell(row)}</td>`).join("")}</tr>`).join("") || '<tr><td colspan="9" class="pm-empty">当前范围暂无可见的渠道任务数据</td></tr>';
-    $("pmSources").innerHTML = (data.sources || []).map(row => `<div class="pm-source"><strong>${e(CHANNELS[row.channel] || row.channel)}</strong><span>${e(row.family || "")}</span>${badge(row.state)}<span title="采集时间">${e(time(row.collected_at))}</span>${row.error_code ? `<span>${e(row.error_code)}</span>` : ""}</div>`).join("") || '<p class="pm-muted">尚无采集状态，等待采集器上报。</p>';
+    $("pmSources").innerHTML = (data.sources || []).map(row => `<div class="pm-source"><strong>${e(CHANNELS[row.channel] || row.channel)}</strong><span>${e(familyLabel(row.family))}</span>${badge(row.state)}<span title="采集时间">${e(time(row.collected_at))}</span>${row.error_code ? `<span>${e(row.error_code)}</span>` : ""}</div>`).join("") || '<p class="pm-muted">尚无采集状态，等待采集器上报。</p>';
     $("pmEfficiencyRows").innerHTML = (data.channels || []).map(row => { const phases = (data.efficiency || []).filter(p => p.channel === row.channel && p.stage === row.stage); return `<tr><td>${e(CHANNELS[row.channel])} · ${e(STAGES[row.stage])}</td><td>${row.success_rate == null ? "未记录" : number(row.success_rate * 100) + "%"}</td><td>${number(row.throughput_per_hour)}</td>${["download", "render", "artifact_transfer", "platform_submit", "platform_upload", "platform_processing", "platform_confirmation_wait", "queue"].map(phase => { const timing = phases.find(p => p.phase === phase); return `<td>${timing?.samples ? `${duration(timing.p50_seconds)} / ${duration(timing.p95_seconds)}<small>${number(timing.samples)} 个样本</small>` : timing?.applicable === false ? "不适用" : "未记录"}</td>`; }).join("")}</tr>`; }).join("") || '<tr><td colspan="11" class="pm-empty">暂无已完成的计时样本</td></tr>';
   }
   function renderFbSupport(data) {
@@ -194,7 +198,7 @@
     return cells.join("");
   }
   function renderWorkers(data) {
-    snapshotLabel("workers", `全站渠道 · 今日完成截至 ${time(data.generated_at)}（北京时间）`);
+    snapshotLabel("workers", `全部产品与渠道 · 调度服务器今日完成截至 ${time(data.generated_at)}（${zoneLabel()}）`);
     const selectedHost = $("pmHost").value;
     (data.items || []).forEach(host => { HOSTS[host.host_id] = host.host_id === "hk-cpu-assist" ? "香港 CPU 辅助制作" : host.label || HOSTS[host.host_id] || host.host_id; });
     $("pmHost").innerHTML = '<option value="">全部服务器</option>' + (data.items || []).map(host => `<option value="${e(host.host_id)}">${e(HOSTS[host.host_id])}</option>`).join("");
@@ -263,7 +267,7 @@
     nextCursor = data.next_cursor || "";
     $("pmPrev").disabled = !history.length; $("pmNext").disabled = !nextCursor;
     $("pmTaskCount").textContent = `共 ${number(data.total)} 条 · 每页最多 50 条`;
-    $("pmTaskRows").innerHTML = (data.items || []).map(row => { const url = detailUrl(row.detail_url), title = row.source_id || row.id || row.source_key || "—"; return `<tr><td>${url ? `<a class="pm-id" href="${e(url)}">${e(title)}</a>` : `<strong class="pm-id">${e(title)}</strong>`}<small>${e(CHANNELS[row.channel] || row.channel)} · ${e(row.source_family || "")}</small></td><td>${e(row.account_label || "—")}<small>${e(row.owner_name || "归属未确认")}</small></td><td>${e(STAGES[row.stage] || row.stage)}<small>${badge(row.effective_state || row.status)}<span class="pm-muted"> · 原状态 ${e(row.status)}</span></small></td><td>${e(HOSTS[row.host_id] || row.host_id || "尚未分配")}<small>${e(row.worker_id || "")}</small></td><td>${e(time(row.created_at))}<small>开始 ${e(time(row.started_at))}</small></td><td>${duration(row.wait_seconds)} / ${duration(row.duration_seconds)}</td><td>${e(row.effective_reason || row.error_message || (row.status === "unknown" ? "等待平台结果核对，不自动重发" : row.status === "backlog_paused" ? "历史积压暂停，保留原任务" : "—"))}${(row.effective_code || row.error_code) ? `<small>${e(row.effective_code || row.error_code)}</small>` : ""}</td></tr>`; }).join("") || '<tr><td colspan="7" class="pm-empty">当前筛选没有可见任务</td></tr>';
+    $("pmTaskRows").innerHTML = (data.items || []).map(row => { const url = detailUrl(row.detail_url), title = row.source_id || row.id || row.source_key || "—"; return `<tr><td>${url ? `<a class="pm-id" href="${e(url)}">${e(title)}</a>` : `<strong class="pm-id">${e(title)}</strong>`}<small>${e(CHANNELS[row.channel] || row.channel)} · ${e(familyLabel(row.source_family))} · ${e(products[row.product] || "产品待核对")}</small></td><td>${e(row.account_label || "—")}<small>${e(row.owner_name || "归属未确认")}</small></td><td>${e(STAGES[row.stage] || row.stage)}<small>${badge(row.effective_state || row.status)}<span class="pm-muted"> · 原状态 ${e(row.status)}</span></small></td><td>${e(row.source_family === "promotion" ? "独立推广" : HOSTS[row.host_id] || row.host_id || "尚未分配")}<small>${e(row.worker_id || "")}</small></td><td>${e(time(row.created_at))}<small>${row.published_at ? "发布 " + e(time(row.published_at)) : "开始 " + e(time(row.started_at))}</small></td><td>${duration(row.wait_seconds)} / ${duration(row.duration_seconds)}</td><td>${e(row.effective_reason || row.error_message || (row.status === "unknown" ? "等待平台结果核对，不自动重发" : row.status === "backlog_paused" ? "历史积压暂停，保留原任务" : "—"))}${(row.effective_code || row.error_code) ? `<small>${e(row.effective_code || row.error_code)}</small>` : ""}</td></tr>`; }).join("") || '<tr><td colspan="7" class="pm-empty">当前筛选没有可见任务</td></tr>';
   }
   const names = {summary:"渠道汇总", workers:"服务器统计", tasks:"任务明细", capacity:"容量设置"};
   const loading = new Map(), snapshots = new Map(), errors = new Map(), denied = new Set();
@@ -341,6 +345,10 @@
     try {
       const data = await api("/api/pipeline-monitor/" + view + "?" + query, {signal:controller.signal});
       if (loading.get(view) !== current) return;
+      if ((data.timezone && data.timezone !== timezone()) ||
+          (view !== "workers" && data.product != null && data.product !== ($("pmProduct")?.value || ""))) {
+        throw new Error("返回的统计范围已变化，请重新刷新。");
+      }
       render(data);
       snapshots.set(view,{query,at:time(Date.now())});
       errors.delete(view);
@@ -368,7 +376,7 @@
   }
   function changeFilters(event) {
     cursor = ""; history = []; nextCursor = "";
-    if (["pmWindow","pmChannel"].includes(event.target.id)) refresh();
+    if (["pmWindow","pmChannel","pmTimezone","pmProduct"].includes(event.target.id)) refresh();
     else refreshTasks();
   }
   async function saveCapacity(event) {
@@ -404,7 +412,7 @@
     try {
       const result = await api("/api/pipeline-monitor/nodes/enroll", { method: "POST", body: JSON.stringify({ label: fields.get("label") }) });
       if (!auth?.authenticated || denied.has("capacity") || denied.has("workers")) return;
-      enrollmentText = JSON.stringify(result, null, 2); $("pmEnrollmentConfig").textContent = enrollmentText; $("pmEnrollmentExpiry").textContent = `有效期至 ${time(result.expires_at)}（北京时间），仅可使用一次。`; $("pmEnrollment").hidden = false;
+      enrollmentText = JSON.stringify(result, null, 2); $("pmEnrollmentConfig").textContent = enrollmentText; $("pmEnrollmentExpiry").textContent = `有效期至 ${time(result.expires_at)}（${zoneLabel()}），仅可使用一次。`; $("pmEnrollment").hidden = false;
       const expiry = Date.parse(result.expires_at); enrollmentTimer = setTimeout(clearEnrollment, Math.max(1, Math.min(900000, Number.isFinite(expiry) ? expiry - Date.now() : 900000)));
     } catch (error) { if (error.status === 403) deny("capacity"); else notice("pmEnrollError", error.message); } finally { button.disabled = false; }
   }
@@ -419,7 +427,7 @@
     $("pmEnrollClose").onclick = () => { clearEnrollment(); $("pmEnrollSection").hidden = true; };
     $("pmEnrollForm").onsubmit = enroll;
     $("pmCopyEnrollment").onclick = async () => { try { if (enrollmentText) await navigator.clipboard.writeText(enrollmentText); } catch (_) { notice("pmEnrollError", "无法自动复制，请手动选中接入配置复制。"); } };
-    ["pmWindow", "pmChannel", "pmStage", "pmStatus", "pmHost"].forEach(id => $(id).onchange = changeFilters);
+    ["pmWindow", "pmChannel", "pmTimezone", "pmProduct", "pmStage", "pmStatus", "pmHost"].forEach(id => { if ($(id)) $(id).onchange = changeFilters; });
     $("pmPrev").onclick = () => { cursor = history.pop() || ""; refreshTasks(); };
     $("pmNext").onclick = () => { if (!nextCursor) return; history.push(cursor); cursor = nextCursor; refreshTasks(); };
     try {

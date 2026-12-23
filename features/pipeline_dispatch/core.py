@@ -1904,6 +1904,17 @@ class DispatchStore:
             rows = c.execute("SELECT * FROM pipeline_job WHERE (status IN ('unknown','legacy_running') OR (status='completed' AND stage='publish')) AND id>? ORDER BY id LIMIT ?", (after_id, min(200, max(1, int(limit))))).fetchall()
             return [_job(row, True) for row in rows]
 
+    def recent_fb_reconciliations(self):
+        with contextlib.closing(self.connect()) as c:
+            rows = c.execute(
+                "SELECT j.* FROM pipeline_publication p INDEXED BY pipeline_publication_time "
+                "CROSS JOIN pipeline_job j ON j.id=p.job_id AND j.source_key=p.source_key "
+                "WHERE p.channel='fb' AND p.published_at BETWEEN ? AND ? AND j.channel='fb' "
+                "AND j.stage='publish' AND j.status IN ('unknown','completed','legacy_running') "
+                "ORDER BY p.published_at DESC LIMIT 48",
+                (stamp(self.clock() - dt.timedelta(hours=1)), self.now())).fetchall()
+            return [_job(row, True) for row in rows]
+
     def reconcile_native(self, job_id, verified):
         """Converge dispatch from an owning adapter's canonical read-back only."""
         if verified.get("published"):

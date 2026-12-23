@@ -18,7 +18,8 @@ from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from .core import DispatchError, stamp
-from .monitor_contract import CHANNELS, CHANNEL_MODULES, STAGES, TOTAL_KEYS
+from .monitor_contract import CHANNELS, CHANNEL_MODULES, PRODUCTS, STAGES, TIMEZONES, TOTAL_KEYS
+from . import monitor_sources as inputs
 from .snapshots import OPEN_STATUSES
 
 _CACHE = OrderedDict()
@@ -58,7 +59,8 @@ def _seconds(start, finish):
 def _window(filters, now):
     name = filters.get("window", "today")
     if name == "today":
-        begin = now.astimezone(dt.timezone(dt.timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+        zone = dt.timezone.utc if filters.get("timezone") == "UTC" else inputs.BEIJING
+        begin = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
     elif name in ("hour", "day", "week"):
         begin = now - dt.timedelta(seconds={"hour": 3600, "day": 86400, "week": 604800}[name])
     else:
@@ -99,6 +101,8 @@ def _health(conn, actor, channels, now):
     result = []
     for row in rows:
         item = dict(row)
+        if not actor.get("is_admin") and row["channel"] == "tt" and "tt_posts" not in modules:
+            continue
         if not actor.get("is_admin") and row["channel"] == "fb":
             # Source health has no owner data, but retain the separate FB gates.
             family = row["family"].lower()
@@ -116,6 +120,8 @@ def _common(conn, actor, channels, now):
     sources = _health(conn, actor, channels, now)
     collected = min((r["collected_at"] for r in sources if r["collected_at"]), default=None)
     missing = set(channels) - {r["channel"] for r in sources}
+    if not actor.get("is_admin") and "tt_posts" not in (actor.get("allowed_modules") or []):
+        missing.discard("tt")  # Promotion health is supplied independently.
     warnings = []
     observed = _datetime(collected)
     delayed = bool(observed and (now - observed).total_seconds() >= 60)
@@ -177,8 +183,16 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
     active = "('queued','ready','running','legacy_running','unknown','backlog_paused')"
     # SQLite 3.26 otherwise chooses the primary key on channel alone, reading
     # all historical finish times for every refresh.
-    counts = " FROM pipeline_monitor_counts j INDEXED BY pipeline_monitor_counts_time WHERE " + scope
-    grouped = "SELECT j.channel,j.stage,j.status,SUM(j.n) n" + counts
+    # Product attribution is independent of dispatch. Unfiltered reads keep
+    # their incremental counters; scoped reads seek the status/time index.
+    if common.get("product"):
+        counts = (" FROM pipeline_job j INDEXED BY pipeline_job_status_finished "
+                  "WHERE j.hold_reason<>'metadata_only' AND " + scope)
+        aggregate = "COUNT(*)"
+    else:
+        counts = " FROM pipeline_monitor_counts j INDEXED BY pipeline_monitor_counts_time WHERE " + scope
+        aggregate = "SUM(j.n)"
+    grouped = "SELECT j.channel,j.stage,j.status," + aggregate + " n" + counts
     rows = conn.execute(grouped + " AND j.status IN " + active + " GROUP BY j.channel,j.stage,j.status UNION ALL " +
                         grouped + " AND j.status IN ('completed','published','failed') AND j.finished_at>=? AND j.finished_at<=? GROUP BY j.channel,j.stage,j.status", args + args + [start, end]).fetchall()
     published = conn.execute("SELECT j.channel,COUNT(*) n FROM pipeline_publication j WHERE " + scope + " AND j.published_at>=? AND j.published_at<=? GROUP BY j.channel", args + [start, end]).fetchall()
@@ -206,7 +220,7 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
     for row in published:
         by[(row["channel"], "publish")]["completed"] = row["n"]
         totals["published"] = (totals["published"] or 0) + row["n"]
-    for row in conn.execute("SELECT j.channel,j.stage,SUM(j.n) n FROM pipeline_monitor_counts j WHERE " + scope + " AND j.stage='prepare' AND j.status='completed' AND j.finished_at>=? AND j.finished_at<=? GROUP BY j.channel,j.stage", args + [hour, end]):
+    for row in conn.execute(grouped + " AND j.stage='prepare' AND j.status='completed' AND j.finished_at>=? AND j.finished_at<=? GROUP BY j.channel,j.stage,j.status", args + [hour, end]):
         by[(row["channel"], row["stage"])]["throughput_per_hour"] = row["n"]
     for row in conn.execute("SELECT j.channel,COUNT(*) n FROM pipeline_publication j WHERE " + scope + " AND j.published_at>=? AND j.published_at<=? GROUP BY j.channel", args + [hour, end]):
         by[(row["channel"], "publish")]["throughput_per_hour"] = row["n"]
@@ -238,7 +252,7 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
         common["warnings"].append("耗时分位数使用所选范围内最近10000条已完成任务；计数保持完整")
     for row in conn.execute("SELECT j.channel,j.stage,MIN(j.scheduled_at) oldest FROM pipeline_job j WHERE " + scope + " AND j.hold_reason<>'metadata_only' AND j.status IN ('queued','ready') AND j.scheduled_at<=? GROUP BY j.channel,j.stage", args + [end]):
         by[(row["channel"], row["stage"])]["oldest_wait_seconds"] = _seconds(row["oldest"], end)
-    missing_times = conn.execute("SELECT SUM(j.n)" + counts + " AND j.status IN ('completed','published','failed') AND j.finished_at=''", args).fetchone()[0]
+    missing_times = conn.execute("SELECT " + aggregate + counts + " AND j.status IN ('completed','published','failed') AND j.finished_at=''", args).fetchone()[0]
     missing_publication_times = conn.execute("SELECT COUNT(*) FROM pipeline_publication j WHERE " + scope + " AND j.published_at=''", args).fetchone()[0]
     if missing_times or missing_publication_times:
         common["warnings"].append("部分历史回执缺少完成时间，未计入分时完成量和耗时")
@@ -302,7 +316,7 @@ def _summary(conn, scope, args, common, sources, channels, start, end, now):
                 efficiency.append({"channel": channel, "stage": stage, "phase": phase, "applicable": applicable, "samples": len(values), "p50_seconds": values[max(0, math.ceil(len(values) * .5) - 1)] if values else None, "p95_seconds": values[max(0, math.ceil(len(values) * .95) - 1)] if values else None})
     from .queue_states import add_summary
     add_summary(conn, scope, args, by, totals, common, now, start, end)
-    return dict(common, queue_state_version=1, window={"start": start, "end": end, "timezone": "Asia/Shanghai"},
+    return dict(common, queue_state_version=1, window={"start": start, "end": end, "timezone": common["timezone"]},
                 totals=totals, channels=list(by.values()), sources=sources, efficiency=efficiency)
 
 
@@ -334,7 +348,8 @@ def _tasks(conn, scope, args, common, filters, start, end):
         if filters.get(key):
             clause += " AND j." + column + "=?"
             values.append(filters[key])
-    if filters.get("status"):
+    published = filters.get("status") == "published"
+    if filters.get("status") and not published:
         if filters["status"] == "running":
             clause += " AND j.status IN ('running','legacy_running')"
         else:
@@ -344,7 +359,7 @@ def _tasks(conn, scope, args, common, filters, start, end):
     if filters.get("cursor"):
         try:
             cursor = int(base64.urlsafe_b64decode(str(filters["cursor"]).encode("ascii")).decode("ascii"))
-            if cursor <= 0:
+            if not 0 < cursor < 2**63:
                 raise ValueError()
         except (ValueError, UnicodeError):
             raise DispatchError("monitor_cursor_invalid", status=400) from None
@@ -353,25 +368,47 @@ def _tasks(conn, scope, args, common, filters, start, end):
         raise DispatchError("monitor_limit_invalid", status=400)
     if scope == "0":
         return dict(common, items=[], total=0, next_cursor="")
-    # Count open work from transactional buckets. Only closed rows inside
-    # this window need a time-range seek. Bound each side before merging IDs.
-    total = conn.execute("SELECT COALESCE(SUM(j.n),0) FROM pipeline_monitor_open_counts j WHERE "
-                         + clause, values).fetchone()[0]
     seek = " AND j.id<?" if cursor is not None else ""
     tail = ([cursor] if cursor is not None else []) + [limit + 1]
-    page = ("SELECT id FROM (SELECT j.id FROM pipeline_monitor_open j WHERE " + clause + seek +
-            " ORDER BY j.id DESC LIMIT ?)")
-    params = values + tail
-    statuses = [s for s in _job_statuses(conn) if s not in OPEN_STATUSES]
-    if statuses and filters.get("status") not in OPEN_STATUSES:
-        closed = (" FROM pipeline_job j INDEXED BY pipeline_job_status_finished WHERE j.status IN ("
-                  + ",".join("?" * len(statuses)) + ") AND j.finished_at BETWEEN ? AND ? AND " + clause +
-                  " AND (j.status<>'failed' OR NOT EXISTS (SELECT 1 FROM pipeline_monitor_open o WHERE o.id=j.id))")
-        recent = statuses + [start, end] + values
-        total += conn.execute("SELECT COUNT(*)" + closed, recent).fetchone()[0]
-        page += " UNION ALL SELECT id FROM (SELECT j.id" + closed + seek + " ORDER BY j.id DESC LIMIT ?)"
-        params += recent + tail
-    fields = ("id,source_key,source_id,channel,family,stage,status,node_id,worker_id,account_label,owner_name,scheduled_at,source_created_at,started_at,finished_at,updated_at,error_code,error_message,detail_url")
+    if published:
+        # One row per confirmed publication, using exactly the summary clock.
+        # A later comment or reconciliation may still have another job status.
+        allowed = [c for c in CHANNELS if c in common["allowed_channels"]
+                   and (not filters.get("channel") or filters["channel"] == c)]
+        base = (" FROM pipeline_publication p INDEXED BY pipeline_publication_time "
+                "CROSS JOIN pipeline_job j ON j.id=p.job_id "
+                "WHERE p.channel IN (" + ",".join("?" * len(allowed)) + ") "
+                "AND p.published_at BETWEEN ? AND ? AND " + clause)
+        params = allowed + [start, end] + values
+        total = conn.execute("SELECT COUNT(*)" + base, params).fetchone()[0]
+        page = "SELECT j.id AS id" + base + seek
+        params += [cursor] if cursor else []
+    else:
+        # Count open work from transactional buckets. Only closed rows inside
+        # this window need a time-range seek. Bound each side before merging IDs.
+        opened = " FROM pipeline_monitor_open j WHERE "
+        if common.get("product"):
+            opened = " FROM pipeline_monitor_open o CROSS JOIN pipeline_job j ON j.id=o.id WHERE "
+            total = conn.execute("SELECT COUNT(*)" + opened + clause, values).fetchone()[0]
+        else:
+            total = conn.execute("SELECT COALESCE(SUM(j.n),0) FROM pipeline_monitor_open_counts j WHERE "
+                                 + clause, values).fetchone()[0]
+        page = ("SELECT id FROM (SELECT j.id" + opened + clause + seek +
+                " ORDER BY j.id DESC LIMIT ?)")
+        params = values + tail
+        statuses = [s for s in _job_statuses(conn) if s not in OPEN_STATUSES]
+        if statuses and filters.get("status") not in OPEN_STATUSES:
+            closed = (" FROM pipeline_job j INDEXED BY pipeline_job_status_finished WHERE j.status IN ("
+                      + ",".join("?" * len(statuses)) + ") AND j.finished_at BETWEEN ? AND ? AND " + clause +
+                      " AND (j.status<>'failed' OR NOT EXISTS (SELECT 1 FROM pipeline_monitor_open o WHERE o.id=j.id))")
+            recent = statuses + [start, end] + values
+            total += conn.execute("SELECT COUNT(*)" + closed, recent).fetchone()[0]
+            page += " UNION ALL SELECT id FROM (SELECT j.id" + closed + seek + " ORDER BY j.id DESC LIMIT ?)"
+            params += recent + tail
+    fields = ("id,source_key,source_id,channel,family,stage,status,node_id,worker_id,account_label,owner_name,"
+              "scheduled_at,source_created_at,started_at,finished_at,updated_at,error_code,error_message,detail_url,"
+              "CASE WHEN stage='publish' THEN (SELECT p.published_at FROM pipeline_publication p "
+              "WHERE p.source_key=pipeline_job.source_key) END AS published_at")
     rows = conn.execute("SELECT " + fields + " FROM pipeline_job WHERE id IN (" + page +
                         " ORDER BY id DESC LIMIT ?) ORDER BY id DESC", params + [limit + 1]).fetchall()
     items = []
@@ -433,7 +470,7 @@ def _workers(conn, store, actor, common, now):
                           "last_seen_at": worker["last_seen_at"],
                           "idle_reason": _safe_message(observed.get("idle_reason") or ("停止新领取，等待当前任务完成" if worker["draining"] else "")),
                           "capabilities": observed.get("capabilities", []) if isinstance(observed.get("capabilities", []), list) else []})
-    today = _window({"window": "today"}, now)[0]
+    today = _window({"window": "today", "timezone": common["timezone"]}, now)[0]
     hour = stamp(now - dt.timedelta(hours=1))
     stats = {}
     for row in conn.execute("SELECT node_id,stage,COUNT(DISTINCT CASE WHEN finished_at>=? THEN source_key END) today,COUNT(DISTINCT CASE WHEN finished_at>=? THEN source_key END) hour,AVG(CASE WHEN started_at<>'' AND finished_at>=? THEN MAX(0,(julianday(finished_at)-julianday(started_at))*86400) END) avg_seconds FROM pipeline_job WHERE stage='prepare' AND status='completed' AND hold_reason<>'metadata_only' AND finished_at>=? AND finished_at<=? GROUP BY node_id,stage UNION ALL SELECT p.node_id,'publish' stage,COUNT(CASE WHEN p.published_at>=? THEN p.source_key END) today,COUNT(CASE WHEN p.published_at>=? THEN p.source_key END) hour,AVG(CASE WHEN j.started_at<>'' AND p.published_at>=? THEN MAX(0,(julianday(p.published_at)-julianday(j.started_at))*86400) END) avg_seconds FROM pipeline_publication p LEFT JOIN pipeline_job j ON j.id=p.job_id WHERE p.published_at>=? AND p.published_at<=? GROUP BY p.node_id", (today, hour, today, min(today, hour), stamp(now)) * 2):
@@ -485,6 +522,9 @@ def _workers(conn, store, actor, common, now):
 
 
 def query(store, view, actor, filters):
+    if (filters.get("timezone", "Asia/Shanghai") not in TIMEZONES
+            or (filters.get("product") and filters["product"] not in PRODUCTS)):
+        raise DispatchError("monitor_filter_invalid", status=400)
     if view not in ("summary", "workers", "tasks"):
         raise DispatchError("monitor_view_invalid", status=400)
     safe_actor = {k: actor.get(k) for k in ("tenant_key", "user_id", "is_admin", "allowed_channels", "allowed_modules", "fb_owner_user_id")}
@@ -493,7 +533,10 @@ def query(store, view, actor, filters):
     key = (str(store.path), view, json.dumps(safe_actor, sort_keys=True), json.dumps(filters, sort_keys=True))
     with _LOCK:
         cached = _CACHE.get(key)
-        if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+        if (cached and time.monotonic() - cached[0] < CACHE_SECONDS
+                and (filters.get("window", "today") != "today"
+                     or "generated_at" not in cached[1]
+                     or cached[1]["generated_at"] >= _window(filters, store.clock())[0])):
             _CACHE.move_to_end(key)
             return copy.deepcopy(cached[1])
         # A gateway timeout does not cancel a running snapshot. Repeated page
@@ -519,7 +562,13 @@ def _query_snapshot(store, view, safe_actor, filters):
     deadline = time.monotonic() + QUERY_SECONDS
     now = store.clock().astimezone(dt.timezone.utc)
     start, end = _window(filters, now)
+    hour = stamp(now - dt.timedelta(hours=1))
     scope, args, channels = _scope(safe_actor, filters)
+    inputs_api = getattr(store, "monitor_sources", None)
+    product = filters.get("product", "")
+    warnings, groups, promotion = [], {}, []
+    if view != "workers" and inputs_api and (product or view == "tasks"):
+        groups = inputs_api.products(channels, warnings)
     with contextlib.closing(store.connect()) as conn:
         conn.execute("PRAGMA query_only=ON")
         if view in ("summary", "tasks") and getattr(store, "monitor_snapshots", None):
@@ -527,9 +576,26 @@ def _query_snapshot(store, view, safe_actor, filters):
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
         conn.execute("BEGIN")
         common, sources = _common(conn, safe_actor, channels, now)
+        common.update(timezone=filters.get("timezone", "Asia/Shanghai"),
+                      product=product if view != "workers" else "")
+        common["warnings"].extend(warnings)
+        if view != "workers":
+            if product and scope != "0":
+                conn.create_function("monitor_product", 1, lambda key: inputs.product_for(groups, key))
+                scope += " AND monitor_product(j.source_key)=?"
+                args.append(product)
+            if inputs_api and scope != "0":
+                promotion = inputs.promotions(inputs_api, safe_actor, channels, filters, common, sources, start, end, hour)
         if view == "summary":
             result = _summary(conn, scope, args, common, sources, channels, start, end, now)
+            if promotion:
+                inputs.include_promotions(result, promotion, start, end, hour)
+            if warnings:
+                hidden = {ch for ch, keys in groups.items() if keys is None}
+                result["channels"] = [row for row in result["channels"] if row["channel"] not in hidden]
+                result["stale"] = True
         elif view == "tasks":
+            filters, before = inputs.split_cursor(filters)
             result = _tasks(conn, scope, args, common, filters, start, end)
         else:
             result = _workers(conn, store, safe_actor, common, now)
@@ -564,6 +630,9 @@ def _query_snapshot(store, view, safe_actor, filters):
         if view == 'tasks':
             from .queue_states import annotate_selection_wait
             annotate_selection_wait(conn, result['items'], now)
+            for item in result["items"]:
+                item["product"] = inputs.product_for(groups, item["source_key"])
+            inputs.merge_page(result, filters, inputs.promotion_tasks(promotion, filters, start), before)
     if view == 'summary':
         from .maintenance import active_holds
         if active_holds():

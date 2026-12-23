@@ -75,7 +75,8 @@ class ScheduledSnapshots:
             return float("inf")
         now = self.store.clock()
         stamp = dt.datetime.fromisoformat(entry.data["generated_at"].replace("Z", "+00:00"))
-        if entry.filters["window"] == "today" and now.astimezone(BEIJING).date() != stamp.astimezone(BEIJING).date():
+        zone = dt.timezone.utc if entry.filters.get("timezone") == "UTC" else BEIJING
+        if entry.filters["window"] == "today" and now.astimezone(zone).date() != stamp.astimezone(zone).date():
             return float("inf")
         age = (now - stamp).total_seconds()
         return age if age >= 0 else float("inf")
@@ -96,7 +97,7 @@ class ScheduledSnapshots:
             # The existing page renders warnings in the summary panel only.
             for other in self.entries.values():
                 if (other.view == "tasks" and other.warning and other.actor == entry.actor
-                        and all(other.filters.get(f) == entry.filters.get(f) for f in ("window", "channel"))
+                        and all(other.filters.get(f) == entry.filters.get(f) for f in ("window", "timezone", "product", "channel"))
                         and (other.pinned or time.monotonic() - other.last_read < ACTIVE_SECONDS)):
                     warnings.append(other.warning)
                     break

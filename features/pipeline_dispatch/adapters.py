@@ -664,6 +664,45 @@ class LedgerAdapter:
                 "hold_reason": "cutover_overdue" if row.get("canonical_held") else "canonical_isolated_workflow" if isolated_youtube else "canonical_link_pending" if blocked_link else "canonical_review_or_enqueue" if review_hold else "",
                 "execution_available": self.driver is not None and not getattr(self.driver, "control_only", False) and not terminal and not review_hold and not isolated_youtube and not unknown and not started and (not attempts or bool(adopt_schedule)) and not blocked_link and not row.get("canonical_held")}
 
+    def _changed_fb_receipts(self, conn, limit):
+        """Seek the existing native change log. Never acknowledge or modify it.
+
+        Both the ledger and task trigger refresh the same (site, task, id).
+        Read the current canonical row, not a status inferred from the event.
+        Advance only after projection, independently of the history sweep.
+        """
+        self.pending_receipts = None
+        if self.spec.channel != "fb" or self.spec.family not in ("auto", "video"):
+            return []
+        if not self._exists(conn, "social_fb_changes") or not self._exists(conn, "social_fb_feed"):
+            return []
+        feed = conn.execute("SELECT epoch FROM social_fb_feed LIMIT 1").fetchone()
+        if not feed:
+            return []
+        auto = self.spec.family == "auto"
+        site = "2049" if auto else "2310"
+        high = conn.execute("SELECT COALESCE(MAX(seq),0) FROM social_fb_changes").fetchone()[0]
+        last = self.cursor_state.get("receipts") or {}
+        after = last.get("seq") if last.get("epoch") == feed[0] else None
+        if after is None or after > high:
+            # Bootstrap from the tail even after a native feed rebuild.
+            tail = conn.execute("SELECT seq FROM social_fb_changes ORDER BY seq DESC LIMIT 1 OFFSET 4096").fetchone()
+            after = tail[0] if tail else 0
+        if after >= high:
+            return []
+        join = ("fb_auto_task t ON t.id=CAST(c.ref AS INTEGER) "
+                "JOIN fb_auto_publish_ledger l ON l.task_id=t.id AND l.page_id=t.page_id "
+                "AND l.graph_post_id=t.graph_post_id AND l.status='published' AND l.unknown_outcome=0"
+                if auto else "fb_video_task t ON t.task_id=c.ref")
+        time_column = "completed_at_utc" if auto else "updated_at_utc"
+        rows = conn.execute(
+            "SELECT c.seq AS _receipt_seq,t.* FROM social_fb_changes c NOT INDEXED CROSS JOIN " + join +
+            " WHERE c.seq>? AND c.seq<=? AND c.site=? AND c.kind='task' "
+            "AND t.status='published' AND t.unknown_outcome=0 AND t.graph_post_id<>'' AND t." +
+            time_column + "<>'' ORDER BY c.seq LIMIT ?", (after, high, site, limit)).fetchall()
+        self.pending_receipts = {"epoch": feed[0], "seq": rows[-1]["_receipt_seq"] if len(rows) == limit else high}
+        return rows
+
     def scan(self, limit=200, now=None):
         limit = max(1, min(int(limit), 5000))
         with self.connect() as conn:
@@ -724,7 +763,12 @@ class LedgerAdapter:
                 historical = conn.execute(f"SELECT * FROM {table} WHERE {state} IN ({marks}) ORDER BY {identity} LIMIT ?", (*terminal, limit)).fetchall()
             if historical:
                 self.cursor_state["history"] = historical[-1][identity]
-            all_rows = {str(row[identity]): row for row in [*historical, *refreshed, *rows, *recent]}
+            try:
+                receipts = self._changed_fb_receipts(conn, limit)
+            except sqlite3.Error as exc:
+                print("pipeline_fb_feed_unavailable", self.spec.family, type(exc).__name__, flush=True)
+                receipts = []
+            all_rows = {str(row[identity]): row for row in [*historical, *refreshed, *rows, *recent, *receipts]}
             projected = [self.project(self.enrich(conn, row), now) for row in all_rows.values()]
             return [item for item in projected if item is not None]
 
@@ -951,6 +995,12 @@ class AdapterRegistry:
     def export_cursors(self):
         return {":".join(key): adapter.cursor_state for key, adapter in self.adapters.items()}
 
+    def accept_receipt_pages(self, errors):
+        for key, adapter in self.adapters.items():
+            pending = getattr(adapter, "pending_receipts", None)
+            if pending and ":".join(key) not in errors:
+                adapter.cursor_state["receipts"] = pending
+
     def collection_status(self):
         return {":".join(key): {"recent_complete": bool(adapter.cursor_state.get("recent_complete")),
                                 "history_complete": bool(adapter.cursor_state.get("history_complete"))}
@@ -961,6 +1011,7 @@ class AdapterRegistry:
             state = values.get(":".join(key))
             if isinstance(state, dict):
                 adapter.cursor_state = {"active": state.get("active"), "history": state.get("history"),
+                                        **({"receipts": state["receipts"]} if state.get("receipts") else {}),
                                         "recent": state.get("recent"), "recent_complete": bool(state.get("recent_complete")),
                                         "history_complete": bool(state.get("history_complete")),
                                         "observed_active": list(state.get("observed_active", []))}

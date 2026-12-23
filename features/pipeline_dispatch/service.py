@@ -149,6 +149,8 @@ class Coordinator:
             offers = self.owner_resolver.resolve(offers)
         scanned = time.monotonic()
         errors = {**self.registry.errors, **self._project(offers)}
+        if hasattr(self.registry, "accept_receipt_pages"):
+            self.registry.accept_receipt_pages(errors)
         collection = self.registry.collection_status() if hasattr(self.registry, "collection_status") else {}
         for channel, family in self.registry.adapters:
             progress = collection.get(channel + ":" + family, {})
@@ -176,6 +178,12 @@ class Coordinator:
         # never causes another publish claim, even when the lease is expired.
         pending = self.store.reconciliation_jobs(limit=100, after_id=self._reconcile_cursor)
         self._reconcile_cursor = pending[-1]["id"] if pending else 0
+        # A receipt can precede workflow closure. Route verified FB changes
+        # through the same owning-driver read-back without moving its regular cursor.
+        if hasattr(self.store, "recent_fb_reconciliations"):
+            recent = self.store.recent_fb_reconciliations()
+            ids = {job["id"] for job in recent}
+            pending = recent + [job for job in pending if job["id"] not in ids]
         for job in pending:
             if self.stopping.is_set():
                 break
@@ -698,7 +706,9 @@ def main():
     reconcile_thread = threading.Thread(target=coordinator.run_reconciler, daemon=True)
     if not args.standby_port:
         from .monitor_refresh import ScheduledSnapshots
+        from .monitor_sources import MonitorSources
         from .views import _query_snapshot
+        store.monitor_sources = MonitorSources(config.get("paths", {}))
         store.monitor_snapshots = ScheduledSnapshots(store, _query_snapshot)
         store.monitor_snapshots.start(coordinator.stopping)
         coordinator._reconcile_due = threading.Event()
