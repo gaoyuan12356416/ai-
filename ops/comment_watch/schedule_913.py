@@ -5,6 +5,7 @@ from contextlib import closing
 
 import grant_913 as g
 import grant_rotation as rotation
+import ads_grants as ads
 from fb_targets import TARGETS,owner
 from engine import atomic,source,BASE
 from facebook import inventory
@@ -121,7 +122,7 @@ def publish(p,r,job):
         log('read_verified',page=p,posts=r['probe']['posts'],comments=r['probe']['comments'])
     else:update(job,'pending',REVIEW_DELAY,'readback_pending')
 
-def check_result(gs,p,r,job,ids=None):
+def check_result(gs,p,r,job,ids=None,ad=False):
     # No assignment is retried here, even if the process crashed after creating the intent.
     actor=owner(r)
     g.require(actor,'bad_receipt')
@@ -136,7 +137,8 @@ def check_result(gs,p,r,job,ids=None):
             publish(p,r,job)
             job['error']='page_not_selected'
             return False
-        r['probe']=g.comments(gs[target.info],p,ids) if ids else g.comments(gs['379'],p)
+        if ad:r['probe']=ads.comments(gs[target.info],p,ids)
+        else:r['probe']=g.comments(gs[target.info],p,ids) if ids else g.comments(gs['379'],p)
         publish(p,r,job)
     return verified(r)
 
@@ -155,28 +157,33 @@ def process(s,gs,d,live,disabled,p,can_write):
     """Return true only if an actual assignment request was sent."""
     job=s['jobs'][p]
     rotating=s.get('mode')=='ai'
-    ids=live.get(p) if rotating else None
+    ad=rotating and ads.added(s,p)
+    ids=(ads.posts(p) if ad else live.get(p)) if rotating else None
     r=previous(p)
     if verified(r):
         update(job,'granted')
         return False
-    if (r and r.get('revoked')) or p in disabled or p not in live or (rotating and not ids):
+    if ad and not ids:
+        update(job,'pending' if r and not retryable(r.get('result','')) else 'retry',REVIEW_DELAY,'no_active_ad_story')
+        return False
+    if (r and r.get('revoked')) or p in disabled or (not ad and p not in live) or (rotating and not ids):
         update(job,'revoked')
         return False
     if r and not retryable(r.get('result','')):
         # Unknown, accepted or partially verified: reconcile using the original receipt only.
         update(job,'pending',REVIEW_DELAY)
         if rotating:g.require(owner(r) in gs.actors and (TARGETS[owner(r)].graph,p) not in disabled,'verify_recipient')
-        if check_result(gs,p,r,job,ids) and r.get('recovery_probe') and r['at']>s['blocked_at']:
+        if check_result(gs,p,r,job,ids,ad) and r.get('recovery_probe') and r['at']>s['blocked_at']:
             release(s,p)
         return False
     def needs_grant():
         if not rotating:return g.current(d,p)
+        if ad:return ads.missing(p)
         row=d.execute('select status,position from accounts where id=?',(p,)).fetchone()
         return bool(row and row[0] in rotation.NEEDS and json.loads(row[1]).get('scope')=='ai')
     if not needs_grant():
         row=d.execute('select status from accounts where id=?',(p,)).fetchone()
-        if row and row[0]=='ok':update(job,'resolved')
+        if (ad and ads.readable(p)) or (not ad and row and row[0]=='ok'):update(job,'resolved')
         else:update(job,'retry',REVIEW_DELAY,'status_changed')
         return False
     kind=kind_for(gs,p,job['kind'])
@@ -207,11 +214,11 @@ def process(s,gs,d,live,disabled,p,can_write):
         entry.update(operator=actor,graph_user=target.graph)
     if desired==before:
         if rotating:s['cursor']=next_cursor
-        check_result(gs,p,entry,job,ids)
+        check_result(gs,p,entry,job,ids,ad)
         return False
     if rotating:
         g.require(actor in rotation.ROTATION and p in rotation.validate_scope(s) and
-                  inventory()[0].get(p)==ids,'scope_changed')
+                  (ads.posts(p) if ad else inventory()[0].get(p))==ids,'scope_changed')
         g.require(g.pair(gs,p,target.member)==before,'tasks_changed')
     g.require(not PAUSE.exists() and needs_grant(),'status_changed')
     if MARKER.exists():
@@ -245,7 +252,7 @@ def process(s,gs,d,live,disabled,p,can_write):
         atomic(path,entry)
         log('response',page=p,result=entry['result'])
     time.sleep(2)
-    if check_result(gs,p,entry,job,ids) and pilot and entry['result'] in ('accepted','unknown'):
+    if check_result(gs,p,entry,job,ids,ad) and pilot and entry['result'] in ('accepted','unknown'):
         release(s,p)
     return True
 
@@ -253,7 +260,9 @@ def order(s,now):
     due=[p for p,j in s['jobs'].items() if j['status'] in ('ready','retry','pending','review','outside') and j['due']<=now]
     def priority(p):
         j=s['jobs'][p]
-        return (j['due'],j.get('priority',1),p)
+        # Prefer the previously refused Page and original recipient for the recovery check.
+        prior=s.get('phase')=='cooldown' and is_limit(j.get('error',''))
+        return (not prior,j['due'],j.get('priority',1),p)
     work=sorted((p for p in due if s['jobs'][p]['status'] in ('ready','retry')),key=priority)
     pending=sorted((p for p in due if s['jobs'][p]['status'] in ('pending','review')),key=priority)
     outside=sorted((p for p in due if s['jobs'][p]['status']=='outside'),key=priority)
@@ -351,4 +360,9 @@ if __name__=='__main__':
         if '--activate-ai' in sys.argv:rotation.activate(sys.modules[__name__])
         if '--ai' in sys.argv:g.require(g.read(STATE).get('mode')=='ai','not_enrolled')
         tick()
+        current=g.read(STATE)
+        if 'ad_scope' in current:
+            if PAUSE.exists():current.update(phase='paused',next=0)
+            try:ads.report(current)
+            except Exception as exc:log('ad_report_error',reason=type(exc).__name__)
         print(json.dumps(g.read(PUBLIC)))

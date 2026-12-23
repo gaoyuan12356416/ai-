@@ -140,7 +140,22 @@ function coverage(){
  let info=days.sort().reverse().map(k=>k.slice(9)+" 已查 "+num(h[k].n)+" 条"+(h[k].finished?" · 已完成首轮":" · 扫描中"));
  for(const [key,name] of [["source","广告清单"],["mapping","帖子核对"]])if(h[key]?.error)info.unshift(name+"异常 · "+human(h[key].error));
  el("discovery").textContent=info.join("　");
- el("scopeTitle").textContent="投放范围与主页权限 · "+complete+" / 4 个统计日完成首轮清单读取"
+ const grants=h.grants,detail=el("grantLine");
+ let extra="";
+ if(detail)detail.hidden=!grants;
+ if(grants&&detail){
+  const c=grants.counts,hold=grants.phase==="cooldown",paused=grants.phase==="paused";
+  const label=hold?"授权冷却中":paused?"授权已暂停":grants.phase==="complete"?"授权队列已完成":"分批核对授权";
+  extra=" · "+label;
+  const next=grants.next&&!paused?" · "+(hold?"最早单页复测 ":"下次检查 ")+date(grants.next):"";
+  detail.textContent="本批主页 "+num(grants.shared+grants.extra)+" 个，沿用原队列 "+num(grants.shared)+"，新加入 "+num(grants.extra)+"。"
+    +"待申请或检查 "+num((c.ready||0)+(c.retry||0))+" · 有授权回执 "+num(c.granted)
+    +" · 原请求待回查 "+num((c.pending||0)+(c.review||0))+" · 待核实资产关系 "+num(c.outside)
+    +" · 已有权限 "+num(c.resolved)+" · 已停用 "+num(c.revoked)+next
+    +(hold?"。Meta 曾限制权限分配，实际恢复以单页授权和评论读取成功为准。":"。")
+    +"授权进度按主页去重，广告帖读取结果以上方产品统计为准。"
+ }
+ el("scopeTitle").textContent="投放范围与主页权限"+extra+" · "+complete+" / 4 个统计日完成首轮清单读取"
 }
 function renderRows(){
  const act=state.activity;if(!act)return;

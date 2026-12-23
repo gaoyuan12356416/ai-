@@ -32,6 +32,10 @@ class AdPage(facebook.Facebook):
 
     def observe(self,response,**kwargs):
         super().observe(response,**kwargs)
+        self.content_denied=False
+        if response.status_code==400:
+            try:self.content_denied='pages_read_user_content' in str(response.json()['error']['message'])
+            except (AttributeError,KeyError,ValueError,TypeError):pass
         if self.limited:
             try:self.page_limit=str(response.json()['error']['code']) in ('32','80001')
             except (KeyError,ValueError,TypeError):pass
@@ -55,6 +59,38 @@ class AdPage(facebook.Facebook):
         if c.post not in self.valid_posts or not current(self.db,c.post):
             return False
         return super().reserve(c,bad)
+
+    def many(self,ids,fields):
+        # Graph can reject a whole multi-ID read with #10 for one inaccessible
+        # story. Do not mark the Page unauthorized if other stories are readable.
+        try:return super().many(ids,fields)
+        except Fault as exc:
+            if (exc.code!='http_400:10' or self.limited or getattr(self,'content_denied',False)
+                    or not ids):
+                raise
+            if len(ids)==1 and self.pos.get('ads_readable'):
+                return {}
+            if len(ids)==1:raise
+            # Confirm that this Page token really reads comments before splitting.
+            # Keep the ordinary credential fallback for Page-wide permission errors.
+            for pid in dict.fromkeys((ids[0],ids[-1],ids[len(ids)//2])):
+                try:obj=self.api(pid,fields=fields)
+                except Fault as one:
+                    if self.limited or one.code not in ('http_400:10','http_400:100','http_400:33'):raise
+                    continue
+                if (obj.get('id')==pid and (obj.get('from') or {}).get('id')==self.account
+                        and isinstance((obj.get('comments') or {}).get('data'),list)):
+                    break
+            else:raise
+        def read(group):
+            if not group:return {}
+            try:return facebook.Facebook.many(self,group,fields)
+            except Fault as e:
+                if self.limited or e.code!='http_400:10' or getattr(self,'content_denied',False):raise
+                if len(group)==1:return {}
+                mid=len(group)//2
+                return {**read(group[:mid]),**read(group[mid:])}
+        return {pid:obj,**read([x for x in ids if x!=pid])}
 
     def posts(self,offset):
         self.start_at=NOW()
@@ -128,6 +164,7 @@ class AdPage(facebook.Facebook):
             if not self.dry:
                 when=NOW()
                 ok=not status
+                if ok:self.pos['ads_readable']=True
                 # A paginated sweep only advances its watermark once all pages are consumed.
                 self.db.execute("""update posts set last=case when ? then last else ? end,ok=case when ? then ? else ok end,
                     due=?,error=?,scanned=scanned+?,cursor=case when ? then '' else cursor end

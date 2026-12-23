@@ -85,10 +85,16 @@ def fingerprint(ids):
 def validate_scope(state):
     snapshot=g.read(SCOPE)
     pages=set(snapshot['pages'])
+    extra=set()
+    if 'ad_scope' in state:
+        ad=state['ad_scope']
+        extra=set(ad['extra'])
+        g.require(ad['digest']==fingerprint(extra) and not extra.intersection(pages)
+                  and set(ad['shared'])<=pages,'frozen_ad_scope_changed')
     g.require(snapshot['business']==g.BM and snapshot['rotation']==list(ROTATION)
               and snapshot['digest']==state['scope']==fingerprint(pages)
-              and set(state['jobs'])==pages,'frozen_scope_changed')
-    return pages
+              and set(state['jobs'])==pages|extra,'frozen_scope_changed')
+    return pages|extra
 
 def start_pair(schedule,probe):
     """Change only recipients and the due time after the original probe succeeded."""
