@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import random
 import sqlite3
@@ -10,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
-from .library import HK, PLATFORMS, valid_id
+from .library import HK, PLATFORMS, encode, valid_id
 
 ROUTE = b"/api/integrations/v2/drama-ad-copies"
 WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ad-copy")
@@ -46,23 +47,28 @@ def result(item, platform, db, misses, cache):
                 pairs = []
         except (ValueError, TypeError, RecursionError):
             pairs = []
-        cache[cid] = (lang, name, pairs)
+        # Retain legacy 1-based positions even when damaged entries are discarded.
+        cache[cid] = (lang, name, list(enumerate(pairs, 1)))
     lang, name, pool = cache[cid]
     while pool:
         index = random.randrange(len(pool))
-        pair = pool[index]
+        position, pair = pool[index]
         if not isinstance(pair, dict) or not all(
             isinstance(pair.get(field), str) and pair[field].strip() and pair[field].isprintable()
             for field in ("title", "body")
         ):
             pool.pop(index)
             continue
+        suffix = str(position)
+        if type(pair.get("edition")) is int and pair["edition"] == 2:
+            raw_pair = encode([pair["title"], pair["body"]]).encode("utf-8")
+            suffix = "v2-" + hashlib.sha256(raw_pair).hexdigest()[:20]
         return dict(
             entry,
             title=pair["title"],
             body=pair["body"],
             source="ai",
-            copy_id=f"1479-{cid}-{lang}-{platform}-{index + 1}",
+            copy_id=f"1479-{cid}-{lang}-{platform}-{suffix}",
         )
     misses.add((cid, lang))
     if name:

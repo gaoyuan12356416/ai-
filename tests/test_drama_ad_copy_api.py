@@ -123,6 +123,39 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual([r["source"] for r in result["results"]], ["default", "default", "template"])
 
+    async def test_v2_id_follows_content_across_reorder_without_changing_contract(self):
+        a = dict(FB[0], edition=2)
+        b = dict(a, body="¿Qué elegirá Jane?")
+        c = dict(a, title="A different choice")
+        pool = [a, b, c, FB[0]]
+
+        async def draw(pairs):
+            with self.db:
+                self.db.execute("UPDATE local_pool SET fb=? WHERE drama_id='Ab12'", (json.dumps(pairs),))
+            with patch.object(api.random, "randrange", side_effect=range(len(pairs))):
+                status, result = await self.send(request([ITEM] * len(pairs)))
+            self.assertEqual(status, 200)
+            for row, pair in zip(result["results"], pairs):
+                self.assertEqual(set(row), {"content_id", "source", "title", "body", "copy_id"})
+                self.assertEqual((row["title"], row["body"]), (pair["title"], pair["body"]))
+            return [row["copy_id"] for row in result["results"]]
+
+        ids = await draw(pool)
+        self.assertEqual(len(set(ids)), 4)
+        for key in ids[:3]:
+            self.assertRegex(key, r"^1479-Ab12-en-fb-v2-[0-9a-f]{20}$")
+        self.assertEqual(ids[3], "1479-Ab12-en-fb-4")
+        self.assertEqual(await draw(pool[::-1]), ["1479-Ab12-en-fb-1", *ids[2::-1]])
+
+    async def test_legacy_id_keeps_original_position_after_skipping_bad_entries(self):
+        pool = [None, {"title": "missing body"}, dict(TT[0], edition=2.0), dict(TT[0], edition="2")]
+        with self.db:
+            self.db.execute("UPDATE local_pool SET tt=? WHERE drama_id='Ab12'", (json.dumps(pool),))
+        with patch.object(api.random, "randrange", side_effect=[0, 0, 0, 1]):
+            status, result = await self.send(request([ITEM, ITEM], "tt"))
+        self.assertEqual(status, 200)
+        self.assertEqual([r["copy_id"] for r in result["results"]], ["1479-Ab12-en-tt-3", "1479-Ab12-en-tt-4"])
+
     async def test_parallel_full_batches_allow_unlimited_reuse(self):
         raw = request([ITEM] * 100, "tt")
         responses = await asyncio.gather(*(self.send(raw) for _ in range(8)))

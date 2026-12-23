@@ -36,15 +36,19 @@ def compact(key):
 
 
 class GeneratorTests(unittest.TestCase):
-    def test_long_body_must_have_a_complete_safe_opening_to_keep(self):
-        first = "Jane returned to the kingdom she once saved."
-        more = " What could drive a person who trusted everyone to refuse help to the very people she loved?"
-        for platform in ("fb", "tt"):
-            self.assertEqual(g._body(first + more, platform), first)
-            self.assertEqual(g._body("Jane " * 40 + "returns.", platform), "")
-            self.assertEqual(g._body(first + more + " http://example.org", platform), "")
-            self.assertEqual(g._body("Jane met Dr. Martin" + more + more, platform), "")
-            self.assertEqual(g._body("她为王国付出了一切。" + "后续" * 60, platform), "她为王国付出了一切。")
+    def test_keep_the_turn_and_reject_repeated_headlines(self):
+        def request(payload, receive):
+            receive(
+                dict(
+                    compact("1"),
+                    fb_title="The palace|Jane returns",
+                    fb_body="The palace is closed.|Jane saved them once. " + "a" * 130,
+                )
+            )
+
+        with patch.object(g, "_request", side_effect=request):
+            values = g.generate(DRAMA, {"fb": 10}, {})["fb"]
+        self.assertEqual(values, [{"title": "Jane returns", "body": "The palace is closed."}])
 
     def test_scene_pairs_both_platforms_and_top_up(self):
         def request(payload, receive):

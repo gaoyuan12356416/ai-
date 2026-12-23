@@ -77,6 +77,9 @@ def connect(path=CPU, init=False):
             CREATE TABLE IF NOT EXISTS wants(
                 drama_id TEXT, language TEXT, asked INTEGER, PRIMARY KEY(drama_id,language));
             CREATE TABLE IF NOT EXISTS marks(k TEXT PRIMARY KEY, v INTEGER);
+            CREATE TABLE IF NOT EXISTS copy_rotation(
+                drama INTEGER, platform TEXT, original TEXT NOT NULL, staged TEXT,
+                PRIMARY KEY(drama,platform));
         """)
     return db
 
@@ -152,40 +155,101 @@ def update_spend(db, reports):
         )
 
 
+def prepare_rotation(db):
+    """Snapshot populated legacy sides once, after draining the original worker."""
+    if mark(db, "edition2"):
+        return 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        queued = 0
+        for key in PLATFORMS:
+            queued += db.execute(
+                f"""
+                INSERT OR IGNORE INTO copy_rotation(drama,platform,original,staged)
+                SELECT id,?,{key},'[]' FROM dramas
+                WHERE {key}<>'[]' AND json_extract({key},'$[0].edition') IS NOT 2
+            """,
+                (key,),
+            ).rowcount
+        put_mark(db, "edition2", 1)
+    return queued
+
+
+def _publish(db, drama, key, raw, size):
+    # Legacy ordinals are immutable. A rollback is a new release, never a
+    # rewind of the HK cursor, spend history, or the other channel's pool.
+    counter = {"fb": "nf", "tt": "nt"}[key]
+    db.execute(
+        f"UPDATE dramas SET {key}=?,{counter}=?,rev=(SELECT max(rev)+1 FROM dramas) WHERE id=?",
+        (raw, size, drama),
+    )
+
+
+def rollback_rotation(db):
+    """With the worker drained, restore only switched sides. Retain v2 for resumption."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT drama,platform FROM copy_rotation WHERE staged IS NULL").fetchall()
+        for drama, key in rows:
+            current = db.execute("SELECT * FROM dramas WHERE id=?", (drama,)).fetchone()
+            old = db.execute(
+                "SELECT original FROM copy_rotation WHERE drama=? AND platform=?", (drama, key)
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE copy_rotation SET staged=? WHERE drama=? AND platform=?",
+                (current[key], drama, key),
+            )
+            _publish(db, drama, key, old, len(json.loads(old)))
+    return len(rows)
+
+
+def staged_pools(db, drama):
+    # Non-NULL staged means the original is still being served for this side.
+    return dict(
+        db.execute("SELECT platform,staged FROM copy_rotation WHERE drama=? AND staged IS NOT NULL", (drama,))
+    )
+
+
 def next_job(db, now):
-    # A large historical import should not hold up today's new shows. Misses
-    # from publishers and paid top-ups are always first. Interleave the hot
-    # list with recent ingests and older unfinished batches.
-    eligible = """SELECT id FROM dramas WHERE (nf<goal OR nt<goal)
-                    AND retry_at<=? AND description<>'' AND name<>'' """
-    slot = mark(db, "work_cursor") % 4
-    urgent = db.execute(
-        eligible + "AND (priority=9 OR goal>100) ORDER BY priority DESC,heat DESC LIMIT 1", (now,)
+    # Five of eight turns favor requests and paid top-ups. Reserve the other
+    # turns for first coverage, older unfinished titles and complete old pools.
+    pending = "id IN (SELECT drama FROM copy_rotation WHERE staged IS NOT NULL)"
+    slot = mark(db, "work_cursor") % 8
+    orders = {
+        1: "(nf=0 OR nt=0) DESC, added DESC, priority DESC, id",
+        2: "(goal>100) DESC, priority DESC, heat DESC, added DESC, id",
+        3: "(priority=9) DESC, (goal>100) DESC, added, id",
+        5: "(nf<goal OR nt<goal) DESC, added, id",
+        6: f"({pending}) DESC, priority DESC, heat DESC, id",
+    }
+    order = orders.get(
+        slot,
+        """
+        (priority=9 AND (nf=0 OR nt=0)) DESC, (priority=9) DESC, (goal>100) DESC,
+        priority DESC, (nf+nt=0) DESC, heat DESC, added DESC, id""",
+    )
+    item = db.execute(
+        f"""
+        SELECT id FROM dramas WHERE (nf<goal OR nt<goal OR {pending})
+        AND retry_at<=? AND description<>'' AND name<>'' ORDER BY {order} LIMIT 1
+    """,
+        (now,),
     ).fetchone()
-    if urgent:
-        item = urgent
-    else:
-        order = (
-            "priority DESC, (nf+nt=0) DESC, heat DESC, added DESC, id",
-            "added DESC, priority DESC, id",
-            "priority DESC, heat DESC, added DESC, id",
-            "added, id",
-        )[slot]
-        item = db.execute(eligible + "ORDER BY " + order + " LIMIT 1", (now,)).fetchone()
     if item:
         return db.execute("SELECT * FROM dramas WHERE id=?", (item[0],)).fetchone()
     return None
 
 
-def accept(db, row, fresh, now, error="no_valid_copy", delay=0):
+def accept(db, row, fresh, now, error="no_valid_copy", delay=0, *, imported=False):
     """Merge partial batches against the current target inside a short transaction."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         active = db.execute("SELECT * FROM dramas WHERE id=?", (row["id"],)).fetchone()
-        pools, count = {}, 0
+        staged = staged_pools(db, active["id"])
+        count, switched = 0, False
         for key in PLATFORMS:
-            pool = json.loads(active[key])
-            pools[key] = pool
+            pool = json.loads(staged.get(key, active[key]))
+            before = len(pool)
             seen = {(norm(e["title"]), norm(e["body"])) for e in pool}
             for item in fresh.get(key, []):
                 if len(pool) >= active["goal"]:
@@ -195,15 +259,30 @@ def accept(db, row, fresh, now, error="no_valid_copy", delay=0):
                 if fp in seen or not all(fp):
                     continue
                 seen.add(fp)
-                pool.append({"title": title, "body": body})
+                pair = {"title": title, "body": body}
+                if item.get("edition") == 2:
+                    pair["edition"] = 2
+                pool.append(pair)
                 count += 1
-        if count:
-            db.execute(
-                """UPDATE dramas SET rev=(SELECT max(rev)+1 FROM dramas),fb=?,tt=?,
-                       nf=?,nt=?,failures=0,last_error=NULL,retry_at=0 WHERE id=?""",
-                (encode(pools["fb"]), encode(pools["tt"]), len(pools["fb"]), len(pools["tt"]), row["id"]),
-            )
-        else:
+            if key in staged:
+                # A reporting correction may lower the visible target mid-batch.
+                # Never replace a side with fewer pairs than it can serve today.
+                old_size = active["nf" if key == "fb" else "nt"]
+                ready = len(pool) >= min(old_size, active["goal"])
+                if ready or len(pool) > before:
+                    db.execute(
+                        "UPDATE copy_rotation SET staged=? WHERE drama=? AND platform=?",
+                        (None if ready else encode(pool), active["id"], key),
+                    )
+                if not ready:
+                    continue
+                switched = True
+            elif len(pool) == before:
+                continue
+            _publish(db, active["id"], key, encode(pool), len(pool))
+        if count or switched:
+            db.execute("UPDATE dramas SET failures=0,last_error=NULL,retry_at=0 WHERE id=?", (row["id"],))
+        elif not imported:
             seconds = max(delay, min(3600, 60 * 2 ** min(6, active["failures"])))
             db.execute(
                 "UPDATE dramas SET failures=failures+1,last_error=?,retry_at=? WHERE id=?",

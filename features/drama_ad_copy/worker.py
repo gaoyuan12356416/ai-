@@ -79,6 +79,33 @@ def refresh(db, *, now=None):
         log("copy_history", rows=count)
 
 
+def _edition2(batch):
+    return {key: [dict(pair, edition=2) for pair in items] for key, items in batch.items()}
+
+
+def import_pairs(db, cid, lang, batch):
+    """Seed a verified generate() result via the same per-channel release path."""
+    row = db.execute(
+        "SELECT * FROM dramas WHERE drama_id=? AND language=?", (cid, lib.language(lang))
+    ).fetchone()
+    if not row:
+        raise ValueError("unknown_drama_version")
+    if not isinstance(batch, dict) or any(key not in lib.PLATFORMS for key in batch):
+        raise ValueError("invalid_channels")
+    for pairs in batch.values():
+        if not isinstance(pairs, list) or any(
+            not isinstance(pair, dict)
+            or not all(
+                isinstance(pair.get(k), str) and pair[k].strip() and pair[k].isprintable()
+                for k in ("title", "body")
+            )
+            for pair in pairs
+        ):
+            raise ValueError("invalid_pair")
+    lib.prepare_rotation(db)
+    return lib.accept(db, row, _edition2(batch), time.time(), imported=True)
+
+
 def produce(db):
     from .generator import GenerationError, generate
 
@@ -86,12 +113,15 @@ def produce(db):
     row = lib.next_job(db, now)
     if row is None:
         return 5
-    current = {p: json.loads(row[p]) for p in lib.PLATFORMS}
+    staged = lib.staged_pools(db, row["id"])
+    current = {p: json.loads(staged.get(p, row[p])) for p in lib.PLATFORMS}
     counts = {p: min(100, max(0, row["goal"] - len(current[p]))) for p in lib.PLATFORMS}
     drama = {k: row[k] for k in ("drama_id", "name", "language", "description", "labels")}
     started = time.monotonic()
+    with db:
+        lib.put_mark(db, "work_cursor", lib.mark(db, "work_cursor") + 1)
     try:
-        batch = generate(drama, counts, current)
+        batch = generate(drama, counts, current) if any(counts.values()) else {}
     except GenerationError as exc:
         if str(exc) != "provider_busy":
             lib.accept(db, row, {}, time.time(), str(exc), exc.retry_after)
@@ -99,9 +129,7 @@ def produce(db):
         if exc.rate_limited or str(exc).startswith("provider_"):
             return max(2, exc.retry_after)
         return 1
-    count = lib.accept(db, row, batch, time.time())
-    with db:
-        lib.put_mark(db, "work_cursor", lib.mark(db, "work_cursor") + 1)
+    count = lib.accept(db, row, _edition2(batch), time.time())
     log(
         "copy_generated",
         id=row["id"],
@@ -117,6 +145,7 @@ def run(db):
     done = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *args: done.set())
+    log("copy_rotation", queued_sides=lib.prepare_rotation(db))
     while not done.is_set():
         try:
             delay = produce(db)
@@ -136,6 +165,12 @@ def stats(db):
         (SELECT count(*) FROM wants) pending_lookups FROM dramas""").fetchone()
     )
     data["marks"] = dict(db.execute("SELECT k,v FROM marks"))
+    if data["marks"].get("edition2"):
+        data["rotation"] = dict(
+            db.execute("""
+            SELECT count(*) legacy_sides, count(staged) pending_sides,
+            count(*)-count(staged) switched_sides FROM copy_rotation""").fetchone()
+        )
     data["errors"] = dict(
         db.execute("SELECT last_error,count(*) FROM dramas WHERE failures>0 GROUP BY last_error")
     )
@@ -152,6 +187,7 @@ if __name__ == "__main__":
         elif cmd == "refresh":
             refresh(database)
         elif cmd == "once":
+            lib.prepare_rotation(database)
             produce(database)
         else:
             stats(database)
