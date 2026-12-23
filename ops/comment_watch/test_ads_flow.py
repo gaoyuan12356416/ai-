@@ -112,3 +112,25 @@ class Workflow(test_ads.Fixture):
         self.scan()
         self.assertEqual(web.activity(self.db,'1479','','',1)['rows'][0]['card']['url'],'https://wa.me/1234')
         self.assertFalse(web.activity(self.db,'979','','',1)['rows'])
+
+    def test_operator_hidden_on_second_read(self):
+        self.obj['from']['id']=self.page
+        def redact(path,method='GET',**kw):
+            t=self.api(path,method,**kw)
+            t.pop('from',None)
+            return t
+        self.w.api=redact
+        self.scan()
+        self.assertFalse(self.calls)
+        self.assertEqual(web.snapshot(self.db)['1479']['events'],{'own_comment':1})
+
+    def test_product_queue(self):
+        self.db.execute("update posts set due=0")
+        self.db.execute("""insert into ads(aid,brand,acct,operator,day,cost,page,post,checked)
+            values ('76543','979','act_1234','17',?,5,'66666','66666_77777',?)""",(src.day(),src.NOW()))
+        self.db.execute("""insert into posts(post,page,through,priority,due)
+            values ('66666_77777','66666',?,5,?)""",(src.day(),src.NOW()))
+        chosen=worker.due(self.db,{},1,preferred=worker.smaller_queue(self.db))
+        self.assertEqual(list(chosen),['66666'])
+        pending=worker.due(self.db,chosen,1,preferred=worker.smaller_queue(self.db))
+        self.assertEqual(list(pending),[self.page])

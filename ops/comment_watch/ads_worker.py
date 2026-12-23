@@ -1,5 +1,6 @@
 """Only operate on current, product-matched Facebook ad stories."""
 from contextlib import closing
+from collections import deque
 import concurrent.futures as futures
 import json
 import signal
@@ -27,6 +28,14 @@ def current(db,post):
 
 
 class AdPage(facebook.Facebook):
+    page_limit=False
+
+    def observe(self,response,**kwargs):
+        super().observe(response,**kwargs)
+        if self.limited:
+            try:self.page_limit=str(response.json()['error']['code']) in ('32','80001')
+            except (KeyError,ValueError,TypeError):pass
+
     def in_window(self,c):
         return 0<c.when<=clock()+120
 
@@ -35,6 +44,8 @@ class AdPage(facebook.Facebook):
         if t.get('id')!=c.id or type(t.get('is_hidden'))!=bool:raise Fault('comment_mismatch')
         fresh=facebook.fbcomment(t,c.post)
         if fresh.when!=c.when or fresh.parent!=c.parent:raise Fault('comment_mismatch')
+        if not fresh.author_id and (c.author_id==self.account or getattr(self,'owner_hint','')==c.id):
+            fresh.author_id=self.account
         self.can_hide=t.get('can_hide')
         if not fresh.hidden and self.can_hide is False and len(self.creds)<2 and not self.owner_state(fresh):
             raise Fault('cannot_hide')
@@ -134,7 +145,9 @@ class AdPage(facebook.Facebook):
            (self.account,c.id)).fetchone():
             self.checked+=1
             return
-        super().visit(c)
+        self.owner_hint=c.id if c.author_id==self.account else ''
+        try:super().visit(c)
+        finally:self.owner_hint=''
 
     def reconcile(self):
         # Include old ambiguous requests even after delivery ended. Only a read can resolve them.
@@ -161,18 +174,32 @@ def run_page(page,items,loader,dry=False):
             if row and not w.pos.get('operator'):
                 w.pos['operator']=json.loads(row[0]).get('operator')
             result=w.process()
-        return result.get('error',''),w.limited,len(w.valid_posts) if hasattr(w,'valid_posts') else 0,w.checked
+        return result.get('error',''),w.limited and not w.page_limit,len(w.valid_posts) if hasattr(w,'valid_posts') else 0,w.checked
     except Exception as e:return reason(e),False,0,0
 
 
-def due(db,busy,count,dry=False):
+def smaller_queue(db):
+    # The first delivery partitions contain many more DramaWave pages. Give
+    # FreeReels a share of starts while preserving the common oldest-first queue.
+    return deque(x[0] for x in db.execute("""select a.page from ads a indexed by ads_start
+        join posts p on a.post=p.post where a.brand='979' and a.day>=? and a.error=''
+        and p.due<=? group by a.page order by min(p.due),max(p.priority) desc""",(day(3),NOW())))
+
+
+def due(db,busy,count,dry=False,preferred=None):
     if count<1:return {}
     # Indexed page-level selection. One worker at a time for a Page, short independent batches.
     pages=db.execute("""select page from (select page,due,priority from posts indexed by due_posts
         where due<=? and through>=? order by due limit 3500)
         group by page order by min(due),max(priority) desc limit ?""",(NOW(),day(3),count+len(busy)+12)).fetchall()
+    picks=[]
+    if preferred:
+        while preferred and len(picks)<max(1,count//5):
+            p=preferred.popleft()
+            if p not in busy:picks.append((p,))
     groups={}
-    for page, in pages:
+    for page, in picks+list(pages):
+        if page in groups:continue
         if page in busy:continue
         last=db.execute('select last,status from accounts where id=?',(page,)).fetchone()
         if not dry and last and last['status'] in ('missing_pages_read_user_content','no_page_authorization','http_400:10','http_400:190') and last['last']+PERIOD>NOW() and facebook.granted_at(page)<=last['last']:
@@ -224,7 +251,11 @@ def run(db,dry):
     publish=0
     limited=0
     hold=0
-    with futures.ThreadPoolExecutor(12) as pool, futures.ThreadPoolExecutor(2) as sources:
+    preferred=deque()
+    rebalance=0
+    cap=18
+    increase=NOW()+25
+    with futures.ThreadPoolExecutor(36) as pool, futures.ThreadPoolExecutor(3) as sources:
         while not STOP.is_set():
             for p in list(running):
                 if not running[p].done():continue
@@ -237,21 +268,29 @@ def run(db,dry):
                             (NOW()+delay,NOW(),err,p,NOW()))
                 if rate:
                     limited+=1
-                    hold=NOW()+60
+                    cap=max(4,cap//2)
+                    increase=NOW()+120
+                    hold=NOW()+30
             if not dry and NOW()>=publish:
-                state(db,'worker',dict(running=len(running),limits=limited,hold=hold))
+                state(db,'worker',dict(running=len(running),limits=limited,hold=hold,cap=cap))
                 publish=NOW()+10
             if dry and publish and not running:return
-            slots=0 if NOW()<hold or (dry and publish) else (6 if dry else 12-len(running))
+            if NOW()>=increase:
+                cap=min(36,cap+6)
+                increase=NOW()+25
+            if NOW()>=rebalance:
+                preferred=smaller_queue(db)
+                rebalance=NOW()+45
+            slots=0 if NOW()<hold or (dry and publish) else (6 if dry else cap-len(running))
             if slots>=3:
-                groups=due(db,running,slots,dry)
+                groups=due(db,running,slots,dry,preferred)
                 if dry:publish=1
                 if groups:
                     loader=sources.submit(facebook.credentials_many,list(groups))
                     for page,items in groups.items():
                         if STOP.is_set():break
                         running[page]=pool.submit(run_page,page,items,loader,dry)
-                        STOP.wait(.10)
+                        STOP.wait(.06)
             STOP.wait(.20 if running else 1)
     if not dry:restore.join()
 
@@ -262,4 +301,5 @@ if __name__=='__main__':
     signal.signal(signal.SIGTERM,lambda *_:STOP.set())
     with open(BASE/'worker.lock','a') as lock,closing(setup()) as db:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        run(db,'--dry' in sys.argv)
+        try:run(db,'--dry' in sys.argv)
+        finally:STOP.set()

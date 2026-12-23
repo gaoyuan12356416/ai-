@@ -23,7 +23,7 @@
 <p>按广告统计日取最近四天有消耗的 Facebook 广告，含正式关联的子产品。首次读取全部历史评论和回复，之后按帖子增量检查。每个帖子只处理一次，同帖关联的多条广告共用处置结果。</p>
 <div id="discovery"></div><div id="issues"></div></details>
 <details class="box more" id="rules"><summary>域名白名单 <span id="version"></span></summary>
-<p>此处和社媒评论巡检共用同一份名单。放行所列域名及子域名，保留主页自身的评论和回复。外部评论含任一名单外链接时，隐藏整条评论。保存不会自动恢复已隐藏内容。</p>
+<p>此处和社媒评论巡检共用同一份名单。放行所列域名及子域名，保留能核实为主页自发的评论和回复。其他评论（含平台未提供作者的评论）只要包含名单外链接，就会隐藏整条评论。保存不会自动恢复已隐藏内容。</p>
 <div class="grid"><div><textarea id="names" rows="5" spellcheck="false" aria-label="共用域名白名单" readonly></textarea>
 <div class="line"><small id="count"></small><div id="controls" hidden><button id="undo" class="btn btn-secondary">放弃修改</button> <button id="save" class="btn btn-primary">保存共用白名单</button></div></div>
 <div id="result" role="status"></div></div><div id="preview" hidden><h3>试判评论</h3>
