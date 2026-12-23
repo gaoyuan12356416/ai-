@@ -2,6 +2,9 @@
 import hashlib
 import json
 import math
+import logging
+import tempfile
+from fractions import Fraction
 import os
 from pathlib import Path
 import re
@@ -56,6 +59,109 @@ def _layout(stream, clearance):
     return ('vertical' if portrait else 'wide'), w, h, y
 
 
+# Short render and lossless prefix for zero-based CFR AVC sources.
+def _packets(probe, path, since):
+    cmd = [probe, '-v', 'error', '-select_streams', 'v:0', '-read_intervals',
+           f'{max(0, since):.6f}%', '-show_entries', 'packet=pts,dts,flags', '-of', 'json', str(path)]
+    return json.loads(subprocess.run(cmd, timeout=45, check=True, capture_output=True).stdout)['packets']
+
+
+def _splice(probe, source, stream, duration):
+    if (duration < 35 or stream.get('codec_name') != 'h264'
+            or stream.get('codec_tag_string') != 'avc1' or stream.get('pix_fmt') != 'yuv420p'
+            or stream.get('index') != 0 or float(stream.get('start_time', -1)) != 0
+            or stream.get('field_order') not in ('progressive', 'unknown', None)
+            or any(x.get('rotation') for x in stream.get('side_data_list', []))):
+        return None
+    tb = Fraction(stream['time_base'])
+    fps = Fraction(stream['avg_frame_rate'])
+    depth = int(stream['has_b_frames'])
+    if (tb.numerator != 1 or not 1 <= fps <= 120 or fps != Fraction(stream['r_frame_rate'])
+            or depth not in (0, 1, 2) or (1 / (fps * tb)).denominator != 1):
+        return None
+    step = int(1 / (fps * tb))
+    frames = int(stream['nb_frames'])
+    if abs(frames/float(fps)-duration) > .001:
+        return None
+    packets = _packets(probe, source, duration-27)
+    keys = [p for p in packets if 'K' in p['flags'] and duration-25 <= int(p['pts'])*tb <= duration-10.1]
+    if not keys:
+        return None
+    key = keys[-1]
+    pts, dts = int(key['pts']), int(key['dts'])
+    if (pts % step or pts-dts != depth*step
+            or sorted(int(p['pts']) for p in packets[packets.index(key):]) != list(range(pts, frames*step, step))):
+        return None
+    return pts, dts, step, tb, depth
+
+
+def _tail_hash(ffmpeg, file, seek, pts=0):
+    cmd = [ffmpeg, '-nostdin', '-v', 'error', '-xerror', '-threads', '2', '-copyts', '-ss', f'{seek:.6f}',
+           '-i', str(file), '-map', '0:v:0', '-an', '-vf', f'trim=start_pts={pts}', '-fps_mode', 'passthrough',
+           '-threads', '1', '-f', 'hash', '-hash', 'sha256', '-']
+    return subprocess.run(cmd, check=True, timeout=90, capture_output=True).stdout.strip()
+
+
+def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check):
+    pts, dts, step, tb, depth = split
+    cut = float(pts*tb)
+    # avc3 permits the tail IDR to carry its own parameter sets. End the
+    # first file by decode time and position the second by presentation time.
+    with tempfile.TemporaryDirectory(dir=source.parent) as scratch:
+        root = Path(scratch)
+        tail = root/'tail.mp4'
+        os.link(source, root/'prefix.mp4')
+        args = command.copy()
+        pos = args.index('-i')
+        args[pos:pos] = ['-ss', f'{cut:.6f}']
+        pos = args.index('-filter_complex') + 1
+        args[pos] = args[pos].replace(f'{start:.6f}', f'{start-cut:.6f}')
+        pos = args.index('0:a?') - 1
+        args[pos:pos+4] = ['-an']
+        if depth < 2:
+            args.extend(['-bf', str(depth)])
+        args.extend(['-video_track_timescale', str(tb.denominator)])
+        run_render(args+[str(tail)], timeout=300, progress_check=check, poll_seconds=.25)
+        check()
+        manifest = root/'join.ffconcat'
+        manifest.write_text("ffconcat version 1.0\nfile prefix.mp4\n"
+                            f"outpoint {float(dts*tb):.6f}\nduration {cut:.6f}\nfile tail.mp4\n",
+                            encoding="ascii")
+        mux = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-copyts', '-f', 'concat', '-safe', '1', '-i', str(manifest),
+               '-i', str(source), '-map', '0:v:0', '-map', '1:a?', '-c', 'copy', '-tag:v', 'avc3',
+               '-video_track_timescale', str(tb.denominator), str(output)]
+        run_render(mux, timeout=600, progress_check=check, poll_seconds=.25)
+        check()
+        packets = _packets(probe, output, cut-1)
+        edge = next((i for i,p in enumerate(packets) if int(p['pts']) == pts and 'K' in p['flags']), None)
+        if (not edge or int(packets[edge-1]['dts']) != dts-step
+                or any(int(p['dts']) != dts+i*step for i,p in enumerate(packets[edge:]))
+                or sorted(int(p['pts']) for p in packets[edge:]) != list(range(pts,int(stream['nb_frames'])*step,step))):
+            raise ValueError('guide boundary changed')
+        check()
+        if _tail_hash(ffmpeg, tail, 0) != _tail_hash(ffmpeg, output, cut-1, pts):
+            raise ValueError('guide decode mismatch')
+
+
+def _probe(probe, path):
+    cmd = [probe, '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)]
+    return json.loads(subprocess.run(cmd, capture_output=True, timeout=60, check=True).stdout)
+
+
+def _check_tracks(original, result):
+    for kind in ('video', 'audio'):
+        a = [x for x in original['streams'] if x['codec_type'] == kind]
+        b = [x for x in result['streams'] if x['codec_type'] == kind]
+        if len(a) != len(b):
+            raise ValueError('guide track count')
+        for old, new in zip(a, b):
+            if (any(old.get(k) != new.get(k) for k in ('codec_name', 'nb_frames', 'width', 'height',
+                                                       'sample_rate', 'channels', 'sample_aspect_ratio'))
+                    or abs(float(old['duration']) - float(new['duration'])) > .001
+                    or abs(float(old['start_time']) - float(new['start_time'])) > .001):
+                raise ValueError('guide track timing')
+
+
 def render(source, info, language, backend, check):
     if not re.fullmatch(r'[a-z]{2,3}(?:-[a-z]{2})?', language):
         raise ValueError('invalid comment guide language')
@@ -88,10 +194,27 @@ def render(source, info, language, backend, check):
         command.extend(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-threads', '4'])
     else:
         command.extend(['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '19', '-b:v', '0'])
-    run_render(command + [str(output)], timeout=max(9000, duration * 3), progress_check=check, poll_seconds=1)
-    verify = subprocess.run([probe, '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(output)],
-                            capture_output=True, check=True, timeout=60)
-    result = json.loads(verify.stdout)
+    result = None
+    if backend == 'cpu' and duration >= 35:
+        try:
+            split = _splice(probe, source, stream, duration)
+            if split:
+                _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check)
+                candidate = _probe(probe, output)
+                _check_tracks(info, candidate)
+                result = candidate
+                logging.info('youtube comment guide: copied prefix, encoded %.3f seconds',
+                             duration-float(split[0]*split[3]))
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
+            # An incompatible source/muxer must not change upload behavior.
+            # Re-check the lease before attempting a full encode.
+            check()
+            logging.warning('youtube comment guide: full encode after %s', type(exc).__name__)
+            output.unlink(missing_ok=True)
+    if result is None:
+        check()
+        run_render(command + [str(output)], timeout=max(9000, duration * 3), progress_check=check, poll_seconds=1)
+        result = _probe(probe, output)
     video = next(s for s in result['streams'] if s['codec_type'] == 'video')
     if (abs(float(video.get('duration') or result['format']['duration']) - duration) > .5
             or _layout(video, 0)[0] != layout
