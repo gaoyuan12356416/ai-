@@ -9,10 +9,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from typing import NamedTuple, Optional
 
 from features.fb_gpu.render_process import run_render
 
 ASSETS = Path(__file__).with_name('comment_guide')
+GUIDE_SECONDS = 10
 
 
 def _bottom_clearance(ffmpeg, source, seconds, portrait):
@@ -59,7 +61,38 @@ def _layout(stream, clearance):
     return ('vertical' if portrait else 'wide'), w, h, y
 
 
-# Short render and lossless prefix for CFR AVC sources with a zero-based container.
+# The prefix can have fewer packets than its duration in nominal frame ticks.
+class _Splice(NamedTuple):
+    pts: int
+    dts: int
+    step: int
+    tb: Fraction
+    depth: int
+    outpoint: Optional[float]
+    prefix_frames: int
+    end: int
+    prefix_times: Optional[list]
+
+
+def _video_times(probe, path):
+    # Only needed for sources with gaps. Do not seek past an initial B-frame.
+    cmd = [probe, '-v', 'error', '-select_streams', 'v:0',
+           '-show_entries', 'packet=pts,dts', '-of', 'csv=p=0', str(path)]
+    raw = subprocess.run(cmd, timeout=60, check=True, capture_output=True).stdout
+    return [(int(pts), int(dts)) for pts, dts in (line.split(b',') for line in raw.splitlines())]
+
+
+def _check_prefix(times, origin, depth, step, pts, dts):
+    # Accept only single skipped ticks, never at the splice itself. A nominal
+    # rate or a close average alone does not prove either timeline is safe.
+    presentation = sorted(p for p, _ in times)
+    decode = [d for _, d in times]
+    for seq, start, stop in ((presentation, origin, pts), (decode, origin-depth*step, dts)):
+        if (not seq or seq[0] != start or seq[-1] != stop-step
+                or any(b-a not in (step, 2*step) for a,b in zip(seq, seq[1:]))):
+            raise ValueError('guide irregular prefix timing')
+
+
 def _packets(probe, path, since, *, all_tracks=False):
     streams = [] if all_tracks else ['-select_streams', 'v:0']
     fields = 'packet=pts,dts,flags' + (',stream_index,dts_time' if all_tracks else '')
@@ -90,9 +123,10 @@ def _splice(probe, source, stream, duration, format_start=0):
             or any(x.get('rotation') for x in stream.get('side_data_list', []))):
         return None
     tb = Fraction(stream['time_base'])
-    fps = Fraction(stream['avg_frame_rate'])
+    fps = Fraction(stream['r_frame_rate'])
+    average = Fraction(stream['avg_frame_rate'])
     depth = int(stream['has_b_frames'])
-    if (tb.numerator != 1 or not 1 <= fps <= 120 or fps != Fraction(stream['r_frame_rate'])
+    if (tb.numerator != 1 or not 1 <= fps <= 120
             or depth not in (0, 1, 2) or (1 / (fps * tb)).denominator != 1):
         return None
     step = int(1 / (fps * tb))
@@ -102,19 +136,38 @@ def _splice(probe, source, stream, duration, format_start=0):
     if not 0 <= origin < step or abs(float(stream['start_time']) - float(origin*tb)) > .000001:
         return None
     frames = int(stream['nb_frames'])
-    if abs(frames/float(fps)-duration) > .001:
+    ticks = frames*step
+    if average != fps:
+        # Only the one- and two-gap cases verified on production AVC inputs.
+        ticks = int(stream['duration_ts'])
+        if (ticks - frames*step not in (step, 2*step)
+                or average*ticks*tb != frames):
+            return None
+    if abs(float(ticks*tb)-duration) > .001:
         return None
+    end = origin+ticks
     mixed = _packets(probe, source, duration-27, all_tracks=True)
     packets = [p for p in mixed if p['stream_index'] == 0]
-    keys = [p for p in packets if 'K' in p['flags'] and duration-25 <= int(p['pts'])*tb <= duration-10.1]
+    keys = [p for p in packets if 'K' in p['flags'] and duration-25 <= int(p['pts'])*tb <= duration-GUIDE_SECONDS-.1]
     if not keys:
         return None
     key = keys[-1]
     pts, dts = int(key['pts']), int(key['dts'])
-    if ((pts-origin) % step or pts-dts != depth*step
-            or sorted(int(p['pts']) for p in packets[packets.index(key):]) != list(range(pts, origin+frames*step, step))):
+    tail = packets[packets.index(key):]
+    count = frames-len(tail)
+    if (count <= 0 or (pts-origin) % step or pts-dts != depth*step
+            or sorted(int(p['pts']) for p in tail) != list(range(pts, end, step))):
         return None
-    return pts, dts, step, tb, depth, _prefix_outpoint(mixed, dts, step, tb)
+    prefix_times = None
+    if average != fps:
+        times = _video_times(probe, source)
+        if (len(times) != frames or times[count:] != [(int(p['pts']), int(p['dts'])) for p in tail]
+                or any(t[1] != dts+i*step for i,t in enumerate(times[count:]))):
+            return None
+        prefix_times = times[:count]
+        _check_prefix(prefix_times, origin, depth, step, pts, dts)
+    return _Splice(pts, dts, step, tb, depth, _prefix_outpoint(mixed, dts, step, tb),
+                   count, end, prefix_times)
 
 
 def _tail_hash(ffmpeg, file, seek, pts=0):
@@ -125,7 +178,7 @@ def _tail_hash(ffmpeg, file, seek, pts=0):
 
 
 def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check):
-    pts, dts, step, tb, depth, outpoint = split
+    pts, dts, step, tb, depth, outpoint = split[:6]
     cut = float(pts*tb)
     # avc3 permits the tail IDR to carry its own parameter sets. End the
     # first file by decode time and position the second by presentation time.
@@ -136,7 +189,11 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         pos = args.index('-i')
         args[pos:pos] = ['-ss', f'{cut:.6f}']
         pos = args.index('-filter_complex') + 1
-        args[pos] = args[pos].replace(f'{start:.6f}', f'{start-cut:.6f}')
+        # Round down on the FFmpeg microsecond clock. Rounding 59/30 up to
+        # 1.966667 delays the overlay by one frame even when the join is exact.
+        offset = (split.end-int(stream['start_pts'])-pts)*tb - GUIDE_SECONDS
+        trigger = math.floor(offset*1_000_000)/1_000_000
+        args[pos] = args[pos].replace(f'{start:.6f}', f'{trigger:.6f}')
         pos = args.index('0:a?') - 1
         args[pos:pos+4] = ['-an']
         if depth < 2:
@@ -148,9 +205,8 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         if outpoint is None:
             # Prevent early audio packets from cutting off the last GOP.
             # Count only complete video packets before the selected key.
-            count = (pts-int(stream['start_pts']))//step
             copy = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-copyts', '-i', str(source),
-                    '-map', '0:v:0', '-c:v', 'copy', '-frames:v', str(count),
+                    '-map', '0:v:0', '-c:v', 'copy', '-frames:v', str(split.prefix_frames),
                     '-video_track_timescale', str(tb.denominator), str(prefix)]
             run_render(copy, timeout=600, progress_check=check, poll_seconds=.25)
             check()
@@ -172,9 +228,13 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         edge = next((i for i,p in enumerate(packets) if int(p['pts']) == pts and 'K' in p['flags']), None)
         if (not edge or int(packets[edge-1]['dts']) != dts-step
                 or any(int(p['dts']) != dts+i*step for i,p in enumerate(packets[edge:]))
-                or sorted(int(p['pts']) for p in packets[edge:]) != list(range(pts, int(stream['start_pts'])+int(stream['nb_frames'])*step, step))):
+                or sorted(int(p['pts']) for p in packets[edge:]) != list(range(pts, split.end, step))):
             raise ValueError('guide boundary changed')
         check()
+        if split.prefix_times is not None:
+            if _video_times(probe, output)[:split.prefix_frames] != split.prefix_times:
+                raise ValueError('guide prefix timing changed')
+            check()
         if _tail_hash(ffmpeg, tail, 0) != _tail_hash(ffmpeg, output, cut-1, pts):
             raise ValueError('guide decode mismatch')
 
@@ -211,7 +271,7 @@ def render(source, info, language, backend, check):
     portrait = _layout(stream, 0)[0] == 'vertical'
     clearance = _bottom_clearance(ffmpeg, source, duration, portrait)
     layout, width, height, top = _layout(stream, clearance)
-    start = max(0, duration - 10)
+    start = max(0, duration - GUIDE_SECONDS)
     graphic = ASSETS / (layout + '.mkv')
     copy = ASSETS / (language + '.apng')
     output = source.with_name('comment-guide.mp4')
@@ -223,7 +283,7 @@ def render(source, info, language, backend, check):
     )
     command = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-filter_complex_threads', '2',
                '-threads', '4', '-i', str(source), '-threads', '1', '-stream_loop', '3', '-i', str(graphic),
-               '-threads', '1', '-ignore_loop', '0', '-t', '10', '-i', str(copy),
+               '-threads', '1', '-ignore_loop', '0', '-t', str(GUIDE_SECONDS), '-i', str(copy),
                '-filter_complex', filters, '-map', '[out]', '-map', '0:a?', '-c:a', 'copy',
                '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough']
     if backend == 'cpu':
@@ -235,12 +295,15 @@ def render(source, info, language, backend, check):
         try:
             split = _splice(probe, source, stream, duration, info['format']['start_time'])
             if split:
+                check()
                 _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check)
                 candidate = _probe(probe, output)
                 _check_tracks(info, candidate)
                 result = candidate
-                logging.info('youtube comment guide: prefix=%s encoded=%.3fs',
-                             'video-only' if split[-1] is None else 'direct', duration-float(split[0]*split[3]))
+                logging.info('youtube comment guide: prefix=%s gaps=%d encoded=%.3fs',
+                             'video-only' if split.outpoint is None else 'direct',
+                             (split.pts-int(stream['start_pts']))//split.step-split.prefix_frames,
+                             duration-float(split.pts*split.tb))
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
             # An incompatible source/muxer must not change upload behavior.
             # Re-check the lease before attempting a full encode.

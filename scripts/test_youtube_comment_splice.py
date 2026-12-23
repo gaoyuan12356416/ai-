@@ -40,7 +40,7 @@ class Guide(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def sample(self, rate, size, secs, audio, depth, delay=False, early_audio=False):
+    def sample(self, rate, size, secs, audio, depth, delay=False, early_audio=False, gaps=()):
         path = self.root/"video.mp4"
         args = [FF, "-v", "error", "-nostdin", "-y"]
         if delay:
@@ -55,12 +55,15 @@ class Guide(unittest.TestCase):
             args += ["-audio_preload", "1200000"]
             if not delay:
                 args += ["-video_track_timescale", str(rate)]
+        if gaps:
+            skip = "+".join(f"eq(n,{frame})" for frame in gaps)
+            args += ["-vf", f"select='not({skip})'"]
         args += ["-fps_mode", "passthrough", "-c:v", "libx264", "-threads", "2", "-g", "61" if delay else "60", "-bf", str(depth), "-pix_fmt", "yuv420p", str(path)]
         subprocess.run(args, check=True, capture_output=True, timeout=90)
         return path, guide._probe(PROBE, path)
 
-    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False, early_audio=False):
-        path, info = self.sample(rate, size, secs, audio, depth, delay, early_audio)
+    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False, early_audio=False, gaps=()):
+        path, info = self.sample(rate, size, secs, audio, depth, delay, early_audio, gaps)
         stream = info["streams"][0]
         lease = []
         out, receipt = guide.render(path, info, "en", "cpu", lambda:lease.append(1))
@@ -71,6 +74,14 @@ class Guide(unittest.TestCase):
             self.assertEqual(result["streams"][1]["start_pts"], 0)
         expected = "avc1" if fallback else "avc3"
         self.assertEqual(result["streams"][0]["codec_tag_string"],expected)
+        if gaps and not fallback:
+            self.assertNotEqual(stream["avg_frame_rate"],stream["r_frame_rate"])
+            before, after = guide._video_times(PROBE,path), guide._video_times(PROBE,out)
+            self.assertEqual([t[1] for t in before], [t[1] for t in after])
+            self.assertEqual(sorted(t[0] for t in before), sorted(t[0] for t in after))
+            split = guide._splice(PROBE,path,stream,float(stream["duration"]))
+            self.assertEqual(split.prefix_frames+len(gaps),(split.pts-int(stream["start_pts"]))//split.step)
+            self.assertEqual(before[:split.prefix_frames],after[:split.prefix_frames])
         self.assertEqual(receipt["size"],out.stat().st_size)
         self.assertTrue(lease)
         if audio:
@@ -103,6 +114,38 @@ class Guide(unittest.TestCase):
 
     def test_early_audio_with_delayed_first_video_frame(self):
         self.inspect(30, "360x640", 46, delay=True, early_audio=True)
+
+    def test_two_gaps_in_delayed_prefix_keep_timeline(self):
+        self.inspect(30, "360x640", 46, delay=True, gaps=(219,610))
+
+    def test_one_gap_and_early_audio_copy_actual_packet_count(self):
+        with patch.object(guide,"run_render",wraps=guide.run_render) as run:
+            self.inspect(30, "360x640", 46, depth=1, early_audio=True, gaps=(317,))
+        self.assertTrue(any("-frames:v" in c.args[0] for c in run.call_args_list))
+
+    def test_gap_in_encoded_tail_and_nonuniform_prefix_use_full_encode(self):
+        for gaps in ((1257,), (189,190), (180,261,533)):
+            with self.subTest(gaps=gaps):
+                path, info = self.sample(30,"320x180",46,True,2,gaps=gaps)
+                with patch.object(guide,"_join_tail",side_effect=AssertionError("unsafe splice")):
+                    out,_ = guide.render(path,info,"en","cpu",lambda:None)
+                self.assertEqual(guide._probe(PROBE,out)["streams"][0]["codec_tag_string"],"avc1")
+
+    def test_changed_prefix_timestamps_force_full_encode(self):
+        read = guide._video_times
+        checked = []
+
+        def move_gap(probe, path):
+            times = read(probe,path)
+            if path.name=="comment-guide.mp4":
+                checked.append(True)
+                pts, dts = times[42]
+                times[42] = (pts+1,dts)
+            return times
+
+        with patch.object(guide,"_video_times",side_effect=move_gap):
+            self.inspect(30,"360x640",46,depth=2,gaps=(317,),fallback=True)
+        self.assertEqual(checked,[True])
 
     def test_truncated_video_only_prefix_still_falls_back(self):
         run = guide.run_render
