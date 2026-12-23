@@ -62,11 +62,11 @@ class Guide(unittest.TestCase):
         subprocess.run(args, check=True, capture_output=True, timeout=90)
         return path, guide._probe(PROBE, path)
 
-    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False, early_audio=False, gaps=()):
+    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False, early_audio=False, gaps=(), backend="cpu"):
         path, info = self.sample(rate, size, secs, audio, depth, delay, early_audio, gaps)
         stream = info["streams"][0]
         lease = []
-        out, receipt = guide.render(path, info, "en", "cpu", lambda:lease.append(1))
+        out, receipt = guide.render(path, info, "en", backend, lambda:lease.append(1))
         result = guide._probe(PROBE, out)
         if delay:
             self.assertEqual(stream["start_pts"], 507)
@@ -176,6 +176,51 @@ class Guide(unittest.TestCase):
     def test_bad_splice_falls_back(self):
         with patch.object(guide, "_join_tail", side_effect=ValueError("boundary")):
             self.inspect(24, "360x640", 41, fallback=True)
+
+    def test_gpu_lease_lost_before_fallback(self):
+        class Lost(RuntimeError):
+            pass
+        source, info = self.sample(30,"360x640",46,True,1)
+        def claim():
+            if join.called:
+                raise Lost()
+        with patch.object(guide,"_join_tail",side_effect=ValueError("guide boundary changed")) as join, \
+                patch.object(guide,"run_render") as runner:
+            with self.assertRaises(Lost):
+                guide.render(source,info,"en","gpu",claim)
+            runner.assert_not_called()
+
+    def test_gpu_rejected_candidate_reuses_original_nvenc_command(self):
+        source, info = self.sample(30,"360x640",46,True,1)
+        calls = []
+        def reject(cmd, **kwargs):
+            calls.append(cmd)
+            if "-ss" in cmd:
+                raise subprocess.CalledProcessError(1,cmd)
+            raise RuntimeError("stop at full command")
+        with patch.object(guide,"run_render",side_effect=reject):
+            with self.assertRaisesRegex(RuntimeError,"stop at full command"):
+                guide.render(source,info,"en","gpu",lambda:None)
+        self.assertEqual(len(calls),2)
+        tail, full = calls
+        self.assertIn("-ss",tail)
+        self.assertNotIn("-ss",full)
+        self.assertNotIn("-an",full)
+        self.assertIn("0:a?",full)
+        self.assertNotIn("-bf",full)
+        for cmd in calls:
+            self.assertIn("h264_nvenc",cmd)
+            self.assertNotIn("libx264",cmd)
+
+    @unittest.skipUnless(os.environ.get("TEST_GUIDE_NVENC")=="1","requires an NVENC host")
+    def test_nvenc_fast_and_verified_full_fallback(self):
+        with patch.object(guide,"run_render",wraps=guide.run_render) as runner:
+            self.inspect(30,"360x640",46,depth=1,early_audio=True,backend="gpu")
+            with patch.object(guide,"_check_tracks",side_effect=ValueError("guide track timing")):
+                self.inspect(30,"360x640",46,depth=1,early_audio=True,backend="gpu",fallback=True)
+        encodes = [call.args[0] for call in runner.call_args_list if "-filter_complex" in call.args[0]]
+        self.assertEqual(["-ss" in cmd for cmd in encodes],[True,True,False])
+        self.assertTrue(all("h264_nvenc" in cmd for cmd in encodes))
 
     def test_lease_loss_propagates(self):
         class LeaseLost(RuntimeError):

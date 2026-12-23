@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from typing import NamedTuple, Optional
 
 from features.fb_gpu.render_process import run_render
@@ -259,6 +260,7 @@ def _check_tracks(original, result):
 
 
 def render(source, info, language, backend, check):
+    started, usage = time.monotonic(), os.times()
     if not re.fullmatch(r'[a-z]{2,3}(?:-[a-z]{2})?', language):
         raise ValueError('invalid comment guide language')
     stream = next(s for s in info['streams'] if s['codec_type'] == 'video' and not s.get('disposition', {}).get('attached_pic'))
@@ -291,26 +293,33 @@ def render(source, info, language, backend, check):
     else:
         command.extend(['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '19', '-b:v', '0'])
     result = None
-    if backend == 'cpu' and duration >= 35:
+    route, reason, encoded, gaps = 'full', 'short', duration, 0
+    if backend in ('cpu', 'gpu') and duration >= 35:
+        reason = 'ineligible'
         try:
             split = _splice(probe, source, stream, duration, info['format']['start_time'])
             if split:
                 check()
+                reason = 'splice'
                 _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check)
+                reason = 'tracks'
                 candidate = _probe(probe, output)
                 _check_tracks(info, candidate)
                 result = candidate
-                logging.info('youtube comment guide: prefix=%s gaps=%d encoded=%.3fs',
-                             'video-only' if split.outpoint is None else 'direct',
-                             (split.pts-int(stream['start_pts']))//split.step-split.prefix_frames,
-                             duration-float(split.pts*split.tb))
+                route = 'video-only' if split.outpoint is None else 'direct'
+                encoded = duration-float(split.pts*split.tb)
+                gaps = (split.pts-int(stream['start_pts']))//split.step-split.prefix_frames
+                reason = ''
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
             # An incompatible source/muxer must not change upload behavior.
             # Re-check the lease before attempting a full encode.
             check()
-            logging.warning('youtube comment guide: full encode after %s', type(exc).__name__)
+            reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith('guide ') else reason+'_'+type(exc).__name__
+            logging.warning('youtube comment guide: full encode after %s', reason)
             output.unlink(missing_ok=True)
     if result is None:
+        # _join_tail edits a copy. The original command retains NVENC, audio
+        # mapping and the full input on GPU, including after a rejected mux.
         check()
         run_render(command + [str(output)], timeout=max(9000, duration * 3), progress_check=check, poll_seconds=1)
         result = _probe(probe, output)
@@ -324,5 +333,16 @@ def render(source, info, language, backend, check):
         for chunk in iter(lambda: fp.read(4*1024**2), b''):
             digest.update(chunk)
     check()
+    # The publish worker handles one render at a time. Join to its existing
+    # source receipt by fingerprint, without changing the checkpoint schema.
+    try:
+        used = sum(os.times()[:4]) - sum(usage[:4])
+        print(json.dumps(dict(event="youtube_guide_render", backend=backend, route=route,
+                              reason=reason, gaps=gaps, encoded_s=round(encoded, 3),
+                              render_s=round(time.monotonic()-started, 3),
+                              cpu_s=round(used, 3), fingerprint=digest.hexdigest()[:16])),
+              flush=True)
+    except (OSError, ValueError):
+        pass
     return output, dict(sha256=digest.hexdigest(), size=output.stat().st_size,
                         duration_ms=round(float(result['format']['duration']) * 1000))
