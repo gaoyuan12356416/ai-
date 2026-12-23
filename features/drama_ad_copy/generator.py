@@ -8,7 +8,6 @@ import re
 import time
 import unicodedata
 
-
 # Editorial budgets for these creatives, not a claim about every native ad format.
 LIMITS = {"fb": (40, 125), "tt": (40, 90)}
 WATCH = {
@@ -165,6 +164,16 @@ Copy the language to l and id as a string. Include only channels requested for t
 For e quote 3-8 consecutive words (5-16 characters without spaces) exactly as they appear in
 synopsis supporting this beat. Only JSON lines. Stay well inside the character budgets."""
 
+STARTER_INSTRUCTIONS = (
+    INSTRUCTIONS.replace('{"id":"1","l":"en",', '{"id":"1:1","d":"exact content_id","l":"en",')
+    + """
+The input contains independent dramas. Process every requested id in every drama.
+Copy its id (including the prefix), content_id into d (case sensitive), and language into l.
+Use ONLY that drama's synopsis, writing targets, channels and avoid list for the line.
+Choose an exact excerpt e specific to that synopsis. Never borrow a character, plot,
+number, headline or body from another drama. Skip only unsupported rows."""
+)
+
 
 def _request(payload, receive):
     # The existing app-server transport disables tools and uses the same CPU account
@@ -172,7 +181,7 @@ def _request(payload, receive):
     from story_copy.generator import run_request
 
     run_request(
-        INSTRUCTIONS,
+        STARTER_INSTRUCTIONS if "dramas" in payload else INSTRUCTIONS,
         json.dumps(payload, ensure_ascii=False),
         receive,
         {},
@@ -195,6 +204,15 @@ def _error(exc):
     if getattr(exc, "reason", "") in ("spacing", "busy"):
         return GenerationError("provider_busy", cooldown)
     return GenerationError("provider_failed")
+
+
+def _invoke(payload, receive):
+    """Map provider-specific errors without discarding rows already received."""
+    try:
+        _request(payload, receive)
+    except Exception as exc:  # noqa: BLE001 - sanitize external provider diagnostics
+        return _error(exc)
+    return None
 
 
 def _plan(n):
@@ -229,8 +247,8 @@ def _opening(synopsis):
     return synopsis
 
 
-def generate(drama, counts, existing):
-    """Use only alternatives written for one evidence-backed dramatic beat."""
+def _prepare(drama, counts, existing):
+    """Isolate evidence, slot validation, duplicate checks and accepted scenes per drama."""
     tag = _lang(drama.get("language"))
     name = str(drama.get("name") or "").strip()
     synopsis = _opening(str(drama.get("description") or "").strip()[:4800])
@@ -238,7 +256,7 @@ def generate(drama, counts, existing):
         raise GenerationError("insufficient_drama_facts", 3600)
     wanted = {p: n for p, n in counts.items() if p in LIMITS and n > 0}
     if not wanted:
-        return {}
+        return None
     channels = {p: _plan(n) for p, n in wanted.items()}
     slots = {p: {str(i + 1) for i in range(plan["rows"])} for p, plan in channels.items()}
     seen, avoid, scenes = {}, {}, {p: [] for p in wanted}
@@ -297,8 +315,8 @@ def generate(drama, counts, existing):
                 pairs.append({"title": title, "body": body})
         if pairs:
             slots[p].remove(slot)
-            for field in parts:
-                seen[p][field].update(parts[field])
+            for field, values in parts.items():
+                seen[p][field].update(values)
             scenes[p].append(pairs)
 
     def receive(row):
@@ -317,12 +335,20 @@ def generate(drama, counts, existing):
             else:
                 take(p, key, row.get(p + "_title"), row.get(p + "_body"))
 
-    failure = None
-    try:
-        _request(payload, receive)
-    except Exception as exc:
-        failure = _error(exc)
-    result = {p: _interleave(scenes[p], wanted[p]) for p in wanted}
+    def finish():
+        return {p: _interleave(scenes[p], wanted[p]) for p in wanted}
+
+    return payload, receive, finish
+
+
+def generate(drama, counts, existing):
+    """Use only alternatives written for one evidence-backed dramatic beat."""
+    job = _prepare(drama, counts, existing)
+    if job is None:
+        return {}
+    payload, receive, finish = job
+    failure = _invoke(payload, receive)
+    result = finish()
     if not any(result.values()):
         raise failure or GenerationError("no_valid_ad_copy", 120)
     if failure:
@@ -330,3 +356,54 @@ def generate(drama, counts, existing):
             "ad_copy_partial reason=%s retry_after=%s", failure, failure.retry_after
         )
     return result
+
+
+def generate_starters(entries):
+    """Generate up to ten pairs per platform per drama in a single provider turn."""
+    if len(entries) > 4:
+        raise ValueError("starter_batch_too_large")
+    results = [{} for _ in entries]
+    requests, routes, finishers = [], {}, {}
+    for index, (drama, counts, existing) in enumerate(entries):
+        drama = dict(drama)
+        cid = drama.get("content_id", drama.get("drama_id"))
+        if not isinstance(cid, str) or not cid:
+            continue
+        capped = {p: min(n, 10) for p, n in counts.items() if p in LIMITS and n > 0}
+        try:
+            job = _prepare(drama, capped, existing)
+        except GenerationError:
+            continue
+        if job is None:
+            continue
+        payload, collect, finish = job
+        ids = []
+        for slot in payload["ids"]:
+            key = f"{index + 1}:{slot}"
+            routes[key] = cid, slot, collect
+            ids.append(key)
+        requests.append(dict(payload, content_id=cid, ids=ids))
+        finishers[index] = finish
+    if not requests:
+        return results
+
+    def receive(row):
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            return
+        route = routes.get(row["id"])
+        if route and row.get("d") == route[0]:
+            _, slot, collect = route
+            collect(dict(row, id=slot))
+
+    failure = _invoke({"dramas": requests}, receive)
+    for index, finish in finishers.items():
+        pools = finish()
+        if any(pools.values()):
+            results[index] = pools
+    if failure:
+        if not any(results):
+            raise failure
+        logging.getLogger(__name__).warning(
+            "ad_copy_starters_partial reason=%s retry_after=%s", failure, failure.retry_after
+        )
+    return results

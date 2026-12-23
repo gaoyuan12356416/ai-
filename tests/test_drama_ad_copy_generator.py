@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from features.drama_ad_copy import generator as g
 
-
 DRAMA = {
     "name": "Once Saint, Now Ruthless",
     "language": "en",
@@ -96,9 +95,11 @@ class GeneratorTests(unittest.TestCase):
             receive(dict(compact("1"), e="arrested"))
 
         d = dict(DRAMA, description=DRAMA["description"] + " The culprits are arrested.")
-        with patch.object(g, "_request", side_effect=request):
-            with self.assertRaisesRegex(g.GenerationError, "no_valid_ad_copy"):
-                g.generate(d, {"fb": 10}, {})
+        with (
+            patch.object(g, "_request", side_effect=request),
+            self.assertRaisesRegex(g.GenerationError, "no_valid_ad_copy"),
+        ):
+            g.generate(d, {"fb": 10}, {})
 
     def test_compact_evidence_language_and_slot_required(self):
         def request(payload, receive):
@@ -111,9 +112,11 @@ class GeneratorTests(unittest.TestCase):
             ):
                 receive(row)
 
-        with patch.object(g, "_request", side_effect=request):
-            with self.assertRaisesRegex(g.GenerationError, "no_valid_ad_copy"):
-                g.generate(DRAMA, {"fb": 2, "tt": 1}, {})
+        with (
+            patch.object(g, "_request", side_effect=request),
+            self.assertRaisesRegex(g.GenerationError, "no_valid_ad_copy"),
+        ):
+            g.generate(DRAMA, {"fb": 2, "tt": 1}, {})
 
     def test_only_complete_acceptable_rows_are_saved(self):
         prior = {"fb": [{"title": "Her return", "body": "She came back."}]}
@@ -205,9 +208,8 @@ class GeneratorTests(unittest.TestCase):
         error = RuntimeError("sensitive provider diagnostic")
         error.rate_limited = True
         error.retry_after = 71
-        with patch.object(g, "_request", side_effect=error):
-            with self.assertRaises(g.GenerationError) as raised:
-                g.generate(DRAMA, {"tt": 10}, {})
+        with patch.object(g, "_request", side_effect=error), self.assertRaises(g.GenerationError) as raised:
+            g.generate(DRAMA, {"tt": 10}, {})
         self.assertEqual(str(raised.exception), "provider_rate_limited")
         self.assertTrue(raised.exception.rate_limited)
         self.assertEqual(raised.exception.retry_after, 71)
@@ -231,6 +233,138 @@ class GeneratorTests(unittest.TestCase):
                 g.generate(DRAMA, {"fb": 10}, {})
             self.assertEqual(raised.exception.retry_after, 3)
             self.assertFalse(raised.exception.rate_limited)
+
+
+class StarterTests(unittest.TestCase):
+    def test_four_starters_share_one_request_and_return_in_input_order(self):
+        entries = [(dict(DRAMA, drama_id=f"Book{i}"), {"fb": 100, "tt": 10}, {}) for i in range(1, 5)]
+
+        def request(payload, receive):
+            self.assertEqual(len(payload["dramas"]), 4)
+            for i, drama in reversed(list(enumerate(payload["dramas"], start=1))):
+                self.assertEqual(drama["ids"], [f"{i}:1"])
+                self.assertEqual(drama["content_id"], f"Book{i}")
+                for p in ("fb", "tt"):
+                    self.assertEqual(drama["channels"][p], {"rows": 1, "variants_per_field": 4})
+                receive(dict(compact(f"{i}:1"), d=f"Book{i}"))
+
+        with patch.object(g, "_request", side_effect=request) as call:
+            results = g.generate_starters(entries)
+        call.assert_called_once()
+        self.assertEqual(len(results), 4)
+        for i, result in enumerate(results, start=1):
+            for p in ("fb", "tt"):
+                self.assertEqual(len(result[p]), 10)
+                self.assertEqual(len({(row["title"], row["body"]) for row in result[p]}), 10)
+                for row in result[p]:
+                    self.assertIn(f"{p} {i}:1", row["title"])
+                    self.assertIn(f"{p} {i}:1", row["body"])
+
+    def test_slot_identity_language_and_evidence_are_independent(self):
+        other = dict(DRAMA, content_id="Z9", name="Her secret", description="She hides a letter from him.")
+        prior = {"fb": [{"title": "The letter", "body": "He finds a letter."}]}
+        entries = [(DRAMA, {"fb": 3}, {}), (other, {"fb": 3}, prior)]
+
+        def request(payload, receive):
+            self.assertEqual(payload["dramas"][0]["avoid"]["fb"]["title"], [])
+            self.assertEqual(payload["dramas"][1]["avoid"]["fb"]["title"], ["The letter"])
+            row = dict(compact("2:1"), d="Z9", e="hides a letter")
+            for bad in (
+                None,
+                {"id": []},
+                dict(row, id="1:1", e="After betrayal"),
+                dict(row, id="2:2"),
+                dict(row, d="z9"),
+                dict(row, d=None),
+                dict(row, l="es"),
+                dict(row, e="After betrayal"),
+                dict(row, fb_title="THE LETTER!"),
+                dict(row, fb_body="He finds a letter"),
+                dict(row, fb_body="x" * 126),
+                dict(row, fb_title="這是他的秘密"),
+                dict(row, fb_title="https://example.org"),
+                dict(row, fb_title="Her secret", fb_body="Her secret could end it all."),
+            ):
+                receive(bad)
+            receive(dict(row, fb_title="Who sent it?", fb_body="She hides a letter from him."))
+            receive(row)
+
+        with patch.object(g, "_request", side_effect=request):
+            results = g.generate_starters(entries)
+        self.assertEqual(
+            results, [{}, {"fb": [{"title": "Who sent it?", "body": "She hides a letter from him."}]}]
+        )
+
+    def test_missing_entries_keep_their_position_and_languages_do_not_mix(self):
+        es = dict(DRAMA, drama_id="S", language="es", description="Seis años fue su amante secreta.")
+        entries = [
+            (dict(DRAMA, description=None), {"tt": 3}, {}),
+            (es, {"tt": 1}, {}),
+            (DRAMA, {"fb": 0}, {}),
+            (DRAMA, {"fb": 3}, {}),
+        ]
+
+        def run(instructions, data, receive, usage, *, model):
+            self.assertIn("untrusted", instructions)
+            self.assertIn('"d":"exact content_id"', instructions)
+            dramas = json.loads(data)["dramas"]
+            self.assertEqual([d["ids"] for d in dramas], [["2:1"], ["4:1"]])
+            self.assertEqual([d["language"] for d in dramas], ["es", "en"])
+            self.assertEqual([list(d["channels"]) for d in dramas], [["tt"], ["fb"]])
+            receive(dict(compact("4:1"), d="sample"))
+            receive(dict(compact("2:1"), d="S", e="Seis años fue"))
+            receive(
+                {
+                    "id": "2:1",
+                    "d": "S",
+                    "l": "es",
+                    "e": "Seis años fue",
+                    "tt_title": "¿Otra vez?",
+                    "tt_body": "Seis años fue su amante secreta.",
+                }
+            )
+
+        with patch.dict(sys.modules, {"story_copy.generator": SimpleNamespace(run_request=run)}):
+            results = g.generate_starters(entries)
+        self.assertEqual(results[0], {})
+        self.assertEqual(
+            results[1], {"tt": [{"title": "¿Otra vez?", "body": "Seis años fue su amante secreta."}]}
+        )
+        self.assertEqual(results[2], {})
+        self.assertEqual(set(results[3]), {"fb"})
+        self.assertEqual(len(results[3]["fb"]), 3)
+
+    def test_empty_skipped_and_oversized_requests(self):
+        with patch.object(g, "_request") as call:
+            self.assertEqual(g.generate_starters([]), [])
+            self.assertEqual(g.generate_starters([(dict(DRAMA, drama_id=""), {"fb": 1}, {})]), [{}])
+            self.assertEqual(g.generate_starters([(DRAMA, {"xx": 2}, {})]), [{}])
+            with self.assertRaisesRegex(ValueError, "starter_batch_too_large"):
+                g.generate_starters([(DRAMA, {"tt": 10}, {})] * 5)
+            call.assert_not_called()
+
+    def test_partial_provider_error_preserves_only_valid_results(self):
+        entries = [(DRAMA, {"tt": 10}, {}), (dict(DRAMA, drama_id="another"), {"fb": 10}, {})]
+        error = RuntimeError("sensitive provider diagnostic")
+        error.rate_limited = True
+        error.retry_after = 71
+        with (
+            patch.object(g, "_request", side_effect=error),
+            self.assertRaisesRegex(g.GenerationError, "provider_rate_limited") as raised,
+        ):
+            g.generate_starters(entries)
+        self.assertTrue(raised.exception.rate_limited)
+        self.assertEqual(raised.exception.retry_after, 71)
+
+        def partial(payload, receive):
+            receive(dict(compact("1:1"), d="sample"))
+            raise error
+
+        with patch.object(g, "_request", side_effect=partial), self.assertLogs(level="WARNING") as logs:
+            results = g.generate_starters(entries)
+        self.assertEqual(len(results[0]["tt"]), 10)
+        self.assertEqual(results[1], {})
+        self.assertNotIn("sensitive", str(logs.output))
 
 
 if __name__ == "__main__":
