@@ -86,6 +86,51 @@ class Attribution(unittest.TestCase):
         return render(actor or self.admin,dict(start=[DAY],end=[DAY],**extra),
                       path=self.path,catalog=self.catalog)
 
+    def test_clip_cohort_scoped_mature_and_legacy(self):
+        log=self.root/'clip.log'
+        routes={'AB12':('12','StoryABCDE',ROUTE,DAY+'T09:00:00Z')}
+        calls=[]
+        for i,arm in enumerate(('clip1_a','clip1_b','clip1_b'),1):
+            vid=str(i+5)*32
+            calls.append(line(i,'/tt?variant=abc_c',arm,vid))
+            if i == 3:
+                continue
+            key='|'.join([vid,'Search','code_exact','AB12','StoryABCDE'])
+            tag=hashlib.sha256(key.encode()).hexdigest()[:24]
+            calls.append(line(i+4,'/api/public/tt-landing/event?event=continue&source=Search&visit='+vid+
+                              '&q=AB12&mode=code_exact&cid=StoryABCDE&tl='+tag))
+        log.write_bytes(b''.join(calls))
+        with closing(database(self.path)) as db:
+            ingest(db,log,b'x'*32,routes)
+            ingest(db,log,b'x'*32,routes)
+            with db:
+                db.execute("UPDATE cursor SET last='2026-12-16T12:00:00Z'")
+                db.execute("UPDATE instrumentation SET stop='2026-12-16T12:00:00Z'")
+        exits=exit_index(self.path)
+        self.assertEqual(exits[tag]['arm'],'clip1_b')
+        def rows():
+            data=self.view(by=['clip_ab'])
+            self.assertNotIn('site_installs',data['columns'])
+            self.assertEqual([r['key'] for r in data['rows']],['clip1_a','clip1_b'])
+            return [r['metrics'] for r in data['rows']]
+        a,b=rows()
+        self.assertEqual([a['pv'],b['pv'],b['visit_rate']],[1,2,50.0])
+        self.assertIsNone(b['rate_24h'])
+        self.assertIsNone(b['visit_activation'])
+        facts=receipt_day([bill('install',token=tag),bill('install',token=TOKEN,owner='legacy')])
+        sums=attribute({DAY:facts},exits)
+        self.assertEqual(sums[tag]['activated_24h'],1)
+        late=receipt_day([bill('install',token=tag,installed=WHEN+86400)])
+        self.assertNotIn('activated_24h',attribute({DAY:late},exits)[tag])
+        (self.root/SNAPSHOT).write_text(json.dumps(dict(covered=[DAY,'2026-12-16'],totals=sums,
+            through='2026-12-16T11:00:00Z',refreshed='2026-12-16T11:05:00Z')))
+        a,b=rows()
+        self.assertEqual((a['rate_24h'],b['mature_pv'],b['activated_24h'],b['rate_24h'],b['visit_activation']),
+                         (0,2,1,50,50))
+        self.assertEqual(self.view(cut=['clip_ab:clip1_b'])['total']['metrics']['pv'],2)
+        self.assertIsNone(self.view(by=['clip_ab'],owner=['author'])['total']['metrics']['rate_24h'])
+        self.assertEqual(self.view()['total']['metrics']['pv'],7)
+
     def test_cohort_replay_settlement_and_ownership(self):
         self.assertEqual(len(exit_index(self.path)),3)
         self.assertEqual(self.tokens[0],TOKEN)

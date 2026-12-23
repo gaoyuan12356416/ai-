@@ -97,7 +97,7 @@ def exit_index(path):
         # The log's origin assignment owns the arm. Neither URL parameters nor
         # the ad-set label identify an arm, an owner or a tenant.
         return {r['token']: dict(r) for r in db.execute(f"""
-            SELECT x.token,e.stamp,e.mode,e.route_key,e.source FROM tt_outbound x
+            SELECT x.token,e.stamp,e.mode,e.route_key,e.source,p.stamp AS opened_at,a.arm FROM tt_outbound x
             JOIN event e USING(file_key,offset) {ORIGIN}
             WHERE {IN_EXPERIMENT} AND p.result='成功'
               AND e.kind IN ('continue','featured_open')""", boundaries(db))}
@@ -130,6 +130,10 @@ def attribute(days, exits):
             continue
         verified[user] = token, route
         totals[token]['activations'] += 1
+        if event.get('arm') in ('clip1_a','clip1_b'):
+            opened = datetime.fromisoformat(event['opened_at'].replace('Z','+00:00')).timestamp()
+            if opened <= installed < opened + 86400:
+                totals[token]['activated_24h'] = 1
     for user, event, marker, route, installed, ts, units in money:
         token, key = verified.get(user, ('',''))
         if not token or route != key or (marker and marker != token):

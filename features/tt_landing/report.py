@@ -33,6 +33,9 @@ OUTCOMES = dict(tracked='带标识出站访问', eligible='可核对出站访问
                 activated_visits='已激活出站访问', activation_rate='出站激活率', orders='内购笔数',
                 iap='内购收入（USD）', iaa='广告收入（USD）', revenue='归因收入（USD）')
 METRICS.update(OUTCOMES)
+CLIP_LABELS = {'clip1_a':'A · 原版 W2A', 'clip1_b':'B · OneLink 直跳 + 剪贴板'}
+CLIP_METRICS = dict(visit_activation='访问激活率（已回传）', mature_pv='满 24h 可核对访问',
+                    activated_24h='24h 激活访问', rate_24h='24h 访问激活率')
 SITE_DAY = dict(site_installs='渠道安装', site_orders='渠道内购笔数', site_iap='渠道内购收入（USD）',
                 site_iaa='渠道广告收入（USD）', site_revenue='渠道总收入（USD）', site_status='账单状态')
 # The separate YouTube scope adapter validates the original visit marker.
@@ -168,6 +171,8 @@ class Totals:
         if e.get('visit'):
             if k == 'page' and e['result'] == '成功':
                 self.people['visits'].add(e['visit'])
+                if e.get('mature'):
+                    self.people['mature'].add(e['visit'])
                 if e.get('later_exit'):
                     self.people['exits'].add(e['visit'])
             elif k in ('continue','featured_open'):
@@ -179,6 +184,8 @@ class Totals:
                     outcome = e['outcome']
                     if outcome.get('activations'):
                         self.people['activated'].add(e['visit'])
+                        if outcome.get('activated_24h'):
+                            self.people['activated_24h'].add(e['visit'])
                     for field in ('activations','orders','iap','iaa'):
                         self.count[field] += outcome.get(field, 0)
                     self.count['iaa_available'] += int(e['iaa_available'])
@@ -260,18 +267,19 @@ def channel_metrics(records):
                 site_status=' · '.join(status) or '已结算')
 
 
-def options(query):
+def options(query, dimensions=DIM):
     q = dict(query)
     group = q.pop('by',['day'])
     # Tabs opened before retirement may still request their former default.
     if group == ['variant']:
         group = ['day']
-    if len(group) != 1 or group[0] not in DIM:
+    if len(group) != 1 or group[0] not in dimensions:
         raise ReportError('无效的中间页分组')
     cuts = {}
     for cut in q.pop('cut',[]):
         key,sep,value = cut.partition(':')
-        if not sep or key not in DIM or key in cuts or len(value)>220:
+        if (not sep or key not in dimensions or key in cuts or len(value)>220 or
+                (key == 'clip_ab' and value not in CLIP_LABELS)):
             raise ReportError('无效的中间页筛选')
         if key == 'day':
             try:
@@ -290,7 +298,9 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
     # yt_landing.analytics supplies its own publication/tenant scope and receipt rules.
     youtube = scope is not None
     select_event = scope if youtube else scoped
-    params, group, cuts, term = options(query)
+    dimensions = DIM if youtube else dict(DIM, clip_ab='本轮 A/B · 直跳与剪贴板')
+    params, group, cuts, term = options(query, dimensions)
+    compare = group=='clip_ab' or 'clip_ab' in cuts
     if catalog is None:
         _, snapshot = current(warehouse)
         catalog = load_catalog(snapshot)
@@ -314,8 +324,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
                          if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge_delivery'").fetchone() else {})
         measured = spans([(max(a,c),min(b,d)) for a,b in history for c,d in telemetry if max(a,c)<=min(b,d)])
         grouped, names, total = defaultdict(Totals), {}, Totals()
-        # Keep the historical source and time checks that bind every action
-        # to an observed opening. No per-version totals or navigation queries.
+        # The assignment belongs to the original opening, including for delayed receipts.
         if youtube:
             periods = {}
             first = ''
@@ -325,11 +334,15 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
             first = periods['first']
             valid = IN_EXPERIMENT
             start = max(start, first)
+            if compare:
+                first = periods['clip']
+                start = max(start,first)
+                valid += " AND a.arm IN ('clip1_a','clip1_b') AND p.result='成功'"
         in_range = (youtube or bool(first)) and start<=end
         # The conversion denominator is openings, so a next-day exit also
         # converts the original opening. Do not move clicks or bills backwards.
         later_exits = set()
-        if (not youtube and in_range and not scoped_only and not term and not params['search']
+        if (not youtube and not compare and in_range and not scoped_only and not term and not params['search']
                 and not any(v for k,v in params['filters'].items() if k!='platform')
                 and cuts.keys() <= {'day'} and history and start[:10]<history[-1][1][:10]):
             later_exits = {r[0] for r in db.execute(f"""
@@ -338,10 +351,13 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
                 AND e.kind IN ('continue','featured_open') AND substr(e.stamp,1,10)>substr(p.stamp,1,10)
                 AND {valid}""", dict(periods,start=start,end=end,
                     tomorrow=shifted(start[:10]+'T00:00:00Z',86400)))}
-        sql = f"""SELECT e.*, a.visit, x.token, a.arm AS variant
+        window = ('p.stamp BETWEEN :start AND :end' if compare else 'e.stamp<=:end')
+        watermark = min(outcomes.get('through') or '', history[-1][1] if history else '', now)
+        mature_before = shifted(watermark,-86400) if compare and watermark else ''
+        sql = f"""SELECT e.*, a.visit, x.token, a.arm AS variant, p.stamp AS opened_at
                  FROM event e {ORIGIN}
                  LEFT JOIN tt_outbound x ON x.file_key=e.file_key AND x.offset=e.offset
-                 WHERE e.stamp>=:start AND e.stamp<=:end AND {valid}
+                 WHERE e.stamp>=:start AND {window} AND {valid}
                    AND e.kind NOT IN ('detail','preview','save') ORDER BY e.stamp"""
         records = db.execute(sql,dict(periods,start=start,end=end)) if in_range else ()
         for raw in records:
@@ -349,6 +365,16 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
             if not visible:
                 continue
             e, labels = visible
+            bill_day = e['day']
+            if compare:
+                e['clip_ab'] = e['variant']
+                labels['clip_ab'] = CLIP_LABELS[e['clip_ab']]
+                e['day'] = e['opened_at'][:10]
+                if e['kind']=='page' and e['stamp']<=mature_before:
+                    # Never count a partial install window as zero conversions.
+                    end24 = shifted(e['stamp'],86400)
+                    e['mature'] = (e['day'] in covered and end24[:10] in covered and
+                                   coverage(e['stamp'],end24,measured)=='full')
             if term and not any(term in str(v).casefold() for v in
                                 (e['code'],e['drama'],labels['drama'],e['material'],e['publication'])):
                 continue
@@ -359,9 +385,9 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
             # TikTok also accepts a verified later install without same-day
             # coverage. YouTube keeps its existing covered-day requirement.
             if e.get('token') and ((not youtube and e['token'] in outcomes.get('totals', {})) or
-                    (e['day'] in covered and e['stamp'] <= outcomes['through'])):
+                    (bill_day in covered and e['stamp'] <= outcomes['through'])):
                 e['outcome'] = outcomes['totals'].get(e['token'], {})
-                e['iaa_available'] = e['day'] <= (outcomes.get('iaa_day') or '')
+                e['iaa_available'] = bill_day <= (outcomes.get('iaa_day') or '')
             key = e[group] or ''
             names[key] = labels.get(group) or DISPLAY.get(key) or key or UNKNOWN
             grouped[key].add(e)
@@ -375,9 +401,23 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
                 values[metric] = None
         # A split by e.g. source cannot attribute the opening denominator.
         # YouTube only exposed this denominator in its retired version split.
-        if youtube or grouped_field not in ('','day') or fields & {'attribution','hour'}:
+        if youtube or grouped_field not in ('','day','clip_ab') or fields & {'attribution','hour'}:
             values['visit_rate'] = values['converted'] = None
+        if compare:
+            values.update(dict.fromkeys(CLIP_METRICS))
+            people = stat.people
+            if values['pv'] and t!='none' and fields <= {'','day','clip_ab'}:
+                if values['eligible']:
+                    values['visit_activation'] = round(100*len(people['visits'] & people['activated'])/values['pv'],2)
+                n = len(people['mature'])
+                if n:
+                    yes = len(people['mature'] & people['activated_24h'])
+                    values.update(mature_pv=n,activated_24h=yes,rate_24h=round(100*yes/n,2))
         return dict(metrics=values,history=h,telemetry=t)
+    if group=='clip_ab' and in_range and not cuts and not scoped_only and not term and not params['search']:
+        for key,label in CLIP_LABELS.items():
+            grouped[key]
+            names[key] = label
     if group == 'day' and in_range:
         day = datetime.fromisoformat(start[:10])
         while day.date().isoformat() <= end[:10]:
@@ -397,11 +437,11 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
         restrict = bool(key and (group in BUSINESS or (group == 'attribution' and key == '已归属发布任务')))
         rows.append(dict(key=key,label=names[key],**summary(stat,a,b,restrict,has_page and not (key and group in no_page_fields),
                                                             cohort or group in ('status','result'),group if key else '')))
-    if group in ('day','hour'):
+    if group in ('day','hour','clip_ab'):
         rows.sort(key=lambda r:r['key'])
     else:
         rows.sort(key=lambda r:-(sum(r['metrics'][k] or 0 for k in ('pv','search','featured','outbound','attempts','ready'))))
-    columns = METRICS
+    columns = {**METRICS,**CLIP_METRICS} if compare else METRICS
     overall = summary(total,start,end,page=has_page,cohort=cohort)
     # Whole-site receipts have no reliable publisher or page dimensions.
     # Never serialize these totals for personal, filtered or YouTube reports.
@@ -413,7 +453,7 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
         for row in rows:
             row['metrics'].update(channel_metrics([site.get(row['key'])]))
         overall['metrics'].update(channel_metrics([site.get(row['key']) for row in rows]))
-    return dict(by=group, dimensions=DIM, columns=columns, rows=rows,
+    return dict(by=group, dimensions=dimensions, columns=columns, rows=rows, clip_ab=compare,
                 visits_since=first or None, in_range=in_range,
                 outcomes={k:outcomes.get(k) for k in ('through','refreshed','iaa_day','since')},
                 total=overall,

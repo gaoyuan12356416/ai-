@@ -3,8 +3,31 @@
   const el = id => document.getElementById('tt-' + id);
   const panel = el('landing');
   if (!panel) return;
+  // The shared dashboard otherwise stops at yesterday. Only override its default
+  // for a direct A/B link, never a date range that the viewer selected.
+  if (location.hash==='#tt-ab') {
+    const url=new URL(location.href);
+    if(!url.searchParams.has('start')&&!url.searchParams.has('end')){
+      const today=new Date();
+      url.searchParams.set('end',today.toISOString().slice(0,10));
+      today.setUTCDate(today.getUTCDate()-6);
+      url.searchParams.set('start',today.toISOString().slice(0,10));
+      history.replaceState(null,'',url);
+    }
+  }
+  if (!el('view').querySelector('option[value="clip"]')) {
+    const option=new Option('本轮 A/B 转化','clip');
+    option.hidden=option.disabled=true;el('view').append(option);
+  }
+  if (!el('compare')) {
+    const compare=document.createElement('button');
+    compare.type='button';compare.id='tt-compare';compare.className='btn btn-secondary';
+    compare.textContent='本轮 A/B 对比';el('export').before(compare);
+  }
   const outcomes=['tracked','eligible','activations','activated_visits','activation_rate','orders','iap','iaa','revenue'];
   const metrics = {
+    clip:['pv','converted','visit_rate','tracked','eligible','activated_visits','visit_activation',
+          'mature_pv','activated_24h','rate_24h','activations','orders','iap','iaa','revenue'],
     site: ['pv','converted','site_installs','site_orders','site_iap','site_iaa','site_revenue','site_status'],
     outcomes: ['pv','converted',...outcomes],
     lookup: ['pv','uv','page_error','search','featured','other','search_uv','hit','miss','limited','failed','rate','matched'],
@@ -15,7 +38,7 @@
     if (v == null) return '—';
     if (k==='site_status') return v;
     if (['iap','iaa','revenue'].includes(k.replace(/^site_/,''))) return '$'+Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
-    return Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate','activation_rate'].includes(k) ? '%' : '');
+    return Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate','activation_rate','visit_activation','rate_24h'].includes(k) ? '%' : '');
   };
   const date = s => s ? s.replace('T',' ').replace('Z',' UTC') : '尚无数据';
   const node = (tag, str) => { const item=document.createElement(tag); item.textContent=str; return item; };
@@ -43,7 +66,8 @@
     base=new URLSearchParams();
     for (const [key,value] of q) if (allowed.has(key)) base.append(key,value);
     authFailure=denied; panel.hidden=false;
-    if (firstAnchor && location.hash==='#tt-landing') {
+    if (firstAnchor && ['#tt-landing','#tt-ab'].includes(location.hash)) {
+      if (location.hash==='#tt-ab') group='clip_ab';
       firstAnchor=false;
       requestAnimationFrame(() => { if (!panel.hidden) panel.scrollIntoView(); });
     }
@@ -54,9 +78,12 @@
     const option=el('view').querySelector('option[value="site"]');
     const available=!!(option && data.columns.site_installs);
     if (option) option.hidden=option.disabled=!available;
-    el('view').value=preferredView==='site' && !available?'outcomes':preferredView;
+    const compare=el('view').querySelector('option[value="clip"]');
+    if(compare) compare.hidden=compare.disabled=!data.clip_ab;
+    el('view').value=(data.clip_ab && (preferredView==='site'||preferredView==='clip'))?'clip':
+      (preferredView==='site'&&!available || preferredView==='clip'?'outcomes':preferredView);
     const site=el('view').value==='site';
-    const amounts=site?['site_installs','site_iap','site_revenue']:['activations','revenue'];
+    const amounts=site?['site_installs','site_iap','site_revenue']:data.clip_ab?['activated_visits','visit_activation','rate_24h']:['activations','revenue'];
     el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound',...amounts].map(k => {
       const card=node('div',''); card.append(node('span',data.columns[k]),node('strong',outcomeText(k,t))); return card;
     }));
@@ -72,7 +99,11 @@
     if (data.edge_delivery?.last_received) notes.push('CDN 访问日志最近接收于 '+date(data.edge_delivery.last_received)+'，近期数据可能随日志补齐');
     el('coverage').textContent=notes.join('。')+'。';
     const status=[];
-    if (site) {
+    if (data.clip_ab) {
+      status.push('本轮按首次分组各 50%，A 为原版，B 为 OneLink 直跳并写剪贴板。按 UTC 打开日统计，排除机器人和工具');
+      status.push('访问激活率按已回传的激活访问去重计算。24h 指标只统计已满 24 小时且日志和安装回执覆盖的访问，未齐时显示 —');
+      if (data.outcomes?.through) status.push('安装回执截至 '+date(data.outcomes.through));
+    } else if (site) {
       status.push('安装和收入按 TikTok 全渠道的 UTC 发生日统计，访问和出站仅统计中间页');
       if (data.visits_since && base.get('start')<data.visits_since.slice(0,10)) status.push('本表渠道账单从 '+data.visits_since.slice(0,10)+' 起汇总');
       if (t.site_status!=='已结算') status.push('渠道账单'+t.site_status+'，合计仅含已回传数据');
@@ -86,7 +117,7 @@
     if (data.outcomes?.through && Date.now()-Date.parse(data.outcomes.through)>2*60*60*1000 && base.get('end')>=data.outcomes.through.slice(0,10)) status.push('站点最新激活距今已超过两小时，近期转化可能尚未回传');
     if (data.through && Date.now()-Date.parse(data.through)>20*60*1000) status.push('采集更新延迟');
     if (data.edge_delivery?.last_received && Date.now()-Date.parse(data.edge_delivery.last_received)>20*60*1000) status.push('CDN 访问日志接收延迟，近期访问量暂不完整');
-    el('state').textContent=data.in_range===false?'所选时段没有可核对的访问记录。':status.join('。');
+    el('state').textContent=data.in_range===false?(data.clip_ab?'所选时段尚未采集到本轮 A/B 访问。':'所选时段没有可核对的访问记录。'):status.join('。');
     el('cuts').replaceChildren(...Array.from(cuts,([key,cut]) => {
       const button=node('button',data.dimensions[key]+' · '+cut.label+' ×'); button.type='button';
       button.addEventListener('click',() => { cuts.delete(key); void refresh(); }); return button;
@@ -133,7 +164,15 @@
       el('state').replaceChildren(document.createTextNode('暂时无法读取中间页数据。 '),retry);
     }
   }
-  el('group').addEventListener('change',()=>{group=el('group').value;void refresh();});
+  el('group').addEventListener('change',()=>{
+    group=el('group').value;
+    if(group==='clip_ab'){preferredView='clip';cuts.delete('clip_ab');}
+    else if(!cuts.has('clip_ab') && preferredView==='clip')preferredView='site';
+    void refresh();
+  });
+  el('compare')?.addEventListener('click',()=>{
+    group='clip_ab'; preferredView='clip';cuts.clear();term='';el('term').value='';void refresh();
+  });
   el('view').addEventListener('change',()=>{preferredView=el('view').value;if(data){summary();table();}});
   el('controls').addEventListener('submit',e=>{e.preventDefault();term=el('term').value.trim();void refresh();});
   el('prev').addEventListener('click',()=>{if(page){--page;table();}});
@@ -143,7 +182,7 @@
     const keys=Object.keys(data.columns);
     const quote=value=>{let s=String(value??'');if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
     const coverage={full:'完整',partial:'部分时段',none:'未采集'};
-    const header=k=>(outcomes.includes(k)?'出站日 · ':'')+data.columns[k];
+    const header=k=>(outcomes.includes(k)?(data.clip_ab?'访问日 · ':'出站日 · '):'')+data.columns[k];
     const lines=[[data.dimensions[group],'分组值','日志覆盖','互动覆盖',...keys.map(header)],
       ...data.rows.map(row=>[row.label,row.key,coverage[row.history],coverage[row.telemetry],...keys.map(k=>row.metrics[k])])];
     const blob=new Blob(['\uFEFF',lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});

@@ -12,8 +12,8 @@ class ResourceDiscoveryTest(unittest.TestCase):
     def fixture(self, root):
         base='/tt-discovery-assets/episodes/'+'a'*20+'/'
         row=dict(l='https://dramawave.onelink.me/demo?is_retargeting=true',pid='test',sub5=3,
-                 stid=1,gld='',lb='7d',tp=0,aip=False)
-        settings=dict(source='https://example.org/test',pixel='',row=row)
+                 stid=2250,gld='',lb='7d',tp=0,aip=False)
+        settings=dict(source='https://www.dramawavew2a.com/ads/101/2250/view',pixel='',row=row)
         fields=dict(c='example',af_c_id='1',af_adset='',af_adset_id='',af_ad='',af_ad_id='',af_channel='TT')
         card=dict(code='B000',content_id='ENdrama0000',title='Sample',language='en',description='',cover_url='',
                   poster=base+'B000.webp',routes=dict(code=fields,content_id=dict(fields,af_channel='Search')))
@@ -44,13 +44,19 @@ class ResourceDiscoveryTest(unittest.TestCase):
             snap=Path(tmp)/'snapshots'/stats['version']
             for lang in build.LOCALES:
                 page=(snap/'html'/('b-'+lang+'.html')).read_text(encoding='utf8')
-                direct=(snap/'html'/('c-'+lang+'.html')).read_text(encoding='utf8')
-                self.assertEqual(direct,page.replace('data-arm="b"','data-arm="c" data-viewer="__TT_VIEWER__"'))
+                original=(snap/'html'/('a-'+lang+'.html')).read_text(encoding='utf8')
+                self.assertEqual(page.split('<body>')[1].split('<script')[0],
+                                 original.split('<body>')[1].split('<script')[0])
+                self.assertIn('data-arm="b"',page)
+                self.assertNotIn('"ttClip"',original)
+                self.assertIn('/tt-discovery-assets/clip.',page)
                 config=json.loads(page.split('id="copy">')[1].split('</script>')[0])
-                self.assertEqual(config['pinned'],[])
-                self.assertEqual(list(config['strings']),[lang])
+                cfg=config.pop('ttClip')
+                self.assertEqual(set(cfg),{'source','row'})
+                self.assertNotIn('aip',cfg['row'])
+                self.assertEqual(config,build.LOCALES[lang])
                 messages=json.loads((snap/'feed'/lang/'1.json').read_text(encoding='utf8'))['messages']
-                self.assertEqual(config['strings'][lang],messages)
+                self.assertEqual(config['watch'],messages['watch'])
                 self.assertTrue(messages['action'])
                 self.assertNotIn('"revenue"',page)
 
@@ -99,13 +105,15 @@ class ResourceDiscoveryTest(unittest.TestCase):
                                   codes={'B%03d'%i:cid, 'K%03d'%i:cid},variants=variants))
         with tempfile.TemporaryDirectory() as temp, patch.object(build,'BASE',Path(temp)):
             self.fixture(temp)
-            stats=build.build(resources,['2026-11-30','2026-12-01','2026-12-02'],activate=False)
+            # Never read the production resolver's private ID database from this fixture.
+            with patch('features.public_link_ids.pinned_id',return_value='sample_public_id'):
+                stats=build.build(resources,['2026-11-30','2026-12-01','2026-12-02'],activate=False)
             snapshot=Path(temp)/'snapshots'/stats['version']
             for lang,words in build.LOCALES.items():
                 for arm in 'abc':
                     html=(snapshot/'html'/f'{arm}-{lang}.html').read_text(encoding='utf8')
-                    self.assertEqual(html.count('id="quickWatch"'),int(arm!='a'))
-                    if arm!='a':
+                    self.assertEqual(html.count('id="quickWatch"'),int(arm=='c'))
+                    if arm=='c':
                         self.assertIn('data-i="watch">'+build.ESC(words['watch'])+'</span>',html)
                         self.assertIn('id="quickResult" aria-live="polite" hidden',html)
             page=(snapshot/'html'/'c-en.html').read_text(encoding='utf8')

@@ -6,7 +6,8 @@ def boundaries(db):
     ab = starts.get('tt-detail-v1', '')
     sticky = starts.get('tt-detail-sticky-v1', '')
     abc = starts.get('tt-detail-abc-v1', '')
-    return dict(first=ab or sticky or abc, ab=ab, sticky=sticky, abc=abc,
+    clip = starts.get('tt-clip-v1', '')
+    return dict(first=ab or sticky or abc or clip, ab=ab, sticky=sticky, abc=abc, clip=clip,
                 direct=starts.get('tt-direct-abc-v1', ''))
 
 
@@ -21,5 +22,6 @@ IN_EXPERIMENT = """
     :first<>'' AND p.kind='page' AND p.stamp>=:first AND p.stamp<=e.stamp
     AND p.traffic<>'机器人或工具' AND e.traffic<>'机器人或工具'
     AND ((a.arm IN ('a','b') AND (:abc='' OR p.stamp<:abc))
-      OR (a.arm IN ('abc_a','abc_b','abc_c') AND :abc<>'' AND p.stamp>=:abc))
+      OR (a.arm IN ('abc_a','abc_b','abc_c') AND :abc<>'' AND p.stamp>=:abc)
+      OR (a.arm IN ('clip1_a','clip1_b') AND :clip<>'' AND p.stamp>=:clip))
 """

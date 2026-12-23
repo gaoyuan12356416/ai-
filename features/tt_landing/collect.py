@@ -25,7 +25,7 @@ LOCALES = set('ar cs de el en es fr hi id it ja ko ms pl pt ro ru th tl tr vi zh
 EVENTS = set('page_ready guide invalid attempt result continue featured_open featured_list ui_error detail preview save query_submit search_empty'.split())
 NAVIGATION = {'nav_hidden', 'nav_stay', 'nav_return'}
 EVENTS.update(NAVIGATION)
-ARM = re.compile(rb' "tt=([ab]|abc_[abc]):([0-9a-f]{32})" "eo=[^"]*"\s*$')
+ARM = re.compile(rb' "tt=([ab]|abc_[abc]|clip1_[ab]):([0-9a-f]{32})" "eo=[^"]*"\s*$')
 RESOLVER_VISIT = re.compile(rb' "visit=([0-9a-f]{32})" "eo=[^"]*"\s*$')
 CODE = re.compile(r'[A-Za-z0-9]{4}\Z')
 CONTENT = re.compile(r'[A-Za-z0-9_-]{10,32}\Z')
@@ -286,7 +286,7 @@ def ingest(db, path, key, routes):
             pending = not lines[-1].endswith(b'\n')
             if pending:
                 lines.pop()
-            batch, visits, abc, exits, navigation = [], [], [], [], []
+            batch, visits, abc, clip, exits, navigation = [], [], [], [], [], []
             for line in lines:
                 if any(token in line for token in TARGETS):
                     try:
@@ -306,6 +306,8 @@ def ingest(db, path, key, routes):
                                 exits.append((event['outbound_token'], event_key, event_offset))
                             if event.get('arm','').startswith('abc_'):
                                 abc.append(event['stamp'])
+                            elif event.get('arm','').startswith('clip1_'):
+                                clip.append(event['stamp'])
                 offset += len(line)
             if lines:
                 last = line_time(lines[-1]) or last
@@ -318,6 +320,10 @@ def ingest(db, path, key, routes):
                         db.execute("""INSERT INTO tt_experiment VALUES ('tt-detail-abc-v1',?)
                                       ON CONFLICT(name) DO UPDATE SET start=excluded.start
                                       WHERE excluded.start<tt_experiment.start""",(min(abc),))
+                    if clip:
+                        db.execute("""INSERT INTO tt_experiment VALUES ('tt-clip-v1',?)
+                                      ON CONFLICT(name) DO UPDATE SET start=excluded.start
+                                      WHERE excluded.start<tt_experiment.start""",(min(clip),))
                     db.execute('INSERT OR REPLACE INTO cursor VALUES (?,?,?,?)',(file_key,offset,first,last))
             if pending:
                 break

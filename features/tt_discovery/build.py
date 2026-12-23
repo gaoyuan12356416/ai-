@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 
 from .server import BASE, STATIC, LOCALES, PAGE_SIZE, folded, language, compact
 from .source import catalog
+from . import clip_page
 
 ASSET_URL='/tt-discovery-assets/'
 GUIDE_ASSETS=Path(__file__).resolve().parents[2]/'static'/'tt-drama-code-assets'
@@ -201,6 +202,7 @@ def build(resources, days, *, activate=True):
     template=Template((STATIC/'page.html').read_text(encoding='utf8'))
     style=(STATIC/'page.css').read_text(encoding='utf8').strip()
     script=(STATIC/'client.js').read_bytes()
+    clip_script=clip_page.bundle()
     release=experiment(resources)
     logo=base64.b64encode((STATIC/'logo.webp').read_bytes()).decode()
     bridge_files=list(GUIDE_ASSETS.glob('tt-drama-code-search.*.js'))
@@ -216,6 +218,8 @@ def build(resources, days, *, activate=True):
         fingerprint.update((STATIC/name).read_bytes())
     fingerprint.update(bridge.encode())
     fingerprint.update(modern_script)
+    fingerprint.update(clip_script)
+    fingerprint.update((STATIC/'clip_page.py').read_bytes())
     fingerprint.update(compact(release).encode())
     version=fingerprint.hexdigest()[:24]
     root=BASE/'snapshots'
@@ -230,6 +234,7 @@ def build(resources, days, *, activate=True):
             tmp.replace(assets/filename)
         return ASSET_URL+filename
     asset=publish('discover','js',script)
+    clip_asset=publish('clip','js',clip_script)
     detail_asset=publish('modern','js',modern_script)
     full_hero=(STATIC/'hero.webp').read_bytes()
     hero=publish('hero','webp',full_hero)
@@ -291,16 +296,18 @@ def build(resources, days, *, activate=True):
                     plain=stage/'html'/(lang+'.html')
                     plain.write_text(template.substitute(texts),encoding='utf8')
                     os.link(plain,stage/'html'/('a-'+lang+'.html'))
+                    # Same locale, controls, feed, result and live resolver as A.
+                    # Only the public route configuration is needed on this arm.
+                    candidate=clip_page.render(plain.read_text(encoding='utf8'),clip_asset,release['settings'])
+                    (stage/'html'/('b-'+lang+'.html')).write_text(candidate,encoding='utf8')
                     modern_cards=[markup(it,i,mobile=mobile) for i,it in enumerate(items[:PAGE_SIZE])]
                     variant=dict(texts,css=modern_css,js=detail_asset,hero=hero,example=example,
                                  hero_sources=phone_sources(phone_hero),preload=preload,
                                  picks_html=''.join(modern_cards[:6]),cards=''.join(modern_cards))
                     variant.update({key:ESC(value) for key,value in extra[ui].items()})
                     variant['copy']=compact(dict(strings={ui:translations[ui]},clips=clips,**release)).replace('<',r'\u003c')
-                    for arm in ('b','c'):
-                        viewer=''
-                        content=modern.substitute(variant,arm=arm,viewer=viewer)
-                        (stage/'html'/(arm+'-'+lang+'.html')).write_text(content,encoding='utf8')
+                    content=modern.substitute(variant,arm='c',viewer='')
+                    (stage/'html'/('c-'+lang+'.html')).write_text(content,encoding='utf8')
                 db.execute('CREATE INDEX terms_tag ON terms(kind,norm)')
                 db.commit()
                 if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':

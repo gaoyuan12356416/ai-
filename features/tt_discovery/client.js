@@ -3,7 +3,8 @@
   const $ = id => document.getElementById(id);
   const page = document.documentElement.dataset;
   const config = JSON.parse($('copy').textContent);
-  const modern = page.arm === 'b' || page.arm === 'c';
+  const clip = page.arm === 'b' && !!config.ttClip;
+  const modern = !clip && (page.arm === 'b' || page.arm === 'c');
   const params = new URLSearchParams(location.search);
   const copy = modern ? {...config.strings[page.initialLocale]} : config;
   const visit = /^[a-f0-9]{32}$/.test(page.visit) ? page.visit : '';
@@ -192,6 +193,12 @@
         fields.set('af_adset',(yt?'-yl2-':'-tl2-')+tl);
       } catch (_) { tl=''; }
     }
+    if (clip) {
+      const cfg=config.ttClip;
+      if (yt || cfg.source!==base || String(cfg.row.stid)!==site) throw Error('Invalid site');
+      const target=TTClip.pack(cfg.row,fields);
+      return {...item,tl,target_url:target.url,clipFields:fields,clipText:target.text};
+    }
     if (page.arm!=='c') return {...item,tl,target_url:url.href};
     const cfg=config.settings;
     if (cfg.source!==base || String(cfg.row.stid)!==site) throw Error('Invalid site');
@@ -214,6 +221,7 @@
   }
   function resetExact() {
     if (modern && selection) detail.back();
+    watchFields=null;
     selection=null;
     $('guide').hidden=false;
     $('exact').hidden=true; $('watch').removeAttribute('href');
@@ -229,6 +237,7 @@
     pickRequest=task.controller;
     const fields={source,q,via};
     if (rank && source==='Featured') Object.assign(fields,{rank, list:'dynamic',lang:page.lang});
+    const copyTask=clip && !displayResult ? TTClip.begin() : null;
     track('attempt',fields);
     try {
       if (modern && source==='Search' && !isCode(q)) detail.warm(q);
@@ -253,6 +262,7 @@
         track('detail',event);
       } else if (displayResult) {
         selection=event;
+        watchFields=item.clipFields;
         $('results-section').hidden=true;
         $('exact-title').textContent=item.title;
         $('exact-meta').textContent=isCode(q) ? copy.code+' · '+q.toUpperCase() :
@@ -266,12 +276,19 @@
         if ($('watch').getBoundingClientRect().bottom>window.innerHeight) $('watch').scrollIntoView({block:'nearest'});
         track('result',event);
       } else {
+        if (copyTask) {
+          // Avoid unloading a pending write. A denied or stalled permission
+          // must never keep the user on this page or start a second redirect.
+          await Promise.race([copyTask.commit(item.clipText).catch(()=>false),
+                              new Promise(done=>setTimeout(done,100))]);
+          if (token!==serial || task.controller!==pickRequest) return false;
+        }
         if (source==='Featured') track('featured_open',event);
         else {track('result',event);track('continue',event);}
         location.assign(item.target_url);
       }
       return true;
-    } finally {task.stop();}
+    } finally {copyTask?.cancel();task.stop();}
   }
   async function choose(q,source,expected,rank,button) {
     const token=++serial;
@@ -422,7 +439,17 @@
     }
     if (b) choose(b.dataset.query||b.dataset.cid,b.dataset.source,b.dataset.expected||b.dataset.cid,b.dataset.rank,b);
   });
-  function outbound() {
+  let watchFields=null, lastWatch=0;
+  function outbound(e) {
+    if (clip) {
+      if (!selection || !watchFields || Date.now()-lastWatch<800) {e.preventDefault();return;}
+      try {
+        const target=TTClip.pack(config.ttClip.row,watchFields);
+        e.currentTarget.href=target.url;
+        lastWatch=Date.now();
+        TTClip.write(target.text).catch(()=>{});
+      } catch (_) { e.preventDefault();status(copy.retry);return; }
+    }
     if (selection) startExit(selection);
   }
   $('watch').addEventListener('click',outbound);
