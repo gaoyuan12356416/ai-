@@ -20,6 +20,7 @@ from features.fb_page_assignment.runtime import log
 from .service import Assignment, RequestTrace, private_error
 from features.tt_assignment.service import ROUTE as TT_ROUTE
 from features.tt_assignment import relay
+from features.drama_ad_copy import api as ad_copy
 
 ROUTE = b"/api/integrations/v2/drama-page-assignments"
 BODY_LIMIT = 65536
@@ -129,6 +130,29 @@ class Endpoint:
                 allowed = self.sources.allows(peer)
                 if not allowed:
                     await reply(http, writer, 403, {"error":"source_forbidden"}, request_id, True)
+                    break
+                if item.target == ad_copy.ROUTE:
+                    if item.method != b"POST":
+                        await reply(http,writer,405,{"error":"unknown_operation"},request_id,True)
+                        break
+                    if not hmac.compare_digest(dict(item.headers).get(b"authorization", b""),self.token):
+                        await reply(http,writer,401,{"error":"unauthorized"},request_id,True)
+                        break
+                    raw = bytearray()
+                    while True:
+                        part = await event(reader,http,started+1.5)
+                        if isinstance(part,h11.EndOfMessage):
+                            break
+                        if not isinstance(part,h11.Data):
+                            return
+                        raw.extend(part.data)
+                        if len(raw)>BODY_LIMIT:
+                            await reply(http,writer,413,{"error":"body_too_large"},request_id,True)
+                            return
+                    status,body = await ad_copy.submit(raw,started+1.5)
+                    await reply(http,writer,status,body,request_id,True)
+                    log("drama_copy_response",request_id=request_id,status=status,
+                        count=len(body.get("results",[])),elapsed_ms=round((time.monotonic()-started)*1000,1))
                     break
                 if self.relay_tt and item.target in (TT_ROUTE,b"/qa/status"):
                     expected = b"POST" if item.target == TT_ROUTE else b"GET"

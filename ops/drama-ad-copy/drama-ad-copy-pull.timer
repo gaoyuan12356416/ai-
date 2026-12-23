@@ -1,0 +1,8 @@
+[Unit]
+Description=Periodic DramaWave copy pull
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=3s
+[Install]
+WantedBy=timers.target

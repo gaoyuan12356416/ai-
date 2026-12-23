@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 case "${SSH_ORIGINAL_COMMAND:-}" in
+    drama-ad-copies)
+        cd /opt/drama-ad-copy/current
+        exec /usr/bin/python3 -B -m features.drama_ad_copy.sync serve ;;
     tt-assignment-sha) exec cat /mnt/data-disk/tt-assignment/state/accounts.json.sha256 ;;
     tt-assignment-data) exec cat /mnt/data-disk/tt-assignment/state/accounts.json.gz ;;
 esac

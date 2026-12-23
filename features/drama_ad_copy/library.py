@@ -58,11 +58,13 @@ def connect(path=CPU, init=False):
             CREATE TABLE IF NOT EXISTS dramas(
                 id INTEGER PRIMARY KEY, drama_id TEXT NOT NULL, language TEXT NOT NULL,
                 name TEXT NOT NULL, description TEXT NOT NULL, labels TEXT NOT NULL,
-                added INTEGER NOT NULL, priority INTEGER DEFAULT 1, heat REAL DEFAULT 0,
+                added INTEGER NOT NULL, baseline INTEGER DEFAULT 0, priority INTEGER DEFAULT 1, heat REAL DEFAULT 0,
                 rev INTEGER NOT NULL UNIQUE, fb TEXT DEFAULT '[]', tt TEXT DEFAULT '[]',
                 nf INTEGER DEFAULT 0, nt INTEGER DEFAULT 0, goal INTEGER DEFAULT 100,
                 retry_at INTEGER DEFAULT 0, failures INTEGER DEFAULT 0, last_error TEXT,
                 UNIQUE(drama_id,language));
+            CREATE INDEX IF NOT EXISTS work_order ON dramas(priority DESC, (nf+nt=0) DESC, heat DESC, added DESC, id)
+                WHERE (nf<goal OR nt<goal) AND description<>'' AND name<>'';
             CREATE TABLE IF NOT EXISTS spend(
                 day TEXT, drama_id TEXT, cents INTEGER, PRIMARY KEY(day,drama_id));
             CREATE INDEX IF NOT EXISTS spend_drama ON spend(drama_id,day);
@@ -100,8 +102,8 @@ def upsert(db, dramas, now):
             rev += 1
             n += db.execute(
                 """
-                INSERT INTO dramas(drama_id,language,name,description,labels,added,priority,heat,rev)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                INSERT INTO dramas(drama_id,language,name,description,labels,added,priority,heat,rev,baseline)
+                VALUES (?,?,?,?,?,?,?,?,?,coalesce((SELECT cents FROM spend WHERE day=? AND drama_id=?),0))
                 ON CONFLICT(drama_id,language) DO UPDATE SET
                 name=coalesce(nullif(excluded.name,''),name),
                 description=coalesce(nullif(excluded.description,''),description),
@@ -110,7 +112,7 @@ def upsert(db, dramas, now):
                 retry_at=CASE WHEN excluded.description<>'' AND description='' THEN 0 ELSE retry_at END,
                 priority=max(priority,excluded.priority),heat=max(heat,excluded.heat)
                 """,
-                (cid, lang, name, desc, labels, now, prio, heat, rev),
+                (cid, lang, name, desc, labels, now, prio, heat, rev, local_day(now), cid),
             ).rowcount
     return n
 
@@ -132,7 +134,7 @@ def update_spend(db, reports):
         goals = [
             (target(row[1]), row[0])
             for row in db.execute("""
-            SELECT d.id,coalesce(sum(s.cents),0) FROM dramas d LEFT JOIN spend s
+            SELECT d.id,coalesce(sum(s.cents),0)-d.baseline FROM dramas d LEFT JOIN spend s
             ON s.drama_id=d.drama_id AND s.day>=date(d.added,'unixepoch','+8 hours')
             GROUP BY d.id""")
         ]

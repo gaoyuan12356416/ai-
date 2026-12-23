@@ -1,0 +1,73 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from features.drama_ad_copy import library as lib, worker
+from features.drama_ad_copy.generator import GenerationError
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = lib.connect(Path(tmp.name) / "test.db", init=True)
+        self.addCleanup(self.db.close)
+        self.d = {
+            "drama_id": "Ab",
+            "name": "The Storm",
+            "description": "A storm breaks out",
+            "language": "en",
+        }
+        self.now = 1798000000
+
+    def test_existing_show_spend_baseline(self):
+        day = lib.local_day(self.now)
+        lib.update_spend(self.db, {day: {"Ab": 7000}})
+        lib.upsert(self.db, [self.d], self.now)
+        lib.update_spend(self.db, {day: {"Ab": 7999}})
+        self.assertEqual(lib.next_job(self.db, self.now)["goal"], 100)
+        lib.upsert(self.db, [self.d], self.now + 30)
+        lib.update_spend(self.db, {day: {"Ab": 8000}})
+        self.assertEqual(lib.next_job(self.db, self.now)["goal"], 110)
+
+    def test_refresh_and_generate(self):
+        lib.queue_requests(self.db, [("Ab", "en")], self.now)
+        with (
+            patch(
+                "features.drama_ad_copy.catalog.spend", return_value={lib.local_day(self.now): {"Ab": 100}}
+            ) as amounts,
+            patch("features.drama_ad_copy.catalog.discover", return_value=[self.d]) as discover,
+        ):
+            worker.refresh(self.db, now=self.now)
+            worker.refresh(self.db, now=self.now + 90)
+            self.assertEqual(amounts.call_count, 1)
+            self.assertEqual(discover.call_count, 2)
+            self.assertEqual(lib.next_job(self.db, self.now)["priority"], 9)
+            self.assertEqual(self.db.execute("select count(*) from wants").fetchone()[0], 0)
+        with patch(
+            "features.drama_ad_copy.generator.generate",
+            return_value={"fb": [{"title": "Storm", "body": "A storm breaks out"}]},
+        ) as model:
+            worker.produce(self.db)
+            self.assertEqual(model.call_args.args[1], {"fb": 100, "tt": 100})
+            worker.produce(self.db)
+            self.assertEqual(model.call_args.args[1], {"fb": 99, "tt": 100})
+        with patch(
+            "features.drama_ad_copy.generator.generate",
+            side_effect=GenerationError("provider_rate_limited", 60, True),
+        ):
+            self.db.execute("UPDATE dramas SET retry_at=0")
+            self.db.commit()
+            self.assertEqual(worker.produce(self.db), 60)
+            self.assertEqual(self.db.execute("select nf from dramas").fetchone()[0], 1)
+
+    def test_missing_report_does_not_block_metadata_or_cause_tight_poll(self):
+        with (
+            patch("features.drama_ad_copy.catalog.spend", side_effect=RuntimeError("offline")) as spend,
+            patch("features.drama_ad_copy.catalog.discover", return_value=[self.d]),
+        ):
+            worker.refresh(self.db, now=self.now)
+            worker.refresh(self.db, now=self.now + 60)
+            self.assertEqual(spend.call_count, 1)
+            self.assertIsNotNone(lib.next_job(self.db, self.now))
