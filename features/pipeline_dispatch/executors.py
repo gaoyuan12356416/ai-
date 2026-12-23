@@ -289,16 +289,21 @@ class NodeExecutors:
             return self.prepare(kind, payload, context)
         return getattr(self, kind)(payload, job.get("artifact") or payload.get("artifact"), context)
 
-    def _processor(self, kind, profile=None):
+    def _processor(self, kind, profile=None, *, x_standard=False):
         cache_key = (kind, profile) if profile and (kind == "tt_prepare" or profile in HD_PROFILES) else kind
+        if x_standard:
+            # A worker can alternate between ordinary and Premium accounts.
+            cache_key = (kind, profile, "standard")
         if cache_key in self.processors:
             return self.processors[cache_key]
         if kind in self.factories:
             processor = self.factories[kind]()
         elif kind in {"x_random", "x_repair"}:
-            from features.x_posts.media_repair import WorkerConfig, MediaRepairProcessor
+            from features.x_posts.media_repair import WorkerConfig, MediaRepairProcessor, STANDARD_UPLOAD_BYTES
             from features.fb_gpu.prepare_worker import software_command
             config = WorkerConfig.from_env()
+            if x_standard:
+                config = replace(config, max_output_bytes=min(config.max_output_bytes, STANDARD_UPLOAD_BYTES))
             cpu = self.config["backend"] == "cpu"
             if cpu:
                 config = replace(config, profile="x-h264-libx264-720-duration-policy-v1")
@@ -563,22 +568,33 @@ class NodeExecutors:
                 raise ExecutionError("x_source_identity_changed")
             limit = int(request.get("max_media_bytes", 16 * 1024**3))
             duration_limit = float(request.get("max_duration_seconds", 14400))
+            from features.x_posts.media_repair import STANDARD_UPLOAD_BYTES
+            # The authority freezes this policy using the verified source account.
+            # For an overlay, only its final render needs the smaller budget.
+            standard = (request.get("repair_request") or {}).get("duration_policy") in ("standard", "standard_20m")
+            standard_original = standard and not request.get("random_request")
             repaired = None
             def validate(path):
                 context.phase("probe")
                 return posts.probe_media(path, max_bytes=limit, max_duration_seconds=duration_limit) if kind == "video" else posts.probe_image(path, mime, max_bytes=limit)
             try:
                 probe = validate(media)
+                # Check duration/entitlement first. A size repair must never
+                # turn a rejected long video into a silently trimmed upload.
+                if kind == "video" and standard_original and size > STANDARD_UPLOAD_BYTES:
+                    raise posts.XPostError("x_post_video_too_large", "普通账号视频超出上传大小限制", 413)
             except posts.XPostError as exc:
                 if kind != "video" or exc.code not in REPAIRABLE_TRIGGER_CODES or not request.get("repair_request"):
                     raise
                 repair_request = dict(request["repair_request"])
                 repair_request.update(source_url=request["source_url"], source_sha256=sha, source_size=size, trigger_code=exc.code)
-                processor = self._processor("x_repair")
+                processor = self._processor("x_repair", x_standard=standard_original)
                 if repair_request.get("profile") != processor.config.profile:
                     raise ExecutionError("frozen_renderer_profile_mismatch")
                 repaired = self._prepare_processor("x_repair", processor, repair_request, context)
                 artifact = _artifact(repaired)
+                if standard_original and artifact["size"] > STANDARD_UPLOAD_BYTES:
+                    raise posts.XPostError("x_post_video_too_large", "转码后视频仍超出普通账号上传大小限制", 413)
                 repaired_path = self._download(artifact, Path(temp) / "repaired.mp4", context, x_network=True)
                 probe = validate(repaired_path)
             if repaired is None:
@@ -599,7 +615,7 @@ class NodeExecutors:
             if request.get("random_request"):
                 frozen = dict(request["random_request"])
                 frozen.update(source_url=artifact["url"], source_sha256=artifact["sha256"], source_size=artifact["size"], source_duration=artifact["duration_seconds"])
-                processor = self._processor("x_random", frozen["profile"])
+                processor = self._processor("x_random", frozen["profile"], x_standard=standard)
                 prepared = self._prepare_processor("x_random", processor, frozen, context)
                 return {"status": "ready", "artifact": _artifact(prepared), "preparation": prepared}
             return {"status": "ready", **checkpoint, "probe": probe}

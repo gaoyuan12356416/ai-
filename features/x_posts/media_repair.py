@@ -1,7 +1,7 @@
 """Fail-closed GPU media repair for the Dramawave X post workflow.
 
 The worker is intentionally independent from the X publisher.  It accepts only
-the deterministic codec, dimension, and over-limit-duration failures covered by
+the deterministic codec, dimension, file size and duration failures covered by
 the repair contract, downloads the exact caller-preflighted object, normalizes
 it with NVENC, trims only an over-limit tail, uploads the immutable result to
 COS, and returns only after a COS HEAD verification.
@@ -43,11 +43,15 @@ except ImportError:  # pragma: no cover - exercised only outside Linux.
 REPAIR_PROFILE = "x-h264-nvenc-720-duration-policy-v5"
 REPAIR_PATH = "/internal/x-post-media-repair"
 HEALTH_PATH = "/health"
+# Separate the final standard Post budget from the download/transport ceiling.
+# https://docs.x.com/x-api/media/quickstart/best-practices
+STANDARD_UPLOAD_BYTES = 512 * 1024**2
 REPAIRABLE_TRIGGER_CODES = frozenset(
     {
         "invalid_media_codec",
         "invalid_media_dimensions",
         "invalid_media_duration",
+        "x_post_video_too_large",
         # Accepted only when an operator invokes the explicit-ID backfill
         # with --force-repair. Automatic publishing never emits this code.
         "operator_forced_repair",
