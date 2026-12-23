@@ -1031,7 +1031,7 @@
   }
 
   function itemLookup(config) {
-    const lookup = {};
+    const lookup = Object.create(null);
     for (const group of config || []) {
       for (const item of group.items || []) {
         lookup[item.key] = item;
@@ -1078,7 +1078,16 @@
       for (const item of items) {
         const key = ITEM_SECTIONS.get(item.key) || GROUP_SECTIONS.get(group.key) || group.key;
         if (!sections.has(key)) sections.set(key, {key, label: group.label, items: []});
-        sections.get(key).items.push(item);
+        let label = item.label;
+        if (item.key === "commentWatch" && label === "评论巡检") label = "社媒评论巡检";
+        if (item.key === "clipBatches" && label === "制作任务") label = "剪辑制作任务";
+        const parent = item.key === "youtubeGlobalPool" ? items[source] : null;
+        const permissions = [group, item, parent].filter(Boolean);
+        sections.get(key).items.push({
+          ...item, label, href: navItemHref(item),
+          sourceModules: [...new Set(permissions.flatMap(node => [node.module, ...(node.requiredModules || [])]).filter(Boolean))],
+          sourceAdminOnly: permissions.some(node => node.adminOnly),
+        });
       }
     }
     // Put the monitor first and the destructive cleanup tool last.
@@ -1087,17 +1096,141 @@
     return [...sections.values()].filter(section => section.items.length);
   }
 
+  // Saved preferences contain presentation and order only. Keep loadConfig()
+  // as the feature/ACL catalog used by the separate user permission editor.
+  const layoutCache = new Map();
+  function layoutOwner(auth) {
+    return JSON.stringify([auth.user?.tenant_key, auth.user?.user_id, !!auth.user?.is_admin]);
+  }
+
+  function rememberLayout(auth, data) {
+    const owner = layoutOwner(auth);
+    layoutCache.set(owner, Promise.resolve(data));
+    try { sessionStorage.setItem("quickNavLayout:" + owner, JSON.stringify(data)); } catch {}
+  }
+
+  async function readLayout(auth) {
+    if (!auth?.authenticated || !auth.user) return {layout: null};
+    const owner = layoutOwner(auth);
+    if (layoutCache.has(owner)) return layoutCache.get(owner);
+    const request = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const response = await fetch("/api/ui/navigation-layout", {
+          credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        });
+        if (response.status === 401 || response.status === 403) return {layout: null, signedOut: true};
+        if (!response.ok) throw new Error("导航布局暂不可用");
+        const data = await response.json();
+        if (layoutCache.get(owner) === request) rememberLayout(auth, data);
+        return data;
+      } catch (error) {
+        console.warn("读取导航布局失败", error);
+        let cached;
+        try { cached = JSON.parse(sessionStorage.getItem("quickNavLayout:" + owner)); } catch {}
+        return {layout: cached?.layout || null, warning: cached ? "布局暂未同步，显示上次菜单" : "布局暂未同步，显示默认菜单"};
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    layoutCache.set(owner, request);
+    const data = await request;
+    if ((data.warning || data.signedOut) && layoutCache.get(owner) === request) layoutCache.delete(owner);
+    return data;
+  }
+
+  // Merge by stable feature key, never array index or URL. A missing feature
+  // retains its saved slot and hidden state without becoming a live link.
+  function mergeLayout(catalog, saved) {
+    const groups = cloneNav(saved?.groups);
+    const assigned = new Set(groups.flatMap(group => group.items.map(item => item.key)));
+    const destinations = new Map(groups.map(group => [group.key, group]));
+    for (const section of catalog) {
+      for (const item of section.items) {
+        if (assigned.has(item.key)) continue;
+        let group = destinations.get(section.key);
+        if (!group) {
+          const key = saved ? "group_inbox" : section.key;
+          group = destinations.get(key);
+          if (!group) {
+            group = {key, label: saved ? "新增功能" : section.label, items: []};
+            groups.push(group);
+            destinations.set(key, group);
+          }
+        }
+        group.items.push({key: item.key});
+        assigned.add(item.key);
+      }
+    }
+    return {groups};
+  }
+
+  function validCustomLink(href) {
+    if (!href || href.length > 4096 || /[\s\u0000-\u001f\u007f\\<>"]/.test(href) || !/^(?:\/(?!\/)|https?:\/\/)/i.test(href)) return false;
+    try {
+      const url = new URL(href, location.origin);
+      if (url.username || url.password || !["http:", "https:"].includes(url.protocol)) return false;
+      if (url.origin === location.origin &&
+          (RETIRED_X_PAGES.has(url.pathname) || url.pathname === "/ai-image-daily.html")) return false;
+      return !retiredShortcut({href});
+    } catch { return false; }
+  }
+
+  function presentSections(config, auth, layout) {
+    // Only this permission-filtered catalog can supply built-in destinations.
+    const allowed = sidebarSections(config, auth);
+    if (!layout) return allowed;
+    const features = new Map(allowed.flatMap(g => g.items.map(item => [item.key, item])));
+    const sections = [];
+    for (const group of mergeLayout(allowed, layout).groups) {
+      if (group.hidden || !visibleFor(auth, group)) continue;
+      const items = [];
+      for (const entry of group.items) {
+        if (entry.hidden || !visibleFor(auth, entry)) continue;
+        if (entry.custom) {
+          if (validCustomLink(entry.href)) items.push({...entry, kind: "page"});
+          continue;
+        }
+        const item = features.get(entry.key);
+        if (!item) continue;
+        items.push({...item, label: entry.label ?? item.label, description: entry.description ?? item.description});
+      }
+      if (items.length) sections.push({...group, items});
+    }
+    return sections;
+  }
+
+  // An editor must never save a partial catalog from a fallback or stale cache.
+  async function editorCatalog(auth) {
+    if (!auth?.user?.is_admin) throw new Error("需要管理员权限");
+    const response = await fetch("/navigation.json", {cache: "no-store", credentials: "same-origin"});
+    if (!response.ok) throw new Error("功能清单加载失败，请重试");
+    const config = normalizeNavConfig(await response.json());
+    if (!config) throw new Error("功能清单格式不正确");
+    navCache = config;
+    writeStoredConfig(config);
+    return sidebarSections(config, auth);
+  }
+
+  function preview(container, auth, layout, activeKey) {
+    injectStyle();
+    container.classList.add("quick-nav-root");
+    stateFor(container).requestedKey = activeKey;
+    drawNav(container, navCache || [], {auth, onNavigate: () => {}}, {layout});
+  }
+
+
   function renderItem(item) {
-    let name = item.label;
-    if (item.key === "commentWatch" && name === "评论巡检") name = "社媒评论巡检";
-    if (item.key === "clipBatches" && name === "制作任务") name = "剪辑制作任务";
+    const name = item.label;
     const description = item.description ? `<span>${escapeHtml(item.description)}</span>` : "";
     return `<a class="nav-item" data-quick-nav-key="${escapeHtml(item.key)}" data-quick-nav-view="${escapeHtml(item.view || "")}" href="${escapeHtml(navItemHref(item))}"><strong>${escapeHtml(name || "")}</strong>${description}</a>`;
   }
 
-  function drawNav(container, config, options) {
+  function drawNav(container, config, options, preferences) {
     const state = stateFor(container);
-    container.innerHTML = sidebarSections(config, options.auth || {}).map(group => {
+    const sections = presentSections(config, preferences.signedOut ? {} : options.auth || {}, preferences.layout);
+    container.innerHTML = sections.map(group => {
       const open = state.expanded.has(group.key);
       const key = escapeHtml(group.key);
       return `<div class="nav-group${open ? "" : " collapsed"}" data-quick-nav-group="${key}">
@@ -1106,7 +1239,12 @@
       </div>`;
     }).join("");
     setActive(container, state.requestedKey);
-    bindEvents(container, config, options);
+    if (preferences.warning) {
+      const notice = document.createElement("small");
+      notice.textContent = preferences.warning;
+      container.append(notice);
+    }
+    bindEvents(container, sections, options);
   }
 
   function setActive(container, activeKey) {
@@ -1166,19 +1304,27 @@
     state.requestedKey = options.activeKey;
     const request = Symbol();
     state.renderRequest = request;
-    const initialOptions = renderOptions(options);
-    const initialConfig = navCache || readStoredConfig() || normalizeNavConfig(DEFAULT_NAV);
-    drawNav(container, initialConfig, initialOptions);
-    const config = await loadConfig();
+    const resolved = renderOptions(options);
+    const owner = layoutOwner(resolved.auth);
+    if (state.owner !== owner) {
+      container.replaceChildren();
+      state.expanded.clear();
+      state.key = state.group = undefined;
+      state.owner = owner;
+    }
+    const [config, preferences] = await Promise.all([loadConfig(), readLayout(resolved.auth)]);
     if (state.renderRequest !== request) return;
-    const finalOptions = renderOptions(options);
-    drawNav(container, config, finalOptions);
+    drawNav(container, config, resolved, preferences);
   }
 
   function clearCache() {
     navCache = null;
+    layoutCache.clear();
     try { localStorage.removeItem(CONFIG_CACHE_KEY); } catch (error) {}
   }
 
-  window.QuickNav = { render, loadConfig, clearCache, setActive };
+  window.QuickNav = {
+    render, loadConfig, clearCache, setActive,
+    editor: {catalog: editorCatalog, mergeLayout, preview, rememberLayout, validCustomLink},
+  };
 })();

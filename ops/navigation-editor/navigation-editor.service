@@ -1,0 +1,30 @@
+[Unit]
+Description=AI sidebar layout service
+After=network.target
+RequiresMountsFor=/mnt/data-disk/navigation-editor
+
+[Service]
+User=ai-nav-layout
+Group=ai-nav-layout
+WorkingDirectory=/run/navigation-editor-code
+Environment=NAV_DB=/mnt/data-disk/navigation-editor/data/layout.sqlite3
+ExecStart=/usr/bin/python3 -B layout_server.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+TemporaryFileSystem=/mnt/data-disk:mode=0755
+TemporaryFileSystem=/var/lib:ro
+BindReadOnlyPaths=@CODE@:/run/navigation-editor-code
+BindPaths=/mnt/data-disk/navigation-editor/data
+ReadWritePaths=/mnt/data-disk/navigation-editor/data
+InaccessiblePaths=-/usr/share/nginx/html -/etc/nginx
+
+[Install]
+WantedBy=multi-user.target

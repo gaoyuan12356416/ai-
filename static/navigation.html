@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>导航管理 · AI 自动后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+  <link rel="stylesheet" href="/navigation-editor.css?v=dc83b657151f">
+  <script defer src="/ui-topbar.js"></script>
+  <script defer src="/quick-nav.js?v=92100f741404"></script>
+  <script defer src="/navigation-editor.js?v=10ea88946126"></script>
+</head>
+<body>
+  <div class="page">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="/pipeline-monitor.html"><b>剧</b><span>AI 自动后台<small>内容制作与发布管理</small></span></a>
+      <nav id="quickNav" class="nav" aria-label="后台主导航"></nav>
+    </aside>
+    <button id="mask" aria-label="收起导航" hidden></button>
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="heading"><button type="button" id="menu">☰ 导航</button><h1>导航管理</h1></div>
+          <p>调整全员侧栏的分组、顺序和显示范围。功能权限仍由用户管理控制。</p>
+        </div>
+        <div class="top-actions"><div id="userCard" class="user-card"></div><button id="authButton">登录</button></div>
+      </header>
+      <div id="gate" class="box" role="status">正在读取导航配置…</div>
+      <div id="editor" hidden>
+        <div class="commands">
+          <div class="line">
+            <span id="status" role="status"></span>
+            <button id="undo" title="撤销上一步" aria-label="撤销" class="icon"></button>
+            <button id="redo" title="重做" aria-label="重做" class="icon"></button>
+          </div>
+          <div class="line">
+            <button id="reload">重新载入</button>
+            <button id="history">版本历史</button>
+            <button id="preview">预览侧栏</button>
+            <button id="save" class="primary">保存并生效</button>
+          </div>
+        </div>
+        <div id="problem" role="alert" hidden></div>
+        <div id="workspace" class="box">
+          <div class="tools">
+            <label class="search"><span id="magnify"></span><input id="search" type="search" autocomplete="off" placeholder="搜索所有分组、功能或地址" aria-label="搜索所有分组、功能或地址"></label>
+            <div id="filters" class="line"></div>
+          </div>
+          <div class="panes">
+            <section class="groups">
+              <div class="group-title"><strong id="groupCount">分组</strong><button type="button" id="addGroup" class="text">＋ 新建分组</button></div>
+              <div id="groups"></div>
+              <select id="mobileGroups" aria-label="选择分组"></select>
+            </section>
+            <section class="items">
+              <div id="itemHead"></div>
+              <div id="items"></div>
+            </section>
+          </div>
+        </div>
+        <p class="foot">拖动左侧手柄调整顺序，或将功能拖到其他分组。新功能会追加到对应组末尾，已保存的排序、改名和隐藏设置会保留。</p>
+      </div>
+    </main>
+  </div>
+  <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
