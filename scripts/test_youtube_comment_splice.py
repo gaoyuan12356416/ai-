@@ -40,7 +40,7 @@ class Guide(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def sample(self, rate, size, secs, audio, depth, delay=False):
+    def sample(self, rate, size, secs, audio, depth, delay=False, early_audio=False):
         path = self.root/"video.mp4"
         args = [FF, "-v", "error", "-nostdin", "-y"]
         if delay:
@@ -48,13 +48,19 @@ class Guide(unittest.TestCase):
         args += ["-f", "lavfi", "-i",
                 f"color=c=black:s={size}:r={rate}:d={secs}"]
         if audio:
-            args += ["-f", "lavfi", "-i", f"sine=frequency=840:sample_rate=48000:duration={secs}", "-c:a", "aac"]
+            hz = 44100 if early_audio else 48000
+            args += ["-f", "lavfi", "-i", f"sine=frequency=840:sample_rate={hz}:duration={secs}", "-c:a", "aac"]
+        if early_audio:
+            # Put AAC packets physically ahead of video without changing PTS.
+            args += ["-audio_preload", "1200000"]
+            if not delay:
+                args += ["-video_track_timescale", str(rate)]
         args += ["-fps_mode", "passthrough", "-c:v", "libx264", "-threads", "2", "-g", "61" if delay else "60", "-bf", str(depth), "-pix_fmt", "yuv420p", str(path)]
         subprocess.run(args, check=True, capture_output=True, timeout=90)
         return path, guide._probe(PROBE, path)
 
-    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False):
-        path, info = self.sample(rate, size, secs, audio, depth, delay)
+    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False, early_audio=False):
+        path, info = self.sample(rate, size, secs, audio, depth, delay, early_audio)
         stream = info["streams"][0]
         lease = []
         out, receipt = guide.render(path, info, "en", "cpu", lambda:lease.append(1))
@@ -83,7 +89,37 @@ class Guide(unittest.TestCase):
         self.assertEqual({p.name for p in self.root.iterdir()},{"video.mp4","comment-guide.mp4"})
 
     def test_vertical_b_frames_audio(self):
-        self.inspect(30, "360x640", 46)
+        with patch.object(guide, "run_render", wraps=guide.run_render) as render:
+            self.inspect(30, "360x640", 46)
+        self.assertFalse(any("-frames:v" in c.args[0] for c in render.call_args_list))
+
+    def test_early_audio_cannot_truncate_the_video_prefix(self):
+        with patch.object(guide, "run_render", wraps=guide.run_render) as render:
+            self.inspect(30, "360x640", 46, depth=1, early_audio=True)
+        copies = [c.args[0] for c in render.call_args_list if "-frames:v" in c.args[0]]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0][copies[0].index("-c:v")+1], "copy")
+        self.assertEqual(copies[0][copies[0].index("-map")+1], "0:v:0")
+
+    def test_early_audio_with_delayed_first_video_frame(self):
+        self.inspect(30, "360x640", 46, delay=True, early_audio=True)
+
+    def test_truncated_video_only_prefix_still_falls_back(self):
+        run = guide.run_render
+        shortened = []
+
+        def lose_one_frame(cmd, **kwargs):
+            if "-frames:v" in cmd:
+                cmd = cmd.copy()
+                index = cmd.index("-frames:v") + 1
+                cmd[index] = str(int(cmd[index])-1)
+                shortened.append(True)
+            return run(cmd, **kwargs)
+
+        with patch.object(guide, "run_render", side_effect=lose_one_frame):
+            self.inspect(30, "360x640", 46, depth=1, early_audio=True, fallback=True)
+        self.assertEqual(shortened, [True])
+
 
     def test_delayed_video_with_zero_based_audio(self):
         self.inspect(30, "360x640", 46, delay=True)

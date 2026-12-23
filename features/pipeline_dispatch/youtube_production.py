@@ -60,10 +60,26 @@ def _layout(stream, clearance):
 
 
 # Short render and lossless prefix for CFR AVC sources with a zero-based container.
-def _packets(probe, path, since):
-    cmd = [probe, '-v', 'error', '-select_streams', 'v:0', '-read_intervals',
-           f'{max(0, since):.6f}%', '-show_entries', 'packet=pts,dts,flags', '-of', 'json', str(path)]
+def _packets(probe, path, since, *, all_tracks=False):
+    streams = [] if all_tracks else ['-select_streams', 'v:0']
+    fields = 'packet=pts,dts,flags' + (',stream_index,dts_time' if all_tracks else '')
+    cmd = [probe, '-v', 'error', *streams, '-read_intervals',
+           f'{max(0, since):.6f}%', '-show_entries', fields, '-of', 'json', str(path)]
     return json.loads(subprocess.run(cmd, timeout=45, check=True, capture_output=True).stdout)['packets']
+
+
+def _prefix_outpoint(packets, dts, step, tb):
+    # concat stops on the FIRST stream crossing the outpoint, even when
+    # only video is mapped. Look at demux order, not sorted timestamps.
+    # Cut between adjacent video packets to avoid microsecond rounding.
+    outpoint = float((2*dts-step)*tb/2)
+    for packet in packets:
+        if packet['stream_index'] == 0:
+            if int(packet['dts']) == dts-step:
+                return outpoint
+        elif float(packet.get('dts_time', '-inf')) >= outpoint:
+            break
+    return None  # Isolate a frame-counted video prefix instead.
 
 
 def _splice(probe, source, stream, duration, format_start=0):
@@ -88,7 +104,8 @@ def _splice(probe, source, stream, duration, format_start=0):
     frames = int(stream['nb_frames'])
     if abs(frames/float(fps)-duration) > .001:
         return None
-    packets = _packets(probe, source, duration-27)
+    mixed = _packets(probe, source, duration-27, all_tracks=True)
+    packets = [p for p in mixed if p['stream_index'] == 0]
     keys = [p for p in packets if 'K' in p['flags'] and duration-25 <= int(p['pts'])*tb <= duration-10.1]
     if not keys:
         return None
@@ -97,7 +114,7 @@ def _splice(probe, source, stream, duration, format_start=0):
     if ((pts-origin) % step or pts-dts != depth*step
             or sorted(int(p['pts']) for p in packets[packets.index(key):]) != list(range(pts, origin+frames*step, step))):
         return None
-    return pts, dts, step, tb, depth
+    return pts, dts, step, tb, depth, _prefix_outpoint(mixed, dts, step, tb)
 
 
 def _tail_hash(ffmpeg, file, seek, pts=0):
@@ -108,14 +125,13 @@ def _tail_hash(ffmpeg, file, seek, pts=0):
 
 
 def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check):
-    pts, dts, step, tb, depth = split
+    pts, dts, step, tb, depth, outpoint = split
     cut = float(pts*tb)
     # avc3 permits the tail IDR to carry its own parameter sets. End the
     # first file by decode time and position the second by presentation time.
     with tempfile.TemporaryDirectory(dir=source.parent) as scratch:
         root = Path(scratch)
         tail = root/'tail.mp4'
-        os.link(source, root/'prefix.mp4')
         args = command.copy()
         pos = args.index('-i')
         args[pos:pos] = ['-ss', f'{cut:.6f}']
@@ -128,12 +144,24 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         args.extend(['-video_track_timescale', str(tb.denominator)])
         run_render(args+[str(tail)], timeout=300, progress_check=check, poll_seconds=.25)
         check()
-        # The concat demuxer parses microseconds. Rounding a key DTS
-        # upward can retain the same keyframe twice. Cut between packets.
-        outpoint = float((2*dts-step)*tb/2)
+        prefix = root/'prefix.mp4'
+        if outpoint is None:
+            # Prevent early audio packets from cutting off the last GOP.
+            # Count only complete video packets before the selected key.
+            count = (pts-int(stream['start_pts']))//step
+            copy = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-copyts', '-i', str(source),
+                    '-map', '0:v:0', '-c:v', 'copy', '-frames:v', str(count),
+                    '-video_track_timescale', str(tb.denominator), str(prefix)]
+            run_render(copy, timeout=600, progress_check=check, poll_seconds=.25)
+            check()
+            # A video-only MP4 may start after the original audio at zero.
+            boundary = "inpoint 0"
+        else:
+            os.link(source, prefix)
+            boundary = f"outpoint {outpoint:.6f}"
         manifest = root/'join.ffconcat'
         manifest.write_text("ffconcat version 1.0\nfile prefix.mp4\n"
-                            f"outpoint {outpoint:.6f}\nduration {cut:.6f}\nfile tail.mp4\n",
+                            f"{boundary}\nduration {cut:.6f}\nfile tail.mp4\n",
                             encoding="ascii")
         mux = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-copyts', '-f', 'concat', '-safe', '1', '-i', str(manifest),
                '-i', str(source), '-map', '0:v:0', '-map', '1:a?', '-c', 'copy', '-tag:v', 'avc3',
@@ -211,8 +239,8 @@ def render(source, info, language, backend, check):
                 candidate = _probe(probe, output)
                 _check_tracks(info, candidate)
                 result = candidate
-                logging.info('youtube comment guide: copied prefix, encoded %.3f seconds',
-                             duration-float(split[0]*split[3]))
+                logging.info('youtube comment guide: prefix=%s encoded=%.3fs',
+                             'video-only' if split[-1] is None else 'direct', duration-float(split[0]*split[3]))
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
             # An incompatible source/muxer must not change upload behavior.
             # Re-check the lease before attempting a full encode.
