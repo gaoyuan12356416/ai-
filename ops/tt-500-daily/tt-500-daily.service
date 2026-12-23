@@ -1,0 +1,24 @@
+[Unit]
+Description=TT personal account progress for the social publishing team
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/tt-500-daily
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/tt-500-daily/current
+ExecStart=/usr/bin/python3 -B ops/tt-500-daily/progress.py --send
+UMask=0077
+TimeoutStartSec=110
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=3
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/mnt/data-disk/tt-500-daily/state
+# SQLite WAL readers can need the shared-memory sidecar. Keep the DB files read-only.
+ReadWritePaths=/mnt/data-disk/tt-accounts/state /mnt/data-disk/tt-promotion
+ReadOnlyPaths=/mnt/data-disk/tt-accounts/state/accounts.sqlite3 /mnt/data-disk/tt-promotion/promotion.sqlite3

@@ -1,0 +1,11 @@
+[Unit]
+Description=TT personal account progress at 09:00 Beijing
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+Unit=tt-500-daily.service
+
+[Install]
+WantedBy=timers.target
