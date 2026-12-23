@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh DramaWave first releases and scheduled premieres every five minutes
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=2s
+Persistent=true
+[Install]
+WantedBy=timers.target

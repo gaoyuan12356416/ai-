@@ -13,6 +13,8 @@ CST = timezone(timedelta(hours=8))
 CPU = Path("/mnt/data-disk/drama-ad-copy/state/library.sqlite3")
 HK = Path("/data/drama-ad-copy/state/local.sqlite3")
 PLATFORMS = ("fb", "tt")
+STARTER = 10
+DAY = 86400
 
 
 def encode(value):
@@ -77,6 +79,9 @@ def connect(path=CPU, init=False):
             CREATE TABLE IF NOT EXISTS wants(
                 drama_id TEXT, language TEXT, asked INTEGER, PRIMARY KEY(drama_id,language));
             CREATE TABLE IF NOT EXISTS marks(k TEXT PRIMARY KEY, v INTEGER);
+            CREATE TABLE IF NOT EXISTS launches(
+                drama_id TEXT PRIMARY KEY, created INTEGER NOT NULL DEFAULT 0,
+                published INTEGER NOT NULL DEFAULT 0, scheduled INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS copy_rotation(
                 drama INTEGER, platform TEXT, original TEXT NOT NULL, staged TEXT,
                 PRIMARY KEY(drama,platform));
@@ -108,6 +113,13 @@ def upsert(db, dramas, now):
             labels = str(d.get("labels") or "")[:600]
             prio = int(d.get("priority") or 1)
             heat = float(d.get("spend_7d") or 0)
+            created = int(d.get("created") or 0)
+            if created >= now - DAY and created > 0:
+                db.execute(
+                    """INSERT INTO launches(drama_id, created) VALUES (?,?)
+                    ON CONFLICT(drama_id) DO UPDATE SET created=max(created,excluded.created)""",
+                    (cid, created),
+                )
             rev += 1
             n += db.execute(
                 """
@@ -210,10 +222,62 @@ def staged_pools(db, drama):
     )
 
 
-def next_job(db, now):
+def record_launches(db, launches, now):
+    """Refresh the time windows without changing inventory, revisions or spend baselines."""
+    with db:
+        # A concurrent minute-level discovery may already have inserted a newer creation.
+        db.execute("DELETE FROM launches WHERE created<?", (now - DAY,))
+        db.execute("UPDATE launches SET published=0,scheduled=0 WHERE published<>0 OR scheduled<>0")
+        db.executemany(
+            """INSERT INTO launches(drama_id,created,published,scheduled) VALUES (?,?,?,?)
+               ON CONFLICT(drama_id) DO UPDATE SET created=max(created,excluded.created),
+                   published=excluded.published,scheduled=excluded.scheduled""",
+            ((cid, *timestamps) for cid, timestamps in launches.items()),
+        )
+        put_mark(db, "launch_scan", now)
+
+
+def starter_jobs(db, now, slot):
+    """Favor first usable pairs. Time-sensitive rankings expire even if discovery is down."""
+    # The launch and creation clocks are independent. A newly published drama
+    # may have entered the source catalog weeks before its first release.
+    rules = {
+        "live": "released DESC, soon DESC, arrived DESC",
+        "scheduled": "soon DESC, released DESC, arrived DESC",
+        "new": "arrived DESC, released DESC, soon DESC",
+        "paid": "heat DESC, priority DESC, released DESC",
+    }
+    lane = ("live", "scheduled", "live", "new", "live", "paid", "new", "scheduled")[slot % 8]
+    ids = db.execute(
+        f"""SELECT d.id,
+            CASE WHEN published BETWEEN :week AND :now THEN published ELSE 0 END AS released,
+            CASE WHEN scheduled BETWEEN :now AND :tomorrow THEN :tomorrow+1-scheduled ELSE 0 END AS soon,
+            CASE WHEN created>=:yesterday THEN created ELSE 0 END AS arrived
+            FROM dramas d LEFT JOIN launches l ON d.drama_id=l.drama_id
+            WHERE (nf<:n OR nt<:n) AND retry_at<=:now AND description<>'' AND name<>''
+            ORDER BY (priority=9) DESC, {rules[lane]}, priority DESC, heat DESC, d.drama_id
+            LIMIT 4""",
+        {"now": now, "week": now - 7 * DAY, "tomorrow": now + DAY, "yesterday": now - DAY, "n": STARTER},
+    ).fetchall()
+    return [db.execute("SELECT * FROM dramas WHERE id=?", (r[0],)).fetchone() for r in ids]
+
+
+def plan_batch(db, now):
+    slot = mark(db, "work_cursor") % 8
+    first = starter_jobs(db, now, slot)
+    # Keep completing orders and rolling over old stock even while importing
+    # several days of first releases. A miss at queue creation takes precedence.
+    if first and (slot not in (2, 6) or first[0]["priority"] == 9):
+        return first, True
+    full = next_job(db, now, covered=True)
+    return ([full], False) if full else (first, True)
+
+
+def next_job(db, now, *, covered=False):
     # Five of eight turns favor requests and paid top-ups. Reserve the other
     # turns for first coverage, older unfinished titles and complete old pools.
     pending = "id IN (SELECT drama FROM copy_rotation WHERE staged IS NOT NULL)"
+    stocked = f"AND nf>={STARTER} AND nt>={STARTER}" if covered else ""
     slot = mark(db, "work_cursor") % 8
     orders = {
         1: "(nf=0 OR nt=0) DESC, added DESC, priority DESC, id",
@@ -230,7 +294,7 @@ def next_job(db, now):
     )
     item = db.execute(
         f"""
-        SELECT id FROM dramas WHERE (nf<goal OR nt<goal OR {pending})
+        SELECT id FROM dramas WHERE (nf<goal OR nt<goal OR {pending}) {stocked}
         AND retry_at<=? AND description<>'' AND name<>'' ORDER BY {order} LIMIT 1
     """,
         (now,),

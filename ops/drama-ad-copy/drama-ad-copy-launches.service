@@ -1,0 +1,15 @@
+[Unit]
+Description=DramaWave copy release and schedule discovery
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/drama-ad-copy/current
+Environment=HOME=/root
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/story-copy/current:/opt/story-copy/current/features
+UMask=0077
+Nice=8
+KillMode=mixed
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+ExecStart=/usr/bin/python3 -B -m features.drama_ad_copy.worker launches

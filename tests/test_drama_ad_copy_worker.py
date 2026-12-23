@@ -72,7 +72,7 @@ class WorkerTests(unittest.TestCase):
             worker.refresh(self.db, now=self.now)
             worker.refresh(self.db, now=self.now + 90)
             self.assertEqual(amounts.call_count, 1)
-            self.assertEqual(discover.call_count, 2)
+            self.assertEqual(discover.call_count, 3)
             self.assertEqual(discover.call_args_list[0].args[1], [("Ab", "")])
             self.assertEqual(lib.next_job(self.db, self.now)["priority"], 9)
             self.assertEqual(self.db.execute("select count(*) from wants").fetchone()[0], 0)
@@ -81,9 +81,9 @@ class WorkerTests(unittest.TestCase):
             return_value={"fb": [{"title": "Storm", "body": "A storm breaks out"}]},
         ) as model:
             worker.produce(self.db)
-            self.assertEqual(model.call_args.args[1], {"fb": 100, "tt": 100})
+            self.assertEqual(model.call_args.args[1], {"fb": 10, "tt": 10})
             worker.produce(self.db)
-            self.assertEqual(model.call_args.args[1], {"fb": 99, "tt": 100})
+            self.assertEqual(model.call_args.args[1], {"fb": 9, "tt": 10})
         with patch(
             "features.drama_ad_copy.generator.generate",
             side_effect=GenerationError("provider_rate_limited", 60, True),

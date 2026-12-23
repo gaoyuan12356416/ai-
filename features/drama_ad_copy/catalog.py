@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .library import CST, language, valid, valid_id
+from .library import CST, DAY, language, valid, valid_id
 
 LOG = logging.getLogger(__name__)
 ENV = Path("/root/drama_material_service/.env")
@@ -253,7 +253,9 @@ def _merge(rows, wanted, planned, heat, since, now):
         if not (fresh or infer or (cid, lang) in wanted or selected):
             continue
         prio = 3 if selected else 2 if live else 1
-        grouped[cid, lang].append((prio, (name or "").strip(), (desc or "").strip(), labels or ""))
+        grouped[cid, lang].append(
+            (prio, (name or "").strip(), (desc or "").strip(), labels or "", int(created or 0))
+        )
     result = []
     ambiguous = {cid for cid, langs in inferred.items() if len(langs) > 1}
     for cid in ambiguous:
@@ -274,10 +276,49 @@ def _merge(rows, wanted, planned, heat, since, now):
                 description=next(iter(descriptions), ""),
                 labels=next((r[3] for r in versions if r[3]), ""),
                 priority=max(r[0] for r in versions),
+                created=max(r[4] for r in versions),
                 spend_7d=float(heat.get(cid, 0)),
             )
         )
     return sorted(result, key=lambda r: (-r["priority"], -r["spend_7d"], r["drama_id"], r["language"]))
+
+
+def launch_window(now):
+    """Only IDs and clocks. A late release may have been imported months before."""
+    now = int(now)
+    rows = _query(f"""SELECT HEX(JSON_ARRAY(content_id,drama_status,published_at,
+                    scheduled_publish_time,UNIX_TIMESTAMP(created_at)))
+            FROM ads_drama_info FORCE INDEX(app_id)
+            WHERE app_id=1479 AND release_status=1 AND drama_status IN (1,2,3)
+            AND (published_at BETWEEN {now - 7 * DAY} AND {now + DAY}
+              OR scheduled_publish_time BETWEEN {now} AND {now + DAY}
+              OR created_at>=FROM_UNIXTIME({now - DAY}))""")
+    clocks = {}
+    for cid, status, published, scheduled, created in rows:
+        if not valid_id(cid):
+            continue
+        published, scheduled, created = int(published or 0), int(scheduled or 0), int(created or 0)
+        live = published if status == 3 and now - 7 * DAY <= published <= now else 0
+        # Pending releases in this catalog normally use a future published_at.
+        plan = scheduled if scheduled > now else published
+        due = plan if not live and now < plan <= now + DAY else 0
+        created = created if now - DAY <= created <= now else 0
+        if not (live or due or created):
+            continue
+        old, first, target = clocks.get(cid, (0, 0, 0))
+        first = min(first, live) if first and live else first or live
+        target = min(target, due) if target and due else target or due
+        clocks[cid] = max(created, old), first, 0 if first else target
+    return clocks
+
+
+def launch_details(ids, now):
+    """One bounded indexed lookup. Only fetched for missing or incomplete entries."""
+    if not ids:
+        return []
+    wanted = {(cid, "") for cid in ids}
+    rows = _query(_metadata("ac", f"a.content_id IN {_strings(ids)}"))
+    return _merge([r for r in rows if r[0] in ids], wanted, set(), {}, now + 1, now)
 
 
 def discover(since: int, requested: list[tuple[str, str]], recent=None) -> list[dict]:
