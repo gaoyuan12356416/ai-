@@ -49,11 +49,14 @@ def writer():
 
 def create_table():
     sql = SCHEMA.read_text(encoding="utf-8").strip()
-    if not re.fullmatch(
-        r"CREATE TABLE IF NOT EXISTS `ads_ai`\.`drama_ad_copy`\s*\([^;]+\)"
-        r"\s+ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
-        sql,
-    ) or "/*" in sql:
+    if (
+        not re.fullmatch(
+            r"CREATE TABLE IF NOT EXISTS `ads_ai`\.`drama_ad_copy`\s*\([^;]+\)"
+            r"\s+ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+            sql,
+        )
+        or "/*" in sql
+    ):
         raise ValueError("invalid_copy_schema")
     with writer() as conn, conn.cursor() as cur:
         cur.execute(sql)
@@ -75,16 +78,24 @@ _RETIRE = """UPDATE ads_ai.drama_ad_copy SET in_pool=0
     AND slot_no IS NOT NULL AND slot_no>%s AND in_pool<>0"""
 
 
+class RolledBack(RuntimeError):
+    """The transaction failed before COMMIT and the server acknowledged rollback."""
+
+
+class InvalidPool(ValueError):
+    """Rejected before a transaction was attempted."""
+
+
 def publish(conn, cid, platform, pairs):
     """Reconcile one complete generated pool atomically. NULL slots belong to external authors."""
     if not valid_id(cid) or platform not in PLATFORMS or not isinstance(pairs, list) or len(pairs) > 500:
-        raise ValueError("invalid_copy_pool")
+        raise InvalidPool("invalid_copy_pool")
     scope = (1479, cid, platform)
     rows = []
     for slot, pair in enumerate(pairs, 1):
-        copy_id, source, title, body = (pair[k] for k in ("copy_id", "source", "title", "body"))
+        copy_id, source, title, body = (pair.get(k) for k in ("copy_id", "source", "title", "body"))
         if not (copy_id and source and title and body):
-            raise ValueError("invalid_copy_pair")
+            raise InvalidPool("invalid_copy_pair")
         rows.append((*scope, slot, copy_id, source, title, body))
     try:
         conn.begin()
@@ -92,13 +103,16 @@ def publish(conn, cid, platform, pairs):
             for offset in range(0, len(rows), 100):
                 cur.executemany(_UPSERT, rows[offset : offset + 100])
             cur.execute(_RETIRE, (*scope, len(rows)))
-        conn.commit()
     except BaseException as failure:
         try:
             conn.rollback()
         except Exception as rollback_failure:
             raise failure from rollback_failure
+        if isinstance(failure, Exception):
+            raise RolledBack(type(failure).__name__) from failure
         raise
+    # Once COMMIT is sent a lost reply cannot be disambiguated by rolling back.
+    conn.commit()
 
 
 if __name__ == "__main__":

@@ -108,7 +108,7 @@ def assemble(cid, lang, rows):
             or not source.isprintable()
             or not all(
                 value and value.isprintable() and generator._line(value, limit, p)
-                for value, limit in zip((title, body), generator.LIMITS[p])
+                for value, limit in ((title, generator.LIMITS[p][0]), (body, generator.LIMITS[p][1]))
             )
         ):
             skipped += 1

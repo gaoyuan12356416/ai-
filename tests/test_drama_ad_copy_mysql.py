@@ -9,7 +9,10 @@ from features.drama_ad_copy import copy_mysql as m
 
 
 def pairs(n):
-    return [dict(copy_id=f"copy-{i}", source="ai", title=f"제목 {i}", body="She heard his thoughts.") for i in range(n)]
+    return [
+        dict(copy_id=f"copy-{i}", source="ai", title=f"제목 {i}", body="She heard his thoughts.")
+        for i in range(n)
+    ]
 
 
 class WriterTests(unittest.TestCase):
@@ -41,10 +44,16 @@ class WriterTests(unittest.TestCase):
             m.create_table()
             cursor = writer.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
             cursor.execute.assert_called_once_with(sql)
-            self.assertIn("UNIQUE KEY `uq_copy_slot` (`product_id`, `content_id`, `platform`, `slot_no`)", sql)
+            self.assertIn(
+                "UNIQUE KEY `uq_copy_slot` (`product_id`, `content_id`, `platform`, `slot_no`)", sql
+            )
             self.assertIn("KEY `idx_copy_updated` (`product_id`, `updated_at`, `id`)", sql)
             with patch.object(m, "SCHEMA") as schema:
-                for bad in (sql.replace("ads_ai", "kunlunads_dev"), sql + " SELECT 1;", sql.replace("BIGINT", "INT;")):
+                for bad in (
+                    sql.replace("ads_ai", "kunlunads_dev"),
+                    sql + " SELECT 1;",
+                    sql.replace("BIGINT", "INT;"),
+                ):
                     schema.read_text.return_value = bad
                     with self.assertRaises(ValueError):
                         m.create_table()
@@ -60,22 +69,33 @@ class WriterTests(unittest.TestCase):
         conn.commit.assert_called_once()
         conn.reset_mock()
         cur.executemany.side_effect = [None, OSError("failed batch")]
-        with self.assertRaisesRegex(OSError, "failed batch"):
+        with self.assertRaises(m.RolledBack) as caught:
             m.publish(conn, "Ab", "tt", pairs(101))
+        self.assertIsInstance(caught.exception.__cause__, OSError)
         conn.rollback.assert_called_once()
         conn.commit.assert_not_called()
         cur.execute.assert_not_called()
         conn.reset_mock()
-        conn.commit.side_effect = OSError("unknown commit")
         conn.rollback.side_effect = OSError("disconnected")
+        cur.executemany.side_effect = OSError("failed before commit")
+        with self.assertRaisesRegex(OSError, "failed before commit"):
+            m.publish(conn, "Ab", "tt", pairs(1))
+        conn.rollback.assert_called_once()
+        conn.reset_mock()
+        conn.commit.side_effect = OSError("unknown commit")
         with self.assertRaisesRegex(OSError, "unknown commit"):
             m.publish(conn, "Ab", "tt", [])
-        conn.rollback.assert_called_once()
+        conn.rollback.assert_not_called()
 
     def test_invalid_scope_or_pair_never_retires_the_pool(self):
         conn = MagicMock()
-        for args in [("Ab", "fb", pairs(501)), ("", "tt", []), ("Ab", "other", []), ("Ab", "tt", None),
-                     ("Ab", "fb", [dict(pairs(1)[0], copy_id="")])]:
+        for args in [
+            ("Ab", "fb", pairs(501)),
+            ("", "tt", []),
+            ("Ab", "other", []),
+            ("Ab", "tt", None),
+            ("Ab", "fb", [dict(pairs(1)[0], copy_id="")]),
+        ]:
             with self.assertRaises(ValueError):
                 m.publish(conn, *args)
         conn.begin.assert_not_called()
@@ -93,7 +113,9 @@ class WriterTests(unittest.TestCase):
 
         def translate(sql):
             sql = sql.replace("%s", "?").replace("<=>", "IS")
-            sql = sql.replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT(product_id,content_id,platform,slot_no) DO UPDATE SET")
+            sql = sql.replace(
+                "ON DUPLICATE KEY UPDATE", "ON CONFLICT(product_id,content_id,platform,slot_no) DO UPDATE SET"
+            )
             return re.sub(r"VALUES\((\w+)\)", r"excluded.\1", sql)
 
         conn = MagicMock()
@@ -106,20 +128,34 @@ class WriterTests(unittest.TestCase):
 
         for cid, platform in (("Ab", "fb"), ("ab", "fb"), ("Ab", "tt")):
             m.publish(conn, cid, platform, pairs(2))
-        db.executemany("""INSERT INTO ads_ai.drama_ad_copy (product_id,content_id,platform,slot_no,title)
-                        VALUES (?,'Ab','fb',?,'external')""", [(1479, None), (1479, None), (999, 3)])
+        db.executemany(
+            """INSERT INTO ads_ai.drama_ad_copy (product_id,content_id,platform,slot_no,title)
+                        VALUES (?,'Ab','fb',?,'external')""",
+            [(1479, None), (1479, None), (999, 3)],
+        )
         where = " WHERE product_id=1479 AND content_id='Ab' AND platform='fb' AND slot_no=1"
-        db.execute("UPDATE ads_ai.drama_ad_copy SET enabled=0,source='edited',title='custom',body='custom'" + where)
+        db.execute(
+            "UPDATE ads_ai.drama_ad_copy SET enabled=0,source='edited',title='custom',body='custom'" + where
+        )
         db.commit()
         check = "SELECT enabled,in_pool,source,title,body FROM ads_ai.drama_ad_copy" + where
         m.publish(conn, "Ab", "fb", pairs(1))
         self.assertEqual(db.execute(check).fetchone(), (0, 1, "edited", "custom", "custom"))
         m.publish(conn, "Ab", "fb", [])
-        self.assertEqual(db.execute("SELECT count(*) FROM ads_ai.drama_ad_copy WHERE in_pool=0").fetchone()[0], 2)
-        self.assertEqual(db.execute("SELECT count(*) FROM ads_ai.drama_ad_copy WHERE title='external' AND in_pool=1").fetchone()[0], 3)
+        self.assertEqual(
+            db.execute("SELECT count(*) FROM ads_ai.drama_ad_copy WHERE in_pool=0").fetchone()[0], 2
+        )
+        self.assertEqual(
+            db.execute(
+                "SELECT count(*) FROM ads_ai.drama_ad_copy WHERE title='external' AND in_pool=1"
+            ).fetchone()[0],
+            3,
+        )
         replacement = pairs(2)
         replacement[0].update(copy_id="new-id", title="New", body="New body")
         m.publish(conn, "Ab", "fb", replacement)
         m.publish(conn, "Ab", "fb", replacement)
         self.assertEqual(db.execute(check).fetchone(), (0, 1, "ai", "New", "New body"))
-        self.assertEqual(db.execute("SELECT count(*),sum(in_pool) FROM ads_ai.drama_ad_copy").fetchone(), (9, 9))
+        self.assertEqual(
+            db.execute("SELECT count(*),sum(in_pool) FROM ads_ai.drama_ad_copy").fetchone(), (9, 9)
+        )
