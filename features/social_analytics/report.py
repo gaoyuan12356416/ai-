@@ -134,9 +134,10 @@ def identity(row):
 
 
 def resolve(candidates):
-    if not candidates or len({row["key"][0] for row in candidates}) != 1:
+    if not candidates:
         return None
-    if len({identity(row) for row in candidates}) != 1:
+    if len(candidates) > 1 and (len({row["key"][0] for row in candidates}) != 1
+                                or len({identity(row) for row in candidates}) != 1):
         return None
     row = candidates[0]
     return row if row.get("tenant") and row.get("owner") and not row.get("excluded") else None
@@ -279,9 +280,13 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
                 for name in (dimension, dimension + "_label") if name in row})
             if "owner" in params["groups"]:
                 groups[key]["owner_tenant"] = row["tenant"]
-        add(groups[key], value)
         if row["platform"] == "tiktok" and row["owner"] == UNASSIGNED:
             groups[key]["tiktok_unassigned_cents"] = groups[key].get("tiktok_unassigned_cents", 0) + value.get("revenue_cents", 0)
+        # Historical links establish group membership and source coverage above.
+        # No metric is contributed by an empty link observation.
+        if not value:
+            return
+        add(groups[key], value)
         add(totals, value)
         add(trend[row["date"]], value)
         add(platform_values[row["platform"]], value)

@@ -24,6 +24,10 @@ class FixedClock(datetime):
     def now(cls, tz=None):
         return cls.value
 
+    @classmethod
+    def advance(cls, seconds):
+        cls.value += timedelta(seconds=seconds)
+
 
 class PreparationTests(unittest.TestCase):
     def setUp(self):
@@ -202,14 +206,21 @@ class PreparationTests(unittest.TestCase):
     def test_poll_until_counts_are_ready_then_only_send_once(self):
         FixedClock.value = FixedClock.value.replace(hour=10, minute=20)
         with patch.object(cli, 'collect', return_value=self.report) as collect, \
+                patch.object(cli, 'read_publications', return_value=({}, ([], {}))) as warm, \
+                patch.object(cli.time, 'sleep', side_effect=FixedClock.advance), \
                 patch.object(cli, 'send_card', return_value={'message_id': 'confirmed'}) as send:
             self.poll()
             self.counts.assert_not_called()
             FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
             self.counts.return_value = ({}, ['2250'])
-            for tick in range(9):
-                self.poll()
+            self.poll()
+            self.assertEqual((FixedClock.value.hour, FixedClock.value.minute), (10, 30))
+            warm.assert_called_once()
+            self.assertGreater(self.counts.call_count, 2)
+            before = self.counts.call_count
+            for tick in range(7):
                 FixedClock.value += timedelta(minutes=5)
+                self.poll()
             collect.assert_not_called()
             send.assert_not_called()
             self.counts.return_value = ({'2250': {'clicks': 0}}, [])
@@ -217,7 +228,100 @@ class PreparationTests(unittest.TestCase):
             self.poll()
             collect.assert_called_once()
             send.assert_called_once()
-            self.assertEqual(self.counts.call_count, 10)
+            self.assertEqual(self.counts.call_count, before + 8)
+            warm.assert_called_once()
+
+    def test_late_refresh_uses_publications_once_then_rechecks_at_cutoff(self):
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
+        refreshed = FixedClock.value.replace(minute=28, second=6)
+        snapshot = ({}, ([], {}))
+        def counts(*args):
+            return ({'2284': {'rows': 11}}, []) if FixedClock.value >= refreshed else ({}, ['2284'])
+        def collect(*args, **kwargs):
+            self.assertIs(kwargs['publications'], snapshot)
+            self.assertGreaterEqual(FixedClock.value, refreshed)
+            self.assertLess((FixedClock.value - refreshed).total_seconds(), 11)
+            FixedClock.advance(75)
+            return self.report
+        self.counts.side_effect = counts
+        with patch.object(cli, 'read_publications', return_value=snapshot) as warm, \
+                patch.object(cli.time, 'sleep', side_effect=FixedClock.advance), \
+                patch.object(cli, 'collect', side_effect=collect) as build, \
+                patch.object(cli, 'send_card', return_value={'message_id': 'confirmed'}) as send:
+            self.assertEqual(self.poll(), 0)
+            send.assert_not_called()
+            self.assertTrue(prepared.load(self.root, self.day, cli.CHAT_ID))
+            FixedClock.value = refreshed.replace(minute=30, second=0)
+            self.poll()
+            self.poll()
+            warm.assert_called_once()
+            build.assert_called_once()
+            send.assert_called_once()
+
+    def test_incomplete_or_failed_warmup_recovers_without_reusing_it(self):
+        for result in [({}, ([], {'facebook:2310': 'unavailable'})), OSError('private')]:
+            with self.subTest(failed=isinstance(result, Exception)):
+                self.counts.side_effect = [cli.ReportError('timeout', 503), ({'2284': {'rows': 1}}, [])]
+                FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
+                with patch.object(cli, 'read_publications', side_effect=[result]), \
+                        patch.object(cli, 'collect', return_value=self.report) as collect, \
+                        patch.object(cli, 'send_card') as send:
+                    self.assertEqual(self.poll(), 0)
+                    self.assertNotIn('publications', collect.call_args.kwargs)
+                    send.assert_not_called()
+
+    def test_preparation_crosses_1030_and_sends_without_another_timer_tick(self):
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
+        def slow(*args, **kwargs):
+            FixedClock.advance(305)
+            return self.report
+        with patch.object(cli, 'collect', side_effect=slow) as collect, \
+                patch.object(cli, 'send_card', return_value={'message_id': 'crossing'}) as send:
+            self.assertEqual(self.poll(), 0)
+            self.assertEqual(self.counts.call_count, 2)
+            send.assert_called_once()
+            self.poll()
+            send.assert_called_once()
+            collect.assert_called_once()
+
+    def test_cutoff_race_rebuilds_if_counts_change_and_drops_old_effect_cache(self):
+        from features.social_analytics import routes
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
+        self.counts.side_effect = [({'2284': {'rows': 1}}, []), ({'2284': {'rows': 2}}, [])]
+        def collect(*args, **kwargs):
+            if FixedClock.value.minute == 25:
+                routes._cache['previous'] = 'old'
+                FixedClock.advance(299)
+            else:
+                self.assertNotIn('previous', routes._cache)
+            return dict(self.report)
+        with patch.object(cli, 'collect', side_effect=collect) as build, \
+                patch.object(cli.time, 'sleep', side_effect=FixedClock.advance), \
+                patch.object(cli, 'send_card', return_value={'message_id': 'new'}) as send:
+            self.assertEqual(self.poll(), 0)
+            self.assertEqual(FixedClock.value.minute, 30)
+            self.assertEqual(build.call_count, 2)
+            send.assert_called_once()
+            saved = self.root / 'reports' / self.day / 'report.json'
+            self.assertEqual(json.loads(saved.read_text(encoding='utf-8'))['count_source']['2284']['rows'], 2)
+
+    def test_old_backlog_cannot_swallow_the_current_cutoff(self):
+        FixedClock.value = FixedClock.value.replace(hour=10, minute=25)
+        with contextlib.closing(SocialDeliveryStore(self.root / 'delivery.sqlite3')) as store:
+            self.assertEqual(store.due_days(FixedClock.value - timedelta(days=1), cli.CHAT_ID),
+                             ['2026-11-14'])
+        def counts(day, env):
+            return ({'2284': {'rows': 11}}, []) if day == self.day else ({}, ['2284'])
+        self.counts.side_effect = counts
+        with patch.object(cli.time, 'sleep', side_effect=FixedClock.advance), \
+                patch.object(cli, 'collect', return_value=self.report) as build, \
+                patch.object(cli, 'send_card', return_value={'message_id': 'today'}) as send:
+            self.assertEqual(self.poll(), 0)
+            self.assertEqual(FixedClock.value.minute, 30)
+            self.assertEqual(build.call_count, 1)
+            send.assert_called_once()
+            with contextlib.closing(SocialDeliveryStore(self.root / 'delivery.sqlite3')) as store:
+                self.assertEqual(store.due_days(FixedClock.value, cli.CHAT_ID), ['2026-11-14'])
 
     def test_updated_counts_invalidate_prepared_snapshot(self):
         self.prepare()

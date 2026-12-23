@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,7 +15,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from features.post_daily_report.delivery import DefiniteFailure, DeliveryUnknown, send_card
 from features.social_daily_report.collector import (
-    BEIJING, DB_PATH, ENV_PATH, X_DB_PATH, X_PROFILE_DB_PATH, FB_DB_PATH, FACEBOOK_ATTRIBUTION_DB_PATH, collect,
+    BEIJING, DB_PATH, ENV_PATH, X_DB_PATH, X_PROFILE_DB_PATH, FB_DB_PATH, FACEBOOK_ATTRIBUTION_DB_PATH,
+    collect, read_publications,
 )
 from features.social_daily_report.delivery import SEND_AT, SocialDeliveryStore, deliver
 from features.social_daily_report.readiness import check_counts
@@ -25,6 +27,7 @@ from scripts.post_daily_report import ensure_storage, atomic_write
 
 CHAT_ID = "oc_7c683c5770aef2e6c84a456e52cad389"
 INCOMPLETE = {"daily_report_counts_pending", "daily_report_sources_incomplete", "daily_report_metrics_incomplete"}
+COUNT_RECHECK_SECONDS = 10
 
 
 def collection_failure(state, day, reason, **details):
@@ -34,7 +37,16 @@ def collection_failure(state, day, reason, **details):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (datetime.now(BEIJING).strftime("%H%M%S-%f") + ".json")
     atomic_write(path, json.dumps(failure, ensure_ascii=False, indent=2))
+    blocked = {}
+    for name, platform in details.get("quality", {}).get("platforms", {}).items():
+        for site, source in platform.get("sources", {}).items():
+            if source.get("state") != "complete":
+                reader = source.get("collector") or {}
+                blocked[f"{name}:{site}"] = dict(state=source.get("state"),
+                                                 conflicts=reader.get("conflict_count"),
+                                                 freshness=reader.get("freshness"))
     print(json.dumps(dict(status="collection_failed", date=day, reason=reason,
+                          blocked_sources=blocked,
                           diagnostic_path=str(path)), ensure_ascii=False), flush=True)
 
 
@@ -73,7 +85,7 @@ def main(argv=None):
     status = 0
     for day in days:
         try:
-            run_day(args, state, day, now)
+            poll_day(args, state, day, has_backlog=len(days) > 1)
         except Exception as exc:
             waiting = isinstance(exc, ValueError) and str(exc) in INCOMPLETE
             print(json.dumps(dict(date=day, status="waiting_for_data" if waiting else "failed",
@@ -83,8 +95,76 @@ def main(argv=None):
     return status
 
 
+def send_time(day):
+    return datetime.combine(date.fromisoformat(day) + timedelta(days=1), SEND_AT, BEIJING)
+
+
+def poll_day(args, state, day, *, has_backlog):
+    """A systemd oneshot cannot receive another timer tick while still running."""
+    now = datetime.now(BEIJING)
+    cutoff = send_time(day)
+    run_day(args, state, day, now)
+    if now >= cutoff:
+        return
+    remaining = (cutoff - datetime.now(BEIJING)).total_seconds()
+    # Normally the 10:30 tick handles delivery. Bridge the exit race or an
+    # older pending report that could otherwise occupy the service at 10:30.
+    if remaining > COUNT_RECHECK_SECONDS and not has_backlog:
+        return
+    if remaining > 0:
+        time.sleep(remaining)
+    now = datetime.now(BEIJING)
+    if now >= cutoff:
+        # The 10:30 check can invalidate an earlier preparation. Do not reuse
+        # this CLI process's previous generation of channel data on a rebuild.
+        from features.social_analytics import routes
+        routes._cache.clear()
+        # Repeat the sender's ledger, count and completeness checks under run.lock.
+        run_day(args, state, day, now)
+
+
+def checked_inputs(args, state, day, sources, *, prepare_until=None):
+    """Use the wait for the count refresh to read local publication evidence once."""
+    publications = None
+    warmed = False
+    while True:
+        try:
+            evidence, waiting = check_counts(day, args.env_file)
+        except ReportError as exc:
+            if not prepare_until or datetime.now(BEIJING) >= prepare_until:
+                collection_failure(state, day, "count_source_query_failed", retryable=True)
+                raise ValueError("daily_report_sources_incomplete") from exc
+            print(json.dumps(dict(status="count_source_query_failed", date=day)), flush=True)
+        else:
+            if not waiting:
+                print(json.dumps(dict(status="counts_updated", date=day, sites=evidence)), flush=True)
+                return evidence, publications
+            print(json.dumps(dict(status="counts_pending", date=day, sites=waiting,
+                                  observed=evidence if not warmed else None)), flush=True)
+            if not prepare_until or datetime.now(BEIJING) >= prepare_until:
+                raise ValueError("daily_report_counts_pending")
+        if not warmed:
+            warmed = True
+            started = time.monotonic()
+            try:
+                publications = read_publications(day, *sources)
+                _, (_, errors) = publications
+                if errors or any(meta.get("state") != "complete"
+                                 for meta in getattr(errors, "source_metadata", {}).values()):
+                    publications = None
+            except Exception:
+                # A failed speculative read must not poison the real collection.
+                publications = None
+            print(json.dumps(dict(status="publications_prepared" if publications else "publications_retry_needed",
+                                  date=day, seconds=round(time.monotonic() - started, 2))), flush=True)
+        else:
+            remaining = (prepare_until - datetime.now(BEIJING)).total_seconds()
+            if remaining > 0:
+                time.sleep(min(COUNT_RECHECK_SECONDS, remaining))
+
+
 def run_day(args, state, day, now):
-    cutoff = datetime.combine(date.fromisoformat(day) + timedelta(days=1), SEND_AT, BEIJING)
+    cutoff = send_time(day)
     prepare = args.prepare or (args.poll and now < cutoff)
     send = args.send or (args.poll and not prepare)
     if send and now < cutoff:
@@ -119,32 +199,32 @@ def run_day(args, state, day, now):
         else:
             report = None
             count_source = None
+            publications = None
+            sources = (args.db, args.env_file, args.x_db, args.fb_db,
+                       args.facebook_attribution_db, args.x_profile_db)
             if send or prepare:
-                try:
-                    count_source, waiting = check_counts(day, args.env_file)
-                except ReportError as exc:
-                    collection_failure(state, day, "count_source_query_failed", retryable=True)
-                    raise ValueError("daily_report_sources_incomplete") from exc
-                if waiting:
-                    print(json.dumps(dict(status="counts_pending", date=day, sites=waiting,
-                                          observed=count_source)), flush=True)
-                    raise ValueError("daily_report_counts_pending")
-                print(json.dumps(dict(status="counts_updated", date=day, sites=count_source)), flush=True)
+                count_source, publications = checked_inputs(
+                    args, state, day, sources, prepare_until=cutoff if args.poll and prepare else None)
             if send:
                 try:
                     report = prepared.load(state, day, CHAT_ID)
                 except (OSError, ValueError, KeyError, TypeError):
                     print(json.dumps(dict(status="prepared_unavailable", date=day)), flush=True)
                 if report is not None and report.get("count_source") != count_source:
+                    print(json.dumps(dict(status="prepared_counts_changed", date=day)), flush=True)
                     report = None
                 if report is not None:
                     print(json.dumps(dict(status="using_prepared", date=day,
                                           prepared_at=report.get("prepared_at"))), flush=True)
             if report is None:
                 options = {"query_budget_seconds": 480} if send or prepare else {}
+                if publications is not None:
+                    options["publications"] = publications
                 try:
-                    report = collect(day, args.db, args.env_file, args.x_db,
-                                     args.fb_db, args.facebook_attribution_db, args.x_profile_db, **options)
+                    started = time.monotonic()
+                    report = collect(day, *sources, **options)
+                    print(json.dumps(dict(status="collected", date=day, reused_publications=publications is not None,
+                                          seconds=round(time.monotonic() - started, 2))), flush=True)
                 except Exception as exc:
                     # Collection has not claimed delivery. A source-level 503
                     # must reach the same bounded retry path as partial quality.

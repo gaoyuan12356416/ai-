@@ -101,12 +101,10 @@ def present(shared, report_date):
     }
 
 
-def collect(report_date, db_path=DB_PATH, env_path=ENV_PATH, x_db_path=X_DB_PATH,
-            fb_db_path=FB_DB_PATH, facebook_attribution_db_path=FACEBOOK_ATTRIBUTION_DB_PATH,
-            x_profile_db_path=X_PROFILE_DB_PATH, *, query_budget_seconds=120):
+def read_publications(report_date, db_path, env_path, x_db_path, fb_db_path,
+                      facebook_attribution_db_path, x_profile_db_path):
+    """Freeze the local ledgers independently of the later insight refresh."""
     from features.social_analytics.adapters import read_catalogs
-    from features.social_analytics.routes import build_report
-    from features.social_daily_report.billing import collect_financials
 
     day = date.fromisoformat(report_date).isoformat()
     app = read_settings(env_path)
@@ -116,8 +114,7 @@ def collect(report_date, db_path=DB_PATH, env_path=ENV_PATH, x_db_path=X_DB_PATH
                SOCIAL_ANALYTICS_FACEBOOK_ATTRIBUTION_DB=facebook_attribution_db_path,
                SOCIAL_ANALYTICS_QUERY_ATTEMPTS=2,
                SOCIAL_ANALYTICS_MYSQL_COMPRESS=True,
-               SOCIAL_ANALYTICS_STATEMENT_TIMEOUT_MS=20000,
-               SOCIAL_ANALYTICS_QUERY_DEADLINE=time.monotonic() + query_budget_seconds)
+               SOCIAL_ANALYTICS_STATEMENT_TIMEOUT_MS=20000)
     catalog_snapshot = read_catalogs(app, ["youtube", "x", "facebook", "tiktok"])
     # Freeze candidates globally, before source SQL. Exact triple membership and
     # publication-date/owner verification remain in the shared source boundary.
@@ -131,6 +128,20 @@ def collect(report_date, db_path=DB_PATH, env_path=ENV_PATH, x_db_path=X_DB_PATH
                       and not row.get("excluded")})
         for site in ("2049", "2310")
     }
+    return app, catalog_snapshot
+
+
+def collect(report_date, db_path=DB_PATH, env_path=ENV_PATH, x_db_path=X_DB_PATH,
+            fb_db_path=FB_DB_PATH, facebook_attribution_db_path=FACEBOOK_ATTRIBUTION_DB_PATH,
+            x_profile_db_path=X_PROFILE_DB_PATH, *, query_budget_seconds=120, publications=None):
+    from features.social_analytics.routes import build_report
+    from features.social_daily_report.billing import collect_financials
+
+    day = date.fromisoformat(report_date).isoformat()
+    deadline = time.monotonic() + query_budget_seconds
+    app, catalog_snapshot = publications or read_publications(
+        day, db_path, env_path, x_db_path, fb_db_path, facebook_attribution_db_path, x_profile_db_path)
+    app["SOCIAL_ANALYTICS_QUERY_DEADLINE"] = deadline
     shared = build_report(
         app, {"role": "admin", "_system_report": True},
         {"start": [day], "end": [day], "group_by": ["owner,platform"], "page_size": ["100"]},
