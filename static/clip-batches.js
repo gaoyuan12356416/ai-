@@ -110,7 +110,7 @@
       <div class="tags">${badge('产品 ' + (t.product_name || t.product_id), 'blue')}${badge('剧库 ' + catalogNames[t.catalog])}
         ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}</div>
       <dl>
-        <dt>制作数量</dt><dd>${t.daily ? '每日 50 条' : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
+        <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
         <dt>语言范围</dt><dd>${esc(lang)}</dd>
         <dt>剪辑规则</dt><dd>${esc(styleNames[t.style])} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
         ${t.daily ? `<dt>自动运行</dt><dd>${esc(t.schedule)}</dd>` : ''}
@@ -120,7 +120,8 @@
   }
 
   function batchCard(b) {
-    const progress = b.unavailable ? '进度 —' : meter(b.finished, b.total, `入库 ${b.stored ?? '—'}`);
+    const progress = b.unavailable ? '进度 —' : b.total == null ? '目标待确认' :
+      meter(b.finished, b.total, `入库 ${b.stored ?? '—'}`);
     const alerts = [['待审核', b.review], ['待核对', b.unknown], ['入库失败', b.intake_failed], ['剪辑失败', b.failed], ['缺口', b.shortage]];
     return `<a href="${link(b.id)}" class="batch">
       <div class="stack"><h3>${esc(b.name)}</h3><small>${[b.created_at, b.owner].filter(Boolean).map(esc).join(' · ')}</small></div>
@@ -160,7 +161,7 @@
       <div>${rules(b.template)}<div class="meta">${[b.created_at, b.owner, '批次 '+b.id].filter(Boolean).map(esc).join(' · ')}</div></div>
       <div class="stats">${stats.map(([label,n,tone]) => `<div class="stat"><small>${label}</small><strong class="${n && tone || ''}">${b.unavailable ? '—' : esc(n ?? '—')}</strong></div>`).join('')}</div>
       <p>${esc(b.stage)}</p>
-      ${b.daily && !b.unavailable && (b.rejected || b.no_video) ? `<small>候选剧退回 ${esc(b.rejected)} 部，缺少片源 ${esc(b.no_video)} 部。由原任务补选，不计入剪辑失败。</small>` : ''}
+      ${b.daily && !b.unavailable && (b.rejected || b.no_video) ? `<small>退回 ${esc(b.rejected)} 个候选版本，另有 ${esc(b.no_video)} 个版本缺少片源。按版本统计，不计入剪辑失败。</small>` : ''}
       ${b.unknown ? '<small class="amber">回执待核对的成片将核实原入库结果，避免重复上传。</small>' : ''}
       ${note(b.error)}
     </section>`;

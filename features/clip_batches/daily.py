@@ -15,9 +15,9 @@ from pathlib import Path
 
 ROOT = Path("/mnt/data-disk/mobo-ai-cut")
 TZ = dt.timezone(dt.timedelta(hours=8))
-NAME = "MoboReels 每日 50 条"
+NAME = "MoboReels 每日推荐剧剪辑"
 OWNER = "MoboReels 自动任务"
-TARGET = 50
+LEGACY_TARGET = 50
 COS = "https://ads-ai-1306474899.cos.ap-hongkong.myqcloud.com/"
 PUBLIC = "https://ads-ai.yingliang.tech/"
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError)
@@ -197,12 +197,12 @@ def _queue(path, modified_ns):
 
 def _prior(day, count, queue):
     # On the migration day the scheduler verified the earlier A batch before
-    # reducing its D-batch goal. These IDs are not in slot-??.json.
+    # reducing its D-batch goal. These IDs are not in slot files.
     prior = _load(ROOT / "prior.json")
     if prior["date"] != day or len(prior["items"]) != count:
         raise ValueError("legacy batch identity")
     result = []
-    for n, item in enumerate(prior["items"], TARGET - count + 1):
+    for n, item in enumerate(prior["items"], LEGACY_TARGET - count + 1):
         mid = str(item["id"])
         if not mid.isdigit():
             raise ValueError("legacy material id")
@@ -229,19 +229,39 @@ def _step(folder, lease, now):
     return "AI 选段", 35
 
 
-def _active(d, occupied, queue, now):
+def _active(d, occupied, queue, now, goal):
     for path in sorted((d / "scratch").glob("*/lease.json")):
         try:
             lease = _load(path)
             n, sid = lease.get("number"), str(lease["sid"])
-            if not n or not 1 <= n <= TARGET or n in occupied or sid not in queue:
+            if not n or not 1 <= n <= goal or n in occupied or sid not in queue:
                 continue
             if (d / f"slot-{n:02d}.json").exists():
                 continue  # Owner committed the finished item between the two reads.
             stage, progress = _step(path.parent, lease, now)
             occupied[n] = _target(d.name, n, queue[sid], stage, progress)
-        except FileNotFoundError:
-            continue  # Owner retires scratch data after verification or replacement.
+        except READ_ERRORS:
+            continue  # A transient scratch entry must not hide verified outputs.
+
+
+def _plan(day, meta):
+    """Use the producer's stored quotas. The ranking can grow during the day."""
+    prior, goal = meta.get("prior_today", 0), meta["target"]
+    if meta["tag"] != f"CODEX_MOBO_{day}_D" or type(goal) is not int or type(prior) is not int:
+        raise ValueError("batch identity")
+    if "board_day" in meta:
+        quotas = meta["resources"]
+        if (
+            meta["board_day"] != dt.datetime.strptime(day, "%Y%m%d").date().isoformat()
+            or prior != 0
+            or not isinstance(quotas, dict)
+            or any(type(n) is not int or n < 1 for n in quotas.values())
+            or goal != sum(quotas.values())
+        ):
+            raise ValueError("ranking identity")
+    elif not 0 <= prior <= LEGACY_TARGET or goal + prior != LEGACY_TARGET:
+        raise ValueError("legacy batch identity")
+    return goal, prior
 
 
 def _read(d, now, full):
@@ -253,7 +273,7 @@ def _read(d, now, full):
         owner=OWNER,
         daily=True,
         created_at=f"{day[:4]}-{day[4:6]}-{day[6:]} 08:25:00",
-        total=TARGET,
+        total=None,
         finished=0,
         scripts=0,
         stored=0,
@@ -284,14 +304,28 @@ def _read(d, now, full):
                 base, stage="等待 08:25 自动制作" if (now.hour, now.minute) < (8, 25) else "等待原任务建单"
             )
         meta = _load(d / "meta.json")
-        prior, goal = meta.get("prior_today", 0), meta["target"]
-        if meta["tag"] != f"CODEX_MOBO_{day}_D" or not 0 <= prior <= TARGET or goal + prior != TARGET:
-            raise ValueError("batch identity")
+        goal, prior = _plan(day, meta)
+        total = goal + prior
         base["created_at"] = _when(dt.datetime.fromisoformat(meta["created"]))
+        board = "board_day" in meta
+        if not total:
+            if meta.get("board_error"):
+                return dict(
+                    base,
+                    stage="推荐榜读取失败，等待更新" if day == today else "当日推荐榜读取失败",
+                    status="pending" if day == today else "failed",
+                )
+            return dict(
+                base,
+                stage="等待推荐榜更新" if day == today else "当日未生成推荐剧目标",
+                status="pending" if day == today else "partial",
+            )
+        base["total"] = total
+        base["name"] = f"{NAME} · {len(meta['resources'])} 部" if board else f"MoboReels 每日 {total} 条"
         items, damaged, seen = {}, 0, set()
-        for path in sorted(d.glob("slot-??.json")):
+        for path in sorted(d.glob("slot-[0-9]*.json")):
             try:
-                n = int(path.stem[-2:])
+                n = int(path.stem[5:])
                 if not 1 <= n <= goal:
                     raise ValueError("slot number")
                 target = _slot(path, path.stat().st_mtime_ns)
@@ -310,9 +344,12 @@ def _read(d, now, full):
         )
         worker = _state()[1] if day == today or resumed else "inactive"
         active = worker in {"active", "activating", "reloading"}
-        if prior or (full and active and len(items) < goal):
+        if prior or (active and len(items) < goal and (full or board)):
             q = d / "queue.json"
-            queue = _queue(q, q.stat().st_mtime_ns) if q.is_file() else {}
+            try:
+                queue = _queue(q, q.stat().st_mtime_ns) if q.is_file() else {}
+            except READ_ERRORS:
+                queue = {}
             if prior:
                 for n, target in enumerate(_prior(day, prior, queue), goal + 1):
                     mid = target["outputs"][0]["material_id"]
@@ -320,8 +357,8 @@ def _read(d, now, full):
                         raise ValueError("duplicate prior material")
                     seen.add(mid)
                     items[n] = target
-            if full and active:
-                _active(d, items, queue, now)
+            if active:
+                _active(d, items, queue, now, goal)
         intake = Counter(t["outputs"][0]["intake"] for t in items.values() if t["finished"])
         done = sum(intake.values())
         base.update(
@@ -339,18 +376,30 @@ def _read(d, now, full):
             )
         if damaged:
             return dict(base, status="partial", stage=f"{damaged} 条记录待读取，当前仅统计已核实条目")
-        if intake["stored"] == TARGET:
+        if board and (meta.get("board_error") or meta.get("unmapped")):
+            note = "推荐榜更新失败" if meta.get("board_error") else "部分推荐剧待匹配"
+            return dict(
+                base,
+                status="running" if active else "partial",
+                stage=note + "，按已确认目标统计",
+                shortage=0 if active else total - done,
+            )
+        if intake["stored"] == total:
             return dict(base, status="ready", stage="全部入库")
-        if done == TARGET:
+        if done == total:
             return dict(base, status="pending" if active else "partial", stage="已剪完，等待入库核验")
         if active:
+            if board:
+                stages = Counter(t["stage"] for t in items.values() if not t["finished"])
+                label = " · ".join(f"{stage} {n} 项" for stage, n in stages.items())
+                return dict(base, status="running", stage=label or "等待补选或推荐榜更新")
             return dict(base, status="running", stage="自动选剧与剪辑" if not done else "自动剪辑与入库")
         if worker is None:
             return dict(base, stage="已读取进度，原任务运行状态待核对")
         return dict(
             base,
             status="partial" if done else "failed",
-            shortage=TARGET - done,
+            shortage=total - done,
             stage="原任务异常退出" if worker == "failed" else "本批结束，未达目标",
         )
     except READ_ERRORS:

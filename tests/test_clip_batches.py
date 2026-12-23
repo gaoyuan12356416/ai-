@@ -105,6 +105,17 @@ class Batches(unittest.TestCase):
             self.call("/batches", self.req)
         self.assertFalse(self.call("/batches")["items"])
 
+    def test_batch_summary_aggregates_stages_without_replacing_target_progress(self):
+        self.draft()
+        path = "/batches/" + self.call("/batches", self.req)["id"]
+        stages = ["渲染中 0/1", "AI 选段 · 第1–6集", "渲染中 2/5", "导入剧集 0/6"]
+        with self.store.db(True) as db:
+            ids = [r["id"] for r in db.execute("SELECT id FROM targets ORDER BY rowid")]
+            db.executemany("UPDATE targets SET stage=? WHERE id=?", zip(stages, ids))
+        summary = self.call("/batches")["items"][0]
+        self.assertEqual(summary["stage"], "渲染队列 2 项 · AI 选段 1 项 · 导入剧集 1 项")
+        self.assertEqual([t["stage"] for t in self.call(path)["targets"]], stages)
+
     def finish_one(self, intake):
         self.draft(intake=intake)
         self.req["items"] = [dict(self.req["items"][0], count=1)]

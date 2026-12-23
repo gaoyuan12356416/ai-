@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import time
+from collections import Counter
 
 from ai_video_editing import output_storage, youtube_material as delivery
 from ai_video_editing.runtime import check, owner, packed
@@ -29,6 +30,20 @@ def output_dto(row):
         material_id=row["material_id"] or "",
         intake_error=row["error"] or row["intake_error"],
     )
+
+
+def _stage_summary(active):
+    # Fractions such as 0/1 and 2/6 are local to a single target, not the batch.
+    def label(stage):
+        if stage.startswith("渲染中"):
+            return "渲染队列"
+        for name in ("导入剧集", "AI 剧情分析", "AI 选段"):
+            if stage.startswith(name):
+                return name
+        return stage
+
+    stages = Counter(label(stage) for stage in active)
+    return " · ".join(f"{name} {n} 项" for name, n in stages.items())
 
 
 def batch_dto(db, batch, detail=True):
@@ -77,6 +92,8 @@ def batch_dto(db, batch, detail=True):
             ] += 1
         if not row["done"]:
             active.append(row["stage"])
+        elif any(o["status"] == "running" for o in outputs):
+            active.append("渲染队列")
         if detail:
             info = {k: t[k] for k in ("id", "content_id", "input_id", "title", "language", "count")}
             state = json.loads(row["state"])
@@ -94,11 +111,9 @@ def batch_dto(db, batch, detail=True):
                     ),
                 )
             )
-    if any(o["status"] == "running" for group in all_outputs.values() for o in group) and not active:
-        active.append("等待已提交的渲染任务")
     if active:
         status = "running"
-        stage = next((x for x in active if x != "排队中"), active[0])
+        stage = _stage_summary(active)
     elif counts["pending_intake"]:
         status, stage = "running", "核对入库进度"
     elif counts["review"]:

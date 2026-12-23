@@ -90,6 +90,54 @@ class DailyTest(unittest.TestCase):
         self.assertNotIn("PRIVATE", json.dumps(batch))
         self.assertNotIn(daily.COS, json.dumps(batch))
 
+    def board(self, quotas, **extra):
+        meta = json.loads((self.day / "meta.json").read_text())
+        meta.update(board_day="2026-12-18", resources=quotas, target=sum(quotas.values()))
+        meta.update(extra)
+        save(self.day / "meta.json", meta)
+
+    def test_live_board_and_legacy_totals_are_independent(self):
+        self.meta("20261217")
+        self.board({**{str(i): 2 for i in range(14)}, "last": 3})
+        save(self.day / "slot-01.json", slot(1))
+        save(self.day / "queue.json", [row(2), row(32)])
+        for i in (2, 32):
+            save(self.day / f"scratch/{i}/lease.json", dict(number=i, sid=row(i)["sid"]))
+        current, old = daily.batches()
+        self.assertEqual((current["total"], current["stored"], current["targets"]), (31, 1, []))
+        self.assertEqual((old["total"], old["shortage"]), (50, 50))
+        self.assertNotIn("50", daily.template()["name"])
+        self.assertEqual(current["stage"], "取集与分析 1 项")
+        self.assertEqual(len(daily.detail(KEY)["targets"]), 2)
+        with patch.object(daily, "_state", return_value=(True, "inactive")):
+            past = daily.detail(KEY)
+            self.assertEqual((past["status"], past["shortage"]), ("partial", 30))
+        self.board({str(i): 2 for i in range(50)})
+        save(self.day / "slot-100.json", slot(100))
+        batch = daily.detail(KEY)
+        self.assertEqual((batch["total"], batch["stored"], len(batch["targets"])), (100, 2, 4))
+
+    def test_board_waits_for_ranking_and_receipts(self):
+        self.board({})
+        waiting = daily.detail(KEY)
+        self.assertIsNone(waiting["total"])
+        self.assertEqual(waiting["status"], "pending")
+        self.board({"A": 2})
+        save(self.day / "slot-01.json", slot(1))
+        save(self.day / "slot-02.json", slot(2, "accepted"))
+        pending = daily.detail(KEY)
+        self.assertEqual((pending["status"], pending["finished"], pending["stored"]), ("pending", 2, 1))
+        save(self.day / "slot-02.json", slot(2))
+        self.assertEqual(daily.batches()[0]["status"], "ready")
+        self.board({"A": 2, "B": 3}, board_error="PRIVATE")
+        stale = daily.detail(KEY)
+        self.assertEqual((stale["total"], stale["stored"], stale["status"]), (5, 2, "running"))
+        self.assertNotIn("PRIVATE", json.dumps(stale))
+        self.board({"A": 2}, target=3)
+        self.assertTrue(daily.detail(KEY)["unavailable"])
+        self.board({"A": 2}, board_day="2026-12-17")
+        self.assertTrue(daily.detail(KEY)["unavailable"])
+
     def test_reserved_number_is_not_counted_twice(self):
         save(self.day / "queue.json", [row(i) for i in range(1, 4)])
         for i in range(1, 4):
