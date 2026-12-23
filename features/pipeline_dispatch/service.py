@@ -149,8 +149,6 @@ class Coordinator:
             offers = self.owner_resolver.resolve(offers)
         scanned = time.monotonic()
         errors = {**self.registry.errors, **self._project(offers)}
-        if hasattr(self.registry, "accept_receipt_pages"):
-            self.registry.accept_receipt_pages(errors)
         collection = self.registry.collection_status() if hasattr(self.registry, "collection_status") else {}
         for channel, family in self.registry.adapters:
             progress = collection.get(channel + ":" + family, {})
@@ -214,6 +212,65 @@ class Coordinator:
             elapsed = time.monotonic() - started
             if elapsed >= 45:
                 print("pipeline_reconciliation_slow seconds=%.1f" % elapsed, flush=True)
+
+    def collect_fb_receipts(self, adapter, limit=200):
+        """Only append matched publication facts. No claims, offers or driver calls.
+
+        The regular owning-driver read-back remains responsible for closing
+        workflows and releasing resources. The rotating scan stays as fallback.
+        """
+        with adapter.connect() as native:
+            native.execute("BEGIN")
+            rows, cursor = adapter.changed_fb_receipts(native, limit)
+        family = adapter.spec.family
+        if not cursor:
+            return False
+        accepted, rejected = 0, 0
+        if rows:
+            with contextlib.closing(self.store.connect()) as c:
+                for row in rows:
+                    if self.stopping.is_set():
+                        return False
+                    source_id = str(row["source_id"])
+                    source = "fb:" + family + ":" + source_id
+                    # Match the existing publish-stage identity, never synthesize
+                    # an executable job for a native task that has not arrived.
+                    job = c.execute(
+                        "SELECT j.id FROM pipeline_job j LEFT JOIN pipeline_publication p "
+                        "ON p.source_key=j.source_key WHERE j.source_key=? AND j.stage='publish' "
+                        "AND j.channel='fb' AND j.family=? AND j.source_id=? "
+                        "AND (p.source_key IS NULL OR p.published_at='')", (source, family, source_id)).fetchone()
+                    if not job:
+                        continue
+                    proof = dict(source_key=source, publish_id=row["graph_post_id"],
+                                 published_at=row["published_at"], historical=True)
+                    try:
+                        with c:
+                            c.execute("BEGIN IMMEDIATE")
+                            self.store.record_publication(job["id"], proof, canonical_verified=True, _connection=c)
+                        accepted += 1
+                    except (DispatchError, ValueError, sqlite3.IntegrityError) as exc:
+                        rejected += 1
+                        print("pipeline_fb_receipt_conflict", source, type(exc).__name__, flush=True)
+        # A transient DB failure retries the page; a single invalid record is
+        # logged above and can still be sampled by the regular native scanner.
+        adapter.cursor_state["receipts"] = cursor
+        if accepted or rejected or len(rows) == limit:
+            print("pipeline_fb_receipts", family, "read=%d recorded=%d rejected=%d" %
+                  (len(rows), accepted, rejected), flush=True)
+        return len(rows) == limit
+
+    def run_fb_receipts(self):
+        while not self.stopping.is_set():
+            more = False
+            for family in ("auto", "video"):
+                adapter = self.registry.adapters.get(("fb", family))
+                if adapter:
+                    try:
+                        more |= self.collect_fb_receipts(adapter)
+                    except Exception as exc:
+                        print("pipeline_fb_feed_unavailable", family, type(exc).__name__, flush=True)
+            self.stopping.wait(0.25 if more else 5)
 
     def run_collector(self):
         while not self.stopping.is_set():
@@ -704,6 +761,7 @@ def main():
     thread = threading.Thread(target=coordinator.run_collector, daemon=True)
     media_thread = threading.Thread(target=coordinator.run_media_dispatch, daemon=True)
     reconcile_thread = threading.Thread(target=coordinator.run_reconciler, daemon=True)
+    fb_receipts = threading.Thread(target=coordinator.run_fb_receipts, daemon=True, name="fb-receipts")
     if not args.standby_port:
         from .monitor_refresh import ScheduledSnapshots
         from .monitor_sources import MonitorSources
@@ -713,6 +771,7 @@ def main():
         store.monitor_snapshots.start(coordinator.stopping)
         coordinator._reconcile_due = threading.Event()
         reconcile_thread.start()
+        fb_receipts.start()
         thread.start()
         media_thread.start()
     try:
@@ -723,6 +782,8 @@ def main():
             thread.join()
         if media_thread.is_alive():
             media_thread.join()
+        if fb_receipts.is_alive():
+            fb_receipts.join()
         if reconcile_thread.is_alive():
             reconcile_thread.join()
         if not args.standby_port:

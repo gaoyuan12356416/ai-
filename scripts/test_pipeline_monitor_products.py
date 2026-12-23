@@ -9,6 +9,7 @@ import unittest
 from features.pipeline_dispatch import monitor, views, monitor_sources
 from features.pipeline_dispatch.adapters import AdapterRegistry, LedgerAdapter, LedgerSpec
 from features.pipeline_dispatch.core import DispatchStore, stamp
+from features.pipeline_dispatch.service import Coordinator
 from features.pipeline_dispatch.monitor_refresh import ScheduledSnapshots
 
 
@@ -147,16 +148,21 @@ class Products(unittest.TestCase):
         a = LedgerAdapter(LedgerSpec("fb","auto",str(self.db),"fb_auto_task"))
         b = LedgerAdapter(LedgerSpec("fb","video",str(self.db),"fb_video_task",identity="task_id"))
         registry = AdapterRegistry([a,b])
-        with a.connect() as db:
-            self.assertEqual([r["id"] for r in a._changed_fb_receipts(db,8)],[1])
-            self.assertEqual([r["task_id"] for r in b._changed_fb_receipts(db,8)],["x"])
-        registry.accept_receipt_pages({"fb:auto":"projection_failed"})
-        self.assertNotIn("receipts",a.cursor_state)
-        registry.accept_receipt_pages({})
+        owner = Coordinator(self.store,registry,internal_token="a"*32,master_key="b"*32)
+        for key in ("fb:auto:1","fb:auto:2","fb:video:x"):
+            channel, family, source_id = key.split(":")
+            self.store.offer(dict(source_key=key,channel=channel,family=family,source_id=source_id,
+                                  stage="publish",status="unknown",required_module="fb_page_posts"))
+        for adapter in (a,b):
+            owner.collect_fb_receipts(adapter)
+        self.assertEqual(self.query()["totals"]["published"],2)
         registry.restore_cursors(json.loads(json.dumps(registry.export_cursors())))
         with contextlib.closing(sqlite3.connect(self.db)) as c, c:
             c.execute("UPDATE fb_auto_publish_ledger SET unknown_outcome=0 WHERE task_id=2")
             c.execute("UPDATE social_fb_changes SET seq=12 WHERE ref='2'")
-        with a.connect() as db:
-            self.assertEqual([r["id"] for r in a._changed_fb_receipts(db,1)],[2])
-            self.assertEqual(b._changed_fb_receipts(db,8),[])
+        self.assertTrue(owner.collect_fb_receipts(a,1))
+        self.assertFalse(owner.collect_fb_receipts(a,1))
+        self.assertEqual(self.query()["totals"]["published"],3)
+        with contextlib.closing(self.store.connect()) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM pipeline_job WHERE status='unknown'").fetchone()[0],3)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM pipeline_operation").fetchone()[0],0)
