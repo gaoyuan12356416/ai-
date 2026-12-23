@@ -40,22 +40,29 @@ class Guide(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def sample(self, rate, size, secs, audio, depth):
+    def sample(self, rate, size, secs, audio, depth, delay=False):
         path = self.root/"video.mp4"
-        args = [FF, "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+        args = [FF, "-v", "error", "-nostdin", "-y"]
+        if delay:
+            args += ["-itsoffset", "0.033"]
+        args += ["-f", "lavfi", "-i",
                 f"color=c=black:s={size}:r={rate}:d={secs}"]
         if audio:
             args += ["-f", "lavfi", "-i", f"sine=frequency=840:sample_rate=48000:duration={secs}", "-c:a", "aac"]
-        args += ["-c:v", "libx264", "-threads", "2", "-g", "60", "-bf", str(depth), "-pix_fmt", "yuv420p", str(path)]
+        args += ["-fps_mode", "passthrough", "-c:v", "libx264", "-threads", "2", "-g", "60", "-bf", str(depth), "-pix_fmt", "yuv420p", str(path)]
         subprocess.run(args, check=True, capture_output=True, timeout=90)
         return path, guide._probe(PROBE, path)
 
-    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False):
-        path, info = self.sample(rate, size, secs, audio, depth)
+    def inspect(self, rate, size, secs, audio=True, depth=3, fallback=False, delay=False):
+        path, info = self.sample(rate, size, secs, audio, depth, delay)
         stream = info["streams"][0]
         lease = []
         out, receipt = guide.render(path, info, "en", "cpu", lambda:lease.append(1))
         result = guide._probe(PROBE, out)
+        if delay:
+            self.assertEqual(stream["start_pts"], 507)
+            self.assertEqual(result["streams"][0]["start_pts"], 507)
+            self.assertEqual(result["streams"][1]["start_pts"], 0)
         expected = "avc1" if fallback else "avc3"
         self.assertEqual(result["streams"][0]["codec_tag_string"],expected)
         self.assertEqual(receipt["size"],out.stat().st_size)
@@ -77,6 +84,9 @@ class Guide(unittest.TestCase):
 
     def test_vertical_b_frames_audio(self):
         self.inspect(30, "360x640", 46)
+
+    def test_delayed_video_with_zero_based_audio(self):
+        self.inspect(30, "360x640", 46, delay=True)
 
     def test_wide_no_audio_no_b_frames(self):
         self.inspect(24, "640x360", 42, audio=False, depth=0)

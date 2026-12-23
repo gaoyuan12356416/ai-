@@ -59,17 +59,17 @@ def _layout(stream, clearance):
     return ('vertical' if portrait else 'wide'), w, h, y
 
 
-# Short render and lossless prefix for zero-based CFR AVC sources.
+# Short render and lossless prefix for CFR AVC sources with a zero-based container.
 def _packets(probe, path, since):
     cmd = [probe, '-v', 'error', '-select_streams', 'v:0', '-read_intervals',
            f'{max(0, since):.6f}%', '-show_entries', 'packet=pts,dts,flags', '-of', 'json', str(path)]
     return json.loads(subprocess.run(cmd, timeout=45, check=True, capture_output=True).stdout)['packets']
 
 
-def _splice(probe, source, stream, duration):
+def _splice(probe, source, stream, duration, format_start=0):
     if (duration < 35 or stream.get('codec_name') != 'h264'
             or stream.get('codec_tag_string') != 'avc1' or stream.get('pix_fmt') != 'yuv420p'
-            or stream.get('index') != 0 or float(stream.get('start_time', -1)) != 0
+            or stream.get('index') != 0 or float(format_start) != 0
             or stream.get('field_order') not in ('progressive', 'unknown', None)
             or any(x.get('rotation') for x in stream.get('side_data_list', []))):
         return None
@@ -80,6 +80,11 @@ def _splice(probe, source, stream, duration):
             or depth not in (0, 1, 2) or (1 / (fps * tb)).denominator != 1):
         return None
     step = int(1 / (fps * tb))
+    # Production files can start audio at zero and video 507 ticks later
+    # on a 15360 Hz clock. Keep absolute media timestamps in the mux.
+    origin = int(stream['start_pts'])
+    if not 0 <= origin < step or abs(float(stream['start_time']) - float(origin*tb)) > .000001:
+        return None
     frames = int(stream['nb_frames'])
     if abs(frames/float(fps)-duration) > .001:
         return None
@@ -89,8 +94,8 @@ def _splice(probe, source, stream, duration):
         return None
     key = keys[-1]
     pts, dts = int(key['pts']), int(key['dts'])
-    if (pts % step or pts-dts != depth*step
-            or sorted(int(p['pts']) for p in packets[packets.index(key):]) != list(range(pts, frames*step, step))):
+    if ((pts-origin) % step or pts-dts != depth*step
+            or sorted(int(p['pts']) for p in packets[packets.index(key):]) != list(range(pts, origin+frames*step, step))):
         return None
     return pts, dts, step, tb, depth
 
@@ -136,7 +141,7 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         edge = next((i for i,p in enumerate(packets) if int(p['pts']) == pts and 'K' in p['flags']), None)
         if (not edge or int(packets[edge-1]['dts']) != dts-step
                 or any(int(p['dts']) != dts+i*step for i,p in enumerate(packets[edge:]))
-                or sorted(int(p['pts']) for p in packets[edge:]) != list(range(pts,int(stream['nb_frames'])*step,step))):
+                or sorted(int(p['pts']) for p in packets[edge:]) != list(range(pts, int(stream['start_pts'])+int(stream['nb_frames'])*step, step))):
             raise ValueError('guide boundary changed')
         check()
         if _tail_hash(ffmpeg, tail, 0) != _tail_hash(ffmpeg, output, cut-1, pts):
@@ -197,7 +202,7 @@ def render(source, info, language, backend, check):
     result = None
     if backend == 'cpu' and duration >= 35:
         try:
-            split = _splice(probe, source, stream, duration)
+            split = _splice(probe, source, stream, duration, info['format']['start_time'])
             if split:
                 _join_tail(source, stream, command, ffmpeg, probe, start, output, split, check)
                 candidate = _probe(probe, output)
