@@ -148,7 +148,9 @@ function coverage(){
   const label=hold?"授权冷却中":paused?"授权已暂停":grants.phase==="complete"?"授权队列已完成":"分批核对授权";
   extra=" · "+label;
   const next=grants.next&&!paused?" · "+(hold?"最早单页复测 ":"下次检查 ")+date(grants.next):"";
-  detail.textContent="本批主页 "+num(grants.shared+grants.extra)+" 个，沿用原队列 "+num(grants.shared)+"，新加入 "+num(grants.extra)+"。"
+  const held=Object.entries(grants.holds||{}).map(([a,ts])=>a+" 号冷却中，最早 "+date(ts)+" 单页复测");
+  const operatorInfo=grants.operators?.length?"轮询账号 "+grants.operators.join("、")+"。"+(held.length?held.join("。")+"。":""):"";
+  detail.textContent=operatorInfo+"本批主页 "+num(grants.shared+grants.extra)+" 个，沿用原队列 "+num(grants.shared)+"，新加入 "+num(grants.extra)+"。"
     +"待申请或检查 "+num((c.ready||0)+(c.retry||0))+" · 有授权回执 "+num(c.granted)
     +" · 原请求待回查 "+num((c.pending||0)+(c.review||0))+" · 待核实资产关系 "+num(c.outside)
     +" · 已有权限 "+num(c.resolved)+" · 已停用 "+num(c.revoked)+next

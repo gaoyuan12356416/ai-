@@ -114,7 +114,7 @@ def connections(disabled=None):
 
 def pair(gs,p,user=USER):
     with ThreadPoolExecutor(2) as pool:
-        a,b=pool.map(lambda k:gs[k].tasks(p,user),['1','76'])
+        a,b=pool.map(lambda k:gs[k].tasks(p,user),getattr(gs,'readers',('1','76')))
     require(a==b,'disagreement')
     return a
 

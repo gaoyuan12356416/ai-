@@ -5,6 +5,7 @@ from contextlib import closing
 
 import grant_913 as g
 import grant_rotation as rotation
+import grant_team as team
 import ads_grants as ads
 from fb_targets import TARGETS,owner
 from engine import atomic,source,BASE
@@ -112,7 +113,7 @@ def kind_for(gs,p,preferred):
     kinds=['owned_pages','client_pages']
     if preferred=='client_pages':kinds.reverse()
     for kind in kinds:
-        if gs['1'].pages(g.BM+'/'+kind,p):return kind
+        if gs[getattr(gs,'readers',('1',))[0]].pages(g.BM+'/'+kind,p):return kind
     return ''
 
 def publish(p,r,job):
@@ -162,6 +163,7 @@ def process(s,gs,d,live,disabled,p,can_write):
     r=previous(p)
     if verified(r):
         update(job,'granted')
+        if s.get('team'):team.confirmed(s,p,r)
         return False
     if ad and not ids:
         update(job,'pending' if r and not retryable(r.get('result','')) else 'retry',REVIEW_DELAY,'no_active_ad_story')
@@ -169,12 +171,13 @@ def process(s,gs,d,live,disabled,p,can_write):
     if (r and r.get('revoked')) or p in disabled or (not ad and p not in live) or (rotating and not ids):
         update(job,'revoked')
         return False
-    if r and not retryable(r.get('result','')):
+    if r and not retryable(r.get('result','')) and not (s.get('team') and r.get('access_refused')):
         # Unknown, accepted or partially verified: reconcile using the original receipt only.
         update(job,'pending',REVIEW_DELAY)
         if rotating:g.require(owner(r) in gs.actors and (TARGETS[owner(r)].graph,p) not in disabled,'verify_recipient')
-        if check_result(gs,p,r,job,ids,ad) and r.get('recovery_probe') and r['at']>s['blocked_at']:
-            release(s,p)
+        if check_result(gs,p,r,job,ids,ad):
+            if s.get('team'):team.confirmed(s,p,r)
+            if r.get('recovery_probe') and r['at']>s['blocked_at']:release(s,p)
         return False
     def needs_grant():
         if not rotating:return g.current(d,p)
@@ -194,10 +197,13 @@ def process(s,gs,d,live,disabled,p,can_write):
     if not can_write:
         update(job,'ready')
         return False
-    actor,next_cursor=rotation.candidate(s,gs,p,disabled,r) if rotating else ('913',0)
+    writer='1'
+    if s.get('team'):
+        actor,next_cursor,writer=team.select(s,gs,p,disabled,r)
+    else:actor,next_cursor=rotation.candidate(s,gs,p,disabled,r) if rotating else ('913',0)
     if not actor:
         if s['phase']=='cooldown':update(job,'retry',INTERVAL,'pilot_not_eligible')
-        elif rotating and any((TARGETS[a].graph,p) not in disabled for a in rotation.ROTATION):
+        elif rotating and any((TARGETS[a].graph,p) not in disabled for a in (s.get('team') or rotation.ROTATION)):
             update(job,'retry',REVIEW_DELAY,'no_eligible_recipient')
         else:update(job,'revoked')
         return False
@@ -214,10 +220,13 @@ def process(s,gs,d,live,disabled,p,can_write):
         entry.update(operator=actor,graph_user=target.graph)
     if desired==before:
         if rotating:s['cursor']=next_cursor
-        check_result(gs,p,entry,job,ids,ad)
+        if check_result(gs,p,entry,job,ids,ad) and s.get('team'):team.confirmed(s,p,entry)
         return False
     if rotating:
-        g.require(actor in rotation.ROTATION and p in rotation.validate_scope(s) and
+        if s.get('team'):
+            g.require(writer and writer in gs.writers and
+                      team.writer_for(s,gs,p,disabled,actor,r)==writer,'issuer_changed')
+        g.require(actor in (s.get('team') or rotation.ROTATION) and p in rotation.validate_scope(s) and
                   (ads.posts(p) if ad else inventory()[0].get(p))==ids,'scope_changed')
         g.require(g.pair(gs,p,target.member)==before,'tasks_changed')
     g.require(not PAUSE.exists() and needs_grant(),'status_changed')
@@ -230,12 +239,12 @@ def process(s,gs,d,live,disabled,p,can_write):
     update(job,'pending',REVIEW_DELAY,'intent')
     s['last_write']=g.ts()
     if rotating:s['cursor']=next_cursor
-    if rotating:entry['writer']='1'
+    if rotating:entry['writer']=writer
     save(s)
     log('intent',page=p,receipt=entry)
     atomic(path,entry)
     try:
-        ok=g.assign(gs['1'],p,desired,target.member) if rotating else g.assign(gs['1'],p,desired)
+        ok=g.assign(gs[TARGETS[writer].info],p,desired,target.member) if rotating else g.assign(gs['1'],p,desired)
         entry['result']='accepted' if ok else 'unknown'
     except g.Failure as e:
         entry['result']=str(e)
@@ -247,13 +256,17 @@ def process(s,gs,d,live,disabled,p,can_write):
             return True
         if str(e).startswith(('graph_400_','graph_403_')):
             update(job,'review',REVIEW_DELAY,str(e))
+            if s.get('team') and str(e).startswith(team.ACCESS_ERRORS):
+                team.mark_refusal(s,gs,p,entry,job)
+                if entry.get('access_refused'):return True
         if '_190_' in str(e):raise
     else:
         atomic(path,entry)
         log('response',page=p,result=entry['result'])
     time.sleep(2)
-    if check_result(gs,p,entry,job,ids,ad) and pilot and entry['result'] in ('accepted','unknown'):
-        release(s,p)
+    if check_result(gs,p,entry,job,ids,ad):
+        if s.get('team'):team.confirmed(s,p,entry)
+        if pilot and entry['result'] in ('accepted','unknown'):release(s,p)
     return True
 
 def order(s,now):
@@ -262,12 +275,14 @@ def order(s,now):
         j=s['jobs'][p]
         # Prefer the previously refused Page and original recipient for the recovery check.
         prior=s.get('phase')=='cooldown' and is_limit(j.get('error',''))
-        return (not prior,j['due'],j.get('priority',1),p)
+        recovery=any(h['page']==p and h['next']<=now for h in s.get('holds',{}).values())
+        return (not prior,not recovery,not j.get('denied'),j['due'],j.get('priority',1),p)
     work=sorted((p for p in due if s['jobs'][p]['status'] in ('ready','retry')),key=priority)
     pending=sorted((p for p in due if s['jobs'][p]['status'] in ('pending','review')),key=priority)
     outside=sorted((p for p in due if s['jobs'][p]['status']=='outside'),key=priority)
     # Keep the six preflight-only receipts and the previously refused Page eligible.
     limit=len(rotation.ROTATION) if s.get('mode')=='ai' and s.get('rounds')==0 and s['phase']=='active' else LIMIT
+    if s.get('team_intro'):limit=2
     return [(p,False) for p in pending[:5]]+[(p,True) for p in work[:limit]]+[(p,False) for p in outside[:5]]
 
 def tick():
@@ -294,7 +309,7 @@ def tick():
         save(s)
         return
     # Reserve the next slot durably before attempting any network writes.
-    initial_pair=rotating and s['rounds']==0 and s['phase']=='active'
+    initial_pair=rotating and (s['rounds']==0 or s.pop('team_intro',False)) and s['phase']=='active'
     s['next']=slot(now+(INTERVAL if initial_pair else 1))
     s['rounds']+=1
     if s['phase']=='active':s['reason']=''
@@ -305,7 +320,7 @@ def tick():
         live=inventory()[0]
         if rotating:
             reviewers={owner(r) for p,write in batch if not write and (r:=previous(p))}
-            gs=rotation.connect(disabled,reviewers)
+            gs=team.connect(disabled,reviewers) if s.get('team') else rotation.connect(disabled,reviewers)
             s['operator_errors']=gs.errors
         else:gs=g.connections(disabled)
         with closing(source(BASE/'fb'/'events.sqlite3')) as d:
@@ -336,6 +351,7 @@ def tick():
                     if is_probe:s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
                     log('batch_stopped',page=p,reason=job.get('error') or 'check_assignment')
                     break
+                if s.get('team') and s['phase']=='cooldown' and not is_probe:break
                 if s['phase']=='cooldown' and s['next']>slot(g.ts()+1):break
                 if is_probe and (s['last_write']!=sent_before or s['phase']=='active'):
                     if s['phase']=='cooldown' and job['status']=='pending':

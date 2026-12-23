@@ -102,7 +102,8 @@ def status(state):
     scope=state['ad_scope']
     return dict(enrolled=scope['created'],extra=len(scope['extra']),shared=len(scope['shared']),
                 counts=dict(Counter(state['jobs'][p]['status'] for p in scope['shared']+scope['extra'])),
-                phase=state['phase'],next=state['next'],reason=state.get('reason',''))
+                phase=state['phase'],next=state['next'],reason=state.get('reason',''),
+                **(rotation.summary(state) if state.get('team') else {}))
 
 
 def report(state):

@@ -91,7 +91,12 @@ def validate_scope(state):
         extra=set(ad['extra'])
         g.require(ad['digest']==fingerprint(extra) and not extra.intersection(pages)
                   and set(ad['shared'])<=pages,'frozen_ad_scope_changed')
-    g.require(snapshot['business']==g.BM and snapshot['rotation']==list(ROTATION)
+    members=list(ROTATION)
+    if state.get('team'):
+        from grant_team import MEMBERS
+        members=list(MEMBERS)
+        g.require(state['team']==members,'changed_operators')
+    g.require(snapshot['business']==g.BM and snapshot['rotation']==members
               and snapshot['digest']==state['scope']==fingerprint(pages)
               and set(state['jobs'])==pages|extra,'frozen_scope_changed')
     return pages|extra
@@ -165,6 +170,9 @@ def candidate(s,gs,p,disabled,r):
     return choose(s['cursor'],{a for a in gs.actors if gs.covers(a,p)},disabled,p)
 
 def summary(s):
+    if s.get('team'):
+        import grant_team
+        return grant_team.summary(s)
     return dict(operators=list(ROTATION),by_operator=dict(Counter(
         j.get('operator','913') for j in s['jobs'].values() if j['status']=='granted')),
         unavailable=s.get('operator_errors',{}))
