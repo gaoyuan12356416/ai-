@@ -126,9 +126,9 @@ def run(db):
 
 def stats(db):
     data = dict(
-        db.execute("""SELECT count(*) dramas,coalesce(sum(nf),0) fb,
-        coalesce(sum(nt),0) tt,coalesce(sum(nf>0 AND nt>0),0) both_ready,
-        coalesce(sum(nf=goal AND nt=goal),0) complete,
+        db.execute("""SELECT count(*) dramas,coalesce(sum(min(nf,goal)),0) fb,
+        coalesce(sum(min(nt,goal)),0) tt,coalesce(sum(nf>0 AND nt>0),0) both_ready,
+        coalesce(sum(nf>=goal AND nt>=goal),0) complete,
         coalesce(sum(description='' OR name=''),0) missing_facts,
         coalesce(sum(failures>0),0) waiting,
         (SELECT count(*) FROM wants) pending_lookups FROM dramas""").fetchone()

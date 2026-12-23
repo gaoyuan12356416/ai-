@@ -138,7 +138,12 @@ def update_spend(db, reports):
             ON s.drama_id=d.drama_id AND s.day>=date(d.added,'unixepoch','+8 hours')
             GROUP BY d.id""")
         ]
-        db.executemany("UPDATE dramas SET goal=? WHERE id=? AND goal<>?", ((g, i, g) for g, i in goals))
+        # Republish changed targets even when the worker already has enough
+        # approved pairs from an earlier version of a corrected report.
+        db.executemany(
+            "UPDATE dramas SET goal=?, rev=(SELECT max(rev)+1 FROM dramas) WHERE id=? AND goal<>?",
+            ((g, i, g) for g, i in goals),
+        )
 
 
 def next_job(db, now):

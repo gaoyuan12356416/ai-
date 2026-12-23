@@ -43,12 +43,18 @@ def exchange(db, req):
     # it moves to a higher revision and will be seen again on the next page.
     for row in db.execute(
         """
-          SELECT rev,drama_id,language,name,fb,tt FROM dramas WHERE rev>? ORDER BY rev LIMIT 1500
+          SELECT rev,drama_id,language,name,fb,tt,nf,nt,goal FROM dramas WHERE rev>? ORDER BY rev LIMIT 1500
           """,
         (after,),
     ):
-        result.append(tuple(row))
-        size += len(row["fb"]) + len(row["tt"])
+        # Keep unused surplus on CPU, preserving pair IDs on later top-ups.
+        rev, cid, lang, name, fb, tt, nf, nt, goal = row
+        if nf > goal:
+            fb = encode(json.loads(fb)[:goal])
+        if nt > goal:
+            tt = encode(json.loads(tt)[:goal])
+        result.append((rev, cid, lang, name, fb, tt))
+        size += len(fb) + len(tt)
         if size > 2500000:
             break
     return result

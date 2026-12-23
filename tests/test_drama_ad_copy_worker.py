@@ -31,6 +31,25 @@ class WorkerTests(unittest.TestCase):
         lib.update_spend(self.db, {day: {"Ab": 8000}})
         self.assertEqual(lib.next_job(self.db, self.now)["goal"], 110)
 
+    def test_report_correction_keeps_ids_but_does_not_offer_surplus(self):
+        from features.drama_ad_copy import sync
+        import json
+
+        lib.upsert(self.db, [self.d], self.now)
+        day = lib.local_day(self.now)
+        lib.update_spend(self.db, {day: {"Ab": 2300}})
+        pairs = [{"title": f"A{i}", "body": f"B{i}"} for i in range(120)]
+        lib.accept(self.db, lib.next_job(self.db, self.now), {"fb": pairs, "tt": pairs}, self.now)
+        rev = 0
+        for amount, number in [(2300, 120), (0, 100), (1100, 110)]:
+            lib.update_spend(self.db, {day: {"Ab": amount}})
+            (row,) = sync.exchange(self.db, {"after": rev, "needs": []})
+            self.assertGreater(row[0], rev)
+            rev = row[0]
+            self.assertEqual(json.loads(row[4]), pairs[:number])
+            self.assertEqual(json.loads(row[5]), pairs[:number])
+        self.assertIsNone(lib.next_job(self.db, self.now))
+
     def test_refresh_and_generate(self):
         lib.queue_requests(self.db, [("Ab", "en")], self.now)
         with (
