@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from features.youtube_analytics.report import ReportError, add as legacy_add
 from features.youtube_analytics.titles import display_title
 from .adapters import PLATFORMS, platform_metadata, source_key, source_site
-from .tiktok_scope import site_tenant, unassigned_row, unassigned_visible, UNASSIGNED
+from .tiktok_scope import site_tenant, unassigned_row, unassigned_visible, UNASSIGNED, UNASSIGNED_LABEL
 
 from .publish_templates import template_row, shared_template
 from . import publishing_costs
@@ -174,7 +174,7 @@ def resolve(candidates):
     return row if row.get("tenant") and row.get("owner") and not row.get("excluded") else None
 
 
-def options(catalog, actor, *, split_shorts=False):
+def options(catalog, actor, *, split_shorts=False, tiktok_languages=(), tiktok_titles=()):
     by_id = campaign_index(catalog)
     tt_tenant = site_tenant(catalog)
     values = {dimension: {} for dimension in DIMENSIONS[1:]}
@@ -187,6 +187,12 @@ def options(catalog, actor, *, split_shorts=False):
                 if not row[dimension]:
                     continue
                 values[dimension][row[dimension]] = row.get(dimension + "_label", row[dimension])
+    if (tiktok_languages or tiktok_titles) and unassigned_visible({"tenant": tt_tenant}, actor):
+        for language in tiktok_languages:
+            values["language"].setdefault(language, language)
+        for content, title in tiktok_titles:
+            values["drama"].setdefault(content, title or content)
+        values["owner"].setdefault(UNASSIGNED, UNASSIGNED_LABEL)
     # A selected channel may have no campaigns yet. It still needs a visible
     # unavailable state and must never disappear into a misleading total.
     metadata = channel_metadata(split_shorts)
@@ -272,6 +278,20 @@ def effect_values(metric):
     add(normalized, metric)
     return (str(metric.get('campaign_id') or ''), str(metric.get('updated_at') or ''),
             {field: value for field, value in normalized.items() if value})
+
+
+def unassigned_effects(group, increments, metric):
+    """A verified landing target supplies a drama, never a personal owner."""
+    content = metric.get("tiktok_landing_drama")
+    if content and not group.get("drama"):
+        group = dict(group, drama=content, drama_label=metric.get("tiktok_landing_title") or content)
+    parts = metric.get("tiktok_language_parts")
+    if group.get("language") or not parts:
+        yield group, increments
+        return
+    for language, amounts in parts.items():
+        row = dict(group, language=language, language_label=language) if language else group
+        yield row, amounts
 
 
 def table_view(output_rows, params):
@@ -415,11 +435,13 @@ def summarize(catalog, metrics, actor, params, fetched_at, errors=None, catalog_
         if platform == "tiktok":
             if metric.get("tiktok_unassigned") or not row:
                 group = unassigned_row(candidates, metric.get("tiktok_site_tenant", tt_tenant), day)
-                if is_selected(group) and not failure(catalog_errors, source_id):
-                    accumulate(quality["source"], increments)
-                    accumulate(quality["unmatched"], increments)
-                    quality["unmatched_keys"].add(key[2])
-                    emit(group, increments)
+                if not failure(catalog_errors, source_id):
+                    for item, amounts in unassigned_effects(group, increments, metric):
+                        if is_selected(item):
+                            accumulate(quality["source"], amounts)
+                            accumulate(quality["unmatched"], amounts)
+                            quality["unmatched_keys"].add(key[2])
+                            emit(item, amounts)
                 continue
             quality_visible = is_selected(row)
         if quality_visible:

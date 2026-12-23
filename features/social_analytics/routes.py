@@ -284,10 +284,24 @@ def build_report(app, actor, query, *, include_titles=False, export=False, ai_ba
 
 
 def build_options(app, actor, legacy=False):
-    from .warehouse_reader import configured_root, read_catalogs as warehouse_catalogs
-    catalog_reader = warehouse_catalogs if configured_root(app) else read_catalogs
-    catalogs, errors = catalog_reader(app, ["youtube"] if legacy else list(PLATFORMS))
-    result = options(catalogs, actor, split_shorts=not legacy)
+    from contextlib import closing
+    from .warehouse_reader import configured_root, connect, catalogs as warehouse_catalogs
+    from .tiktok_scope import site_tenant, unassigned_visible
+    root = configured_root(app)
+    platforms = ["youtube"] if legacy else list(PLATFORMS)
+    languages, titles = (), ()
+    if root:
+        catalogs, errors, manifest, path = warehouse_catalogs(root, platforms, app.get("SOCIAL_ANALYTICS_FROZEN_SNAPSHOT"))
+        if not legacy and unassigned_visible({"tenant": site_tenant(catalogs)}, actor):
+            languages = manifest.get("tiktok_effect_languages", ())
+            with closing(connect(path)) as db:
+                titles = db.execute("""SELECT DISTINCT json_extract(payload,'$.tiktok_landing_drama'),
+                    json_extract(payload,'$.tiktok_landing_title') FROM effects
+                    WHERE platform='tiktok' AND json_extract(payload,'$.tiktok_landing_drama') IS NOT NULL
+                    AND json_extract(payload,'$.tiktok_unassigned')=1""").fetchall()
+    else:
+        catalogs, errors = read_catalogs(app, platforms)
+    result = options(catalogs, actor, split_shorts=not legacy, tiktok_languages=languages, tiktok_titles=titles)
     result["quality"] = {"platforms": {}}
     metadata = getattr(errors, "source_metadata", {})
     for platform in (["youtube"] if legacy else result["platform_metadata"]):

@@ -588,11 +588,14 @@ def refresh(env, root, start=None, end=None, *, full=False):
         data = collect(dict(env, SOCIAL_ANALYTICS_WAREHOUSE_ROOT=str(root)), reader, start, end, baseline=baseline)
         if baseline is not None:
             baseline.extend(data)
+        from .tiktok_language import enrich_languages
+        languages = enrich_languages(data, reader, baseline)
         values = table_rows(data, version)
         if sum(len(values[t]) for t in FACT_TABLES.values()) != len(data['metrics']):
             raise RuntimeError('warehouse_duplicate_effect')
         manifest = {key: data[key] for key in ('start', 'end', 'coverage', 'catalog_errors', 'source_metadata')}
         manifest['iaa_coverage'] = data.get('iaa_coverage', {})
+        manifest['tiktok_effect_languages'] = languages
         # Only for the just-read window. This does not change billing or
         # mark a legitimate day with zero purchases as unavailable.
         manifest['provisional_purchase_days'] = data.get('provisional_purchase_days', {})

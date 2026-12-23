@@ -49,6 +49,7 @@ class Baseline:
         self.path = path
         self.version = manifest['version']
         self.keys = {table: [] for table in TABLES[:-1]}
+        self.revised_tiktok = set()
         self.titles = {}
         self.cut = None
 
@@ -105,7 +106,8 @@ class Baseline:
         effects = table in FACT_TABLES.values()
         copy, changed = set(), []
         for row in rows:
-            if row[1] in old and (not effects or row[2] < self.cut):
+            revised = table == FACT_TABLES['tiktok'] and row[1] in self.revised_tiktok
+            if row[1] in old and (not effects or row[2] < self.cut) and not revised:
                 copy.add(row[1])
             else:
                 changed.append(row)
