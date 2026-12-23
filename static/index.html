@@ -23393,7 +23393,7 @@ function buildJobRow(job) {
       } catch (error) {
         return "";
       }
-      if (url.origin !== window.location.origin) return "";
+      if (url.origin !== window.location.origin || url.pathname === "/clip-batches.html") return "";
       const hashView = (url.hash || "").replace(/^#/, "");
       if (INTERNAL_VIEWS.has(hashView)) return hashView;
       const path = url.pathname.replace(/\/+$/, "") || "/";
