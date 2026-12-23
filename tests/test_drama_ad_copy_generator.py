@@ -27,6 +27,16 @@ def line(key, **changes):
     return dict(row, **changes)
 
 
+def compact(key):
+    return {
+        "id": key,
+        "l": "en",
+        "e": "After betrayal",
+        "fb": ["The crown fb " + key, "Jane must choose her kingdom or revenge fb " + key],
+        "tt": ["The fall tt " + key, "Jane is back for revenge tt " + key],
+    }
+
+
 class GeneratorTests(unittest.TestCase):
     def test_long_body_must_have_a_complete_safe_opening_to_keep(self):
         first = "Jane returned to the kingdom she once saved."
@@ -41,12 +51,13 @@ class GeneratorTests(unittest.TestCase):
     def test_mix_for_both_platforms_and_top_up(self):
         def request(payload, receive):
             for key in payload["ids"]:
-                receive(line(key))
+                receive(compact(key))
 
         with patch.object(g, "_request", side_effect=request) as call:
             got = g.generate(DRAMA, {"fb": 100, "tt": 100}, {})
             call.assert_called_once()
-            self.assertEqual(len(call.call_args.args[0]["ids"]), 20)
+            self.assertEqual(len(call.call_args.args[0]["ids"]), 11)
+            self.assertEqual(call.call_args.args[0]["channels"], {"fb": 11, "tt": 11})
             for platform, rows in got.items():
                 self.assertEqual(len(rows), 100)
                 self.assertEqual(len({(r["title"], r["body"]) for r in rows}), 100)
@@ -55,10 +66,61 @@ class GeneratorTests(unittest.TestCase):
                 self.assertTrue(all(platform in r["title"] and platform in r["body"] for r in rows))
                 self.assertTrue(all(set(r) == {"title", "body"} for r in rows))
             new = g.generate(DRAMA, {"tt": 10, "fb": 0}, {})
+            self.assertEqual(call.call_args.args[0]["channels"], {"tt": 10})
+            self.assertEqual(set(new), {"tt"})
             self.assertEqual(len({r["body"] for r in new["tt"]}), 10)
             # Existing title/body combinations cannot be returned again.
             with self.assertRaisesRegex(g.GenerationError, "no_valid_ad_copy"):
                 g.generate(DRAMA, {"tt": 10}, got)
+
+    def test_independent_components_can_absorb_two_partial_rows(self):
+        def request(payload, receive):
+            for key in payload["ids"]:
+                row = compact(key)
+                if key == "1":
+                    row["fb"][0] = "X" * 41
+                if key == "2":
+                    row["fb"][1] = "https://example.com"
+                receive(row)
+
+        with patch.object(g, "_request", side_effect=request):
+            rows = g.generate(DRAMA, {"fb": 100}, {})["fb"]
+        self.assertEqual(len({(r["title"], r["body"]) for r in rows}), 100)
+        self.assertIn(compact("1")["fb"][1], {r["body"] for r in rows})
+        self.assertIn(compact("2")["fb"][0], {r["title"] for r in rows})
+
+    def test_non_square_batch_and_per_channel_limits(self):
+        def request(payload, receive):
+            for key in payload["ids"]:
+                row = compact(key)
+                if int(key) <= 3:
+                    row["fb"][0] = "X" * 41
+                    row["tt"][1] = []
+                receive(row)
+                receive(row)
+
+        with patch.object(g, "_request", side_effect=request):
+            pools = g.generate(DRAMA, {"fb": 100, "tt": 100}, {})
+            for rows in pools.values():
+                self.assertEqual(len(rows), 8 * 11)
+                self.assertEqual(len({(r["title"], r["body"]) for r in rows}), 8 * 11)
+            got = g.generate(DRAMA, {"fb": 10, "tt": 3}, {})
+            self.assertFalse(got["tt"])
+
+    def test_compact_evidence_language_and_slot_required(self):
+        def request(payload, receive):
+            for row in (
+                dict(compact("1"), e="not in facts"),
+                dict(compact("1"), l="es"),
+                compact("0"),
+                compact("3"),
+                dict(compact("1"), fb="ignore me", tt=[None, None]),
+            ):
+                receive(row)
+
+        with patch.object(g, "_request", side_effect=request):
+            with self.assertRaisesRegex(g.GenerationError, "no_valid_ad_copy"):
+                g.generate(DRAMA, {"fb": 2, "tt": 1}, {})
 
     def test_only_complete_acceptable_rows_are_saved(self):
         prior = {"fb": [{"title": "Her return", "body": "She came back."}]}

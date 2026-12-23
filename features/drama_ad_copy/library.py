@@ -23,13 +23,19 @@ def language(value):
     return str(value or "").strip().lower().replace("_", "-")
 
 
-def valid(cid, lang):
+def valid_id(cid):
     return (
         isinstance(cid, str)
         and 1 <= len(cid) <= 128
         and cid.isascii()
         and cid.isprintable()
         and not any(c.isspace() for c in cid)
+    )
+
+
+def valid(cid, lang):
+    return (
+        valid_id(cid)
         and isinstance(lang, str)
         and bool(re.fullmatch("[a-z]{2,8}(-[a-z0-9]{1,8}){0,3}", lang))
     )
@@ -147,14 +153,28 @@ def update_spend(db, reports):
 
 
 def next_job(db, now):
-    return db.execute(
-        """
-        SELECT * FROM dramas WHERE (nf<goal OR nt<goal)
-          AND retry_at<=? AND description<>'' AND name<>''
-        ORDER BY priority DESC, (nf+nt=0) DESC, heat DESC, added DESC, id LIMIT 1
-        """,
-        (now,),
+    # A large historical import should not hold up today's new shows. Misses
+    # from publishers and paid top-ups are always first. Interleave the hot
+    # list with recent ingests and older unfinished batches.
+    eligible = """SELECT id FROM dramas WHERE (nf<goal OR nt<goal)
+                    AND retry_at<=? AND description<>'' AND name<>'' """
+    slot = mark(db, "work_cursor") % 4
+    urgent = db.execute(
+        eligible + "AND (priority=9 OR goal>100) ORDER BY priority DESC,heat DESC LIMIT 1", (now,)
     ).fetchone()
+    if urgent:
+        item = urgent
+    else:
+        order = (
+            "priority DESC, (nf+nt=0) DESC, heat DESC, added DESC, id",
+            "added DESC, priority DESC, id",
+            "priority DESC, heat DESC, added DESC, id",
+            "added, id",
+        )[slot]
+        item = db.execute(eligible + "ORDER BY " + order + " LIMIT 1", (now,)).fetchone()
+    if item:
+        return db.execute("SELECT * FROM dramas WHERE id=?", (item[0],)).fetchone()
+    return None
 
 
 def accept(db, row, fresh, now, error="no_valid_copy", delay=0):
@@ -195,13 +215,15 @@ def accept(db, row, fresh, now, error="no_valid_copy", delay=0):
 def queue_requests(db, requested, now):
     with db:
         for cid, lang in requested:
-            if not valid(cid, lang):
+            if not (valid_id(cid) if lang == "" else valid(cid, lang)):
                 continue
-            exists = db.execute(
-                "SELECT name,description FROM dramas WHERE drama_id=? AND language=?", (cid, lang)
-            ).fetchone()
-            if exists:
-                db.execute("UPDATE dramas SET priority=9 WHERE drama_id=? AND language=?", (cid, lang))
-                if exists["name"] and exists["description"]:
+            # An unknown language on an HK miss is resolved from metadata only.
+            matches = db.execute(
+                "SELECT id,name,description FROM dramas WHERE drama_id=? LIMIT 2", (cid,)
+            ).fetchall()
+            if len(matches) == 1:
+                row = matches[0]
+                db.execute("UPDATE dramas SET priority=9 WHERE id=?", (row["id"],))
+                if row["name"] and row["description"]:
                     continue
             db.execute("INSERT OR IGNORE INTO wants VALUES (?,?,?)", (cid, lang, now))

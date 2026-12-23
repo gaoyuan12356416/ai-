@@ -20,6 +20,29 @@ def drama(cid, lang="en", created=1, description="A hidden fortune", status=3, d
 class CatalogTests(unittest.TestCase):
     @patch.object(c.time, "time", return_value=NOW)
     @patch.object(c, "_query")
+    def test_id_only_lookup_preserves_catalog_language_and_id_case(self, query, _):
+        query.side_effect = [
+            [],
+            [drama("Xa", "pt_BR"), drama("Xa", "PT-br"), drama("xa", "en"), drama("bad", "???")],
+        ]
+        rows = c.discover(NOW - 60, [("Xa", ""), ("bad", ""), ("a b", ""), ("off", "??")])
+        self.assertEqual([(r["drama_id"], r["language"]) for r in rows], [("Xa", "pt-br")])
+        self.assertIn(c._strings({"Xa", "bad"}), query.call_args.args[0])
+
+    @patch.object(c.time, "time", return_value=NOW)
+    @patch.object(c, "_query")
+    def test_id_only_conflict_with_older_version_skips_just_that_drama(self, query, _):
+        query.side_effect = [
+            [drama("mix", "es", created=NOW)],
+            [drama("mix", "en"), drama("mix", "es", created=NOW), drama("ok", "de")],
+        ]
+        with self.assertLogs(c.LOG, "WARNING"):
+            rows = c.discover(NOW - 60, [("mix", ""), ("ok", "")])
+        self.assertEqual([(r["drama_id"], r["language"]) for r in rows], [("ok", "de")])
+        self.assertIn(c._strings({"mix", "ok"}), query.call_args.args[0])
+
+    @patch.object(c.time, "time", return_value=NOW)
+    @patch.object(c, "_query")
     def test_incremental_dedup_case_exact_language_and_partial(self, query, _):
         query.side_effect = [
             [

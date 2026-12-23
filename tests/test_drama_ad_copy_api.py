@@ -17,7 +17,7 @@ def request(items, platform="fb", **extra):
     return json.dumps(data).encode()
 
 
-ITEM = {"drama_id": "Ab12", "language": "en"}
+ITEM = {"content_id": "Ab12"}
 FB = [{"title": "The first choice", "body": "Jane chose revenge."},
       {"title": "The next move", "body": "Jane took back the crown."}]
 TT = [{"title": "A queen returns", "body": "The palace is waiting."}]
@@ -33,7 +33,7 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
         with self.db:
             self.db.executemany("INSERT INTO local_pool VALUES (?,?,?,?,?,?)", [
                 ("Ab12", "en", "Jane Returns", json.dumps(FB), json.dumps(TT), 1),
-                ("Ab12", "es", "La reina", "[]", "[]", 2),
+                ("Es23", "es", "La reina", "[]", "[]", 2),
             ])
         for mod, key, value in [(api, "HK", self.path), (server, "log", Mock())]:
             change = patch.object(mod, key, value)
@@ -92,8 +92,8 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM misses").fetchone()[0], 0)
 
     async def test_mixed_results_remain_in_order_and_miss_once(self):
-        items = [dict(ITEM, language="EN"), dict(ITEM, language="es"), dict(ITEM, drama_id="ab12"),
-                 None, dict(ITEM, language="de", drama_name="Die Königin"), ITEM]
+        items = [dict(ITEM, language="de"), {"content_id": "Es23"}, {"content_id": "ab12"},
+                 None, dict(content_id="Es23", language="de", drama_name="Die Königin"), ITEM]
         with patch.object(api.random, "randrange", side_effect=[0, 1]):
             status, result = await self.send(request(items, external_task_id="batch1"))
         self.assertEqual(status, 200)
@@ -106,10 +106,22 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[1]["title"], "La reina")
         self.assertEqual(rows[2]["body"], "DramaWave")
         self.assertEqual(rows[3]["reason"], "invalid_item")
-        self.assertEqual(rows[4]["title"], "Die Königin")
+        self.assertEqual(rows[4]["title"], "La reina")
+        self.assertEqual([r["content_id"] for r in rows], ["Ab12", "Es23", "ab12", "", "Es23", "Ab12"])
+        self.assertFalse(any("language" in r or "drama_id" in r for r in rows))
         await self.send(request(items))
         self.assertEqual(set(self.db.execute("SELECT drama_id,language FROM misses")),
-                         {("Ab12", "es"), ("ab12", "en"), ("Ab12", "de")})
+                         {("Es23", "es"), ("ab12", "")})
+
+    async def test_ambiguous_legacy_rows_or_unknown_id_never_guess_language(self):
+        with self.db:
+            self.db.execute("INSERT INTO local_pool VALUES (?,?,?,?,?,?)",
+                            ("Ab12", "es", "La reina", json.dumps(FB), "[]", 3))
+        items = [ITEM, {"content_id": "X", "drama_name": "Guess", "language": "en"},
+                 {"content_id": "Es23", "drama_id": "Ab12"}]
+        status, result = await self.send(request(items))
+        self.assertEqual(status, 200)
+        self.assertEqual([r["source"] for r in result["results"]], ["default", "default", "template"])
 
     async def test_parallel_full_batches_allow_unlimited_reuse(self):
         raw = request([ITEM] * 100, "tt")
@@ -124,14 +136,14 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_busy_hint_writer_does_not_block_read(self):
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            status, data = await self.send(request([dict(ITEM, drama_id="X"), ITEM]))
+            status, data = await self.send(request([{"content_id": "X"}, ITEM]))
         finally:
             self.db.rollback()
         self.assertEqual(status, 200)
         self.assertEqual([r["source"] for r in data["results"]], ["default", "ai"])
 
     async def test_damage_to_one_local_pool_does_not_block_other_dramas(self):
-        items = [dict(ITEM, language="es"), ITEM]
+        items = [{"content_id": "Es23"}, ITEM]
         for bad in ("{", "[null]", '[{"title":"no body"}]'):
             with self.db:
                 self.db.execute("UPDATE local_pool SET fb=? WHERE language='es'", (bad,))
@@ -143,7 +155,7 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(good_row["source"], "ai")
 
     async def test_invalid_unicode_does_not_poison_whole_response(self):
-        items = [dict(ITEM, drama_id="\ud800"), dict(ITEM, language="\udfff"), ITEM]
+        items = [{"content_id": "\ud800"}, {"content_id": "\udfff"}, ITEM]
         status, result = await self.send(request(items))
         self.assertEqual(status, 200)
         self.assertEqual([r["source"] for r in result["results"]], ["default", "default", "ai"])

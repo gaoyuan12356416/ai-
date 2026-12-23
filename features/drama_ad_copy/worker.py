@@ -100,6 +100,8 @@ def produce(db):
             return max(2, exc.retry_after)
         return 1
     count = lib.accept(db, row, batch, time.time())
+    with db:
+        lib.put_mark(db, "work_cursor", lib.mark(db, "work_cursor") + 1)
     log(
         "copy_generated",
         id=row["id"],

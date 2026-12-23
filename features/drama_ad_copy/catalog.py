@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .library import CST, language, valid
+from .library import CST, language, valid, valid_id
 
 LOG = logging.getLogger(__name__)
 ENV = Path("/root/drama_material_service/.env")
@@ -236,22 +236,31 @@ def _metadata(index, condition):
 
 def _merge(rows, wanted, planned, heat, since, now):
     grouped = defaultdict(list)
+    inferred = defaultdict(set)
     for cid, tag, name, desc, labels, status, deploy, created in rows:
         lang = language(tag)
         if not valid(cid, lang):
             continue
+        infer = (cid, "") in wanted
+        if infer:
+            inferred[cid].add(lang)
         # Explicit lookup is case-sensitive, independent of SQL collation.
         fresh = int(created or 0) >= since
         live = int(status) in (2, 3) and int(deploy or 0) <= now
         # Explicit plans may precede the launch time. Unscheduled old dramas
         # with spend only qualify when still eligible for delivery.
         selected = cid in planned or (cid in heat and live)
-        if not (fresh or (cid, lang) in wanted or selected):
+        if not (fresh or infer or (cid, lang) in wanted or selected):
             continue
         prio = 3 if selected else 2 if live else 1
         grouped[cid, lang].append((prio, (name or "").strip(), (desc or "").strip(), labels or ""))
     result = []
+    ambiguous = {cid for cid, langs in inferred.items() if len(langs) > 1}
+    for cid in ambiguous:
+        LOG.warning("ad_copy_ambiguous_language id=%s", cid)
     for (cid, lang), versions in grouped.items():
+        if cid in ambiguous:
+            continue
         names = {r[1] for r in versions if r[1]}
         descriptions = {r[2] for r in versions if r[2]}
         if len(names) > 1 or len(descriptions) > 1:
@@ -275,7 +284,11 @@ def discover(since: int, requested: list[tuple[str, str]], recent=None) -> list[
     """Incremental ingest or initial/daily hot-set refresh. No ledger writes."""
     now = int(time.time())
     after = max(0, int(since) - 600) if since else now - 86400
-    wanted = {(cid, language(lang)) for cid, lang in requested if valid(cid, language(lang))}
+    wanted = {
+        (cid, language(lang))
+        for cid, lang in requested
+        if (lang == "" and valid_id(cid)) or valid(cid, language(lang))
+    }
     heat, planned = defaultdict(Decimal), set()
     if not since:
         if recent is None:
@@ -294,6 +307,9 @@ def discover(since: int, requested: list[tuple[str, str]], recent=None) -> list[
             LOG.warning("ad_copy_schedule_unavailable type=%s", type(ex).__name__)
     rows = _query(_metadata("rc", f"a.created_at>=FROM_UNIXTIME({after})"))
     known = {r[0] for r in rows}
+    # A new row alone cannot prove which language belongs to an unqualified
+    # ID. Include its older, still-eligible versions in the exact lookup too.
+    known.difference_update(cid for cid, lang in wanted if not lang)
     for part in _batches((planned | set(heat) | {cid for cid, _ in wanted}) - known):
         exact = set(part)
         rows.extend(r for r in _query(_metadata("ac", f"a.content_id IN {_strings(part)}")) if r[0] in exact)

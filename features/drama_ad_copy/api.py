@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
-from .library import HK, PLATFORMS, language, valid
+from .library import HK, PLATFORMS, valid_id
 
 ROUTE = b"/api/integrations/v2/drama-ad-copies"
 WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ad-copy")
@@ -20,35 +20,34 @@ def result(item, platform, db, misses, cache):
     from .generator import template
 
     item = item if isinstance(item, dict) else {}
-    cid = item.get("drama_id")
-    lang = language(item.get("language")) if isinstance(item.get("language"), str) else ""
+    cid = item.get("content_id", item.get("drama_id"))
     entry = {
-        "drama_id": cid if isinstance(cid, str) else "",
-        "language": lang,
+        "content_id": cid if isinstance(cid, str) else "",
         "title": "DramaWave",
         "body": "DramaWave",
         "source": "default",
     }
-    if not valid(cid, lang):
+    if not valid_id(cid):
         return dict(
             entry,
-            drama_id=cid if isinstance(cid, str) and cid.isprintable() and len(cid) <= 128 else "",
-            language=lang if lang.isprintable() and len(lang) <= 40 else "",
+            content_id=cid if isinstance(cid, str) and cid.isprintable() and len(cid) <= 128 else "",
             reason="invalid_item",
         )
-    key = cid, lang
-    if key not in cache:
-        rec = db.execute(
-            "SELECT name," + platform + " FROM local_pool WHERE drama_id=? AND language=?", key
-        ).fetchone()
+    if cid not in cache:
+        rows = db.execute(
+            "SELECT language,name," + platform + " FROM local_pool WHERE drama_id=? LIMIT 2", (cid,)
+        ).fetchall()
+        # The content ID is case sensitive and identifies a single localized
+        # drama. Only the catalog supplies its language, never the caller.
+        lang, name, raw = rows[0] if len(rows) == 1 else ("", "", "[]")
         try:
-            pairs = json.loads(rec[1]) if rec else []
+            pairs = json.loads(raw)
             if not isinstance(pairs, list):
                 pairs = []
         except (ValueError, TypeError, RecursionError):
             pairs = []
-        cache[key] = (rec[0] if rec else "", pairs)
-    name, pool = cache[key]
+        cache[cid] = (lang, name, pairs)
+    lang, name, pool = cache[cid]
     while pool:
         index = random.randrange(len(pool))
         pair = pool[index]
@@ -65,10 +64,7 @@ def result(item, platform, db, misses, cache):
             source="ai",
             copy_id=f"1479-{cid}-{lang}-{platform}-{index + 1}",
         )
-    misses.add(key)
-    hint = item.get("drama_name")
-    if not name and isinstance(hint, str) and hint.isprintable() and len(hint) <= 200:
-        name = hint.strip()
+    misses.add((cid, lang))
     if name:
         pair = template(name, lang, platform)
         if pair:

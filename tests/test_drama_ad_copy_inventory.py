@@ -91,12 +91,12 @@ class CopyInventory(unittest.TestCase):
 
     def test_round_trip_miss_template_generation_and_incremental_replay(self):
         raw = library.encode({"product_id": 1479, "platform": "fb",
-                              "items": [{"drama_id": "D", "language": "en"}]}).encode()
+                              "items": [{"content_id": "D"}]}).encode()
         def choose():
             return api.select(raw, self.path)[1]["results"][0]
         self.assertEqual(choose()["source"], "default")
         self.assertEqual(self.pull(), 0)
-        self.assertEqual(tuple(self.cpu.execute("SELECT drama_id,language FROM wants").fetchone()), ("D", "en"))
+        self.assertEqual(tuple(self.cpu.execute("SELECT drama_id,language FROM wants").fetchone()), ("D", ""))
         self.assertEqual(self.hk.execute("SELECT count(*) FROM misses").fetchone()[0], 0)
         library.upsert(self.cpu, [drama(), drama()], NOW)
         self.assertEqual(self.pull(), 1)

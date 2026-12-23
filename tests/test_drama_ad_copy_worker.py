@@ -21,6 +21,17 @@ class WorkerTests(unittest.TestCase):
         }
         self.now = 1798000000
 
+    def test_live_misses_new_and_older_drama_can_all_progress(self):
+        lib.upsert(self.db, [dict(self.d, drama_id="old")], self.now - 500)
+        lib.upsert(self.db, [dict(self.d, drama_id="hot", priority=3, spend_7d=124)], self.now)
+        lib.upsert(self.db, [dict(self.d, drama_id="fresh")], self.now + 5)
+        for step, expected in enumerate(["hot", "fresh", "hot", "old"]):
+            with self.db:
+                lib.put_mark(self.db, "work_cursor", step)
+            self.assertEqual(lib.next_job(self.db, self.now + 10)["drama_id"], expected)
+        lib.queue_requests(self.db, [("fresh", "en")], self.now + 6)
+        self.assertEqual(lib.next_job(self.db, self.now + 10)["drama_id"], "fresh")
+
     def test_existing_show_spend_baseline(self):
         day = lib.local_day(self.now)
         lib.update_spend(self.db, {day: {"Ab": 7000}})
@@ -51,7 +62,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(lib.next_job(self.db, self.now))
 
     def test_refresh_and_generate(self):
-        lib.queue_requests(self.db, [("Ab", "en")], self.now)
+        lib.queue_requests(self.db, [("Ab", "")], self.now)
         with (
             patch(
                 "features.drama_ad_copy.catalog.spend", return_value={lib.local_day(self.now): {"Ab": 100}}
@@ -62,6 +73,7 @@ class WorkerTests(unittest.TestCase):
             worker.refresh(self.db, now=self.now + 90)
             self.assertEqual(amounts.call_count, 1)
             self.assertEqual(discover.call_count, 2)
+            self.assertEqual(discover.call_args_list[0].args[1], [("Ab", "")])
             self.assertEqual(lib.next_job(self.db, self.now)["priority"], 9)
             self.assertEqual(self.db.execute("select count(*) from wants").fetchone()[0], 0)
         with patch(

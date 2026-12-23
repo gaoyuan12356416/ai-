@@ -156,9 +156,12 @@ All headlines and bodies within a channel will be mixed. Every combination must 
 Each body must identify its own subject. Vary the angle, question, rhythm and wording.
 Avoid spoilers and avoid repeating any title or body, including negative examples in avoid.
 No hashtags, links, emojis, calls to action, claims about the viewer or markdown.
-Return NDJSON only, one object per requested id with string fields id, language (exact
-input code), title, body, evidence. Quote only 2-4 consecutive words from synopsis as
-evidence (4-8 characters for unspaced languages). Skip unsupported lines.
+Return compact NDJSON only. ONE line per id. Use this exact shape:
+{"id":"1","l":"en","fb":["title","body"],"tt":["title","body"],"e":"short quote"}
+Copy the string id and exact input language code into id and l. Include a channel only
+if listed in channels and the id is within its requested count. Use one common fact
+per line. For e quote only 2-4 consecutive words from synopsis supporting both versions
+(4-8 characters for unspaced languages). Skip unsupported lines.
 Before each line, shorten the body to a single beat: FB 8-12 words, TT 5-8 words."""
 
 
@@ -199,12 +202,16 @@ def _seeds(count):
     return min(count, max(10, math.ceil(math.sqrt(count))))
 
 
-def _mix(rows, count):
-    # Diagonal first, so even a small top-up sees different titles and different bodies.
+def _mix(parts, count):
+    # Walk the longer axis once per offset. The rectangle need not be square:
+    # one rejected title need not disqualify its independently checked body.
+    titles, bodies = parts["title"], parts["body"]
     pairs = []
-    for shift in range(len(rows)):
-        for i, (title, _) in enumerate(rows):
-            body = rows[(i + shift) % len(rows)][1]
+    nt, nb = len(titles), len(bodies)
+    for shift in range(min(nt, nb)):
+        for i in range(max(nt, nb)):
+            title = titles[i if nt >= nb else (i + shift) % nt]
+            body = bodies[i if nb > nt else (i + shift) % nb]
             if _key(title) != _key(body):
                 pairs.append({"title": title, "body": body})
                 if len(pairs) == count:
@@ -223,8 +230,10 @@ def generate(drama, counts, existing):
     wanted = {p: n for p, n in counts.items() if p in LIMITS and n > 0}
     if not wanted:
         return {}
-    request_ids = {f"{p}{i + 1}": p for p, n in wanted.items() for i in range(_seeds(n))}
-    seen, avoid, accepted = {}, {}, {p: [] for p in wanted}
+    # One extra seed per full batch absorbs a bad headline or an overlong body.
+    channels = {p: _seeds(n) + int(n >= 100) for p, n in wanted.items()}
+    slots = {p: {str(i + 1) for i in range(n)} for p, n in channels.items()}
+    seen, avoid, accepted = {}, {}, {p: {"title": [], "body": []} for p in wanted}
     for p in wanted:
         prior = existing.get(p, [])
         seen[p], avoid[p] = {}, {}
@@ -239,43 +248,63 @@ def generate(drama, counts, existing):
         "labels": str(drama.get("labels") or "")[:300],
         "avoid": avoid,
         "writing_targets": {
-            p: {"title": "2-4 words", "body": "8-12 words" if p == "fb" else "5-8 words"}
-            for p in wanted
+            p: {"title": "2-4 words", "body": "8-12 words" if p == "fb" else "5-8 words"} for p in wanted
         },
-        "ids": list(request_ids),
+        "channels": channels,
+        "ids": [str(i + 1) for i in range(max(channels.values()))],
     }
     source = _key(synopsis)
     base = tag.split("-")[0]
 
+    def take(p, slot, parts, *, legacy=False):
+        if slot not in slots[p] or not isinstance(parts, list) or len(parts) != 2:
+            return
+        title = _line(parts[0], LIMITS[p][0], p)
+        body = _body(parts[1], p)
+        if len(_key(body)) < 6 or not _script_matches(body, base):
+            body = ""
+        if not _script_matches(title, base):
+            title = ""
+        if _key(title) == _key(body):
+            return
+        valid = {
+            field: text
+            for field, text in (("title", title), ("body", body))
+            if text and _key(text) not in seen[p][field]
+        }
+        if not valid or (legacy and len(valid) != 2):
+            return
+        for field, text in valid.items():
+            seen[p][field].add(_key(text))
+            accepted[p][field].append(text)
+        slots[p].remove(slot)
+
     def receive(row):
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             return
-        p = request_ids.get(row["id"])
-        if not p or _lang(row.get("language")) != tag:
+        if _lang(row.get("l", row.get("language"))) != tag:
             return
-        quote = row.get("evidence")
+        quote = row.get("e", row.get("evidence"))
         quote = _key(quote) if isinstance(quote, str) else ""
         if len(quote) < 4 or quote not in source:
             return
-        title = _line(row.get("title"), LIMITS[p][0], p)
-        body = _body(row.get("body"), p)
-        if not title or not body or len(_key(body)) < 6 or not _script_matches(body, base):
-            return
-        t, b = _key(title), _key(body)
-        if t == b or t in seen[p]["title"] or b in seen[p]["body"]:
-            return
-        seen[p]["title"].add(t)
-        seen[p]["body"].add(b)
-        accepted[p].append((title, body))
-        del request_ids[row["id"]]
+        key = row["id"]
+        for p in wanted:
+            if key.startswith(p):  # Prior rows used one id per channel, e.g. fb1.
+                take(p, key[len(p) :], [row.get("title"), row.get("body")], legacy=True)
+            else:
+                take(p, key, row.get(p))
 
+    failure = None
     try:
         _request(payload, receive)
     except Exception as exc:
         failure = _error(exc)
-        if not any(accepted.values()):
-            raise failure from None
-        logging.warning("ad_copy_partial reason=%s retry_after=%s", failure, failure.retry_after)
-    if not any(accepted.values()):
-        raise GenerationError("no_valid_ad_copy", 120)
-    return {p: _mix(rows, wanted[p]) for p, rows in accepted.items()}
+    result = {p: _mix(parts, wanted[p]) for p, parts in accepted.items()}
+    if not any(result.values()):
+        raise failure or GenerationError("no_valid_ad_copy", 120)
+    if failure:
+        logging.getLogger(__name__).warning(
+            "ad_copy_partial reason=%s retry_after=%s", failure, failure.retry_after
+        )
+    return result
