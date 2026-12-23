@@ -49,7 +49,7 @@ class Guide(unittest.TestCase):
                 f"color=c=black:s={size}:r={rate}:d={secs}"]
         if audio:
             args += ["-f", "lavfi", "-i", f"sine=frequency=840:sample_rate=48000:duration={secs}", "-c:a", "aac"]
-        args += ["-fps_mode", "passthrough", "-c:v", "libx264", "-threads", "2", "-g", "60", "-bf", str(depth), "-pix_fmt", "yuv420p", str(path)]
+        args += ["-fps_mode", "passthrough", "-c:v", "libx264", "-threads", "2", "-g", "61" if delay else "60", "-bf", str(depth), "-pix_fmt", "yuv420p", str(path)]
         subprocess.run(args, check=True, capture_output=True, timeout=90)
         return path, guide._probe(PROBE, path)
 

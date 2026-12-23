@@ -128,9 +128,12 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         args.extend(['-video_track_timescale', str(tb.denominator)])
         run_render(args+[str(tail)], timeout=300, progress_check=check, poll_seconds=.25)
         check()
+        # The concat demuxer parses microseconds. Rounding a key DTS
+        # upward can retain the same keyframe twice. Cut between packets.
+        outpoint = float((2*dts-step)*tb/2)
         manifest = root/'join.ffconcat'
         manifest.write_text("ffconcat version 1.0\nfile prefix.mp4\n"
-                            f"outpoint {float(dts*tb):.6f}\nduration {cut:.6f}\nfile tail.mp4\n",
+                            f"outpoint {outpoint:.6f}\nduration {cut:.6f}\nfile tail.mp4\n",
                             encoding="ascii")
         mux = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-copyts', '-f', 'concat', '-safe', '1', '-i', str(manifest),
                '-i', str(source), '-map', '0:v:0', '-map', '1:a?', '-c', 'copy', '-tag:v', 'avc3',
