@@ -1,4 +1,4 @@
-"""Refresh TT landing cohorts from site 2250. No database queries on the web path."""
+"""Refresh UTC site 2250 bills and exit cohorts. No database queries on the web path."""
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -44,31 +44,50 @@ def read_day(reader, day):
     rows = reader.query([statement(day, False), statement(day, True)], timeout=65)
     by_event = defaultdict(list)
     first, stop = window(day)
-    for item in rows:
+    from features import public_link_ids as public_ids
+    for item in public_ids.outcome_records(rows,'2250',day):
         event = item['event']
         if event not in EVENTS or not first <= item['ts'] < stop or item['t0'] not in (0, 1):
             raise ValueError('TT bill date or source mismatch')
         by_event[event, item['t0']].append(item)
-    data = dict(through=0, settled=[], facts=[])
+    # Keep only event-day sums for the whole site. A receipt without an exit
+    # marker still belongs to the channel, never to a particular visit.
+    site = dict(installs=None, orders=0, iap=0, iaa=None, provisional=False)
+    data = dict(through=0, settled=[], facts=[], site_day=site)
     for event in EVENTS:
         # Pick one feed per event and UTC day. Never add provisional receipts to
         # their final copy. Each source enforces a unique order_id.
         final = by_event[event, 0]
         if final:
             data['settled'].append(event)
-        for row in final or by_event[event, 1]:
+        receipts = final or by_event[event, 1]
+        if not receipts:
+            continue
+        if not final:
+            site['provisional'] = True
+        if event == 'install':
+            site['installs'] = len(receipts)
+        else:
+            if any(r['units'] is None for r in receipts):
+                raise ValueError('Missing TT revenue amount')
+            units = sum(int(r['units']) for r in receipts)
+            if event == 'af_purchase':
+                site.update(orders=len(receipts), iap=units)
+            else:
+                site['iaa'] = units
+        for row in receipts:
             if event == 'install':
                 data['through'] = max(data['through'], row['ts'])
             if not row['identity'] or not row['installed']:
                 continue
-            marker = TAG.fullmatch(row['label'] or '')
+            marker = re.fullmatch(r'-tl2-([0-9a-f]{24})',row['label'] or '') if row['channel']==public_ids.MARKER else TAG.fullmatch(row['label'] or '')
             if not marker and event == 'install':
                 continue
-            if event != 'install' and row['units'] is None:
-                raise ValueError('Missing TT revenue amount')
             data['facts'].append([row['identity'], event, marker[1] if marker else '',
                                   campaign_key(row['cid'], row['name']), row['channel'] or '',
                                   int(row['installed']), int(row['ts']), int(row['units'] or 0)])
+    if not rows:
+        data['site_day'] = None
     return data
 
 
@@ -103,7 +122,7 @@ def attribute(days, exits):
         if not event or event['stamp'] > stamp(installed):
             continue
         mode = event['mode']
-        if channel != ('TT' if mode == 'code_exact' else event['source']):
+        if channel not in ('!public-v2', 'TT' if mode == 'code_exact' else event['source']):
             continue
         if mode == 'code_exact' and route != event['route_key']:
             continue
@@ -143,7 +162,7 @@ def refresh(reader, root, today):
         day = d.isoformat()
         path = folder / (day + '.json')
         cached = json.loads(path.read_text()) if path.exists() else None
-        if (not cached or 'channels' in cached or d >= today - timedelta(days=2) or
+        if (not cached or 'site_day' not in cached or d >= today - timedelta(days=2) or
                 ('ad_revenue' not in cached['settled'] and d >= today - timedelta(days=7))):
             fresh = read_day(reader, day)
             if cached and cached['through'] and not fresh['through']:
@@ -165,7 +184,8 @@ def refresh(reader, root, today):
     totals = attribute(days, exits)
     payload = dict(since=TAGGED_SINCE, experiment_start=first, refreshed=utc_now(), through=stamp(through),
                    iaa_day=max((k for k,v in days.items() if 'ad_revenue' in v['settled']), default=None),
-                   covered=[k for k,v in days.items() if v['through']], totals=totals)
+                   covered=[k for k,v in days.items() if v['through']], totals=totals,
+                   site_days={k:v['site_day'] for k,v in days.items() if v['site_day']})
     atomic_json(root / SNAPSHOT, payload)
     return dict(refreshed=payload['refreshed'], through=payload['through'], iaa_day=payload['iaa_day'],
                 destinations=len(exits), matched=len(totals),

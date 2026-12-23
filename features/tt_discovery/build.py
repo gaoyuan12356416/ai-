@@ -153,20 +153,6 @@ def index_terms(db, resources):
         db.executemany('INSERT INTO terms VALUES(?,?,?,?,?,?)',sorted(docs))
 
 
-def resolver_guard(path):
-    """Reuse the exact public validator without fetching an extra script at detail open."""
-    data=path.read_bytes()
-    if hashlib.sha256(data).hexdigest()!='b6278f6fbcff38bd06ce1fcff4e848010a6ce126392e4f3cc8c4a1ca1b919a39':
-        raise ValueError('Review changed TT resolver before embedding its checks')
-    src=data.decode('utf8')
-    def part(start,end):
-        return src[src.index('  '+start):src.index('  '+end)]
-    return ('const validateTT=(()=>{\n'+part('const TARGET_ORIGIN','const FEATURED_COVER_HOSTS')+
-            part('function normalizeQuery(','function normalizeOrigin(')+
-            part('function normalizeSafeToken(','function isSafeFeaturedCover(')+
-            'return normalizeCodeResolvePayload;\n})();\n').encode()
-
-
 def experiment(resources):
     # Public route fields only. No viewer data, completed deep links or cookies in snapshots.
     release=json.loads((BASE/'abc-v1.json').read_text(encoding='utf8'))
@@ -199,6 +185,9 @@ def experiment(resources):
     # A withdrawn or recycled code must go back through the live resolver.
     published={(code,cid) for r in resources for code,cid in r['codes'].items()}
     pinned=[c for c in cards if (c['code'],c['content_id']) in published]
+    from features.public_link_ids import pinned_id
+    for card in pinned:
+        card['routes']={k:{'af_c_id':pinned_id('2250',f,card['content_id'])} for k,f in card['routes'].items()}
     return dict(settings=cfg,episodes=dict(base=base,ids=ids,codes=codes),pinned=pinned)
 
 
@@ -218,7 +207,7 @@ def build(resources, days, *, activate=True):
     if len(bridge_files)!=1:
         raise RuntimeError('Expected one versioned exact resolver asset')
     bridge='/tt-drama-code-assets/'+bridge_files[0].name
-    modern_script=b'\n'.join([resolver_guard(bridge_files[0]),(STATIC/'onelink.js').read_bytes(),
+    modern_script=b'\n'.join([(STATIC/'onelink.js').read_bytes(),
                               (STATIC/'episode.js').read_bytes(),(STATIC/'modern.js').read_bytes(),script])
     langs=set(LOCALES)|{'other'}|{language(v['lang']) for r in resources for v in r['variants']}
     fingerprint=hashlib.sha256(compact([days,resources]).encode())
@@ -309,7 +298,7 @@ def build(resources, days, *, activate=True):
                     variant.update({key:ESC(value) for key,value in extra[ui].items()})
                     variant['copy']=compact(dict(strings={ui:translations[ui]},clips=clips,**release)).replace('<',r'\u003c')
                     for arm in ('b','c'):
-                        viewer=' data-viewer="__TT_VIEWER__"' if arm=='c' else ''
+                        viewer=''
                         content=modern.substitute(variant,arm=arm,viewer=viewer)
                         (stage/'html'/(arm+'-'+lang+'.html')).write_text(content,encoding='utf8')
                 db.execute('CREATE INDEX terms_tag ON terms(kind,norm)')

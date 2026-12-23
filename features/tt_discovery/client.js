@@ -151,49 +151,52 @@
     button.append(poster,info);
     return button;
   }
-  function bridge() {
-    // Load the existing resolver/attribution checks only for a real selection.
-    if (!bridgePromise) bridgePromise=import(page.bridge)
-      .then(() => window.TTDramaCodeBridge)
-      .catch(error => {bridgePromise=null;throw error;});
-    return bridgePromise;
-  }
-  // Both the W2A renderer and OneLink forward the ad-set label to the bill.
-  // Keep the visit ID local and leave campaign, channel, IDs and deep links intact.
-  async function tagExit(item, source, q) {
-    if (!visit || !['/tt','/tt-code'].includes(entry)) return item;
-    try {
-      const url=new URL(item.target_url), fields=url.searchParams;
-      const label=fields.get('af_adset') || '';
-      if (page.arm==='c' && item.query_type==='content_id' && source==='Search' &&
-          params.get('af_dp')===item.content_id && ['c','af_c_id','af_adset','af_channel'].some(k=>params.has(k))) return item;
-      const key=[visit,source,item.route_mode,isCode(q)?q.toUpperCase():'',item.content_id].join('|');
-      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
-      const tl=Array.from(new Uint8Array(hash,0,12),x=>x.toString(16).padStart(2,'0')).join('');
-      fields.set('af_adset',label+'-tl1-'+tl);
-      url.search=fields.toString().replace(/\+/g,'%20');
-      return {...item,target_url:url.href,tl};
-    } catch (_) {
-      return item; // Analytics must never block navigation on older browsers.
-    }
-  }
+  // Build from the verified resolver output. Never merge browser attribution or click parameters.
   async function resolve(q, source, signal, expected, initial) {
-    const url='/api/public/tt-code/resolve?'+new URLSearchParams({query:q,source});
-    const headers=visit?{'X-TT-Visit':visit}:{};
+    const yt = entry === '/yt' || entry === '/yt-code';
+    const site = yt ? '2284' : '2250';
+    const base = 'https://www.dramawavew2a.com/ads/101/'+site+'/view';
+    const byCode = isCode(q);
     let item;
-    if (modern) {
-      // Only an explicit incoming detail URL can use the snapshot. Normal
-      // searches, saved items and recommendations always resolve live.
-      const card=initial && source==='Search' && config.pinned.find(c=>q===c.code || q===c.content_id);
-      const payload=card ? pinnedRoute(card,q,source,config.settings.source) : await json(url,signal,headers);
-      item=validateTT(payload,q,source);
+    const card = !yt && modern && initial && source === 'Search' &&
+      config.pinned.find(c => q === c.code || q === c.content_id);
+    if (card) {
+      const type = byCode ? 'code' : 'content_id';
+      const args = new URLSearchParams({af_c_id:card.routes[type].af_c_id,af_dp:card.content_id});
+      item = {...card,query_type:type,route_mode:byCode?'code_exact':'published_clone',target_url:base+'?'+args};
     } else {
-      const [rules,payload]=await Promise.all([bridge(),json(url,signal,headers)]);
-      item=rules.normalizeCodeResolvePayload(payload,q,source);
+      const endpoint = '/api/public/'+(yt?'yt':'tt')+'-code/resolve?';
+      const payload = await json(endpoint + new URLSearchParams({query:q,source}),signal,
+        visit ? {[yt?'X-YT-Visit':'X-TT-Visit']:visit} : {});
+      if (!payload || !payload.found || !payload.item) throw Error('No result');
+      item = payload.item;
     }
-    if (expected && item.content_id!==expected) throw new Error('The selected short code changed');
-    if (page.arm==='c') item=directTTLink(item,source,config.settings,params,navigator.userAgent,page.viewer,Date.now());
-    return tagExit(item,source,q);
+    const cid = item.content_id;
+    if (!/^[\w-]{10,32}$/.test(cid) || (expected && expected!==cid) ||
+        !['Search','Featured'].includes(source) ||
+        (byCode ? item.query_type!=='code' || item.code!==q.toUpperCase() || item.route_mode!=='code_exact'
+                : item.query_type!=='content_id' || cid!==q ||
+                  !(yt?['generic_fallback']:['generic_fallback','published_clone']).includes(item.route_mode))) {
+      throw Error('Invalid selection');
+    }
+    const url = new URL(item.target_url), fields = url.searchParams;
+    if (url.origin+url.pathname!==base || url.username || url.password || url.hash ||
+        Array.from(fields).length!==2 || fields.get('af_dp')!==cid ||
+        !/^[\w-]{1,128}$/.test(fields.get('af_c_id')||'')) throw Error('Invalid destination');
+    let tl = '';
+    if (visit && window.crypto?.subtle) {
+      try {
+        const key=[visit,source,item.route_mode,byCode?q.toUpperCase():'',cid].join('|');
+        const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+        tl=Array.from(new Uint8Array(hash,0,12),x=>x.toString(16).padStart(2,'0')).join('');
+        fields.set('af_adset',(yt?'-yl2-':'-tl2-')+tl);
+      } catch (_) { tl=''; }
+    }
+    if (page.arm!=='c') return {...item,tl,target_url:url.href};
+    const cfg=config.settings;
+    if (cfg.source!==base || String(cfg.row.stid)!==site) throw Error('Invalid site');
+    const direct=makeOneLink(cfg.row,cfg.pixel,fields,'',Date.now());
+    return {...item,tl,target_url:direct};
   }
   function closeSuggest() {suggest.hidden=true;suggest.replaceChildren();}
   function cancel() {

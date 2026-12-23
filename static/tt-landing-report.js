@@ -5,6 +5,7 @@
   if (!panel) return;
   const outcomes=['tracked','eligible','activations','activated_visits','activation_rate','orders','iap','iaa','revenue'];
   const metrics = {
+    site: ['pv','converted','site_installs','site_orders','site_iap','site_iaa','site_revenue','site_status'],
     outcomes: ['pv','converted',...outcomes],
     lookup: ['pv','uv','page_error','search','featured','other','search_uv','hit','miss','limited','failed','rate','matched'],
     actions: ['ready','lists','guide','invalid','attempts','ui_errors','shown','continued','opened','outbound','click_rate','submitted','empty','converted','visit_rate']
@@ -12,13 +13,14 @@
   const allowed = new Set(['start','end','owner','platform','drama','channel','link_type','language','publish_template','search']);
   const fmt = (k,v) => {
     if (v == null) return '—';
-    if (['iap','iaa','revenue'].includes(k)) return '$'+Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
+    if (k==='site_status') return v;
+    if (['iap','iaa','revenue'].includes(k.replace(/^site_/,''))) return '$'+Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
     return Number(v).toLocaleString('zh-CN') + (['rate','click_rate','visit_rate','activation_rate'].includes(k) ? '%' : '');
   };
   const date = s => s ? s.replace('T',' ').replace('Z',' UTC') : '尚无数据';
   const node = (tag, str) => { const item=document.createElement(tag); item.textContent=str; return item; };
   let base, authFailure, ctrl, data, page=0, group='day', term='', firstAnchor=true;
-  el('view').value='outcomes';
+  let preferredView='site';
   const cuts = new Map();
   const pageSize=25;
 
@@ -49,7 +51,13 @@
   }
   function summary() {
     const t=data.total.metrics;
-    el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound','activations','revenue'].map(k => {
+    const option=el('view').querySelector('option[value="site"]');
+    const available=!!(option && data.columns.site_installs);
+    if (option) option.hidden=option.disabled=!available;
+    el('view').value=preferredView==='site' && !available?'outcomes':preferredView;
+    const site=el('view').value==='site';
+    const amounts=site?['site_installs','site_iap','site_revenue']:['activations','revenue'];
+    el('kpis').replaceChildren(...['pv','uv','search','rate','featured','outbound',...amounts].map(k => {
       const card=node('div',''); card.append(node('span',data.columns[k]),node('strong',outcomeText(k,t))); return card;
     }));
     const select=el('group');
@@ -64,6 +72,13 @@
     if (data.edge_delivery?.last_received) notes.push('CDN 访问日志最近接收于 '+date(data.edge_delivery.last_received)+'，近期数据可能随日志补齐');
     el('coverage').textContent=notes.join('。')+'。';
     const status=[];
+    if (site) {
+      status.push('安装和收入按 TikTok 全渠道的 UTC 发生日统计，访问和出站仅统计中间页');
+      if (data.visits_since && base.get('start')<data.visits_since.slice(0,10)) status.push('本表渠道账单从 '+data.visits_since.slice(0,10)+' 起汇总');
+      if (t.site_status!=='已结算') status.push('渠道账单'+t.site_status+'，合计仅含已回传数据');
+    } else if (el('view').value==='outcomes') {
+      status.push('仅统计可核对的中间页转化，激活和后续收入归回 UTC 出站日');
+    }
     if (data.total.history!=='full') status.push(data.total.history==='none'?'所选期间没有可用日志':'所选期间日志仅覆盖部分时段，合计为已观测数量');
     if (data.total.telemetry!=='full') status.push(data.total.telemetry==='none'?'所选期间尚无页面互动采集':'页面互动仅覆盖部分时段');
     if (data.scoped) status.push('当前范围展示可唯一归属的记录');
@@ -119,7 +134,7 @@
     }
   }
   el('group').addEventListener('change',()=>{group=el('group').value;void refresh();});
-  el('view').addEventListener('change',table);
+  el('view').addEventListener('change',()=>{preferredView=el('view').value;if(data){summary();table();}});
   el('controls').addEventListener('submit',e=>{e.preventDefault();term=el('term').value.trim();void refresh();});
   el('prev').addEventListener('click',()=>{if(page){--page;table();}});
   el('next').addEventListener('click',()=>{if(data && (page+1)*pageSize<data.rows.length){++page;table();}});
@@ -128,7 +143,8 @@
     const keys=Object.keys(data.columns);
     const quote=value=>{let s=String(value??'');if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
     const coverage={full:'完整',partial:'部分时段',none:'未采集'};
-    const lines=[[data.dimensions[group],'分组值','日志覆盖','互动覆盖',...keys.map(k=>data.columns[k])],
+    const header=k=>(outcomes.includes(k)?'出站日 · ':'')+data.columns[k];
+    const lines=[[data.dimensions[group],'分组值','日志覆盖','互动覆盖',...keys.map(header)],
       ...data.rows.map(row=>[row.label,row.key,coverage[row.history],coverage[row.telemetry],...keys.map(k=>row.metrics[k])])];
     const blob=new Blob(['\uFEFF',lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TT中间页_'+base.get('start')+'_'+base.get('end')+'_'+group+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
