@@ -6,7 +6,7 @@ from unittest.mock import patch
 import engine
 import ads_source as src
 
-class AdTest(unittest.TestCase):
+class Fixture(unittest.TestCase):
     def setUp(self):
         root=tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -31,6 +31,7 @@ class AdTest(unittest.TestCase):
         return {k:dict(id=k,account_id='9999',creative=dict(actor_id='45678',effective_object_story_id=post))
                 for k in self.data}
 
+class AdTest(Fixture):
     def test_match(self):
         self.put([*self.rows,('12345','act_9999','7890',17,1)])
         self.assertEqual([tuple(x) for x in self.db.execute('select aid,brand,operator from ads')],[('12346','1479','803')])

@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import os
 import re
-import sqlite3
 import time
 
 import requests
@@ -37,6 +36,7 @@ def setup():
       day TEXT, cost REAL, page TEXT DEFAULT '', post TEXT DEFAULT '',
       checked INTEGER DEFAULT 0, due INTEGER DEFAULT 0, error TEXT DEFAULT '');
     CREATE INDEX IF NOT EXISTS ads_due ON ads(due,operator);
+    CREATE INDEX IF NOT EXISTS ads_start ON ads(brand,due,cost DESC);
     CREATE INDEX IF NOT EXISTS ads_story ON ads(post,brand,day);
     CREATE TABLE IF NOT EXISTS posts(
       post TEXT PRIMARY KEY, page TEXT, through TEXT, priority REAL,
@@ -58,7 +58,7 @@ def connection():
     if (env['FB_AUTO_MYSQL_HOST'],env['FB_AUTO_MYSQL_PORT']) != ('101.32.56.53','63350'):
         raise Fault('readonly_source')
     c = pymysql.connect(host=env['FB_AUTO_MYSQL_HOST'],port=63350,user=env['FB_AUTO_MYSQL_USER'],
-        password=env['FB_AUTO_MYSQL_PASSWORD'],db='kunlunads_dev',charset='utf8mb4',
+        password=env['FB_AUTO_MYSQL_PASSWORD'],database='kunlunads_dev',charset='utf8mb4',
         connect_timeout=5,read_timeout=14,write_timeout=6,autocommit=True)
     with c.cursor() as q:
         q.execute('SET SESSION MAX_EXECUTION_TIME=8500')
@@ -221,9 +221,9 @@ def map_rows(db,rows,data,error):
                 continue
             db.execute("""update ads set page=?,post=?,checked=?,due=?,error='' where aid=?""",
                        (g,p,now,now+21600,m['aid']))
-            db.execute("""insert into posts(post,page,through,priority) values(?,?,?,?)
+            db.execute("""insert into posts(post,page,through,priority,due) values(?,?,?,?,?)
                on conflict(post) do update set through=max(through,excluded.through),
-               priority=max(priority,excluded.priority)""",(p,g,m['day'],m['cost']))
+               priority=max(priority,excluded.priority)""",(p,g,m['day'],m['cost'],now))
             db.execute('insert or replace into history values(?,?,?,?,?)',(p,m['brand'],m['aid'],m['acct'],m['buyer']))
 
 
@@ -240,8 +240,12 @@ def mapper(stop):
     with closing(engine.ledger('fb')) as db,futures.ThreadPoolExecutor(max_workers=4) as pool:
         while not stop.is_set():
             try:
-                rows=db.execute("""select * from ads indexed by ads_due where due<=? and day>=?
-                  order by due,operator limit 2400""",(NOW(),day(3))).fetchall()
+                rows=[]
+                for brand in BRANDS:
+                    for op,n in (('due=0',1500),('due>0 and due<=?',500)):
+                        args=(brand,day(3)) if op=='due=0' else (brand,day(3),NOW())
+                        rows.extend(db.execute("select * from ads indexed by ads_start where brand=? and day>=? and "+
+                            op+" order by due,cost desc limit "+str(n),args).fetchall())
                 if not rows:
                     stop.wait(5)
                     continue
