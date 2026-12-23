@@ -1,0 +1,240 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "DramaWave 短剧投放文案接口（FB / TT）",
+    "version": "1.0.0",
+    "description": "首版仅支持剧库产品 1479。使用香港内网和原 Page 画像接口的服务端凭据。接口只取稿，无需回传广告创建结果。"
+  },
+  "paths": {
+    "/api/integrations/v2/drama-ad-copies": {
+      "post": {
+        "summary": "批量取得短剧广告标题和正文",
+        "operationId": "getDramaAdCopies",
+        "description": "建队时按输入位置分别随机取一对标题正文。同剧可重复，允许抽中相同文案。每批 1 至 100 条，JSON 不超过 64 KiB。调用端建议总超时 2 秒，异常或超时保留原文案。",
+        "security": [
+          {
+            "publisherBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "product_id",
+                  "platform",
+                  "items"
+                ],
+                "properties": {
+                  "external_task_id": {
+                    "type": "string",
+                    "description": "可选的批次关联标识，传入时原样返回。重复调用仍会重新取稿。",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "product_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "剧库产品编号，DramaWave 示例为 1479。",
+                    "enum": [
+                      1479
+                    ]
+                  },
+                  "platform": {
+                    "type": "string",
+                    "description": "同一批次只请求一个渠道。",
+                    "minLength": 1,
+                    "enum": [
+                      "fb",
+                      "tt"
+                    ]
+                  },
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "drama_id",
+                        "language"
+                      ],
+                      "properties": {
+                        "drama_id": {
+                          "type": "string",
+                          "description": "剧库 content_id，区分大小写。不要传资源 ID、series_code 或剧库行号。",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "pattern": "^[!-~]+$"
+                        },
+                        "language": {
+                          "type": "string",
+                          "description": "实际目标剧目语言码，如 en、es、zh-tw。请与剧库一致。",
+                          "minLength": 1
+                        },
+                        "drama_name": {
+                          "type": "string",
+                          "description": "可选。仅提供已经确认是目标语言的剧名，供新剧首次请求套用模板。",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "example": {
+                "product_id": 1479,
+                "platform": "fb",
+                "items": [
+                  {
+                    "drama_id": "psCnOAumkq",
+                    "language": "en"
+                  },
+                  {
+                    "drama_id": "Tw97gM0uVz",
+                    "language": "en"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "按请求顺序等量返回，重复项保留。示例展示三种来源，均为示意数据。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "results"
+                  ],
+                  "properties": {
+                    "external_task_id": {
+                      "type": "string",
+                      "description": "原样返回业务批次标识。",
+                      "minLength": 1
+                    },
+                    "results": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "drama_id",
+                          "language",
+                          "title",
+                          "body",
+                          "source"
+                        ],
+                        "properties": {
+                          "drama_id": {
+                            "type": "string",
+                            "description": "剧库 content_id，区分大小写。不要传资源 ID、series_code 或剧库行号。 无效条目可能为空字符串。"
+                          },
+                          "language": {
+                            "type": "string",
+                            "description": "目标广告的文案语言，使用双方约定的语言码，如 en、es、pt-BR。 无效条目可能为空字符串。"
+                          },
+                          "title": {
+                            "type": "string",
+                            "description": "与 body 配套保存的广告标题。",
+                            "minLength": 1
+                          },
+                          "body": {
+                            "type": "string",
+                            "description": "与 title 配套保存的广告正文。",
+                            "minLength": 1
+                          },
+                          "source": {
+                            "type": "string",
+                            "description": "ai 为预生成成稿，template 为按同语言剧名套用模板，default 表示沿用调用方现有默认文案。",
+                            "minLength": 1,
+                            "enum": [
+                              "ai",
+                              "template",
+                              "default"
+                            ]
+                          },
+                          "copy_id": {
+                            "type": "string",
+                            "description": "文案版本标识。AI 成稿必返，其他来源可省略。",
+                            "minLength": 1
+                          },
+                          "reason": {
+                            "type": "string",
+                            "description": "降级原因可能是 copy_pending、invalid_item 或 no_ready_copy。",
+                            "minLength": 1
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "results": [
+                    {
+                      "drama_id": "psCnOAumkq",
+                      "language": "en",
+                      "title": "A Mother’s Fight",
+                      "body": "Sophia seeks revenge on Vincent after he betrayed her.",
+                      "source": "ai",
+                      "copy_id": "1479-psCnOAumkq-en-fb-42"
+                    },
+                    {
+                      "drama_id": "Tw97gM0uVz",
+                      "language": "en",
+                      "title": "Contract Bride",
+                      "body": "Adam suspects Nina wants money; can she prove otherwise?",
+                      "source": "ai",
+                      "copy_id": "1479-Tw97gM0uVz-en-fb-63"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式或必填项错误。记录异常，本轮用原文案。"
+          },
+          "401": {
+            "description": "调用凭据无效。记录异常，本轮用原文案。"
+          },
+          "403": {
+            "description": "调用方没有权限。记录异常，本轮用原文案。"
+          },
+          "503": {
+            "description": "服务暂不可用。本轮用原文案，不在队列创建过程中重试。"
+          },
+          "404": {
+            "description": "检查调用路径。"
+          },
+          "405": {
+            "description": "请使用 POST。"
+          },
+          "413": {
+            "description": "请求体超出 64 KiB，请缩小批次。"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "publisherBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "http://10.89.0.125:8944",
+      "description": "香港发布机内网"
+    }
+  ]
+}
