@@ -163,6 +163,53 @@ class Attribution(unittest.TestCase):
         self.assertEqual(self.view()['rows'],[])
         self.assertIsNone(self.view()['total']['metrics']['activations'])
 
+    def test_site_totals_use_event_day_before_marker_and_identity_filters(self):
+        self.reader.query.return_value=[
+            bill('install'),bill('install',t0=1),
+            bill('install',owner='second',token=''),bill('install',owner=None,token=''),
+            bill('af_purchase',units=1675200),bill('af_purchase',t0=1,units=10000),
+            bill('af_purchase',owner='earlier',token='',installed=WHEN-86400,units=134800),
+            bill('af_purchase',owner=None,token='',units=2059600),
+            bill('ad_revenue',ts=START,units=24255),bill('ad_revenue',owner=None,token='',ts=START,units=42943)]
+        refresh(self.reader,self.root,FIRST_DAY)
+        data=self.view(platform=['tiktok'])
+        m=data['rows'][0]['metrics']
+        self.assertEqual(m,data['total']['metrics'])
+        self.assertEqual((m['site_installs'],m['site_orders'],m['site_iap'],m['site_iaa'],
+                          m['site_revenue'],m['site_status']),(3,3,386.96,6.7198,393.6798,'已结算'))
+        self.assertEqual((m['activations'],m['orders'],m['iap'],m['iaa']),(1,1,167.52,2.4255))
+        self.assertEqual(m['activation_rate'],33.33)
+        self.assertNotIn('site_days',data)
+        for args in [dict(actor=dict(self.admin,role='user',user_id='author')),
+                     dict(actor=dict(self.admin,tenant_key='other')),dict(platform=['youtube']),
+                     dict(search=['story']),dict(drama=['StoryABCDE']),dict(term=['AB12']),
+                     dict(owner=['author']),dict(by=['source']),dict(cut=['source:Search'])]:
+            self.assertNotIn('site_iap',json.dumps(self.view(**args)))
+        self.assertEqual(self.view(cut=['day:'+DAY])['total']['metrics']['site_installs'],3)
+
+    def test_site_revenue_stays_on_purchase_day_and_pending_ads_are_not_zero(self):
+        tomorrow=(FIRST_DAY+timedelta(days=1)).isoformat()
+        self.reader.query.side_effect=[
+            [bill('install'),bill('af_purchase',units=5000),bill('ad_revenue',units=11,ts=START)],
+            [bill('af_purchase',ts=WHEN+86400,units=4000,t0=1)]]
+        refresh(self.reader,self.root,FIRST_DAY+timedelta(days=1))
+        def query(a,b):
+            return render(self.admin,dict(start=[a],end=[b]),path=self.path,catalog=self.catalog)
+        both=query(DAY,tomorrow)
+        first,second=[r['metrics'] for r in both['rows']]
+        self.assertEqual((first['iap'],first['site_iap'],second['site_iap']),(0.9,0.5,0.4))
+        self.assertIsNone(second['site_iaa'])
+        self.assertIn('暂估',second['site_status'])
+        self.assertIn('广告待回传',second['site_status'])
+        self.assertEqual(both['total']['metrics']['site_revenue'],0.9011)
+        self.assertEqual(query(tomorrow,tomorrow)['total']['metrics']['site_revenue'],0.4)
+        snap=self.root/SNAPSHOT
+        prior=json.loads(snap.read_text())
+        del prior['site_days']
+        snap.write_text(json.dumps(prior))
+        m=self.view()['total']['metrics']
+        self.assertEqual((m['site_iap'],m['site_status'],m['iap']),(None,'待回传',0.9))
+
     def test_no_receipts_or_pending_do_not_mean_zero(self):
         self.assertIsNone(self.view()['total']['metrics']['activations'])
         self.reader.query.return_value=[bill('install',t0=1,token='',ts=WHEN-60)]

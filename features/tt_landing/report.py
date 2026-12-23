@@ -33,6 +33,8 @@ OUTCOMES = dict(tracked='带标识出站访问', eligible='可核对出站访问
                 activated_visits='已激活出站访问', activation_rate='出站激活率', orders='内购笔数',
                 iap='内购收入（USD）', iaa='广告收入（USD）', revenue='归因收入（USD）')
 METRICS.update(OUTCOMES)
+SITE_DAY = dict(site_installs='渠道安装', site_orders='渠道内购笔数', site_iap='渠道内购收入（USD）',
+                site_iaa='渠道广告收入（USD）', site_revenue='渠道总收入（USD）', site_status='账单状态')
 # The separate YouTube scope adapter validates the original visit marker.
 # It is an internal log field, never a reporting dimension.
 ABC_ARMS = frozenset(('abc_a', 'abc_b', 'abc_c'))
@@ -235,6 +237,29 @@ class Totals:
         return result
 
 
+def channel_metrics(records):
+    """Combine only selected UTC event days, in 1/10000 USD until display."""
+    known = [day for day in records if day is not None]
+    if not known:
+        return dict(dict.fromkeys(SITE_DAY), site_status='待回传')
+    installs = [d['installs'] for d in known if d['installs'] is not None]
+    iap = sum(d['iap'] for d in known)
+    ads = [d['iaa'] for d in known if d['iaa'] is not None]
+    status = []
+    if len(known) < len(records):
+        status.append('部分日期待回传')
+    if len(installs) < len(known):
+        status.append('安装待回传')
+    if any(d['provisional'] for d in known):
+        status.append('暂估')
+    if len(ads) < len(known):
+        status.append('广告待回传')
+    return dict(site_installs=sum(installs) if installs else None,
+                site_orders=sum(d['orders'] for d in known), site_iap=iap/10000,
+                site_iaa=sum(ads)/10000 if ads else None, site_revenue=(iap+sum(ads))/10000,
+                site_status=' · '.join(status) or '已结算')
+
+
 def options(query):
     q = dict(query)
     group = q.pop('by',['day'])
@@ -376,10 +401,22 @@ def render(actor, query, *, path=DB, warehouse=DEFAULT_ROOT, catalog=None, scope
         rows.sort(key=lambda r:r['key'])
     else:
         rows.sort(key=lambda r:-(sum(r['metrics'][k] or 0 for k in ('pv','search','featured','outbound','attempts','ready'))))
-    return dict(by=group, dimensions=DIM, columns=METRICS, rows=rows,
+    columns = METRICS
+    overall = summary(total,start,end,page=has_page,cohort=cohort)
+    # Whole-site receipts have no reliable publisher or page dimensions.
+    # Never serialize these totals for personal, filtered or YouTube reports.
+    if (not youtube and admin_site and group == 'day' and 'tiktok' in params['platforms']
+            and not (term or params['search']) and cuts.keys() <= {'day'}
+            and not any(v for k,v in params['filters'].items() if k != 'platform')):
+        site = outcomes.get('site_days', {})
+        columns = {**METRICS, **SITE_DAY}
+        for row in rows:
+            row['metrics'].update(channel_metrics([site.get(row['key'])]))
+        overall['metrics'].update(channel_metrics([site.get(row['key']) for row in rows]))
+    return dict(by=group, dimensions=DIM, columns=columns, rows=rows,
                 visits_since=first or None, in_range=in_range,
                 outcomes={k:outcomes.get(k) for k in ('through','refreshed','iaa_day','since')},
-                total=summary(total,start,end,page=has_page,cohort=cohort),
+                total=overall,
                 first=history[0][0] if history else None, through=history[-1][1] if history else None,
                 tracking_since=telemetry[0][0] if telemetry else None, site_visible=admin_site, scoped=scoped_only,
                 edge_delivery=edge_delivery)
