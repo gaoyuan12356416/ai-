@@ -111,22 +111,80 @@ def _probe(config,path):
     if not math.isfinite(duration) or duration<=0: raise PrepareWorkerError("fb_gpu_probe_failed","media duration invalid",502)
     return {"duration":duration,"has_audio":audio is not None,"video":video,"audio":audio}
 
+def _still_png(path):
+    # APNG declares acTL before image data. Unknown inputs keep their loop.
+    try:
+        with Path(path).open("rb") as f:
+            header = f.read(65536)
+    except OSError:
+        return False
+    if not header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    pos = 8
+    while pos + 8 <= len(header):
+        chunk = header[pos + 4:pos + 8]
+        if chunk in (b"acTL", b"IDAT"):
+            return chunk == b"IDAT"
+        pos += 12 + int.from_bytes(header[pos:pos + 4], "big")
+    return False
+
+
 def build_command(config,source,output,info,recipe,assets):
     width, height = canvas(getattr(config, "profile", None))
     source_overlay=validate_source_overlay(recipe)
     rotation=int(recipe["rotation_millidegrees"])/1000; scale=int(recipe["scale_bp"])/10000; opacity=int(recipe["tint_opacity_bp"])/10000
-    command=[config.ffmpeg,"-y","-nostdin","-hide_banner","-loglevel","error","-i",str(source),"-loop","1","-i",str(assets["border"]),"-stream_loop","-1","-c:v","libvpx-vp9","-i",str(assets["opacity_video"]),"-stream_loop","-1","-c:v","libvpx-vp9","-i",str(assets["corners"]),"-loop","1","-i",str(assets["tint"])]
+    cpu = getattr(config, "video_encoder", None) == "libx264" and config.compositor_backend == LEGACY
+    still = {k: cpu and _still_png(assets[k]) for k in ("border", "tint")}
+    command = [config.ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source)]
+    for k in ("border", "opacity_video", "corners", "tint"):
+        if k not in still:
+            command += ["-stream_loop", "-1", "-c:v", "libvpx-vp9"]
+        elif not still[k]:
+            command += ["-loop", "1"]
+        command += ["-i", str(assets[k])]
     if not info["has_audio"]: command += ["-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=48000"]
     audio="0:a:0" if info["has_audio"] else "5:a:0"
-    graph=(f"[0:v]setpts=PTS-STARTPTS,fps=30,split=2[backraw][mainraw];[backraw]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1,format=rgba[back];[mainraw]scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba,scale=w='trunc(iw*%.4f/2)*2':h='trunc(ih*%.4f/2)*2':flags=lanczos,rotate=%.6f*PI/180:ow=rotw(iw):oh=roth(ih):c=black@0[main];[back][main]overlay=(W-w)/2:(H-h)/2:shortest=1:eof_action=repeat[base];[4:v]scale={width}:{height}:flags=lanczos,format=rgba,colorchannelmixer=aa=%.4f,fps=30,setpts=PTS-STARTPTS[tint];[2:v]scale={width}:{height}:flags=lanczos,format=rgba,fps=30,setpts=PTS-STARTPTS[opacity];[1:v]scale={width}:{height}:flags=lanczos,format=rgba,fps=30,setpts=PTS-STARTPTS[border];[3:v]scale={width}:{height}:flags=lanczos,format=rgba,fps=30,setpts=PTS-STARTPTS[corners];[base][tint]overlay=0:0:shortest=1:eof_action=repeat[o1];[o1][opacity]overlay=0:0:shortest=1:eof_action=repeat[o2];[o2][border]overlay=0:0:shortest=1:eof_action=repeat[o3];[o3][corners]overlay=0:0:shortest=1:eof_action=repeat,format=yuv420p[v]")%(scale,scale,rotation,opacity)
+
+    # The ghost and background use the same crop. Share its pixels on CPU.
+    crop = (f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height},setsar=1,format=rgba")
+    split = "split=2[backraw][mainraw]"
+    back = crop + "[back]"
     if source_overlay is not None:
-        graph=graph.replace("split=2[backraw][mainraw]","split=3[backraw][mainraw][sourceraw]",1)
-        graph=graph.removesuffix(",format=yuv420p[v]")+"[composite];"
-        graph+=(f"[sourceraw]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={width}:{height},setsar=1,format=rgba,"
-                "scale=w='trunc(iw*%.4f/2)*2':h='trunc(ih*%.4f/2)*2':flags=lanczos,"
-                "colorchannelmixer=aa=%.4f[sourceghost];"
-                "[composite][sourceghost]overlay=(W-w)/2:(H-h)/2:shortest=1:eof_action=repeat,format=yuv420p[v]")%(source_overlay["scale_bp"]/10000,source_overlay["scale_bp"]/10000,source_overlay["opacity_bp"]/10000)
+        if cpu:
+            back = crop + ",split=2[back][sourceraw]"
+        else:
+            split = "split=3[backraw][mainraw][sourceraw]"
+    graph = (f"[0:v]setpts=PTS-STARTPTS,fps=30,{split};[backraw]{back};"
+             f"[mainraw]scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba,"
+             f"scale=w='trunc(iw*{scale:.4f}/2)*2':h='trunc(ih*{scale:.4f}/2)*2':flags=lanczos,"
+             f"rotate={rotation:.6f}*PI/180:ow=rotw(iw):oh=roth(ih):c=black@0[main];"
+             "[back][main]overlay=(W-w)/2:(H-h)/2:shortest=1:eof_action=repeat[base];")
+    # Framesync repeats one pre-scaled still. Motion layers retain their FPS
+    # and end conditions, and the main stream still determines video length.
+    layers = ((4, "tint"), (2, "opacity"), (1, "border"), (3, "corners"))
+    for i, name in layers:
+        graph += f"[{i}:v]scale={width}:{height}:flags=lanczos,format=rgba,"
+        if name == "tint":
+            graph += f"colorchannelmixer=aa={opacity:.4f},"
+        if not still.get(name):
+            graph += "fps=30,"
+        graph += f"setpts=PTS-STARTPTS[{name}];"
+    previous = "base"
+    for i, (_, name) in enumerate(layers, start=1):
+        shortest = 0 if still.get(name) else 1
+        graph += f"[{previous}][{name}]overlay=0:0:shortest={shortest}:eof_action=repeat"
+        if i < len(layers):
+            previous = f"o{i}"
+            graph += f"[{previous}];"
+    if source_overlay is not None:
+        graph += "[composite];[sourceraw]" + ("" if cpu else crop + ",")
+        ghost_scale = source_overlay["scale_bp"] / 10000
+        graph += (f"scale=w='trunc(iw*{ghost_scale:.4f}/2)*2':h='trunc(ih*{ghost_scale:.4f}/2)*2':flags=lanczos,"
+                  f"colorchannelmixer=aa={source_overlay['opacity_bp']/10000:.4f}[sourceghost];"
+                  "[composite][sourceghost]overlay=(W-w)/2:(H-h)/2:shortest=1:eof_action=repeat")
+    graph += ",format=yuv420p[v]"
     # The validated source duration already bounds output via -t; apad fills
     # short or missing audio. Output -shortest can stall before that bound with
     # padded audio, so retain the explicit duration as the output stop condition.

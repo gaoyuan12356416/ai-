@@ -58,11 +58,19 @@ def cpu_thread_command(command):
     for flag in ("-filter_threads", "-filter_complex_threads"):
         if flag not in result:
             result[1:1] = [flag, "4"]
-    # Bound each decoder and the encoder. These are per-stream FFmpeg options.
+    # Do not override the FB software renderer's narrower layer limits.
+    # FFmpeg applies the last -threads in each input/output option group.
     indices = [i for i, value in enumerate(result) if value == "-i"]
-    for index in reversed(indices):
+    start = 1
+    missing = []
+    for end in [*indices, len(result) - 1]:
+        group = result[start:end]
+        thread_args = [group[i+1] for i, x in enumerate(group[:-1]) if x == "-threads"]
+        if not thread_args or thread_args[-1] not in ("1", "2", "3", "4"):
+            missing.append(end)
+        start = end + 2
+    for index in reversed(missing):
         result[index:index] = ["-threads", "4"]
-    result[-1:-1] = ["-threads", "4"]
     return result
 
 
@@ -468,7 +476,10 @@ class NodeExecutors:
                 previous = getattr(context, "phase_name", "prepare")
                 selected = phase
                 if name == "runner":
-                    selected = "render" if args and "ffmpeg" in Path(str(args[0][0])).name.lower() else "probe"
+                    command = args[0] if args else ()
+                    native = tuple(command[1:3]) == ("-m", "features.random_gpu.native_pipeline")
+                    transcode = command and "ffmpeg" in Path(str(command[0])).name.lower()
+                    selected = "render" if native or transcode else "probe"
                     check = getattr(processor, "execution_check", None)
                     if check:
                         kwargs["progress_check"] = check
