@@ -1,4 +1,4 @@
-"""Split the four channels, update immutable sidebar references and pause the browser page."""
+"""Restore the original sidebar cards and delegate selection to shared navigation."""
 from hashlib import sha256
 import json
 import os
@@ -11,10 +11,17 @@ SOURCE = Path(__file__).resolve().parents[2] / "static"
 BASE = SOURCE.parent.parent
 PLAN = BASE / "sidebar-changes.json"
 ROOTS = [Path("/root/drama_material_service/static"), Path("/usr/share/nginx/html")]
-OLD = "ec765d58fe88884a8f827b9864663147304dcb6cb0dbbdb4217298f0934b2a93"
+OLD = "2269ee997c72e3b535d492942008d02d12e05de333314e3e1987af7e5182a8fb"
 PIN = b'src="/quick-nav.js?v=' + OLD[:12].encode() + b'"'
-BROWSER = "browser-identities.html"
-BROWSER_OLD = "5d62eb859d2df0fde7635a932b294d322a697732a8ae65c9d40fc3c5a4d12a9c"
+# The live shells contain independent releases. Apply only the navigation diff.
+SHELL_EDITS = (
+    (b'window.QuickNav?.setActive?.(els.quickNav, activeKey);',
+     b'if (window.QuickNav?.setActive) return window.QuickNav.setActive(els.quickNav, activeKey);'),
+    (b'navButton?.closest(".nav-group")?.classList.remove("collapsed");',
+     b'if (!window.QuickNav?.setActive) navButton?.closest(".nav-group")?.classList.remove("collapsed");'),
+    (b'els.quickNav.dataset.rendered = "1";\n      markQuickNavActive(activeKey);',
+     b'els.quickNav.dataset.rendered = "1";'),
+)
 LINK = "x-tag-auto-publish-runs.html"
 
 
@@ -35,21 +42,21 @@ def changes():
         original = page.read_bytes()
         require(not page.is_symlink() and digest(original) == OLD, page)
         yield page, original, script
-    paused = Path(__file__).with_name("browser-paused.html").read_bytes()
     replacement = b'src="/quick-nav.js?v=' + version.encode() + b'"'
     for root in ROOTS:
-        browser = root / BROWSER
-        original = browser.read_bytes()
-        require(not browser.is_symlink() and digest(original) == BROWSER_OLD, browser)
-        yield browser, original, paused
         for page in sorted(root.glob("*.html")):
             original = page.read_bytes()
             if PIN not in original:
                 continue
             require(original.count(PIN) == 1, page)
             if page.is_symlink():
-                require(page.name == LINK and page.resolve().parent == BASE.parent / "navigation-20261223", page)
-            yield page, original, original.replace(PIN, replacement)
+                require(page.name == LINK and page.resolve().parent == BASE.parent / "navigation-20261223-channels", page)
+            updated = original.replace(PIN, replacement)
+            if page.name in ("index.html", "drama-synthesis.html"):
+                for old, new in SHELL_EDITS:
+                    require(updated.count(old) == 1, page)
+                    updated = updated.replace(old, new)
+            yield page, original, updated
 
 
 def matches(row, stage):
@@ -121,7 +128,7 @@ def main(mode):
         row = dict(path=str(path), backup=str(backup), mode=stat.S_IMODE(info.st_mode),
                    uid=info.st_uid, gid=info.st_gid, before=digest(before), after=digest(after))
         if path.is_symlink():
-            row.update(before_link=os.readlink(path), after_link=str(BASE.parent / "navigation-20261223-channels" / LINK))
+            row.update(before_link=os.readlink(path), after_link=str(BASE.parent / "navigation-20261223-cards" / LINK))
         (BASE / backup).write_bytes(before)
         require(digest((BASE / backup).read_bytes()) == row["before"] and matches(row, "before"), path)
         rows.append(row)

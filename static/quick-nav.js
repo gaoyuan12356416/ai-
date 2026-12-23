@@ -484,87 +484,93 @@
   let navCache = null;
   let styleInjected = false;
   // Open the current page's group on entry; retain explicit toggles across renders.
-  const expandedGroups = new Set();
-  const activeKeys = new WeakMap();
+  const navStates = new WeakMap();
+
+  function stateFor(root) {
+    if (!navStates.has(root)) navStates.set(root, { expanded: new Set() });
+    return navStates.get(root);
+  }
 
   function injectStyle() {
     if (styleInjected) return;
     styleInjected = true;
     const style = document.createElement("style");
     style.textContent = `
-      .quick-nav-root {
-        display: grid; align-content: start; grid-template-columns: minmax(0,1fr);
-        gap: 5px; color: #edf3ff; min-width: 0;
+      .quick-nav-root,
+      .nav { display: grid; gap: 10px; }
+      .quick-nav-root .nav-group,
+      .nav .nav-group {
+        display: grid;
+        gap: 6px;
+        border-radius: 16px;
+        padding: 6px;
+        background: rgba(255,255,255,.04);
       }
-      .quick-nav-root *, .quick-nav-root *::after { box-sizing: border-box; }
-      .quick-nav-root [hidden] { display: none !important; }
-      .quick-nav-root .qn-search {
-        position: relative; display: flex; align-items: center; margin: 0 0 9px;
-        color: #acbfdc;
+      .quick-nav-root .nav-parent,
+      .nav .nav-parent {
+        width: 100%;
+        min-height: 36px;
+        border: 0;
+        background: transparent;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        color: rgba(237,243,255,.86);
+        font: inherit;
+        font-weight: 800;
+        padding: 10px 12px;
+        cursor: pointer;
+        border-radius: 12px;
+        text-align: left;
       }
-      .quick-nav-root .qn-search svg { position: absolute; left: 12px; pointer-events: none; }
-      .quick-nav-root .qn-search input {
-        display: block; width: 100%; min-width: 0; height: 38px; margin: 0;
-        border-radius: 9px; border: 1px solid rgba(192,211,249,.21);
-        padding: 6px 10px 6px 37px; font: inherit; font-size: 14px;
-        color-scheme: dark; background: rgba(0,10,32,.18); color: #fff;
+      .quick-nav-root .nav-parent:hover,
+      .nav .nav-parent:hover { background: rgba(255,255,255,.07); }
+      .quick-nav-root .nav-parent::after,
+      .nav .nav-parent::after {
+        content: "\\203A";
+        color: rgba(237,243,255,.62);
+        font-size: 20px;
+        line-height: 1;
+        transition: transform .18s ease;
+        transform: rotate(90deg);
       }
-      .quick-nav-root .qn-search input::placeholder { color: #acbfdc; }
-      .quick-nav-root :is(button,a,input):focus-visible {
-        outline: 2px solid #91bcff; outline-offset: -2px;
+      .quick-nav-root .nav-group.collapsed .nav-parent::after,
+      .nav .nav-group.collapsed .nav-parent::after { transform: rotate(0deg); }
+      .quick-nav-root .nav-children,
+      .nav .nav-children { display: grid; gap: 6px; padding-left: 8px; }
+      .quick-nav-root .nav-group.collapsed .nav-children,
+      .nav .nav-group.collapsed .nav-children { display: none; }
+      .quick-nav-root .nav-item,
+      .nav .nav-item {
+        width: 100%;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        border-radius: 14px;
+        padding: 12px 14px 12px 18px;
+        cursor: pointer;
+        display: block;
+        text-decoration: none;
       }
-      .quick-nav-root .nav-group {
-        display: grid; grid-template-columns: minmax(0,1fr); gap: 0;
-        border-radius: 11px; padding: 0; background: rgba(255,255,255,.055);
+      .quick-nav-root .nav-item:hover,
+      .nav .nav-item:hover,
+      .quick-nav-root .nav-item.active,
+      .nav .nav-item.active {
+        background: linear-gradient(135deg, rgba(47,102,255,.96), rgba(31,72,201,.96));
+        box-shadow: 0 12px 24px rgba(23, 50, 131, .28);
+        color: #fff;
       }
-      .quick-nav-root .nav-group.collapsed { background: transparent; }
-      .quick-nav-root .nav-group.qn-divider { margin-top: 14px; position: relative; }
-      .quick-nav-root .qn-divider::before {
-        content: ""; position: absolute; top: -10px; left: 8px; right: 8px;
-        height: 1px; background: rgba(188,209,243,.15);
+      .quick-nav-root .nav-item span,
+      .nav .nav-item span {
+        display: block;
+        margin-top: 4px;
+        color: rgba(237,243,255,.64);
+        font-size: 12px;
+        line-height: 1.35;
       }
-      .quick-nav-root .nav-parent {
-        width: 100%; min-height: 44px; border: 0; background: transparent;
-        display: flex; align-items: center; justify-content: start; gap: 11px;
-        color: #e5edfc; font: inherit; font-size: 15px; font-weight: 600;
-        padding: 9px 12px; cursor: pointer; border-radius: 10px; text-align: left;
-      }
-      .quick-nav-root .nav-parent svg { flex: none; color: #a1b9dd; }
-      .quick-nav-root .nav-parent:hover, .quick-nav-root .nav-item:hover {
-        background: rgba(187,209,255,.1); color: #fff;
-      }
-      .quick-nav-root .nav-group:has(.nav-item.active) .nav-parent svg { color: #83b5ff; }
-      .quick-nav-root .collapsed:has(.nav-item.active) .nav-parent {
-        background: rgba(73,135,255,.18); color: #fff;
-      }
-      .quick-nav-root .nav-parent::after {
-        content: ""; width: 7px; height: 7px; margin: 0 4px 3px auto;
-        border-right: 1.7px solid #a9bcda; border-bottom: 1.7px solid #a9bcda;
-        transform: rotate(45deg); transition: transform .15s ease;
-      }
-      .quick-nav-root .nav-group.collapsed .nav-parent::after { transform: rotate(-45deg); margin-bottom: 0; }
-      .quick-nav-root .nav-children { display: grid; gap: 2px; padding: 0 6px 6px; }
-      .quick-nav-root .nav-group.collapsed .nav-children { display: none; }
-      .quick-nav-root .nav-item {
-        display: flex; align-items: center; gap: 10px; min-height: 36px;
-        width: 100%; padding: 8px 8px 8px 13px; color: #ccdaf0; text-decoration: none;
-        background: transparent; cursor: pointer; text-align: left; border-radius: 7px;
-      }
-      .quick-nav-root .nav-item::before {
-        content: ""; width: 4px; height: 4px; border-radius: 50%; flex: none;
-        background: #8199bc;
-      }
-      .quick-nav-root .nav-item.active { background: #285fd5; color: white; }
-      .quick-nav-root .nav-item.active::before { background: #fff; }
-      .quick-nav-root .nav-item strong { font-size: 14px; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
-      .quick-nav-root .nav-item.active strong { font-weight: 600; }
-      .quick-nav-root .qn-empty { font-size: 13px; color: #abc4ea; padding: 6px 12px; }
-      .quick-nav-root.qn-filtering .nav-group .nav-children { display: grid; }
-      .quick-nav-root.qn-filtering .nav-parent { opacity: 1; cursor: default; background: none; }
-      .quick-nav-root.qn-filtering .nav-parent::after { display: none; }
-      @media (pointer: coarse) {
-        .quick-nav-root .nav-item { min-height: 43px; }
-      }
+      .quick-nav-root .nav-item strong,
+      .nav .nav-item strong { display: block; font-size: 14px; line-height: 1.25; }
     `;
     document.head.appendChild(style);
   }
@@ -1037,16 +1043,16 @@
   // The source groups also define API permissions. Organize only the links that
   // passed the original group and item checks, including configured extensions.
   const SECTIONS = [
-    ["pipeline_overview", "监测与巡检", "M3 12h4l3-8 4 16 3-8h4"],
-    ["tiktok_platform", "TikTok 社媒", "M14 3v12a5 5 0 1 1-5-5m5-7c0 3 2.5 6 6 6", "TT"],
-    ["facebook_platform", "Facebook 社媒", "M14 21v-8h3l.6-3.5H14V7.4c0-1 .4-1.4 1.6-1.4H18V3h-3.5C11.4 3 10 5 10 7.6v1.9H7V13h3v8", "FB"],
-    ["x_platform", "X 社媒", "M4 4h4.5L20 20h-4.5ZM4 20l6.7-7.5M13.3 11 20 4"],
-    ["youtube_platform", "YouTube 社媒", "M6 5h12q4 0 4 4v6q0 4-4 4H6q-4 0-4-4V9q0-4 4-4zM10 9l5 3-5 3z", "YT"],
-    ["social_reports", "数据报表", "M4 4v16h17M9 15v-4m5 4V5m5 10V8"],
-    ["partner_libraries", "剧库与选剧", "M3 5h14v14H3zM21 6v12M9 9l4 3-4 3z"],
-    ["production", "素材制作", "M3 5h18v14H3zM3 10h18M9 5l-3 5m9-5-3 5m9-5-3 5"],
-    ["tools", "运营工具", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6"],
-    ["system", "系统设置", "M4 7h3m4 0h9M4 17h9m4 0h3M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0"],
+    ["pipeline_overview", "监测与巡检"],
+    ["tiktok_platform", "TikTok 社媒"],
+    ["facebook_platform", "Facebook 社媒"],
+    ["x_platform", "X 社媒"],
+    ["youtube_platform", "YouTube 社媒"],
+    ["social_reports", "数据报表"],
+    ["partner_libraries", "剧库与选剧"],
+    ["production", "素材制作"],
+    ["tools", "运营工具"],
+    ["system", "系统设置"],
   ];
   const ITEM_SECTIONS = new Map([
     ["commentWatch", "pipeline_overview"], ["fbAdComments", "pipeline_overview"],
@@ -1058,8 +1064,7 @@
   ]);
 
   function sidebarSections(config, auth) {
-    const sections = new Map(SECTIONS.map(([key, label, icon, alias]) =>
-      [key, {key, label, icon, alias, items: []}]));
+    const sections = new Map(SECTIONS.map(([key, label]) => [key, {key, label, items: []}]));
     for (const group of sortItems(config)) {
       if (!visibleFor(auth, group)) continue;
       const items = sortItems(group.items).filter(item => visibleFor(auth, item) && !retiredShortcut(item));
@@ -1073,7 +1078,7 @@
       for (const item of items) {
         const key = ITEM_SECTIONS.get(item.key) || GROUP_SECTIONS.get(group.key) || group.key;
         if (!sections.has(key)) sections.set(key, {key, label: group.label, items: []});
-        sections.get(key).items.push({...item, sourceLabel: group.label});
+        sections.get(key).items.push(item);
       }
     }
     // Put the monitor first and the destructive cleanup tool last.
@@ -1082,73 +1087,25 @@
     return [...sections.values()].filter(section => section.items.length);
   }
 
-  function navIcon(path) {
-    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
-  }
-
-  function renderItem(item, section) {
+  function renderItem(item) {
     let name = item.label;
     if (item.key === "commentWatch" && name === "评论巡检") name = "社媒评论巡检";
     if (item.key === "clipBatches" && name === "制作任务") name = "剪辑制作任务";
-    const aliases = [section.label, item.sourceLabel, section.alias].join(" ");
-    // Keep the description searchable from both the sidebar and the workbench.
-    const description = item.description ? `<span hidden>${escapeHtml(item.description)}</span>` : "";
-    return `<a class="nav-item" data-quick-nav-key="${escapeHtml(item.key)}" data-quick-nav-view="${escapeHtml(item.view)}"
-      data-qn-aliases="${escapeHtml(aliases)}" href="${escapeHtml(navItemHref(item))}" title="${escapeHtml(item.description || name)}">
-      <strong>${escapeHtml(name)}</strong>${description}</a>`;
-  }
-
-  function buildNavHtml(config, options) {
-    const groups = sidebarSections(config, options.auth || {});
-    const divider = groups.find(group => group.key === "tools" || group.key === "system");
-    return groups.map(group => {
-      const open = expandedGroups.has(group.key);
-      const key = escapeHtml(group.key);
-      const icon = group.icon || "M4 6h16M4 12h16M4 18h16";
-      return `<div class="nav-group${open ? "" : " collapsed"}${group === divider ? " qn-divider" : ""}" data-quick-nav-group="${key}">
-        <button class="nav-parent" type="button" aria-expanded="${open}" data-quick-nav-toggle="${key}">${navIcon(icon)}${escapeHtml(group.label)}</button>
-        <div class="nav-children">${group.items.map(item => renderItem(item, group)).join("")}</div>
-      </div>`;
-    }).join("");
-  }
-
-  function filterNav(root) {
-    const words = root.querySelector(".qn-search input").value.trim().toLowerCase()
-      .replace(/^(tiktok|facebook|youtube|tt|fb|yt|x)(?=[\u4e00-\u9fff])/, "$1 ")
-      .split(/\s+/).filter(Boolean);
-    const filtering = words.length > 0;
-    root.classList.toggle("qn-filtering", filtering);
-    root.querySelectorAll(".nav-item").forEach(link => {
-      const text = (link.dataset.qnAliases + " " + link.textContent).toLowerCase();
-      link.hidden = !words.every(word => text.includes(word));
-    });
-    root.querySelectorAll(".nav-group").forEach(group => {
-      group.hidden = filtering && !group.querySelector(".nav-item:not([hidden])");
-      const button = group.querySelector(".nav-parent");
-      button.disabled = filtering;
-      button.setAttribute("aria-expanded", String(filtering || !group.classList.contains("collapsed")));
-    });
-    root.querySelector(".qn-empty").hidden = !!root.querySelector(".nav-item:not([hidden])");
+    const description = item.description ? `<span>${escapeHtml(item.description)}</span>` : "";
+    return `<a class="nav-item" data-quick-nav-key="${escapeHtml(item.key)}" data-quick-nav-view="${escapeHtml(item.view || "")}" href="${escapeHtml(navItemHref(item))}"><strong>${escapeHtml(name || "")}</strong>${description}</a>`;
   }
 
   function drawNav(container, config, options) {
-    let search = container.querySelector(".qn-search input");
-    if (!search) {
-      container.innerHTML = `<label class="qn-search">${navIcon("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6")}
-        <input type="search" placeholder="搜索功能或平台" aria-label="搜索功能或平台" autocomplete="off"></label>
-        <div class="qn-empty" role="status" hidden>没有匹配的功能</div>`;
-      search = container.querySelector(".qn-search input");
-      search.oninput = () => filterNav(container);
-      search.onkeydown = event => {
-        if (event.key === "Enter" && !event.isComposing && search.value.trim()) {
-          event.preventDefault();
-          container.querySelector(".nav-item:not([hidden])")?.click();
-        }
-      };
-    }
-    container.querySelectorAll(".nav-group").forEach(group => group.remove());
-    container.insertAdjacentHTML("beforeend", buildNavHtml(config, options));
-    setActive(container, options.activeKey);
+    const state = stateFor(container);
+    container.innerHTML = sidebarSections(config, options.auth || {}).map(group => {
+      const open = state.expanded.has(group.key);
+      const key = escapeHtml(group.key);
+      return `<div class="nav-group${open ? "" : " collapsed"}" data-quick-nav-group="${key}">
+        <button class="nav-parent" type="button" aria-expanded="${open}" data-quick-nav-toggle="${key}">${escapeHtml(group.label)}</button>
+        <div class="nav-children">${group.items.map(renderItem).join("")}</div>
+      </div>`;
+    }).join("");
+    setActive(container, state.requestedKey);
     bindEvents(container, config, options);
   }
 
@@ -1162,20 +1119,20 @@
       if (active) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
     });
+    const state = stateFor(root);
+    // A page switch may arrive while the saved configuration is still loading.
+    state.requestedKey = activeKey;
     const current = root.querySelector(".nav-item.active");
-    const activeGroup = current?.closest(".nav-group");
-    const previous = activeKeys.get(root);
-    if (activeGroup) {
-      const groupKey = activeGroup.dataset.quickNavGroup;
-      if (!previous || previous.key !== activeKey || previous.group !== groupKey) {
-        expandedGroups.add(groupKey);
-        activeGroup.classList.remove("collapsed");
-      }
-      activeKeys.set(root, { key: activeKey, group: groupKey });
-    } else {
-      activeKeys.delete(root);
+    const group = current?.closest(".nav-group");
+    const key = current?.dataset.quickNavKey;
+    const groupKey = group?.dataset.quickNavGroup;
+    if (group && (key !== state.key || groupKey !== state.group)) {
+      state.expanded.add(groupKey);
+      group.classList.remove("collapsed");
+      group.querySelector(".nav-parent").setAttribute("aria-expanded", "true");
     }
-    if (root.querySelector(".qn-search input")) filterNav(root);
+    state.key = key;
+    state.group = groupKey;
   }
 
   function bindEvents(container, config, options) {
@@ -1184,19 +1141,14 @@
       if (toggle && container.contains(toggle)) {
         const key = toggle.dataset.quickNavToggle || "";
         const collapsed = toggle.closest(".nav-group").classList.toggle("collapsed");
-        if (collapsed) expandedGroups.delete(key);
-        else expandedGroups.add(key);
+        const expanded = stateFor(container).expanded;
+        if (collapsed) expanded.delete(key);
+        else expanded.add(key);
         toggle.setAttribute("aria-expanded", String(!collapsed));
         return;
       }
       const link = event.target.closest("a.nav-item");
-      if (!link || !container.contains(link)) return;
-      const search = container.querySelector(".qn-search input");
-      if (search.value && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        search.value = "";
-        filterNav(container);
-      }
-      if (typeof options.onNavigate !== "function") return;
+      if (!link || !container.contains(link) || typeof options.onNavigate !== "function") return;
       const items = itemLookup(config);
       const item = items[link.dataset.quickNavKey] || null;
       if (!item) return;
@@ -1210,10 +1162,15 @@
     if (!container) return;
     injectStyle();
     container.classList.add("quick-nav-root");
+    const state = stateFor(container);
+    state.requestedKey = options.activeKey;
+    const request = Symbol();
+    state.renderRequest = request;
     const initialOptions = renderOptions(options);
     const initialConfig = navCache || readStoredConfig() || normalizeNavConfig(DEFAULT_NAV);
     drawNav(container, initialConfig, initialOptions);
     const config = await loadConfig();
+    if (state.renderRequest !== request) return;
     const finalOptions = renderOptions(options);
     drawNav(container, config, finalOptions);
   }

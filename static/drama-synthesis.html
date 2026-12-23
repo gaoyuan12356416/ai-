@@ -14687,7 +14687,7 @@
 
     function markQuickNavActive(activeKey) {
       if (!els.quickNav) return;
-      window.QuickNav?.setActive?.(els.quickNav, activeKey);
+      if (window.QuickNav?.setActive) return window.QuickNav.setActive(els.quickNav, activeKey);
       els.quickNav.querySelectorAll(".nav-item").forEach(item => {
         item.classList.toggle("active", item.dataset.quickNavKey === activeKey);
       });
@@ -14706,7 +14706,6 @@
         force
       });
       els.quickNav.dataset.rendered = "1";
-      markQuickNavActive(activeKey);
     }
 
     function readCachedAuth() {
@@ -23297,7 +23296,7 @@ function buildJobRow(job) {
 
 
 
-      navButton?.closest(".nav-group")?.classList.remove("collapsed");
+      if (!window.QuickNav?.setActive) navButton?.closest(".nav-group")?.classList.remove("collapsed");
 
 
 
