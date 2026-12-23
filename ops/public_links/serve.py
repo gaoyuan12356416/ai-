@@ -30,6 +30,9 @@ def resolve(db,site,item,q):
     original=source(item['target_url'],site)
     if original.dp!=item['content_id']:
         raise ValueError('mismatched drama')
+    if site=='2250' and mode=='generic_fallback':
+        if (original.original,original.name,original.channel)!=('0001','TTpost',q.get('source','Search')):
+            raise ValueError('mismatched generic route')
     if site=='2250' and mode=='published_clone':
         original=original._replace(channel='TT')
     cid=reserve(db,original)

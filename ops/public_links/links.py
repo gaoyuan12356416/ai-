@@ -178,7 +178,13 @@ def assign(db,r,*,collision=False):
 
 
 def reserve(db,r):
-    if r.original in GENERIC.get(r.site,{}) and GENERIC[r.site][r.original]==r.name:
+    # The shared legacy ID is still used by the private resolver. A public
+    # landing address belongs to one entry point and one exact content ID.
+    if r.site=='2250' and r.original=='0001' and r.name=='TTpost':
+        if r.channel not in ('Search','Featured') or r.page or r.material:
+            raise ValueError('unexpected generic TikTok source')
+        r=r._replace(identity='2250:landing:'+r.channel+':'+r.dp)
+    elif r.original in GENERIC.get(r.site,{}) and GENERIC[r.site][r.original]==r.name:
         return r.original
     existing=lookup(db,r.identity)
     if existing:

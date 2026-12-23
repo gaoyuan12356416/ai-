@@ -75,6 +75,12 @@ def restore(row,item):
             return row
         return dict(row,campaign_id=old,adset_id=page,ad_id=material)
     if site=='2250':
+        # Keep separate public keys through warehouse aggregation. The legacy
+        # outcome collector still reconciles the original 0001 / TTpost pair.
+        if old=='0001' and name=='TTpost' and channel in ('Search','Featured'):
+            if str(row.get('campaign') or '') in BLANK | {name} and not page and not material:
+                return dict(row,campaign=name,tiktok_landing_drama=dp,tiktok_landing_source=channel)
+            return row
         if str(row.get('campaign') or '') not in BLANK:
             return row
         return dict(row,campaign_id=old,campaign=name)
@@ -92,7 +98,7 @@ def normalize(rows):
             continue
         if site=='2310' and str(row.get('adset_id') or '') not in BLANK:
             continue
-        if site=='2250' and str(row.get('campaign') or '') not in BLANK:
+        if site=='2250' and str(row.get('campaign') or '') not in BLANK | {'TTpost'}:
             continue
         by_site.setdefault(site,set()).add(str(row.get('campaign_id') or ''))
     index={s:fetch(s,keys) for s,keys in by_site.items()}

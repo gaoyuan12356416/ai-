@@ -93,6 +93,36 @@ class Public(unittest.TestCase):
                 self.assertEqual((restored['cid'],restored['name'],restored['channel']),(r.original,n,ids.MARKER))
             self.assertEqual(len(set(data)),len(data))
 
+    def test_tt_generic_is_stable_per_entry_and_title(self):
+        def resolve(dp, channel):
+            url=links.BASE+'2250/view?'+urlencode(dict(af_dp=dp,af_c_id='0001',c='TTpost',af_channel=channel))
+            item=dict(content_id=dp,query_type='content_id',route_mode='generic_fallback',target_url=url)
+            result=serve.resolve(self.db,'2250',item,dict(query=dp,source=channel))['item']
+            fields=parse_qs(urlsplit(result['target_url']).query)
+            self.assertEqual(set(fields),{'af_c_id','af_dp'})
+            self.assertEqual(fields['af_dp'],[dp])
+            return fields['af_c_id'][0]
+        a,b='abcdefghij','abcdefghik'
+        keys=[resolve(a,'Search'),resolve(a,'Featured'),resolve(b,'Search')]
+        self.assertEqual(len(set(keys)),3)
+        self.assertEqual(keys[0],resolve(a,'Search'))
+        for key in keys:
+            self.assertRegex(key,r'^[0-9a-f]{32}$')
+        raw=dict(site_id='2250',campaign_id=keys[0],campaign='None',date='2099-01-01')
+        row=ids.normalize([raw])[0]
+        self.assertEqual((row['campaign_id'],row['tiktok_landing_drama'],row['tiktok_landing_source']),
+                         (keys[0],a,'Search'))
+        self.assertEqual(ids.normalize([dict(raw,campaign='TTpost')])[0],row)
+        for changes in [dict(campaign_id='0001'),dict(campaign='different'),dict(date='2026-01-01'),
+                        dict(site_id='2284')]:
+            other=dict(raw,**changes)
+            self.assertEqual(ids.normalize([other]),[other])
+        outcome=dict(cid=keys[0],name='',label='-tl2-'+'0'*24,channel='')
+        restored=ids.outcome_records([outcome],'2250','2099-01-01')[0]
+        self.assertEqual((restored['cid'],restored['name']),('0001','TTpost'))
+        yt=sample('2284','yt_landing_search','YouTubeSearch')[0]
+        self.assertEqual(links.reserve(self.db,yt),'yt_landing_search')
+
     def test_safety(self):
         _,url=sample('2310')
         for bad in (url+'&af_dp=xyz',url.replace('www.dramawavew2a.com','untrusted.example'),url+'#abc',url+'&af_c_id=2'):
