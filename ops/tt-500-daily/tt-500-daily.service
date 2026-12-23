@@ -6,11 +6,10 @@ StartLimitIntervalSec=600
 StartLimitBurst=3
 
 [Service]
-Type=oneshot
+Type=simple
 WorkingDirectory=/mnt/data-disk/tt-500-daily/current
 ExecStart=/usr/bin/python3 -B ops/tt-500-daily/progress.py --send
 UMask=0077
-TimeoutStartSec=110
 Restart=on-failure
 RestartSec=60
 RestartPreventExitStatus=3
