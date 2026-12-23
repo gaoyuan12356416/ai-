@@ -649,6 +649,34 @@ class DispatchStore:
             self.event(c, row["id"], "queue_isolation_refreshed",
                        {"task_resource": resource, "shared_resources_released": released}, self.now())
 
+    @staticmethod
+    def _older_youtube_upload(c, row, offer):
+        pending = offer.get("pending_youtube_schedule")
+        if (not pending or row["status"] != "ready" or row["external_intent"]
+                or not row["generation"] or row["channel"] != "youtube" or row["stage"] != "publish"
+                or offer.get("source_status") not in ("submitted", "processing")):
+            return False
+        # Use only a completed schedule for the same video and appointment.
+        # An actual unknown or a different video must still be quarantined.
+        continuation = json.loads(row["payload_json"]).get("continuation")
+        if not continuation or continuation != {"video_id": offer.get("publish_id"),
+                                                 "scheduled_at": pending["scheduled_at"]}:
+            return False
+        try:
+            proof = json.loads(row["canonical_receipt"])
+        except (TypeError, ValueError):
+            return False
+        if (not isinstance(proof, dict) or proof.get("status") != "scheduled"
+                or proof.get("source_key") != row["source_key"]
+                or proof.get("publish_id") != continuation["video_id"]):
+            return False
+        # Source time has only second precision. Don't infer ordering from
+        # equal seconds, or from a checkpoint in a different generation.
+        return bool(c.execute(
+            "SELECT 1 FROM pipeline_checkpoint WHERE job_id=? AND generation=? "
+            "AND phase='youtube_visibility' AND substr(received_at,1,19)>? LIMIT 1",
+            (row["id"], row["generation"], pending["updated"][:19])).fetchone())
+
     def offer(self, offer, *, _connection=None):
         now = self.now()
         channel = channel_key(offer["channel"])
@@ -707,6 +735,10 @@ class DispatchStore:
                 self._release_finished_legacy_resources(c, offer["source_key"])
                 return None  # Planning a queue is not a completed media render.
             if existing:
+                if status == "unknown" and self._older_youtube_upload(c, existing, offer):
+                    # Skip the whole old observation, including resource isolation
+                    # and source_status, without releasing any current claim.
+                    return _job(existing, True)
                 meta = json.loads(existing["source_meta_json"])
                 selected_from = offer.get("tt_selection_from_fingerprint")
                 if (selected_from and (channel, offer.get("family"), stage) == ("tt", "auto", "prepare")
@@ -801,6 +833,14 @@ class DispatchStore:
                                    and not offer.get("unknown_outcome") and not offer.get("legacy_inflight")
                                    and bool(offer.get("confirmed_youtube_schedule"))
                                    and json.loads(existing["payload_json"]).get("continuation") == offer["confirmed_youtube_schedule"])
+                # Older releases kept the previous error after a confirmed
+                # recovery. Repair the label only, never rearm a job here.
+                if (parked_schedule and existing["error_code"] == "canonical_unknown_outcome"
+                        and offer.get("source_status") == "scheduled" and not existing["external_intent"]):
+                    c.execute("UPDATE pipeline_job SET error_code='', updated_at=? WHERE id=?",
+                              (now, existing["id"]))
+                    self.event(c, existing["id"], "youtube_schedule_error_cleared",
+                               {"generation": existing["generation"]}, now)
                 recovered_history = (existing["status"] in ("queued", "ready")
                                      and self._fb_recovered_history_only(c, existing, offer))
                 if status == "unknown" and existing["status"] in ("queued", "ready", "failed") and existing["generation"] and not parked_schedule and not recovered_history:
@@ -1574,7 +1614,10 @@ class DispatchStore:
                 raise DispatchError("continuation_identity_conflict")
             descriptor["continuation"] = dict(continuation)
             due = max(stamp(continuation["scheduled_at"]), stamp(self.clock()+dt.timedelta(seconds=30)))
-            c.execute("UPDATE pipeline_job SET status='ready',scheduled_at=?,payload_json=?,external_intent=0,started_at='',finished_at='',updated_at=? WHERE id=?", (due,dumps(descriptor),self.now(),row["id"]))
+            c.execute("UPDATE pipeline_job SET status='ready',scheduled_at=?,payload_json=?,external_intent=0,"
+                      "started_at='',finished_at='',updated_at=?,error_code=CASE WHEN error_code='canonical_unknown_outcome' "
+                      "AND ?='scheduled' THEN '' ELSE error_code END WHERE id=?",
+                      (due, dumps(descriptor), self.now(), proof.get("status"), row["id"]))
             c.execute("DELETE FROM pipeline_resource WHERE job_id=?", (row["id"],))
             self.event(c,row["id"],"scheduled_continuation_recovered",{"video_id":continuation["video_id"]},self.now())
             return {"accepted": True, "scheduled_at": due}

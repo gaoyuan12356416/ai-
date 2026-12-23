@@ -548,6 +548,16 @@ class LedgerAdapter:
             projected_status = "completed"
         if adopt_schedule:
             projected_status = "ready"
+        # A collector may read an intermediate upload and project it only
+        # after the owner has already verified the platform appointment.
+        pending_schedule = None
+        if (spec.channel == "youtube" and spec.family == "publish"
+                and state in ("submitted", "processing") and publish_id
+                and row.get("pipeline_dispatch_key") == source_key and row.get("publish_at")
+                and row.get("updated_at_utc") and not row.get("unknown_outcome")
+                and not row.get("comment_attempt_count") and not row.get("schedule_operation_id")):
+            pending_schedule = {"updated": stamp(row["updated_at_utc"]),
+                                "scheduled_at": stamp(row["publish_at"])}
         confirmed_schedule = None
         if spec.channel == "youtube" and spec.family == "publish":
             from .youtube_readback import comment_continuation
@@ -623,6 +633,7 @@ class LedgerAdapter:
                 "backlog_ancestor_authorization": row.get("_backlog_ancestor_authorization"),
                 "source_revision": source_revision,
                 "confirmed_youtube_schedule": confirmed_schedule,
+                "pending_youtube_schedule": pending_schedule,
                 "ancestor_source_keys": list(row.get("ancestor_source_keys") or []),
                 "batch_key": str(row.get("batch_key") or f"{spec.channel}:{spec.family}:{row.get('run_id') or row.get('batch_id') or source_id}"),
                 "schedule_policy": row.get("schedule_policy", ""),
