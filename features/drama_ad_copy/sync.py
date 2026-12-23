@@ -11,7 +11,7 @@ import time
 import unicodedata
 from contextlib import closing
 
-from .library import CPU, HK, connect, encode, queue_requests
+from .library import CPU, HK, connect, encode, mark, queue_requests
 
 SSH = [
     "ssh",
@@ -39,15 +39,32 @@ def exchange(db, req):
         raise ValueError("invalid_sync")
     if needs:
         queue_requests(db, needs, int(time.time()))
+    # Read the routing flag and pool under one SQLite snapshot. A switch
+    # cannot send old data with a cursor from the new feed, or vice versa.
+    if db.in_transaction:
+        return _feed(db, after)
+    db.execute("BEGIN")
+    try:
+        return _feed(db, after)
+    finally:
+        db.rollback()
+
+
+def _feed(db, after):
     result, size = [], 0
     # Revisions are monotone and never deleted. If a row changes during a fetch
     # it moves to a higher revision and will be seen again on the next page.
-    for row in db.execute(
+    if mark(db, "copy_live"):
+        sql = """
+          SELECT d.rev,d.drama_id,d.language,d.name,coalesce(f.fb,'[]'),coalesce(f.tt,'[]'),0,0,d.goal
+            FROM dramas d LEFT JOIN copy_feed f ON d.drama_id=f.cid
+           WHERE d.rev>? ORDER BY d.rev LIMIT 1500
         """
+    else:
+        sql = """
           SELECT rev,drama_id,language,name,fb,tt,nf,nt,goal FROM dramas WHERE rev>? ORDER BY rev LIMIT 1500
-          """,
-        (after,),
-    ):
+        """
+    for row in db.execute(sql, (after,)):
         # Keep unused surplus on CPU, preserving pair IDs on later top-ups.
         rev, cid, lang, name, fb, tt, nf, nt, goal = row
         if nf > goal:

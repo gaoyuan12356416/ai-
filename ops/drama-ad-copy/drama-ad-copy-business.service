@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish generated copy and refresh the DramaWave pool from ads_ai
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/drama-ad-copy/current
+Environment=HOME=/root
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+Nice=8
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+KillMode=mixed
+ExecStart=/usr/bin/python3 -B -m features.drama_ad_copy.business_pool tick

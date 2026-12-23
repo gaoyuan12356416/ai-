@@ -1,0 +1,8 @@
+[Unit]
+Description=Sync the DramaWave business copy table
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=12s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target
