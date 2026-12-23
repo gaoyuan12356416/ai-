@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FB 投放评论巡检 · AI 自动后台</title>
+<link rel="stylesheet" href="/youtube-publish.css?v=20260917-player-badges-v1">
+<link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+<link rel="stylesheet" href="/comment-watch.css?v=1222-cards">
+<link rel="stylesheet" href="/fb-ad-comments.css?v=1223a">
+</head>
+<body>
+<div class="app"><aside class="sidebar"><div class="brand"><div class="brand-mark">剧</div><div><strong>AI自动后台</strong><small>内容制作与发布管理</small></div></div>
+<nav id="quickNav" class="nav" aria-label="后台主导航"></nav></aside>
+<main class="main watch ad-watch">
+<header class="topbar"><div><h1>FB 投放评论巡检</h1><p id="since">正在核对登录状态…</p></div>
+<div class="toolbar"><div class="user-card" id="userCard"></div>
+<button class="btn btn-secondary" id="authButton">登录</button><button class="btn btn-secondary" id="refresh">刷新状态</button></div></header>
+<div id="notice" role="status" hidden></div>
+<div id="body" hidden>
+<div class="line health"><div><span class="pill" id="pulse"></span><span id="stamp"></span></div><a href="/comment-watch.html">社媒评论巡检 ↗</a></div>
+<div id="products" aria-label="按产品查看广告和帖子进度"></div>
+<details class="box more" id="coverage"><summary id="scopeTitle">投放范围与主页权限</summary>
+<p>按广告统计日取最近四天有消耗的 Facebook 广告，含正式关联的子产品。首次读取全部历史评论和回复，之后按帖子增量检查。每个帖子只处理一次，同帖关联的多条广告共用处置结果。</p>
+<div id="discovery"></div><div id="issues"></div></details>
+<details class="box more" id="rules"><summary>域名白名单 <span id="version"></span></summary>
+<p>此处和社媒评论巡检共用同一份名单。放行所列域名及子域名，保留主页自身的评论和回复。外部评论含任一名单外链接时，隐藏整条评论。保存不会自动恢复已隐藏内容。</p>
+<div class="grid"><div><textarea id="names" rows="5" spellcheck="false" aria-label="共用域名白名单" readonly></textarea>
+<div class="line"><small id="count"></small><div id="controls" hidden><button id="undo" class="btn btn-secondary">放弃修改</button> <button id="save" class="btn btn-primary">保存共用白名单</button></div></div>
+<div id="result" role="status"></div></div><div id="preview" hidden><h3>试判评论</h3>
+<p>按左侧域名试判普通用户评论，不会发送到 Facebook。</p>
+<textarea id="sample" rows="3" aria-label="待试判的评论" placeholder="粘贴含链接的评论…"></textarea>
+<button id="test" class="btn btn-secondary">查看结果</button><div id="verdict" role="status"></div></div></div>
+</details>
+<section class="box activity" id="activity" hidden>
+<div class="line"><h2>评论处置记录 <span id="total"></span></h2>
+<form class="toolbar" id="filters">
+<select id="brandFilter" aria-label="筛选产品"><option value="">全部产品</option><option value="1479">DramaWave</option><option value="979">FreeReels</option></select>
+<select id="statusFilter" aria-label="筛选处置结果"><option value="">全部状态</option><option value="verified">已确认隐藏</option><option value="review">待核实或异常</option><option value="restored">已恢复</option><option value="own">主页自评</option></select>
+<input id="query" type="search" maxlength="96" aria-label="搜索处置记录" placeholder="域名、主页、广告、帖子或评论 ID">
+<button class="btn btn-secondary" type="submit">查询</button>
+</form></div>
+<p>点击广告 ID 查看关联账户与优化师。仅展示命中记录，恢复只放行当前评论内容。链接不会自动打开。</p>
+<div id="actionMessage" role="status" hidden></div>
+<div class="scroll"><table><colgroup><col class="when"><col class="scope"><col class="identity"><col><col class="domain"><col class="action"></colgroup>
+<thead><tr><th>北京时间</th><th>产品 / 广告 ID</th><th>主页 / 评论 ID</th><th>评论原文</th><th>名单外域名</th><th>处置结果</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="pager"><button id="previous" class="btn btn-secondary">上一页</button><span id="page"></span><button id="next" class="btn btn-secondary">下一页</button></div>
+</section>
+</div>
+<dialog id="restoreDialog" aria-labelledby="restoreTitle">
+<h2 id="restoreTitle">恢复这条广告评论？</h2>
+<p id="restoreTarget"></p><div id="restoreBody"></div>
+<p id="restoreWarning"></p>
+<div class="toolbar"><button class="btn btn-secondary" id="cancelRestore" autofocus>取消</button>
+<button class="btn btn-primary" id="confirmRestore">确认恢复</button></div></dialog>
+</main></div>
+<script src="/quick-nav.js?v=1223fbad"></script><script src="/ui-topbar.js?v=128bb66e533b"></script>
+<script src="/fb-ad-comments.js?v=1223a"></script></body></html>

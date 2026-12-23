@@ -1,0 +1,43 @@
+.ad-watch{font-variant-numeric:tabular-nums}
+.ad-watch .health{margin:18px 0 12px}.ad-watch #stamp,.ad-watch #version,.ad-watch #total{font-size:12px;font-weight:400;color:#63768b;margin-left:12px}
+.ad-watch #products{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.ad-watch #products article{padding:20px;min-width:0}
+.ad-watch .brand-dot{display:inline-block;height:10px;width:10px;border-radius:50%;background:var(--accent);margin-right:9px}
+.ad-watch .product-title{display:flex;align-items:center;gap:6px}.ad-watch .product-title h2{font-size:19px}
+.ad-watch .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:18px 0}
+.ad-watch .metric{min-width:0;border-left:1px solid #e6ebf2;padding-left:14px}
+.ad-watch .metric:first-child{padding:0;border:0}
+.ad-watch .metric b{display:block;font-size:clamp(20px,1.6vw,30px);margin:5px 0 0;line-height:1.26;letter-spacing:-.5px}
+.ad-watch .metric:last-child b{color:var(--accent)}
+.ad-watch .progress{height:6px;border-radius:4px;overflow:hidden;background:#e9eef6;margin:7px 0 13px}
+.ad-watch .progress span{display:block;background:var(--accent);height:100%}
+.ad-watch article .foot{padding:11px 0 0;margin:12px 0 0;border-top:1px solid #edf0f5}
+.ad-watch article .foot small{color:#49647e}
+.ad-watch .more{margin-top:12px;padding:0 18px}.ad-watch .more>summary{font-size:14px;font-weight:600;padding:15px 0;color:#243b53;cursor:pointer}
+.ad-watch .more[open]{padding-bottom:16px}.ad-watch details>summary{cursor:pointer}
+.ad-watch #issues{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.ad-watch .issues{max-height:220px;overflow:auto;margin-top:10px;padding:12px;background:#f6f8fb;border-radius:8px}
+.ad-watch .issues p,.ad-watch #discovery{font-size:12px;overflow-wrap:anywhere}
+.ad-watch .issues p{border-bottom:1px solid #e5eaf0;margin:0;padding:5px 0}
+.ad-watch #discovery{margin:10px 0;color:#54677e}.ad-watch #rules summary span{overflow-wrap:anywhere}
+.ad-watch .activity form{gap:8px;justify-content:flex-start}
+.ad-watch input{background:#fff;border:1px solid #ced8e5;border-radius:8px;padding:9px 12px;width:265px;max-width:100%;font-size:13px}
+.ad-watch select{font-size:13px;min-height:36px}
+.ad-watch .activity table{min-width:1010px}.ad-watch .activity td{vertical-align:top}
+.ad-watch .when{width:128px}.ad-watch .scope{width:190px}.ad-watch .identity{width:210px}
+.ad-watch .domain{width:145px}.ad-watch .action{width:128px}
+.ad-watch td small{display:block;margin:3px 0;line-height:1.5;font-size:12px}
+.ad-watch td summary{color:#175cb4}.ad-watch td .restore{display:block;margin-top:6px}
+.ad-watch .pager{display:flex;gap:12px;align-items:center;justify-content:flex-end;padding-top:16px;font-size:13px}
+.ad-watch .blank{padding:35px;text-align:center;color:#74859b}
+.ad-watch #pulse.caution,.ad-watch .warn{color:#985406;background:#fff5df}
+.ad-watch .warn{padding:3px 6px;border-radius:5px;font-size:12px}
+.ad-watch .pill{font-size:12px}
+@media(max-width:1200px){.ad-watch #products{grid-template-columns:1fr}.ad-watch .metrics b{font-size:25px}}
+@media(max-width:1020px){.ad-watch{padding:16px 12px 42px}.ad-watch #products article,.ad-watch .box{padding:15px}.ad-watch .box.more{padding:0 13px}.ad-watch .more[open]{padding-bottom:12px}
+.ad-watch #products,.ad-watch #issues{grid-template-columns:minmax(0,1fr);gap:10px}.ad-watch .metrics{gap:5px}.ad-watch .metric{padding-left:8px}.ad-watch .metric b{font-size:20px}
+.ad-watch #stamp,.ad-watch #version{display:block;margin:5px 0}.ad-watch .activity form,.ad-watch input{width:100%}
+.ad-watch .activity table{min-width:0}.ad-watch .activity colgroup,.ad-watch .activity thead{display:none}.ad-watch .activity tbody,.ad-watch .activity tr{display:block}
+.ad-watch .activity tbody tr{border-bottom:1px solid #cdd9e5;padding:10px 0}.ad-watch .activity tbody td{display:block;border:none;min-width:0;max-width:100%;padding:5px 0}
+.ad-watch .activity tbody td:before{content:attr(data-label);display:block;font-weight:500;color:#697d94;font-size:12px;margin-bottom:2px}
+.ad-watch .activity tbody td.blank:before{content:none}.ad-watch .pager{justify-content:center}}
