@@ -1,4 +1,4 @@
-"""Install only the shared sidebar, its immutable references and two shell route fixes."""
+"""Split the four channels, update immutable sidebar references and pause the browser page."""
 from hashlib import sha256
 import json
 import os
@@ -11,17 +11,11 @@ SOURCE = Path(__file__).resolve().parents[2] / "static"
 BASE = SOURCE.parent.parent
 PLAN = BASE / "sidebar-changes.json"
 ROOTS = [Path("/root/drama_material_service/static"), Path("/usr/share/nginx/html")]
-OLD = "50f56d9356fff83e6a6c9c0689fe12cd1d64d58e88a3edaba8e6d46feb4b5fc2"
+OLD = "ec765d58fe88884a8f827b9864663147304dcb6cb0dbbdb4217298f0934b2a93"
 PIN = b'src="/quick-nav.js?v=' + OLD[:12].encode() + b'"'
-ROUTE = b'if (url.origin !== window.location.origin) return "";'
-FIX = ROUTE.replace(b'origin)', b'origin || url.pathname === "/clip-batches.html")')
-SHELLS = ("index.html", "drama-synthesis.html")
+BROWSER = "browser-identities.html"
+BROWSER_OLD = "5d62eb859d2df0fde7635a932b294d322a697732a8ae65c9d40fc3c5a4d12a9c"
 LINK = "x-tag-auto-publish-runs.html"
-ARCHIVED = {
-    "tt-account-settings", "tt-auto-publish-runs", "tt-auto-publish-template",
-    "tt-auto-publish-templates", "tt-post-pool", "tt-publish-logs", "x-auto-publish-runs",
-    "x-auto-publish-template", "x-auto-publish-templates", "x-post-material-pool",
-}
 
 
 def digest(data):
@@ -33,14 +27,6 @@ def require(condition, path):
         raise RuntimeError("Unexpected contents or concurrent change: " + str(path))
 
 
-def update_page(page, data, version):
-    # Never install the checkout's full HTML over independently deployed pages.
-    if page.name in SHELLS:
-        require(data.count(ROUTE) == 1 and (SOURCE / page.name).read_bytes().count(FIX) == 1, page)
-        data = data.replace(ROUTE, FIX)
-    return data.replace(PIN, b'src="/quick-nav.js?v=' + version.encode() + b'"')
-
-
 def changes():
     script = (SOURCE / "quick-nav.js").read_bytes()
     version = digest(script)[:12]
@@ -49,17 +35,21 @@ def changes():
         original = page.read_bytes()
         require(not page.is_symlink() and digest(original) == OLD, page)
         yield page, original, script
+    paused = Path(__file__).with_name("browser-paused.html").read_bytes()
+    replacement = b'src="/quick-nav.js?v=' + version.encode() + b'"'
     for root in ROOTS:
+        browser = root / BROWSER
+        original = browser.read_bytes()
+        require(not browser.is_symlink() and digest(original) == BROWSER_OLD, browser)
+        yield browser, original, paused
         for page in sorted(root.glob("*.html")):
-            if page.stem in ARCHIVED or page.name.startswith(("ad-control", "ad-material")):
-                continue
             original = page.read_bytes()
-            if page.name not in SHELLS and PIN not in original:
+            if PIN not in original:
                 continue
             require(original.count(PIN) == 1, page)
             if page.is_symlink():
-                require(page.name == LINK and page.resolve().parent == BASE.parent / "navigation-20261222", page)
-            yield page, original, update_page(page, original, version)
+                require(page.name == LINK and page.resolve().parent == BASE.parent / "navigation-20261223", page)
+            yield page, original, original.replace(PIN, replacement)
 
 
 def matches(row, stage):
@@ -131,7 +121,7 @@ def main(mode):
         row = dict(path=str(path), backup=str(backup), mode=stat.S_IMODE(info.st_mode),
                    uid=info.st_uid, gid=info.st_gid, before=digest(before), after=digest(after))
         if path.is_symlink():
-            row.update(before_link=os.readlink(path), after_link=str(BASE.parent / "navigation-20261223" / LINK))
+            row.update(before_link=os.readlink(path), after_link=str(BASE.parent / "navigation-20261223-channels" / LINK))
         (BASE / backup).write_bytes(before)
         require(digest((BASE / backup).read_bytes()) == row["before"] and matches(row, "before"), path)
         rows.append(row)

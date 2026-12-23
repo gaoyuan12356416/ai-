@@ -558,31 +558,12 @@
       .quick-nav-root .nav-item.active::before { background: #fff; }
       .quick-nav-root .nav-item strong { font-size: 14px; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
       .quick-nav-root .nav-item.active strong { font-weight: 600; }
-      .quick-nav-root .qn-platforms {
-        display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px;
-        margin: 0 3px 6px;
-      }
-      .quick-nav-root .qn-platforms button {
-        padding: 7px 2px; border: 1px solid transparent; border-radius: 7px;
-        background: rgba(0,12,38,.28); color: #c9d7f0; cursor: pointer;
-        font: inherit; font-size: 13px; font-weight: 600; text-align: center;
-      }
-      .quick-nav-root .qn-platforms button:hover { background: rgba(170,200,255,.14); }
-      .quick-nav-root .qn-platforms button[aria-pressed="true"] {
-        background: #28477b; color: #fff; border-color: #699fff;
-      }
-      .quick-nav-root .qn-platform { display: grid; gap: 2px; }
-      .quick-nav-root .qn-caption, .quick-nav-root .qn-empty {
-        font-size: 13px; color: #abc4ea; padding: 6px 12px;
-      }
-      .quick-nav-root .qn-caption { display: none; font-weight: 600; }
-      .quick-nav-root .nav-children > .qn-platform:only-child .qn-caption,
-      .quick-nav-root.qn-filtering .qn-caption { display: block; }
+      .quick-nav-root .qn-empty { font-size: 13px; color: #abc4ea; padding: 6px 12px; }
       .quick-nav-root.qn-filtering .nav-group .nav-children { display: grid; }
       .quick-nav-root.qn-filtering .nav-parent { opacity: 1; cursor: default; background: none; }
-      .quick-nav-root.qn-filtering .nav-parent::after, .quick-nav-root.qn-filtering .qn-platforms { display: none; }
+      .quick-nav-root.qn-filtering .nav-parent::after { display: none; }
       @media (pointer: coarse) {
-        .quick-nav-root .nav-item, .quick-nav-root .qn-platforms button { min-height: 43px; }
+        .quick-nav-root .nav-item { min-height: 43px; }
       }
     `;
     document.head.appendChild(style);
@@ -660,6 +641,8 @@
   // These entries still authorize legacy API requests in navigation.json.
   // Apply this rule only when projecting that configuration into sidebar links.
   const RETIRED_SHORTCUTS = new Map([
+    // Page temporarily paused. Keep the existing browser session permissions.
+    ["browserIdentities", "/browser-identities.html"],
     ["youtubeAnalytics", "/youtube-analytics.html"],
     ["ttAccountSettings", "/tt-account-settings.html"],
     ["ttPostPool", "/tt-post-pool.html"],
@@ -1055,19 +1038,16 @@
   // passed the original group and item checks, including configured extensions.
   const SECTIONS = [
     ["pipeline_overview", "监测与巡检", "M3 12h4l3-8 4 16 3-8h4"],
-    ["publishing", "社媒发布", "M21 3 3 10l8 3 3 8 7-18ZM11 13 21 3"],
+    ["tiktok_platform", "TikTok 社媒", "M14 3v12a5 5 0 1 1-5-5m5-7c0 3 2.5 6 6 6", "TT"],
+    ["facebook_platform", "Facebook 社媒", "M14 21v-8h3l.6-3.5H14V7.4c0-1 .4-1.4 1.6-1.4H18V3h-3.5C11.4 3 10 5 10 7.6v1.9H7V13h3v8", "FB"],
+    ["x_platform", "X 社媒", "M4 4h4.5L20 20h-4.5ZM4 20l6.7-7.5M13.3 11 20 4"],
+    ["youtube_platform", "YouTube 社媒", "M6 5h12q4 0 4 4v6q0 4-4 4H6q-4 0-4-4V9q0-4 4-4zM10 9l5 3-5 3z", "YT"],
     ["social_reports", "数据报表", "M4 4v16h17M9 15v-4m5 4V5m5 10V8"],
     ["partner_libraries", "剧库与选剧", "M3 5h14v14H3zM21 6v12M9 9l4 3-4 3z"],
     ["production", "素材制作", "M3 5h18v14H3zM3 10h18M9 5l-3 5m9-5-3 5m9-5-3 5"],
     ["tools", "运营工具", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6"],
     ["system", "系统设置", "M4 7h3m4 0h9M4 17h9m4 0h3M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0"],
   ];
-  const PLATFORMS = new Map([
-    ["tiktok_platform", ["TikTok", "TT"]],
-    ["facebook_platform", ["Facebook", "FB"]],
-    ["x_platform", ["X"]],
-    ["youtube_platform", ["YouTube", "YT"]],
-  ]);
   const ITEM_SECTIONS = new Map([
     ["commentWatch", "pipeline_overview"], ["fbAdComments", "pipeline_overview"],
     ["dramaPayRank", "partner_libraries"], ["moboreelsMediaAccounts", "tools"],
@@ -1078,8 +1058,8 @@
   ]);
 
   function sidebarSections(config, auth) {
-    const sections = new Map(SECTIONS.map(([key, label, icon]) =>
-      [key, {key, label, icon, items: [], platforms: []}]));
+    const sections = new Map(SECTIONS.map(([key, label, icon, alias]) =>
+      [key, {key, label, icon, alias, items: []}]));
     for (const group of sortItems(config)) {
       if (!visibleFor(auth, group)) continue;
       const items = sortItems(group.items).filter(item => visibleFor(auth, item) && !retiredShortcut(item));
@@ -1090,49 +1070,32 @@
         items.splice(source+1,0,{key:"youtubeGlobalPool",kind:"page",label:"全局素材池",
           description:"按频道画像分配并预约发布",href:"/youtube-channels.html?pool=global"});
       }
-      const platform = PLATFORMS.get(group.key);
-      if (platform) {
-        sections.get("publishing").platforms.push({key: group.key, label: platform[0], items, aliases: [group.label, ...platform]});
-        continue;
-      }
       for (const item of items) {
         const key = ITEM_SECTIONS.get(item.key) || GROUP_SECTIONS.get(group.key) || group.key;
-        if (!sections.has(key)) sections.set(key, {key, label: group.label, items: [], platforms: []});
+        if (!sections.has(key)) sections.set(key, {key, label: group.label, items: []});
         sections.get(key).items.push({...item, sourceLabel: group.label});
       }
     }
-    // Keep monitoring and browser access ahead of occasional cleanup tasks.
+    // Put the monitor first and the destructive cleanup tool last.
     sections.get("pipeline_overview").items.sort((a,b) => Number(b.key === "pipelineMonitor") - Number(a.key === "pipelineMonitor"));
-    const toolOrder = new Map([["browserIdentities", -1], ["fbPostAdDelete", 1]]);
-    sections.get("tools").items.sort((a,b) => (toolOrder.get(a.key) || 0) - (toolOrder.get(b.key) || 0));
-    return [...sections.values()].filter(section => section.items.length || section.platforms.length);
+    sections.get("tools").items.sort((a,b) => Number(a.key === "fbPostAdDelete") - Number(b.key === "fbPostAdDelete"));
+    return [...sections.values()].filter(section => section.items.length);
   }
 
   function navIcon(path) {
     return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
   }
 
-  function renderItem(item, section, platform) {
+  function renderItem(item, section) {
     let name = item.label;
     if (item.key === "commentWatch" && name === "评论巡检") name = "社媒评论巡检";
     if (item.key === "clipBatches" && name === "制作任务") name = "剪辑制作任务";
-    const aliases = [section.label, item.sourceLabel, ...(platform?.aliases || [])].join(" ");
+    const aliases = [section.label, item.sourceLabel, section.alias].join(" ");
     // Keep the description searchable from both the sidebar and the workbench.
     const description = item.description ? `<span hidden>${escapeHtml(item.description)}</span>` : "";
     return `<a class="nav-item" data-quick-nav-key="${escapeHtml(item.key)}" data-quick-nav-view="${escapeHtml(item.view)}"
       data-qn-aliases="${escapeHtml(aliases)}" href="${escapeHtml(navItemHref(item))}" title="${escapeHtml(item.description || name)}">
       <strong>${escapeHtml(name)}</strong>${description}</a>`;
-  }
-
-  function renderPlatforms(section) {
-    const { platforms } = section;
-    if (!platforms.length) return "";
-    const buttons = platforms.map(p =>
-      `<button type="button" data-qn-switch="${p.key}">${p.label}</button>`).join("");
-    const panels = platforms.map(p => `<div class="qn-platform" data-qn-platform="${p.key}">
-        <div class="qn-caption">${p.label}</div>${p.items.map(item => renderItem(item, section, p)).join("")}
-      </div>`).join("");
-    return (platforms.length > 1 ? `<div class="qn-platforms" role="group" aria-label="选择平台">${buttons}</div>` : "") + panels;
   }
 
   function buildNavHtml(config, options) {
@@ -1144,20 +1107,9 @@
       const icon = group.icon || "M4 6h16M4 12h16M4 18h16";
       return `<div class="nav-group${open ? "" : " collapsed"}${group === divider ? " qn-divider" : ""}" data-quick-nav-group="${key}">
         <button class="nav-parent" type="button" aria-expanded="${open}" data-quick-nav-toggle="${key}">${navIcon(icon)}${escapeHtml(group.label)}</button>
-        <div class="nav-children">${renderPlatforms(group)}${group.items.map(item => renderItem(item, group)).join("")}</div>
+        <div class="nav-children">${group.items.map(item => renderItem(item, group)).join("")}</div>
       </div>`;
     }).join("");
-  }
-
-  function showPlatform(root, key) {
-    const panels = [...root.querySelectorAll("[data-qn-platform]")];
-    if (!panels.length) return;
-    if (!panels.some(panel => panel.dataset.qnPlatform === key)) key = panels[0].dataset.qnPlatform;
-    root.dataset.qnSelected = key;
-    panels.forEach(panel => { panel.hidden = panel.dataset.qnPlatform !== key; });
-    root.querySelectorAll("[data-qn-switch]").forEach(button => {
-      button.setAttribute("aria-pressed", String(button.dataset.qnSwitch === key));
-    });
   }
 
   function filterNav(root) {
@@ -1169,9 +1121,6 @@
     root.querySelectorAll(".nav-item").forEach(link => {
       const text = (link.dataset.qnAliases + " " + link.textContent).toLowerCase();
       link.hidden = !words.every(word => text.includes(word));
-    });
-    root.querySelectorAll("[data-qn-platform]").forEach(panel => {
-      panel.hidden = filtering ? !panel.querySelector(".nav-item:not([hidden])") : panel.dataset.qnPlatform !== root.dataset.qnSelected;
     });
     root.querySelectorAll(".nav-group").forEach(group => {
       group.hidden = filtering && !group.querySelector(".nav-item:not([hidden])");
@@ -1216,8 +1165,6 @@
     const current = root.querySelector(".nav-item.active");
     const activeGroup = current?.closest(".nav-group");
     const previous = activeKeys.get(root);
-    const platform = current?.closest("[data-qn-platform]")?.dataset.qnPlatform;
-    showPlatform(root, previous?.key === activeKey ? root.dataset.qnSelected : platform || root.dataset.qnSelected);
     if (activeGroup) {
       const groupKey = activeGroup.dataset.quickNavGroup;
       if (!previous || previous.key !== activeKey || previous.group !== groupKey) {
@@ -1233,11 +1180,6 @@
 
   function bindEvents(container, config, options) {
     container.onclick = event => {
-      const selector = event.target.closest("[data-qn-switch]");
-      if (selector) {
-        showPlatform(container, selector.dataset.qnSwitch);
-        return;
-      }
       const toggle = event.target.closest("[data-quick-nav-toggle]");
       if (toggle && container.contains(toggle)) {
         const key = toggle.dataset.quickNavToggle || "";
