@@ -191,7 +191,8 @@ class Guide(unittest.TestCase):
             runner.assert_not_called()
 
     def test_gpu_rejected_candidate_reuses_original_nvenc_command(self):
-        source, info = self.sample(30,"360x640",46,True,1)
+        source, info = self.sample(30,"360x640",46,True,3,delay=True)
+        self.assertEqual(info["streams"][0]["has_b_frames"],2)
         calls = []
         def reject(cmd, **kwargs):
             calls.append(cmd)
@@ -204,6 +205,9 @@ class Guide(unittest.TestCase):
         self.assertEqual(len(calls),2)
         tail, full = calls
         self.assertIn("-ss",tail)
+        self.assertEqual(tail[tail.index("-bf")+1],"2")
+        self.assertEqual(tail[tail.index("-b_ref_mode")+1],"middle")
+        self.assertNotIn("-b_ref_mode",full)
         self.assertNotIn("-ss",full)
         self.assertNotIn("-an",full)
         self.assertIn("0:a?",full)
@@ -211,6 +215,10 @@ class Guide(unittest.TestCase):
         for cmd in calls:
             self.assertIn("h264_nvenc",cmd)
             self.assertNotIn("libx264",cmd)
+
+    @unittest.skipUnless(os.environ.get("TEST_GUIDE_NVENC")=="1","requires an NVENC host")
+    def test_nvenc_two_frame_reorder_and_delayed_start(self):
+        self.inspect(30,"360x640",46,delay=True,gaps=(219,),backend="gpu")
 
     @unittest.skipUnless(os.environ.get("TEST_GUIDE_NVENC")=="1","requires an NVENC host")
     def test_nvenc_fast_and_verified_full_fallback(self):

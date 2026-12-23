@@ -199,6 +199,11 @@ def _join_tail(source, stream, command, ffmpeg, probe, start, output, split, che
         args[pos:pos+4] = ['-an']
         if depth < 2:
             args.extend(['-bf', str(depth)])
+        elif 'h264_nvenc' in args:
+            # P4 may put the first DTS three frames before the IDR even when
+            # ffprobe reports two reorder frames. Match the source's two-tick
+            # delay for this tail only; the full NVENC command is unchanged.
+            args.extend(['-bf', '2', '-b_ref_mode', 'middle'])
         args.extend(['-video_track_timescale', str(tb.denominator)])
         run_render(args+[str(tail)], timeout=300, progress_check=check, poll_seconds=.25)
         check()
