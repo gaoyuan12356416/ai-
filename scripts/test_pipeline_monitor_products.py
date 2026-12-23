@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from features.pipeline_dispatch import monitor, views, monitor_sources
 from features.pipeline_dispatch.adapters import AdapterRegistry, LedgerAdapter, LedgerSpec
@@ -128,6 +129,27 @@ class Products(unittest.TestCase):
         self.assertEqual(self.query()["totals"]["published"],3)
         with contextlib.closing(self.store.connect()) as c:
             self.assertEqual(c.execute("SELECT count(*) FROM pipeline_job").fetchone()[0],1)
+
+    def test_read_only_wal_mount_and_checkpoint_race(self):
+        self.add_tt(7, "one")
+        native = monitor_sources.reader
+        def readonly(path):
+            if Path(path).resolve() == self.db.resolve():
+                raise sqlite3.OperationalError("unable to open database file")
+            return native(path)
+        with patch.object(monitor_sources, "reader", side_effect=readonly):
+            self.assertEqual(self.query(channel="tt")["totals"]["published"],1)
+            with patch.object(monitor_sources, "_checkpoint_identity",
+                              side_effect=[(1,2,3,4,5),None]):
+                data = self.query(channel="tt")
+                self.assertTrue(data["stale"])
+                self.assertEqual(data["sources"][-1]["state"],"unavailable")
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("UPDATE tt_auto_task SET unknown_outcome=1")
+            db.commit()
+            with patch.object(monitor_sources.shutil,"copyfile",side_effect=AssertionError):
+                self.assertEqual(self.query(channel="tt")["totals"]["published"],0)
 
     def test_independent_cursors(self):
         for n in range(1,6):

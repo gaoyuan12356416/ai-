@@ -4,7 +4,9 @@ import contextlib
 import datetime as dt
 import json
 from pathlib import Path
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 
@@ -221,6 +223,39 @@ def promotion_rows(db, actor, start, end, hour):
     return records
 
 
+def _checkpoint_identity(path):
+    # No outstanding side log can be ignored, even if the DB file itself
+    # looks unchanged. Detect a checkpoint or file replacement during copy.
+    if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
+        return None
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def read_promotions(path, actor, start, end, hour):
+    # The publisher closes its last handle between batches. On a read-only
+    # mount SQLite cannot create fresh WAL/SHM sidecars. Prefer a normal
+    # transaction (including live WAL); only copy a stable, checkpointed DB.
+    path = Path(path).resolve()
+    for attempt in range(2):
+        try:
+            with reader(path) as db:
+                return promotion_rows(db, actor, start, end, hour)
+        except sqlite3.OperationalError as exc:
+            if "unable to open database file" not in str(exc) or attempt:
+                raise
+        before = _checkpoint_identity(path)
+        if before is None:
+            continue
+        with tempfile.TemporaryDirectory(prefix="tt-monitor-") as folder:
+            frozen = Path(folder) / "snapshot.sqlite3"
+            shutil.copyfile(path, frozen)
+            if _checkpoint_identity(path) != before or frozen.stat().st_size != before[2]:
+                continue
+            with reader(frozen) as db:
+                return promotion_rows(db, actor, start, end, hour)
+
+
 def promotions(sources, actor, channels, filters, common, health, start, end, hour):
     if ("tt" not in channels or filters.get("product") == "mobo" or filters.get("host_id")
             or not (actor.get("is_admin") or "tt_promotion_auto" in (actor.get("allowed_modules") or []))):
@@ -228,8 +263,7 @@ def promotions(sources, actor, channels, filters, common, health, start, end, ho
     source = dict(channel="tt", family="promotion", state="healthy", collected_at=end, error_code="")
     health.append(source)
     try:
-        with reader(sources.paths.get("tt_promotion", PROMOTION)) as db:
-            return promotion_rows(db, actor, start, end, hour)
+        return read_promotions(sources.paths.get("tt_promotion", PROMOTION), actor, start, end, hour)
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         print("pipeline_promotion_unavailable", type(exc).__name__, flush=True)
         source.update(state="unavailable", collected_at=None, error_code="promotion_unavailable")
