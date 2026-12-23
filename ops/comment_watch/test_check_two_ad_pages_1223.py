@@ -14,7 +14,7 @@ class Trial(unittest.TestCase):
         self.r=dict(result=c.ERROR,at=1797959368,before=[],desired=['MODERATE'],
                     writer='1',operator='1',graph_user=c.TARGETS['1'].graph,system_user=c.TARGETS['1'].member,
                     business=g.BM)
-        for m in (patch.object(rot,'validate_scope',return_value=set(c.PAGES.values())),
+        for m in (patch.object(rot,'validate_scope',return_value=set(c.PAGES.values())|{c.SYSTEM_PAGE}),
                   patch.object(q,'PAUSE',Mock(exists=Mock(return_value=False)))):
             m.start()
             self.addCleanup(m.stop)
@@ -27,6 +27,21 @@ class Trial(unittest.TestCase):
                 (prior,dict(self.mark,at=c.BLOCK+1),c.BLOCK+700),(prior,self.mark,c.UNTIL)):
                 with self.assertRaises(g.Failure):c.eligible(self.s,a,p,prev,mark,now)
             with self.assertRaises(g.Failure):c.eligible(self.s,a,'99999',prior,self.mark,c.BLOCK+800)
+
+    def test_one_new_system_recipient_with_available_admin(self):
+        p=c.SYSTEM_PAGE
+        self.s.update(blocked_at=c.SECOND_BLOCK,last_write=1798018608)
+        self.s[c.TAG]=dict(c.PAGES)
+        self.s['ad_scope']['extra'].append(p)
+        self.s['jobs'][p]=dict(status='ready')
+        mark=dict(at=c.SECOND_BLOCK,reason=c.ERROR)
+        with patch.object(q,'previous',side_effect=lambda page:
+           dict(confirmed=True,writer='248',observed=['MODERATE'],probe={'read_ok':True})
+           if page==c.PAGES['248'] else self.r):
+            c.eligible(self.s,'913',p,None,mark,c.SECOND_BLOCK+400)
+            self.assertEqual(c.sender('913'),'248')
+            with self.assertRaises(g.Failure):c.eligible(self.s,'913',p,self.r,mark,c.SECOND_BLOCK+400)
+            with self.assertRaises(g.Failure):c.eligible(self.s,'913',c.PAGES['1'],None,mark,c.SECOND_BLOCK+400)
 
     def test_same_actor_once_and_no_release(self):
         a='248'

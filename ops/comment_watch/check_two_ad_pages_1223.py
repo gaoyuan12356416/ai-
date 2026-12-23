@@ -1,4 +1,4 @@
-"""Two requested Page checks only. This command has no timer or batch entry point."""
+"""The requested Page checks and subsequent 913 enrollment. No timer entry point."""
 import json,os,shutil,sys,time
 from pathlib import Path
 import ads_grants as ads
@@ -13,12 +13,26 @@ BLOCK=1797959375
 ERROR='graph_400_368_1390008'
 UNTIL=1798041600  # midnight after the requested test in Asia/Shanghai
 TAG='ad-self-check-20261223'
+SYSTEM_PAGE='1382273124976726'
+SECOND_BLOCK=1798018612
+
+def sender(actor):
+    return '248' if actor=='913' else actor
 
 
 def eligible(state,actor,page,prior,mark,now):
-    g.require(PAGES.get(actor)==page and actor in rotation.ROTATION and now<UNTIL,'not_requested')
+    if actor=='913':
+        g.require(page==SYSTEM_PAGE and now<UNTIL and prior is None and
+                  ads.added(state,page) and state['last_write']==1798018608 and
+                  state.get(TAG)==PAGES and mark['at']==SECOND_BLOCK,'changed_ad_trial')
+        successful=queue.previous(PAGES['248'])
+        denied=queue.previous(PAGES['1'])
+        g.require(queue.verified(successful) and successful['writer']=='248' and
+                  denied['result']==ERROR and denied['writer']=='1' and not denied.get('retry_after'),
+                  'comparison_changed')
+    else:g.require(PAGES.get(actor)==page and actor in rotation.ROTATION and now<UNTIL,'not_requested')
     g.require(not queue.PAUSE.exists() and state['phase']=='cooldown' and
-              state['blocked_at']==mark['at']==BLOCK and mark['reason']==ERROR and
+              state['blocked_at']==mark['at']==(SECOND_BLOCK if actor=='913' else BLOCK) and mark['reason']==ERROR and
               now<state['next'] and now-state['last_write']>=queue.GAP,'hold_changed')
     g.require(state['jobs'][page]['status']=='ready' and page in rotation.validate_scope(state)
               and page in state['ad_scope']['shared']+state['ad_scope']['extra'],'page_scope')
@@ -33,9 +47,15 @@ def eligible(state,actor,page,prior,mark,now):
 
 def preflight(gs,disabled,actor,page):
     target=TARGETS[actor]
-    writer=gs[target.info]
-    g.require(actor in gs.actors and gs.covers(actor,page) and (target.graph,page) not in disabled,
-              'not_eligible')
+    issuer=sender(actor)
+    writer=gs[TARGETS[issuer].info]
+    g.require(all(a in gs.actors and gs.covers(a,page) and (TARGETS[a].graph,page) not in disabled
+                  for a in (issuer,actor)),'not_eligible')
+    if actor=='913':
+        user=gs[target.info]
+        credential=user.c.headers['Authorization'].removeprefix('Bearer ')
+        choice=rotation.selected_pages(user.api('debug_token',input_token=credential)['data'],target.graph)
+        g.require(choice is None or page in choice,'page_not_selected')
     roles=writer.api('me/businesses',fields='id,permitted_roles',limit=200)['data']
     g.require(any(r['id']==g.BM and 'ADMIN' in r.get('permitted_roles',[]) for r in roles),'not_admin')
     perms=writer.api('me/permissions',limit=200)['data']
@@ -53,20 +73,20 @@ def snapshot(actor,page,before):
     path.mkdir(mode=0o700)
     for f in (queue.STATE,queue.MARKER,queue.PUBLIC,rotation.SCOPE):
         shutil.copy2(f,path/f.name)
-    g.atomic(path/'before.json',dict(actor=actor,page=page,prior=before,tasks=[],business=g.BM))
+    g.atomic(path/'before.json',dict(actor=actor,writer=sender(actor),page=page,prior=before,tasks=[],business=g.BM))
     print('backup',path,flush=True)
 
 
 def submit(s,gs,actor,page,prior,ids):
     target=TARGETS[actor]
-    writer=gs[target.info]
+    writer=gs[TARGETS[sender(actor)].info]
     g.require(prior==queue.previous(page) and g.read(queue.STATE)==s and
               ids==ads.posts(page) and ads.missing(page) and g.pair(gs,page,target.member)==[],
               'preflight_changed')
     eligible(s,actor,page,prior,g.read(queue.MARKER),g.ts())
     job=s['jobs'][page]
     entry=dict(page=page,business=g.BM,system_user=target.member,source='owned_pages',
-               before=[],desired=g.tasks_for([]),result='intent',operator=actor,writer=actor,
+               before=[],desired=g.tasks_for([]),result='intent',operator=actor,writer=sender(actor),
                graph_user=target.graph,trial=TAG,recovery_probe=False,at=g.ts())
     if prior:queue.log('previous',page=page,receipt=prior)
     job['operator']=actor
@@ -99,14 +119,14 @@ def submit(s,gs,actor,page,prior,ids):
 
 
 def run(actor):
-    page=PAGES[actor]
+    page=SYSTEM_PAGE if actor=='913' else PAGES[actor]
     s=g.read(queue.STATE)
     prior=queue.previous(page)
     eligible(s,actor,page,prior,g.read(queue.MARKER),g.ts())
     disabled=set()
     gs={}
     try:
-        gs=rotation.connect(disabled)
+        gs=rotation.connect(disabled,{actor})
         target=TARGETS[actor]
         ids=preflight(gs,disabled,actor,page)
         snapshot(actor,page,prior)
