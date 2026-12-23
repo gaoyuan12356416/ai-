@@ -157,7 +157,8 @@ Each body must identify its own subject. Vary the angle, question, rhythm and wo
 Avoid spoilers and avoid repeating any title or body, including negative examples in avoid.
 No hashtags, links, emojis, calls to action, claims about the viewer or markdown.
 Return compact NDJSON only. ONE line per id. Use this exact shape:
-{"id":"1","l":"en","fb":["title","body"],"tt":["title","body"],"e":"short quote"}
+{"id":"1","l":"en","e":"short quote","fb_title":"title","fb_body":"body","tt_title":"title","tt_body":"body"}
+All values are strings. No arrays. Every line must include BOTH versions if both requested.
 Copy the string id and exact input language code into id and l. Include a channel only
 if listed in channels and the id is within its requested count. Use one common fact
 per line. For e quote only 2-4 consecutive words from synopsis supporting both versions
@@ -293,7 +294,7 @@ def generate(drama, counts, existing):
             if key.startswith(p):  # Prior rows used one id per channel, e.g. fb1.
                 take(p, key[len(p) :], [row.get("title"), row.get("body")], legacy=True)
             else:
-                take(p, key, row.get(p))
+                take(p, key, [row.get(p + "_title"), row.get(p + "_body")])
 
     failure = None
     try:

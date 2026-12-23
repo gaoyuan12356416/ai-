@@ -32,8 +32,10 @@ def compact(key):
         "id": key,
         "l": "en",
         "e": "After betrayal",
-        "fb": ["The crown fb " + key, "Jane must choose her kingdom or revenge fb " + key],
-        "tt": ["The fall tt " + key, "Jane is back for revenge tt " + key],
+        "fb_title": "The crown fb " + key,
+        "fb_body": "Jane must choose her kingdom or revenge fb " + key,
+        "tt_title": "The fall tt " + key,
+        "tt_body": "Jane is back for revenge tt " + key,
     }
 
 
@@ -78,24 +80,24 @@ class GeneratorTests(unittest.TestCase):
             for key in payload["ids"]:
                 row = compact(key)
                 if key == "1":
-                    row["fb"][0] = "X" * 41
+                    row["fb_title"] = "X" * 41
                 if key == "2":
-                    row["fb"][1] = "https://example.com"
+                    row["fb_body"] = "https://example.com"
                 receive(row)
 
         with patch.object(g, "_request", side_effect=request):
             rows = g.generate(DRAMA, {"fb": 100}, {})["fb"]
         self.assertEqual(len({(r["title"], r["body"]) for r in rows}), 100)
-        self.assertIn(compact("1")["fb"][1], {r["body"] for r in rows})
-        self.assertIn(compact("2")["fb"][0], {r["title"] for r in rows})
+        self.assertIn(compact("1")["fb_body"], {r["body"] for r in rows})
+        self.assertIn(compact("2")["fb_title"], {r["title"] for r in rows})
 
     def test_non_square_batch_and_per_channel_limits(self):
         def request(payload, receive):
             for key in payload["ids"]:
                 row = compact(key)
                 if int(key) <= 3:
-                    row["fb"][0] = "X" * 41
-                    row["tt"][1] = []
+                    row["fb_title"] = "X" * 41
+                    row["tt_body"] = []
                 receive(row)
                 receive(row)
 
@@ -114,7 +116,7 @@ class GeneratorTests(unittest.TestCase):
                 dict(compact("1"), l="es"),
                 compact("0"),
                 compact("3"),
-                dict(compact("1"), fb="ignore me", tt=[None, None]),
+                dict(compact("1"), fb_title=None, tt_body=[None, None]),
             ):
                 receive(row)
 
