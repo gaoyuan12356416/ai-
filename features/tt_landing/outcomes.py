@@ -44,7 +44,8 @@ def read_day(reader, day):
     rows = reader.query([statement(day, False), statement(day, True)], timeout=65)
     by_event = defaultdict(list)
     first, stop = window(day)
-    for item in rows:
+    from features import public_link_ids as public_ids
+    for item in public_ids.outcome_records(rows,'2250',day):
         event = item['event']
         if event not in EVENTS or not first <= item['ts'] < stop or item['t0'] not in (0, 1):
             raise ValueError('TT bill date or source mismatch')
@@ -61,7 +62,7 @@ def read_day(reader, day):
                 data['through'] = max(data['through'], row['ts'])
             if not row['identity'] or not row['installed']:
                 continue
-            marker = TAG.fullmatch(row['label'] or '')
+            marker = re.fullmatch(r'-tl2-([0-9a-f]{24})',row['label'] or '') if row['channel']==public_ids.MARKER else TAG.fullmatch(row['label'] or '')
             if not marker and event == 'install':
                 continue
             if event != 'install' and row['units'] is None:
@@ -103,7 +104,7 @@ def attribute(days, exits):
         if not event or event['stamp'] > stamp(installed):
             continue
         mode = event['mode']
-        if channel != ('TT' if mode == 'code_exact' else event['source']):
+        if channel not in ('!public-v2', 'TT' if mode == 'code_exact' else event['source']):
             continue
         if mode == 'code_exact' and route != event['route_key']:
             continue
