@@ -2,18 +2,22 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>制作与发布监测 · AI 自动后台</title>
-  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8">
+  <title>我的工作台 · 制作与发布监测 · AI 自动后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
   <link rel="stylesheet" href="/pipeline-monitor.css?v=20261105accounting1">
+<link rel="stylesheet" href="/ai-focus.css?v=cf4d492b6326">
 </head>
 <body>
 <div class="pm-app">
   <aside id="pmSidebar" class="pm-sidebar"><a class="pm-brand" href="/pipeline-monitor.html"><b>AI</b><span>AI 自动后台<small>制作 · 调度 · 发布</small></span></a><nav id="quickNav"></nav><button id="pmHideNav" class="pm-button pm-mobile">收起导航</button></aside>
   <main class="pm-main">
-    <header class="pm-header topbar"><div><button id="pmShowNav" class="pm-button pm-mobile">☰ 导航</button><p class="pm-eyebrow">运行总览</p><h1>制作与发布监测</h1><p class="pm-muted">查看各渠道任务进度、服务器容量与处理效率。</p></div><div class="pm-actions"><div id="userCard" class="user-card"></div><button id="pmRefresh" class="pm-button">刷新数据</button><button id="authButton" class="pm-button">登录</button></div></header>
+    <header class="pm-header topbar"><div><button id="pmShowNav" class="pm-button pm-mobile">☰ 导航</button><p class="pm-eyebrow">运行总览</p><h1>我的工作台</h1><p class="pm-muted">常用功能、发布回执与任务进度</p></div><div class="pm-actions"><div id="userCard" class="user-card"></div><button id="pmRefresh" class="pm-button">刷新数据</button><button id="authButton" class="pm-button">登录</button></div></header>
     <div id="pmGate" class="pm-panel pm-empty">正在读取登录状态…</div>
     <div id="pmError" class="pm-notice error" role="alert" hidden></div>
     <div id="pmContent" hidden>
+      <div id="aiWorkbench" hidden></div>
+      <h2>制作与发布监测</h2>
+      <p class="ao-scope">下方展示统一调度记录。新版 TikTok 自动发布独立运行，请在新版页面核对。各来源按自己的时间口径统计。</p>
       <section class="pm-toolbar" aria-label="监测筛选"><div class="pm-actions"><label>统计范围<select id="pmWindow"><option value="today">今天（北京时间）</option><option value="hour">最近 1 小时</option><option value="day">最近 24 小时</option><option value="week">最近 7 天</option></select></label><label>渠道<select id="pmChannel"><option value="">全部可见渠道</option></select></label><span id="pmScope" class="pm-scope"></span></div><div class="pm-updated"><span id="pmLiveDot" class="pm-live-dot"></span><span id="pmUpdated">等待首个数据快照</span><small>每 15 秒刷新</small></div></section>
       <section id="pmFbSupport" class="pm-panel" aria-label="Facebook 发布准备" hidden></section>
       <div id="pmWarnings" class="pm-notice" role="status" hidden></div>
@@ -31,6 +35,7 @@
     </div>
   </main>
 </div>
-<script src="/ui-topbar.js"></script><script src="/quick-nav.js?v=3e6e44f6a699"></script><script src="/pipeline-monitor.js?v=20261211nodeio"></script>
-<script src="/pipeline-drain-diagnostics.js?v=e77a0a73a270"></script>
+<script src="/ui-topbar.js"></script><script src="/quick-nav.js?v=92100f741404"></script><script src="/ai-workbench.js?v=d799e37053c0"></script>
+<script src="/pipeline-monitor.js?v=b0bda4f55c11"></script>
+<script src="/pipeline-drain-diagnostics.js?v=8cbac70e9e1d"></script>
 </body></html>
