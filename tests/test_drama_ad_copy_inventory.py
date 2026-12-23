@@ -43,6 +43,18 @@ class CopyInventory(unittest.TestCase):
         with patch.object(sync.subprocess, "check_output", side_effect=local_rpc):
             return sync.pull(self.hk)
 
+    def test_decomposed_hangul_name_survives_missing_copy_on_both_channels(self):
+        source = "AI\u1102\u1161\u110b\u1174\u1107\u1169\u1109\u1173"
+        library.upsert(self.cpu, [drama(name=source, language="ko")], NOW)
+        self.assertEqual(self.pull(), 1)
+        self.assertEqual(self.lookup()["name"], source)
+        for platform in ("fb", "tt"):
+            request = {"product_id": 1479, "platform": platform, "items": [{"content_id": "D"}]}
+            status, body = api.select(json.dumps(request).encode(), self.path)
+            self.assertEqual(status, 200)
+            row = body["results"][0]
+            self.assertEqual((row["source"], row["title"]), ("template", "AI나의보스"))
+
     def test_dollar_thresholds_time_zone_replays_and_late_reports(self):
         self.assertEqual(library.local_day(NOW), "2026-12-23")
         library.upsert(self.cpu, [drama(), drama("d")], NOW)

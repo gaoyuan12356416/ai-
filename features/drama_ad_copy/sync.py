@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 from contextlib import closing
 
 from .library import CPU, HK, connect, encode, queue_requests
@@ -53,7 +54,9 @@ def exchange(db, req):
             fb = encode(json.loads(fb)[:goal])
         if nt > goal:
             tt = encode(json.loads(tt)[:goal])
-        result.append((rev, cid, lang, name, fb, tt))
+        # Compose decomposed Hangul before the HK template checks the script.
+        # Keep the source catalog, generated pairs and copy identifiers intact.
+        result.append((rev, cid, lang, unicodedata.normalize("NFC", name), fb, tt))
         size += len(fb) + len(tt)
         if size > 2500000:
             break
