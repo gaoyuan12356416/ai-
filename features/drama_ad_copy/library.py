@@ -15,6 +15,7 @@ HK = Path("/data/drama-ad-copy/state/local.sqlite3")
 PLATFORMS = ("fb", "tt")
 STARTER = 10
 DAY = 86400
+LAUNCH_MARGIN = 15 * 60
 
 
 def encode(value):
@@ -250,16 +251,29 @@ def starter_jobs(db, now, slot):
     lane = ("live", "scheduled", "live", "new", "live", "paid", "new", "scheduled")[slot % 8]
     ids = db.execute(
         f"""SELECT d.id,
+            CASE WHEN (nf=0 OR nt=0) AND (scheduled BETWEEN :since AND :until
+                         OR published BETWEEN :since AND :now) THEN 1 ELSE 0 END AS urgent,
             CASE WHEN published BETWEEN :week AND :now THEN published ELSE 0 END AS released,
-            CASE WHEN scheduled BETWEEN :now AND :tomorrow THEN :tomorrow+1-scheduled ELSE 0 END AS soon,
+            CASE WHEN scheduled BETWEEN :since AND :tomorrow THEN :tomorrow+1-scheduled ELSE 0 END AS soon,
             CASE WHEN created>=:yesterday THEN created ELSE 0 END AS arrived
             FROM dramas d LEFT JOIN launches l ON d.drama_id=l.drama_id
             WHERE (nf<:n OR nt<:n) AND retry_at<=:now AND description<>'' AND name<>''
-            ORDER BY (priority=9) DESC, {rules[lane]}, priority DESC, heat DESC, d.drama_id
+            ORDER BY (priority=9) DESC, urgent DESC, {rules[lane]}, priority DESC, heat DESC, d.drama_id
             LIMIT 4""",
-        {"now": now, "week": now - 7 * DAY, "tomorrow": now + DAY, "yesterday": now - DAY, "n": STARTER},
+        {
+            "now": now,
+            "week": now - 7 * DAY,
+            "tomorrow": now + DAY,
+            "yesterday": now - DAY,
+            "since": now - LAUNCH_MARGIN,
+            "until": now + LAUNCH_MARGIN,
+            "n": STARTER,
+        },
     ).fetchall()
-    return [db.execute("SELECT * FROM dramas WHERE id=?", (r[0],)).fetchone() for r in ids]
+    return [
+        db.execute("SELECT *, ? AS urgent FROM dramas WHERE id=?", (row["urgent"], row["id"])).fetchone()
+        for row in ids
+    ]
 
 
 def plan_batch(db, now):
@@ -267,7 +281,9 @@ def plan_batch(db, now):
     first = starter_jobs(db, now, slot)
     # Keep completing orders and rolling over old stock even while importing
     # several days of first releases. A miss at queue creation takes precedence.
-    if first and (slot not in (2, 6) or first[0]["priority"] == 9):
+    # An empty side near launch also preempts ordinary top-ups. Partial but
+    # usable stock on both sides goes back to the normal rotation.
+    if first and (slot not in (2, 6) or first[0]["priority"] == 9 or first[0]["urgent"]):
         return first, True
     full = next_job(db, now, covered=True)
     return ([full], False) if full else (first, True)

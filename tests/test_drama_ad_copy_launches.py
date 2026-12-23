@@ -1,12 +1,14 @@
 """Exercise launch timing independently of the discovery and reporting clocks."""
 
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from features.drama_ad_copy import catalog as c, library as lib, worker
+from features.drama_ad_copy import catalog as c
+from features.drama_ad_copy import library as lib
+from features.drama_ad_copy import worker
 
 NOW = 1798019400
 
@@ -43,6 +45,9 @@ class LaunchTests(unittest.TestCase):
             ["future", 2, NOW + lib.DAY, 0, old],
             ["next", 1, 0, NOW + 5, old],
             ["delay", 2, NOW - 5, 0, old],
+            ["clock", 2, 0, NOW, old],
+            ["delayed_schedule", 2, NOW - lib.DAY, NOW - 20, old],
+            ["too_old", 2, NOW - lib.LAUNCH_MARGIN - 1, 0, old],
             ["late", 2, NOW + lib.DAY + 1, 0, old],
             ["new", 1, None, None, NOW],
             ["Off", 1, 0, 0, old],
@@ -55,6 +60,9 @@ class LaunchTests(unittest.TestCase):
                 "wk": (0, NOW - 7 * lib.DAY, 0),
                 "future": (0, 0, NOW + lib.DAY),
                 "next": (0, 0, NOW + 5),
+                "delay": (0, 0, NOW - 5),
+                "clock": (0, 0, NOW),
+                "delayed_schedule": (0, 0, NOW - 20),
                 "new": (NOW, 0, 0),
             },
         )
@@ -74,9 +82,11 @@ class LaunchTests(unittest.TestCase):
             details.assert_called_once_with({"new", "missing"}, NOW)
         self.assertEqual(self.find("old")["rev"], original["rev"])
         self.assertEqual(self.find("old")["added"], original["added"])
-        with patch.object(c, "launch_window", side_effect=RuntimeError("busy")):
-            with self.assertRaises(RuntimeError):
-                worker.scan_launches(self.db, now=NOW + 600)
+        with (
+            patch.object(c, "launch_window", side_effect=RuntimeError("busy")),
+            self.assertRaises(RuntimeError),
+        ):
+            worker.scan_launches(self.db, now=NOW + 600)
         self.assertEqual(lib.mark(self.db, "launch_scan"), NOW + 300)
         self.assertEqual(self.db.execute("select count(*) from launches").fetchone()[0], 3)
 
@@ -96,10 +106,10 @@ class LaunchTests(unittest.TestCase):
         lib.record_launches(
             self.db,
             {
-                "near": (0, 0, NOW + 1),
+                "near": (0, 0, NOW + 1000),
                 "later": (0, 0, NOW + 2000),
-                "first": (0, NOW - 1, 0),
-                "stale": (0, NOW - 100, 0),
+                "first": (0, NOW - 1000, 0),
+                "stale": (0, NOW - 2000, 0),
             },
             NOW,
         )
@@ -108,7 +118,38 @@ class LaunchTests(unittest.TestCase):
         lib.queue_requests(self.db, [("later", "")], NOW)
         self.assertEqual(lib.starter_jobs(self.db, NOW, 0)[0]["drama_id"], "later")
         lib.record_launches(self.db, {}, NOW + 1)
-        self.assertEqual(set(r[0] for r in self.db.execute("select drama_id from launches")), {"fresh"})
+        self.assertEqual({r[0] for r in self.db.execute("select drama_id from launches")}, {"fresh"})
+
+    def test_missing_channel_near_launch_preempts_topups_and_partial_jobs(self):
+        lib.upsert(self.db, [drama(k) for k in ("full", "empty", "partial", "half", "older")], NOW)
+        lib.accept(self.db, self.find("full"), {"fb": batch(10), "tt": batch(10)}, NOW)
+        lib.accept(self.db, self.find("half"), {"fb": batch(7)}, NOW)
+        lib.accept(self.db, self.find("partial"), {"fb": batch(4), "tt": batch(8)}, NOW)
+        lib.record_launches(
+            self.db,
+            {
+                "empty": (0, 0, NOW + 30),
+                "half": (0, NOW - 60, 0),
+                "partial": (0, 0, NOW + 10),
+                "older": (0, NOW - 3600, 0),
+            },
+            NOW,
+        )
+        for slot in range(8):
+            lib.put_mark(self.db, "work_cursor", slot)
+            jobs, starter = lib.plan_batch(self.db, NOW)
+            self.assertTrue(starter)
+            self.assertEqual({r["drama_id"] for r in jobs[:2]}, {"empty", "half"})
+        lib.put_mark(self.db, "work_cursor", 2)
+        self.db.commit()
+        self.assertTrue(lib.plan_batch(self.db, NOW + 300)[1])
+        self.assertFalse(lib.plan_batch(self.db, NOW + lib.LAUNCH_MARGIN + 31)[1])
+        lib.accept(self.db, self.find("half"), {"tt": batch(1)}, NOW)
+        lib.accept(self.db, self.find("empty"), {}, NOW)
+        self.assertFalse(lib.plan_batch(self.db, NOW + 1)[1])  # preserve retry backoff
+        self.assertTrue(lib.plan_batch(self.db, NOW + 65)[1])
+        lib.queue_requests(self.db, [("older", "")], NOW)
+        self.assertEqual(lib.plan_batch(self.db, NOW + 65)[0][0]["drama_id"], "older")
 
     def test_ten_per_channel_then_fill_without_changing_spend_goal(self):
         lib.upsert(self.db, [drama("A")], NOW)

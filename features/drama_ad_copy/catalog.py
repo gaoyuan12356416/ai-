@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .library import CST, DAY, language, valid, valid_id
+from .library import CST, DAY, LAUNCH_MARGIN, language, valid, valid_id
 
 LOG = logging.getLogger(__name__)
 ENV = Path("/root/drama_material_service/.env")
@@ -291,7 +291,7 @@ def launch_window(now):
             FROM ads_drama_info FORCE INDEX(app_id)
             WHERE app_id=1479 AND release_status=1 AND drama_status IN (1,2,3)
             AND (published_at BETWEEN {now - 7 * DAY} AND {now + DAY}
-              OR scheduled_publish_time BETWEEN {now} AND {now + DAY}
+              OR scheduled_publish_time BETWEEN {now - LAUNCH_MARGIN} AND {now + DAY}
               OR created_at>=FROM_UNIXTIME({now - DAY}))""")
     clocks = {}
     for cid, status, published, scheduled, created in rows:
@@ -300,8 +300,13 @@ def launch_window(now):
         published, scheduled, created = int(published or 0), int(scheduled or 0), int(created or 0)
         live = published if status == 3 and now - 7 * DAY <= published <= now else 0
         # Pending releases in this catalog normally use a future published_at.
+        # The release status can trail the advertised start by several scans.
+        # Retain the planned clock briefly without claiming a confirmed release.
+        earliest = now - LAUNCH_MARGIN if status == 2 else now + 1
         plan = scheduled if scheduled > now else published
-        due = plan if not live and now < plan <= now + DAY else 0
+        if plan < earliest:
+            plan = scheduled
+        due = plan if not live and earliest <= plan <= now + DAY else 0
         created = created if now - DAY <= created <= now else 0
         if not (live or due or created):
             continue
