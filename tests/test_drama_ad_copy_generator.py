@@ -28,6 +28,16 @@ def line(key, **changes):
 
 
 class GeneratorTests(unittest.TestCase):
+    def test_long_body_must_have_a_complete_safe_opening_to_keep(self):
+        first = "Jane returned to the kingdom she once saved."
+        more = " What could drive a person who trusted everyone to refuse help to the very people she loved?"
+        for platform in ("fb", "tt"):
+            self.assertEqual(g._body(first + more, platform), first)
+            self.assertEqual(g._body("Jane " * 40 + "returns.", platform), "")
+            self.assertEqual(g._body(first + more + " http://example.org", platform), "")
+            self.assertEqual(g._body("Jane met Dr. Martin" + more + more, platform), "")
+            self.assertEqual(g._body("她为王国付出了一切。" + "后续" * 60, platform), "她为王国付出了一切。")
+
     def test_mix_for_both_platforms_and_top_up(self):
         def request(payload, receive):
             for key in payload["ids"]:
