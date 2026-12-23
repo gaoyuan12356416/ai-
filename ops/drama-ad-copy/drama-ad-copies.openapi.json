@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "DramaWave 短剧投放文案接口（FB / TT）",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "仅支持 DramaWave（1479）。在香港发布机内网使用现有 Page 画像接口的服务端凭据。每项只传 content_id，服务端识别剧目和语种。无需回传广告创建结果。"
   },
   "paths": {
@@ -133,7 +133,7 @@
                           },
                           "source": {
                             "type": "string",
-                            "description": "ai 为随机选取的成稿，template 为按已知剧名和语种生成的模板。default 时沿用原默认文案。未知剧 ID 首次返回 default，后台异步查剧和补稿。",
+                            "description": "取稿方式。ai 表示命中成稿库，具体文案来源见 copy_source。template 表示使用剧名和语种生成的模板。default 时沿用原默认文案。",
                             "minLength": 1,
                             "enum": [
                               "ai",
@@ -141,10 +141,17 @@
                               "default"
                             ]
                           },
+                          "copy_source": {
+                            "type": "string",
+                            "description": "成稿库记录的文案来源，仅在 source 为 ai 时返回。旧稿缺少来源时默认为 ai。调用方可选读，不影响选稿逻辑。",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
                           "copy_id": {
                             "type": "string",
-                            "description": "文案标识，ai 时返回。可保存用于排查，无需解析。",
-                            "minLength": 1
+                            "description": "成稿库的文案标识，仅在 source 为 ai 时返回。旧稿沿用原标识。按原值保存，无需解析。",
+                            "minLength": 1,
+                            "maxLength": 255
                           },
                           "reason": {
                             "type": "string",
@@ -163,6 +170,7 @@
                       "title": "A Mother’s Fight",
                       "body": "Sophia seeks revenge on Vincent after he betrayed her.",
                       "source": "ai",
+                      "copy_source": "ai",
                       "copy_id": "1479-psCnOAumkq-en-fb-42"
                     },
                     {
@@ -170,6 +178,7 @@
                       "title": "Contract Bride",
                       "body": "Adam suspects Nina wants money; can she prove otherwise?",
                       "source": "ai",
+                      "copy_source": "manual",
                       "copy_id": "1479-Tw97gM0uVz-en-fb-63"
                     }
                   ]

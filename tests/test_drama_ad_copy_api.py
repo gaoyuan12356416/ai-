@@ -101,6 +101,12 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
         rows = result["results"]
         self.assertEqual([r["source"] for r in rows],
                          ["ai", "template", "default", "default", "template", "ai"])
+        for row in rows:
+            if row["source"] == "ai":
+                self.assertEqual(row["copy_source"], "ai")
+            else:
+                self.assertNotIn("copy_source", row)
+                self.assertNotIn("copy_id", row)
         self.assertEqual([(r["title"], r["body"]) for r in (rows[0], rows[5])],
                          [(p["title"], p["body"]) for p in FB])
         self.assertEqual(rows[1]["title"], "La reina")
@@ -136,7 +142,8 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
                 status, result = await self.send(request([ITEM] * len(pairs)))
             self.assertEqual(status, 200)
             for row, pair in zip(result["results"], pairs):
-                self.assertEqual(set(row), {"content_id", "source", "title", "body", "copy_id"})
+                self.assertEqual(set(row), {"content_id", "source", "copy_source", "title", "body", "copy_id"})
+                self.assertEqual(row["copy_source"], "ai")
                 self.assertEqual((row["title"], row["body"]), (pair["title"], pair["body"]))
             return [row["copy_id"] for row in result["results"]]
 
@@ -146,6 +153,38 @@ class AdCopyHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(key, r"^1479-Ab12-en-fb-v2-[0-9a-f]{20}$")
         self.assertEqual(ids[3], "1479-Ab12-en-fb-4")
         self.assertEqual(await draw(pool[::-1]), ["1479-Ab12-en-fb-1", *ids[2::-1]])
+
+    async def test_selected_pair_owns_its_id_and_source_even_when_reordered(self):
+        a = dict(FB[0], source="manual", copy_id="reviewed-C47", edition=2)
+        b = dict(FB[1], source="s" * 64, copy_id="X" * 255)
+        for pool in ([a, b], [b, a]):
+            with self.db:
+                self.db.execute("UPDATE local_pool SET fb=? WHERE drama_id='Ab12'", (json.dumps(pool),))
+            items = [dict(ITEM, copy_id="caller-id", source="caller", copy_source="caller")] * 2
+            with patch.object(api.random, "randrange", side_effect=[0, 1]):
+                status, result = await self.send(request(items))
+            self.assertEqual(status, 200)
+            for pair, row in zip(pool, result["results"]):
+                self.assertEqual(row, dict(ITEM, title=pair["title"], body=pair["body"], source="ai",
+                                           copy_source=pair["source"], copy_id=pair["copy_id"]))
+
+    async def test_invalid_metadata_uses_legacy_ids_without_losing_valid_copy(self):
+        invalid = [None, "", "  ", 12, ["a"], "x\ny", "\ud800", "x" * 256]
+        pool = [dict(TT[0], source=value, copy_id=value) for value in invalid]
+        pool += [dict(TT[0], edition=2, source="manual", copy_id="\x00"),
+                 dict(TT[0], source="s" * 65, copy_id="B7")]
+        with self.db:
+            self.db.execute("UPDATE local_pool SET tt=? WHERE drama_id='Ab12'", (json.dumps(pool),))
+        with patch.object(api.random, "randrange", side_effect=range(len(pool))):
+            status, result = await self.send(request([ITEM] * len(pool), "tt"))
+        self.assertEqual(status, 200)
+        rows = result["results"]
+        for index, row in enumerate(rows[:-2], 1):
+            self.assertEqual((row["source"], row["copy_source"]), ("ai", "ai"))
+            self.assertEqual(row["copy_id"], f"1479-Ab12-en-tt-{index}")
+        self.assertEqual(rows[-2]["copy_source"], "manual")
+        self.assertRegex(rows[-2]["copy_id"], r"^1479-Ab12-en-tt-v2-[0-9a-f]{20}$")
+        self.assertEqual((rows[-1]["copy_id"], rows[-1]["copy_source"]), ("B7", "ai"))
 
     async def test_legacy_id_keeps_original_position_after_skipping_bad_entries(self):
         pool = [None, {"title": "missing body"}, dict(TT[0], edition=2.0), dict(TT[0], edition="2")]

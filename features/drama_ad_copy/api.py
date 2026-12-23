@@ -17,6 +17,24 @@ ROUTE = b"/api/integrations/v2/drama-ad-copies"
 WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ad-copy")
 
 
+def _stored_text(value, limit):
+    if isinstance(value, str) and len(value) <= limit and value.strip() and value.isprintable():
+        return value
+    return None
+
+
+def _copy_id(pair, cid, lang, platform, position):
+    stored = _stored_text(pair.get("copy_id"), 255)
+    if stored:
+        return stored
+    # Older snapshots contain either positional IDs or edition-2 content IDs.
+    suffix = str(position)
+    if type(pair.get("edition")) is int and pair["edition"] == 2:
+        raw_pair = encode([pair["title"], pair["body"]]).encode("utf-8")
+        suffix = "v2-" + hashlib.sha256(raw_pair).hexdigest()[:20]
+    return f"1479-{cid}-{lang}-{platform}-{suffix}"
+
+
 def result(item, platform, db, misses, cache):
     from .generator import template
 
@@ -59,16 +77,13 @@ def result(item, platform, db, misses, cache):
         ):
             pool.pop(index)
             continue
-        suffix = str(position)
-        if type(pair.get("edition")) is int and pair["edition"] == 2:
-            raw_pair = encode([pair["title"], pair["body"]]).encode("utf-8")
-            suffix = "v2-" + hashlib.sha256(raw_pair).hexdigest()[:20]
         return dict(
             entry,
             title=pair["title"],
             body=pair["body"],
             source="ai",
-            copy_id=f"1479-{cid}-{lang}-{platform}-{suffix}",
+            copy_source=_stored_text(pair.get("source"), 64) or "ai",
+            copy_id=_copy_id(pair, cid, lang, platform, position),
         )
     misses.add((cid, lang))
     if name:

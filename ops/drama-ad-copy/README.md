@@ -63,6 +63,7 @@ curl --silent --show-error --connect-timeout 1 --max-time 2 \
       "title": "A Mother’s Fight",
       "body": "Sophia seeks revenge on Vincent after he betrayed her.",
       "source": "ai",
+      "copy_source": "ai",
       "copy_id": "1479-psCnOAumkq-en-fb-42"
     },
     {
@@ -70,6 +71,7 @@ curl --silent --show-error --connect-timeout 1 --max-time 2 \
       "title": "Contract Bride",
       "body": "Adam suspects Nina wants money; can she prove otherwise?",
       "source": "ai",
+      "copy_source": "manual",
       "copy_id": "1479-Tw97gM0uVz-en-fb-63"
     }
   ]
@@ -80,9 +82,11 @@ curl --silent --show-error --connect-timeout 1 --max-time 2 \
 
 先按位置核对 content_id，再按 source 处理。将同一项的 title 和 body 配套保存，队列重试优先复用已保存文案。缺项、错位或文案为空时，仅该项保留原配置。
 
-- ai 表示已取得该剧的文案。可保存 copy_id 用于排查，无需解析。
+- ai 表示命中成稿库。可原样保存 copy_id 用于排查，无需解析。
 - template 表示正在备稿。服务端已知剧名且支持对应语种时返回剧名模板，可直接使用。
 - default 表示保留原默认文案。首次遇到未知剧 ID 时，后台会异步查剧并尝试补稿。缺稿或单项输入无效不影响同批其他项。
+
+命中成稿库时，`copy_source` 表示库中记录的文案来源。旧稿缺少来源时默认返回 `ai`。同一批中的文案来源可以不同。模板和默认文案均不返回 `copy_source` 或 `copy_id`。调用方可按需记录来源，原请求参数和按 `source` 选稿的逻辑保持不变。
 
 以下是生成中和暂无资料时的返回项示例。
 
