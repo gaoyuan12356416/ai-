@@ -3,22 +3,58 @@ from datetime import datetime, timezone
 import os
 import re
 import sys
+import threading
+import time
 from urllib.parse import urlsplit
-from engine import Monitor,Comment,Fault,source,env,clock,timestamp,reason
+from collections import defaultdict
+from contextlib import closing
+from engine import Comment, Fault, source, env, timestamp, reason
+from post_scope import Inventory, ScopedMonitor
 
 MOD="tweet.moderate.write"
 API="https://api.x.com/2/"
 FIELDS="author_id,conversation_id,in_reply_to_user_id,entities,referenced_tweets,created_at,note_tweet"
 
+# 12 conversation IDs fit in 512 characters. Spread the calls from both
+# consumers across the app's 450 requests/15 min search allowance.
+GROUP=12
+_search_lock=threading.Lock()
+_next_search=0.
+
+def pace_search():
+    global _next_search
+    with _search_lock:
+        delay=_next_search-time.monotonic()
+        if delay>0:time.sleep(delay)
+        _next_search=time.monotonic()+2.1
+
 def iso(value):
     return datetime.fromtimestamp(value,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def inventory():
-    with source(env["X_ACCOUNTS_DB"]) as db:
-        rows=db.execute("""select id,x_user_id,scopes_json from x_authorized_account
-            where deleted_at='' and status='active' and publish_approved=1""").fetchall()
-    ready={str(r[0]):r[1] for r in rows if MOD in json.loads(r[2])}
-    return ready,len(rows)-len(ready)
+    items=Inventory()
+    by_account=defaultdict(dict)
+    with closing(source(env["X_ACCOUNTS_DB"])) as db:
+        db.execute("begin")
+        # In a relay job the promoted account only reposted. The source account
+        # owns the conversation and is the only one that may moderate it.
+        for owner,post in db.execute("""
+            select case when q.delivery_mode='premium_relay_repost'
+                   then r.relay_account_id else p.account_id end, p.x_post_id
+              from x_post_publish_log p join x_post_queue q on q.id=p.queue_id and q.account_id=p.account_id
+              left join x_post_repost_ledger r on r.queue_id=q.id
+             where p.status='published' and p.unknown_outcome=0 and p.x_post_id<>''
+               and (q.delivery_mode='direct' or
+                    (q.delivery_mode='premium_relay_repost' and r.status='reposted'
+                     and r.target_account_id=p.account_id and r.relay_account_id=q.relay_account_id
+                     and r.source_post_id=p.x_post_id and r.source_published_at<>''))
+             order by p.id"""):
+            if re.fullmatch("[1-9][0-9]{0,19}",post):
+                by_account[str(owner)][post]=None
+        for account,uid,scopes in db.execute("""select id,x_user_id,scopes_json from x_authorized_account
+                where deleted_at='' and status='active' and publish_approved=1"""):
+            items.include(account,uid,by_account.get(str(account),()),MOD in json.loads(scopes))
+    return items,items.waiting
 
 def parse(t):
     b=t.get('note_tweet') or t
@@ -37,7 +73,7 @@ def parse(t):
     return Comment(t["id"],timestamp(t["created_at"]),text,t["conversation_id"],
         next((k["id"] for k in t.get("referenced_tweets",[]) if k["type"]=="replied_to"),""),False,tuple(links),b.get("text",""))
 
-class X(Monitor):
+class X(ScopedMonitor):
     def preflight(self):
         if os.geteuid()==0:raise Fault("service_identity")
         sys.path.insert(1,"/opt/x-post-automation/current") if "/opt/x-post-automation/current" not in sys.path else None
@@ -58,7 +94,7 @@ class X(Monitor):
         self.client.headers["Authorization"]="Bearer "+token
         if self.request(API+"users/me")["data"]["id"]!=self.info:raise Fault("identity")
 
-    def login(self):
+    def authorize(self):
         self.preflight()
         with self.grant() as (account,token):self.verify(account,token)
 
@@ -97,50 +133,46 @@ class X(Monitor):
         return False
 
     def scan(self):
+        # The time window is for replies, never for the original post.
+        # A short overlap also catches indexing delays. Each group advances
+        # independently; an incomplete page keeps its exact query and window.
         if self.now-self.start<12:return
-        params={"max_results":100,"tweet.fields":FIELDS,"start_time":self.pos.get("from") or iso(self.start)}
-        if self.pos.get("next"):params["pagination_token"]=self.pos["next"]
-        try:data=self.request(API+"users/"+self.info+"/mentions",params=params)
-        except Fault as e:
-            if e.code.startswith("http_400"):self.pos.pop("next",None);self.pos.pop("from",None)
-            raise
-        for t in data.get("data",[]):
+        times=self.pos.setdefault("times",{})
+        pending=self.pos.setdefault("pages",{})
+        groups=[self.posts[i:i+GROUP] for i in range(0,len(self.posts),GROUP)]
+        keys={",".join(g) for g in groups}
+        for pid in set(times)-self.valid_posts:times.pop(pid)
+        for key in set(pending)-keys:pending.pop(key)
+        groups.sort(key=lambda g:min(times.get(p,0) for p in g))
+        for group in groups:
+            key=",".join(group)
+            floor=max(self.start,self.now-604600)
+            cursor=pending.get(key)
+            if cursor and cursor[0]<floor:
+                pending.pop(key)
+                cursor=None
+            # Leave room for the next page within the rolling search window.
+            since,end,token=cursor or (max(floor,self.now-600000,min(times.get(p,0) for p in group)),self.now-11,None)
+            if since>=end:continue
+            query="("+" OR ".join("conversation_id:"+rid for rid in group)+") is:reply"
             try:
-                c=parse(t)
-                if c.parent and c.blocked(self.config["domains"]):
-                    # Mentions in another account's conversation do not belong to us.
-                    if t.get("in_reply_to_user_id")!=self.info:
-                        with source(env["X_ACCOUNTS_DB"]) as db:
-                            if not db.execute("select 1 from x_post_publish_log where account_id=? and x_post_id=? and status='published'",(self.account,c.post)).fetchone():continue
-                    self.visit(c)
-                elif c.parent:self.visit(c)
-            except Exception as e:self.err=reason(e)
-        self.pos['next']=data.get('meta',{}).get('next_token')
-        self.pos['from']=params['start_time'] if self.pos["next"] else iso(max(self.start,self.now-180))
-        # Sweep ledger conversations too. Nested replies may omit the original author's mention.
-        with source(env["X_ACCOUNTS_DB"]) as db:
-            rows=db.execute("""select id,x_post_id from x_post_publish_log where account_id=? and status='published'
-                and id>? and x_post_id<>'' order by id limit 11""",(self.account,self.pos.get('root',0))).fetchall()
-        if not rows:
-            self.pos.update(root=0,query_next=None,query_since=None)
-            return
-        roots=[r[1] for r in rows if r[1].isdecimal()]
-        if not roots: return
-        begin=self.pos.setdefault('pass_start',self.now)
-        q={"query":"("+" OR ".join("conversation_id:"+rid for rid in roots)+") is:reply has:links",
-           "start_time":iso(max(self.start,self.now-604600,self.pos.get("since",0))),
-           "max_results":100,"tweet.fields":FIELDS,"next_token":self.pos.get("query_next")}
-        try:
-            j=self.request(API+"tweets/search/recent",params=q)
-        except Fault as e:
-            if e.code.startswith("http_400"):self.pos["query_next"]=None
-            raise
-        for t in j.get("data",[]):
-            if t.get("conversation_id") in roots and any(x.get("type")=="replied_to" for x in t.get("referenced_tweets",[])):
-                self.visit(parse(t))
-        self.pos["query_next"]=j.get("meta",{}).get("next_token")
-        if not self.pos["query_next"]:
-            self.pos["root"]=rows[-1][0] if len(rows)==11 else 0
-            if not self.pos["root"]:
-                self.pos['since']=begin-180
-                self.pos.pop('pass_start',None)
+                pace_search()
+                j=self.request(API+"tweets/search/recent",params={"query":query,
+                    "start_time":iso(since),"end_time":iso(end),"max_results":100,
+                    "tweet.fields":FIELDS,"next_token":token})
+                if j.get("errors"):raise Fault("partial_search")
+                for t in j.get("data",[]):
+                    if t.get("conversation_id") not in group:continue
+                    c=parse(t)
+                    if c.parent:self.visit(c)
+                nxt=j.get("meta",{}).get("next_token")
+                if nxt:
+                    if nxt==token:raise Fault("search_cursor")
+                    pending[key]=[since,end,nxt]
+                else:
+                    pending.pop(key,None)
+                    for pid in group:times[pid]=max(self.start,end-180)
+                    self.pos["ai_checked"]+=len(group)
+            except Exception as e:
+                if token and reason(e).startswith("http_400"):pending.pop(key,None)
+                self.issue(e)

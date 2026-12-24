@@ -28,7 +28,8 @@ def reconcile():
         return clients[a]
     try:
         pending={r['cid']:r for r in db.execute("""select * from events where state in ('pending','accepted')
-           and reason!='awaiting_receipt' and updated<=?""",(int(clock())-20,))}
+           and reason!='awaiting_receipt' and updated<=?""",(int(clock())-20,))
+           if r["account"] in inv and r["post"] in inv[r["account"]].posts}
         # Public view through a different managed channel, not the author’s private view.
         owners=sorted({r['account'] for r in pending.values()})
         if len(owners)==1:

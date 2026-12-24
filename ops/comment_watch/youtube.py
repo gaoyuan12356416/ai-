@@ -1,6 +1,10 @@
 import sys
 from types import SimpleNamespace
-from engine import Monitor,Comment,Fault,source,env,timestamp,reason
+import re
+from collections import defaultdict
+from contextlib import closing
+from engine import Comment,Fault,source,env,timestamp,reason
+from post_scope import Inventory, ScopedMonitor
 
 def services():
     if "/root/drama_material_service" not in sys.path:
@@ -13,16 +17,27 @@ def services():
     return reader,YouTubeCredentialRepository(reader,schema=env.get('DRAMA_DB_NAME','kunlunads_dev')),YouTubeHTTPClient(timeout=30)
 
 def inventory():
-    with source(env["DRAMA_JOB_DB_PATH"]) as db:
-        removed={x[0] for x in db.execute("select channel_id from youtube_channel_removal where removed=1")}
-        products={str(x[0]) for x in db.execute("select distinct app_id from drama_youtube_publish where status='published'") if str(x[0]).isdecimal()}
-    if not products:return {},0
+    items=Inventory()
+    posts=defaultdict(dict)
+    with closing(source(env["DRAMA_JOB_DB_PATH"])) as db:
+        db.execute("begin")
+        removed={r[0] for r in db.execute("select channel_id from youtube_channel_removal where removed=1")}
+        for app,cid,vid in db.execute("""select app_id,channel_id,video_id from drama_youtube_publish
+                where status='published' and video_id<>'' order by id desc"""):
+            if (cid and cid not in removed and str(app).isdecimal() and
+                    re.fullmatch("[A-Za-z0-9_-]{11}",vid)):
+                posts[str(app),cid][vid]=None
+    if not posts:return items,0
+    products=sorted({k[0] for k in posts})
     reader,_,_=services()
     rows=reader("""SELECT ch.app_id,ch.id,ch.channel_id,MAX(a.id) FROM kunlunads_dev.ads_youtube_channels ch
         JOIN kunlunads_dev.ads_youtube_accounts a ON a.channel_id=ch.id
         WHERE ch.channel_status=1 AND ch.app_id IN ("""+",".join(products)+""") AND ch.channel_id<>''
         GROUP BY ch.app_id,ch.id,ch.channel_id""")
-    return {cid:(app,local,aid) for app,local,cid,aid in rows if cid not in removed},0
+    for app,local,cid,aid in rows:
+        if (str(app),cid) in posts:
+            items.include(cid,(app,local,aid),posts[str(app),cid],True)
+    return items,0
 
 def ytcomment(t,video,owner="",first_ids=()):
     sp=t["snippet"]
@@ -32,11 +47,11 @@ def ytcomment(t,video,owner="",first_ids=()):
     return Comment(t["id"],timestamp(sp["publishedAt"]),sp.get("textOriginal") or sp.get("textDisplay",""),
         video,sp.get("parentId",""),mine or sp.get("moderationStatus","published")!="published")
 
-class YouTube(Monitor):
+class YouTube(ScopedMonitor):
     def parse(self,t,vid):
         return ytcomment(t,vid,self.account,getattr(self,"first_ids",()))
 
-    def login(self):
+    def authorize(self):
         _,repo,cli=services()
         app,local,aid=self.info
         c=repo.credential(app_id=app,channel_local_id=local,account_id=aid,expected_channel_id=self.account)
@@ -44,9 +59,9 @@ class YouTube(Monitor):
         token=cli.refresh_access_token(c)
         cli.verify_channel_identity(token,self.account)
         self.client.headers["Authorization"]="Bearer "+token
-        with source(env["DRAMA_JOB_DB_PATH"]) as d:
+        with closing(source(env["DRAMA_JOB_DB_PATH"])) as d:
             self.first_ids={r[0] for r in d.execute("""select comment_id from drama_youtube_publish
-                where channel_id=? and comment_id<>''""",(self.account,))}
+                where channel_id=? and status='published' and comment_id<>''""",(self.account,))}
 
     def api(self,path,method="GET",**p):
         return self.request("https://www.googleapis.com/youtube/v3/"+path,method,params=p)
@@ -145,44 +160,98 @@ class YouTube(Monitor):
             if not token:break
         return None
 
-    def threads(self,token=None):
-        return self.api("commentThreads",allThreadsRelatedToChannelId=self.account,
-            part="snippet,replies",maxResults=100,moderationStatus="published",order="time",
-            textFormat="plainText",pageToken=token)
+    def threads(self,video,token=None):
+        if video not in self.valid_posts:raise Fault("outside_ai_scope")
+        return self.api("commentThreads",videoId=video,part="snippet,replies",
+            maxResults=100,moderationStatus="published",order="time",textFormat="plainText",pageToken=token)
+
+    def live_videos(self):
+        # Read only receipt IDs. Batched metadata avoids polling every empty
+        # comment section separately on the shared API project.
+        counts={}
+        for i in range(0,len(self.posts),50):
+            ids=self.posts[i:i+50]
+            j=self.api("videos",part="snippet,status,statistics",id=",".join(ids),
+                fields="items(id,snippet/channelId,status(privacyStatus,uploadStatus),statistics/commentCount)")
+            for t in j.get("items",[]):
+                status=t.get("status") or {}
+                if (t.get("id") in ids and t.get("snippet",{}).get("channelId")==self.account
+                        and status.get("uploadStatus")=="processed" and
+                        status.get("privacyStatus") in ("public","unlisted")):
+                    counts[t["id"]]=t.get("statistics",{}).get("commentCount")
+        self.pos["ai_live"]=len(counts)
+        self.valid_posts.intersection_update(counts)
+        return counts
+
+    def read_item(self,item,vid,parent=""):
+        sp=item["snippet"]
+        if (sp.get("channelId",self.account)!=self.account or sp.get("videoId",vid)!=vid
+                or sp.get("parentId","")!=parent):return
+        self.visit(self.parse(item,vid))
+
+    def read_threads(self,j,vid,work,seen):
+        for th in j.get("items",[]):
+            sp=th["snippet"]
+            if sp.get("channelId")!=self.account or sp.get("videoId")!=vid:continue
+            root=sp["topLevelComment"]
+            key=(root["id"],vid)
+            if key in seen:continue
+            seen.add(key)
+            self.read_item(root,vid)
+            replies=th.get("replies",{}).get("comments",[])
+            for item in replies:self.read_item(item,vid,root["id"])
+            if sp["totalReplyCount"]>len(replies) and key not in work:
+                work[key]=None
 
     def scan(self):
-        head=self.threads()
-        token=self.pos.get("cursor")
-        batches=[head]
-        if token:
-            try:batches.append(self.threads(token))
-            except Fault as e:
-                if "invalidPageToken" not in e.code:raise
-                self.err=e.code
-        # Do not cut off a thread by its root date. Embedded replies may be truncated.
-        work=self.pos.get("replies",[])
+        counts=self.live_videos()
+        pages=self.pos.setdefault("threads",{})
+        for vid in set(pages)-self.valid_posts:pages.pop(vid)
+        work={(p,v):t for p,v,t in self.pos.get("replies",[]) if v in self.valid_posts}
         seen=set()
-        for j in batches:
-            for th in j.get("items",[]):
-                sp=th["snippet"]
-                if sp.get('channelId')!=self.account or not sp.get('videoId'):continue
-                root=sp["topLevelComment"]
-                if root["id"] in seen:continue
-                seen.add(root["id"])
-                replies=th.get("replies",{}).get("comments",[])
-                for item in [root]+replies:
-                    try:self.visit(self.parse(item,sp["videoId"]))
-                    except Exception as e:self.err=reason(e)
-                if sp["totalReplyCount"]>len(replies) and not any(w[0]==root['id'] for w in work):
-                    work.append([root["id"],sp["videoId"],None])
-        self.pos["cursor"]=batches[-1].get("nextPageToken")
-        for _ in range(min(len(work),5)):
-            parent,video,token=work.pop(0)
-            try:
-                j=self.api("comments",parentId=parent,part="snippet",pageToken=token,maxResults=100,textFormat="plainText")
-                for item in j.get("items",[]):self.visit(self.parse(item,video))
-                if j.get("nextPageToken"):work.append([parent,video,j["nextPageToken"]])
-            except Exception as e:
-                self.err=reason(e)
-                if "404" not in self.err:work.append([parent,video,None])
-        self.pos["replies"]=work
+        # Threads with existing comments must be revisited even if the count
+        # is unchanged: replies to an old root can appear on any page.
+        empty=[v for v,n in counts.items() if str(n)=="0" and v not in pages]
+        order={v:i for i,v in enumerate(self.pos.get("empty",[]))}
+        empty.sort(key=lambda v:order.get(v,len(order)))
+        batch=(len(empty)+7)//8
+        self.pos["empty"]=empty[batch:]+empty[:batch]
+        skip=set(empty[batch:])
+        self.pos["disabled"]=0
+        try:
+            for vid in counts:
+                if vid in skip:continue
+                try:
+                    head=self.threads(vid)
+                    self.read_threads(head,vid,work,seen)
+                    token=pages.get(vid)
+                    nxt=head.get("nextPageToken")
+                    if token and nxt:
+                        more=self.threads(vid,token)
+                        self.read_threads(more,vid,work,seen)
+                        nxt=more.get("nextPageToken")
+                        if nxt==token:raise Fault("thread_cursor")
+                    if nxt:pages[vid]=nxt
+                    else:pages.pop(vid,None)
+                    self.pos["ai_checked"]+=1
+                except Exception as e:
+                    if "invalidPageToken" in reason(e) or reason(e)=="thread_cursor":pages.pop(vid,None)
+                    if "commentsDisabled" in reason(e):
+                        self.pos["disabled"]+=1
+                        continue
+                    self.issue(e)
+            for parent,video in list(work)[:5]:
+                token=work.pop((parent,video))
+                try:
+                    j=self.api("comments",parentId=parent,part="snippet",pageToken=token,
+                               maxResults=100,textFormat="plainText")
+                    for item in j.get("items",[]):self.read_item(item,video,parent)
+                    nxt=j.get("nextPageToken")
+                    if nxt:
+                        if nxt==token:raise Fault("replies_cursor")
+                        work[parent,video]=nxt
+                except Exception as e:
+                    if "404" not in reason(e):work[parent,video]=None
+                    self.issue(e)
+        finally:
+            self.pos["replies"]=[[p,v,t] for (p,v),t in work.items()]

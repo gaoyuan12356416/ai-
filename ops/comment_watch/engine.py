@@ -283,11 +283,13 @@ class Monitor:
 
     def reconcile(self):
         rows=self.db.execute("""select * from events where account=? and state in
-            ('failed','pending','accepted') and check_at<=? order by check_at limit 20""",
+            ('failed','pending','accepted') and check_at<=? order by check_at""",
             (self.account,self.now)).fetchall()
+        # Filter first: old out-of-scope failures must not starve current readbacks.
+        if hasattr(self,"valid_posts"):
+            rows=[r for r in rows if r["post"] in self.valid_posts]
+        rows=rows[:20]
         for row in rows:
-            if self.lane=="fb" and hasattr(self,"valid_posts") and row["post"] not in self.valid_posts:
-                continue
             c=Comment(row['cid'],row['published'],"",row['post'],row['parent'])
             key=(self.account,c.id)
             if not self.db.execute("""update events set check_at=? where account=? and cid=?

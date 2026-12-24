@@ -235,6 +235,8 @@ class Flow(unittest.TestCase):
         self.assertFalse(self.m.sent)
     def test_youtube_reply_on_an_old_thread(self):
         y=youtube.YouTube("fb","chan",engine.policy())
+        y.valid_posts={"old"};y.live_videos=lambda:{"old":"1"}
+        y.pos={"ai_checked":0}
         y.lookup=lambda c:c
         y.hide=lambda c:self.m.hide(c)
         def item(key,when):

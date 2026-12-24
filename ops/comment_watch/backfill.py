@@ -168,7 +168,7 @@ class Channel(Once,YouTube):
             checkpoint()
             j=self.api("videos",part="snippet,status",id=",".join(ids[i:i+50]))
             for t in j.get("items",[]):
-                if t["snippet"]["channelId"]==self.account and t["status"]["privacyStatus"]=="public" and t["status"]["uploadStatus"]=="processed":
+                if t["id"] in ids and t["snippet"]["channelId"]==self.account and t["status"]["privacyStatus"]=="public" and t["status"]["uploadStatus"]=="processed":
                     self.confirmed.add(t["id"])
                     self.post(t["id"])
 
@@ -202,36 +202,28 @@ class Channel(Once,YouTube):
 
     def walk(self,cursor):
         self.login()
-        # Refetch a changed page before advancing, since moderation can shift page boundaries.
-        while True:
-            checkpoint()
-            j=self.threads(cursor or None)
-            batch=[t for t in j.get('items',[]) if t['snippet'].get('channelId')==self.account and t['snippet'].get('videoId')]
-            self.online(t['snippet']['videoId'] for t in batch)
-            changed=self.db.total_changes
-            for th in batch:
-                try:self.entry(th)
-                except Halt:raise
-                except Exception as e:self.issue(th['id'],reason(e))
-            nxt=j.get('nextPageToken')
-            if self.db.total_changes!=changed:
-                # Restart the current page after a removal, skipping completed threads.
-                self.advance(cursor)
-                continue
-            if not nxt:break
-            if nxt==cursor:raise Fault('thread_cursor')
-            self.advance(nxt);cursor=nxt
-        # Include public uploads that had no comment threads.
-        uploads=self.api("channels",part="contentDetails",mine="true")["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        token=None
-        while True:
-            checkpoint()
-            pj=self.api("playlistItems",part="contentDetails",playlistId=uploads,maxResults=50,pageToken=token)
-            self.online(t["contentDetails"]["videoId"] for t in pj.get('items',[]))
-            token=pj.get("nextPageToken")
-            if not token:break
-        self.work.execute("update posts set done=1 where account=?",(self.account,))
-        self.advance('')
+        self.online(self.posts)
+        # A previous channel cursor cannot be reused on individual videos.
+        for vid in self.posts:
+            if vid not in self.confirmed or self.known(vid):continue
+            token=None
+            while True:
+                checkpoint()
+                j=self.threads(vid,token)
+                changed=self.db.total_changes
+                for th in j.get("items",[]):
+                    if th["snippet"].get("videoId")!=vid:continue
+                    try:self.entry(th)
+                    except Halt:raise
+                    except Exception as e:self.issue(th["id"],reason(e))
+                if self.db.total_changes!=changed:continue
+                nxt=j.get("nextPageToken")
+                if not nxt:break
+                if nxt==token:raise Fault("thread_cursor")
+                token=nxt
+            self.post(vid,done=1)
+            self.advance("")
+
 
 def job(lane,row,info,cutoff):
     a=row['id']

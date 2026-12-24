@@ -147,7 +147,7 @@ function reset(){el("names").value=state.config.domains.join("\n");edit()}
 function draw(){
  const c=state.config;
  el("body").hidden=false;
- el("since").textContent="日常巡检从北京时间 "+date(c.start)+" 开始，包括老帖的新回复。历史补扫另计进度。YouTube 保留自营首评，照常检查观众回复。";
+ el("since").textContent="仅巡检 AI 后台发布成功的帖子。按北京时间 "+date(c.start)+" 起的评论和回复检查，包括老帖和旧评论下的新回复。YouTube 保留自营首评。";
  el("version").textContent="版本 "+c.version+" · "+(c.by||"系统")+" · "+date(c.updated);
  el("names").readOnly=!state.admin;
  for(const key of ["controls","preview","activity"])el(key).hidden=!state.admin;
@@ -158,8 +158,14 @@ function draw(){
   const missingLabel=lane==="tt"?"缺少评论权限":"待重新授权";
   const msg=busy?"状态待查":missing?missingLabel:errors?"部分异常":!v.accounts?"暂无账号":v.visited<v.accounts?"首轮巡检":"巡检中";
   head.append(node("h3",label),node("span",msg,"pill"+(busy||missing||errors?" caution":"")));
-  box.append(head,node("b",v.heartbeat?String(n.verified||0):"—"),node("small","已确认屏蔽"));
+  box.append(head,node("b",v.heartbeat?String(n.verified||0):"—"),node("small","累计确认屏蔽（含历史记录）"));
   box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
+  if(lane!=="fb"&&v.ai_scope){
+   const s=v.ai_scope;
+   box.append(node("p","AI 发布回执已匹配 "+(s.posts+s.waiting_posts).toLocaleString("zh-CN")+" 个帖子 ID，其中 "+s.waiting_posts.toLocaleString("zh-CN")+" 个待账号授权"));
+   if(s.unresolved)box.append(node("p","另有 "+s.unresolved+" 条原回执缺帖子 ID"+(s.resolved?"，巡检回查已补到 "+s.resolved+" 帖":"，仅按原发布编号回查")));
+   if(s.disabled)box.append(node("p",s.disabled+" 个视频已关闭评论"));
+  }
   if(lane==="fb"&&v.cycle){
    const r=v.cycle,e=v.errors||{};
    if(v.ai_scope)box.append(node("p","仅巡检 AI 后台发布的帖子 · 发布回执 "+v.ai_scope.receipts.toLocaleString("zh-CN")+" 条 · 已核实存活 "+v.ai_scope.posts.toLocaleString("zh-CN")+" 帖"));
@@ -193,7 +199,7 @@ function draw(){
   }
   if(v.sweep){
    const h=v.sweep,j=h.counts,sum=Object.values(j).reduce((s,v)=>s+v,0);
-   box.append(node("hr",""),node("strong",(lane==="fb"?"原范围历史补扫":"历史补扫")+" · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
+   box.append(node("hr",""),node("strong","原范围历史补扫 · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
    box.append(node("p","已扫帖子内 "+h.comments.toLocaleString("zh-CN")+" 条评论和回复"));
    box.append(node("p","账号完成 "+(j.done||0)+" / "+sum+" · 部分完成 "+(j.partial||0)+" · 异常 "+(j.error||0)));
    box.append(node("p","排队 "+(j.queued||0)+" · 处理中 "+(j.running||0)+" · 等待额度 "+(j.quota||0)));

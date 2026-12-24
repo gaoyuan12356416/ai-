@@ -43,6 +43,7 @@ def youtube_restore(ids):
     for cid in ids:
         r=d.execute("select * from events where cid=? and version=2",(cid,)).fetchone()
         if not r or (r['state'] not in ('verified','accepted') and r['reason']!='restore_check'):continue
+        if r['account'] not in inv or r['post'] not in inv[r['account']].posts:continue
         m=YouTube('youtube',r['account'],policy())
         try:
             m.info=inv[r['account']];m.login()

@@ -114,6 +114,8 @@ def client(cls,lane,account,items):
 
 def inspect(worker,r,writing=False):
     c=Comment(r["cid"],r["published"],"",r["post"],r["parent"])
+    if hasattr(worker,"valid_posts") and c.post not in worker.valid_posts:
+        raise Fault("outside_ai_scope")
     fresh=worker.inspect_comment(c,writing)
     if (fresh.id,fresh.when,fresh.post,fresh.parent)!=(c.id,c.when,c.post,c.parent):
         raise Fault("comment_mismatch")

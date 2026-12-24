@@ -87,13 +87,20 @@ def next_due(lane,period,started,finished,error):
 
 def status(lane,db,items,waiting,global_error,running,pace=None):
     rows=[r for r in db.execute("select id,last,ok,status,scanned,eligible,position from accounts") if r["id"] in items]
-    if lane=="fb":rows=[r for r in rows if json.loads(r["position"]).get("scope")=="ai"]
+    rows=[r for r in rows if json.loads(r["position"]).get("scope")=="ai"]
     errors=Counter(t["status"] for t in rows if t["status"]!="ok")
     latest=[dict(r) for r in db.execute("""select account,cid,post,domain,state,reason,updated,published
                  from events order by updated desc limit 50""")]
     counts=dict(db.execute("select state,count(*) from events group by state"))
     now=int(clock())
     detail={}
+    if lane!="fb" and hasattr(items,"waiting_posts"):
+        positions=[json.loads(r["position"]) for r in rows]
+        detail["ai_scope"]=dict(posts=sum(len(t.posts) for t in items.values()),
+            waiting_posts=items.waiting_posts,unresolved=items.unresolved,
+            resolved=sum(p.get("resolved_posts",0) for p in positions),
+            checked=sum(p.get("ai_checked",0) for p in positions),
+            disabled=sum(p.get("disabled",0) for p in positions))
     if pace:
         detail["ai_scope"]=dict(receipts=sum(map(len,items.values())),
             posts=sum(json.loads(r["position"]).get("ai_posts",0) for r in rows))
@@ -143,6 +150,8 @@ def run(lane,dry):
                         first=row["id"] not in due
                         if row["id"] not in due:
                             due[row["id"]]=row["last"]+(period if row["status"]=="ok" else min(period,900))
+                            if not pace and json.loads(row["position"]).get("scope")!="ai":
+                                due[row["id"]]=0
                         if pace and row["id"] in items:
                             at=facebook.granted_at(row["id"])
                             if at and (at>row["last"] or (first and at>json.loads(row["position"]).get("rescan_at",0))):
