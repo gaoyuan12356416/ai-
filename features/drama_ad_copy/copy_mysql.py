@@ -52,7 +52,8 @@ def create_table():
     if (
         not re.fullmatch(
             r"CREATE TABLE IF NOT EXISTS `ads_ai`\.`drama_ad_copy`\s*\([^;]+\)"
-            r"\s+ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+            r"\s+ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            r"(?: COMMENT='[^';\r\n]+')?;",
             sql,
         )
         or "/*" in sql

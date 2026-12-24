@@ -51,6 +51,7 @@ class WriterTests(unittest.TestCase):
             with patch.object(m, "SCHEMA") as schema:
                 for bad in (
                     sql.replace("ads_ai", "kunlunads_dev"),
+                    sql[:-1] + " COMMENT='extra';",
                     sql + " SELECT 1;",
                     sql.replace("BIGINT", "INT;"),
                 ):
