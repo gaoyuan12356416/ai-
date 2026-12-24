@@ -1,0 +1,7 @@
+# /etc/default/netshort-cps   root:root 0600
+# Leave blank when not authorized. PDF test host: https://open-test.netshortpay.com
+NETSHORT_BASE_URL=
+NETSHORT_CLIENT_ID=
+NETSHORT_CLIENT_SECRET=
+# Comma-separated channel numbers authorized for this application.
+NETSHORT_CHANNELS=

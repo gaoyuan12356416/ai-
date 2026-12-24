@@ -1,0 +1,34 @@
+# NetShort CPS v4.5
+
+在 AI 后台「剧库与选剧」打开 NetShort 短剧库，在「数据报表」打开 NetShort 收益报表。两个入口分别使用 netshort_library 和 netshort_report 权限。管理员可在用户管理中分别授予。普通用户只能查看本人建链记录及有唯一归属的订单和链接收益，管理员可查全局及按日总额。不会修改 Mobo 账本、发送社媒帖子或自动创建推广链接。
+
+| 上游接口（公共前缀 /cps/open/v1/） | 后台用途 |
+| --- | --- |
+| POST oauth2/token | 使用 client_credentials 换票，令牌只存在服务进程中 |
+| GET shortPlay/list | 上架和下架两次全语种游标查询，完整后更新剧库 |
+| GET shortPlay/info | 在线详情、语种和分集封面 |
+| GET shortPlay/playUrl | 按需取付费点前的分集播放地址 |
+| POST material/list | 按剧目、语种读取视频、海报和封面 |
+| POST monitorLink/create | 短剧或 App 推广，社媒与 DSP 的授权渠道，保存链接及回执 |
+| POST order/list | 支付日期范围最多 31 天，状态 2 和 3，按订单号更新，列表按创建日期筛选 |
+| POST order/adSummary | 按日汇总，最多 30 天 |
+| POST order/adDetail | 日期及链接或日期、链接和 campaign 两种独立视图，最多 30 天 |
+
+## 开通
+
+生产机器在数据盘保存分环境和应用的 SQLite 数据与同步状态。仅在服务器的 /etc/default/netshort-cps 配置 config.example 列出的变量，root 持有，模式 0600。应用域名必须使用 HTTPS，渠道号逗号分隔。测试域名只用于测试凭据，不推断正式域名。配置好后仅重启 netshort-cps.service。没有应用配置时不请求上游，缺渠道时仅不能建链。订单和广告权限及出口 IP 白名单依供应方配置。配置后启动时同步，以后每小时同步全量目录和近期报表，每 UTC 日首轮拉取最近 30 个自然日，日内回查 3 天。日期按上游返回保留，无时区转换。更早退款或迟到订单可按原支付日期手动补拉。
+
+同步失败保留前一份已完成的快照。金额无权限保留空值。订单税后金额不代表佣金，日汇总、按链接和按活动三种广告口径不可相加。未提供安装、去重付费人数、可搜推广口令或分成接口。素材及播放地址只按需展示，不自动下载、剪辑或发布。
+
+## 维护
+
+仅从 GitHub 指定版本提取 features/__init__.py、features/netshort、static/netshort-library.*、ops/netshort 和相关测试到 /mnt/data-disk/netshort/releases/版本号。部署脚本对两个现有目录分别增加导航入口，保持原权限和用户自定义布局。首次上线前执行 python3 -B ops/netshort/rehearse.py 和 python3 -B ops/netshort/deploy.py check。使用同一脚本的 install、verify 和 rollback 操作。首次安装和回滚主 API 权限时，由原有服务排空机制和调度检查工具保护在途任务。备份目录为 /mnt/data-disk/netshort/deployments/版本号，回滚遇到更新版本修改同一文件时须按差异回退。保留凭据、账本、授权和部署记录。
+
+建链以当前登录用户、租户及 requestId 去重，供应商没有幂等键。已提交结果未知时只查原回执。服务启动把上次中断的请求标为待核对，不重发。管理员核实供应商原始成功回执后，使用正式服务账号执行 python3 -B -m features.netshort.reconcile 目标数据库路径，从标准输入传入 JSON。传 tenantKey、userId、requestId、evidence（核验凭据编号）、payload（原请求，建议提供）和 result（原始返回的 data）。操作只在本地关联回执，不重发建链请求。
+
+## 验证
+
+- python3 -B -m unittest discover -s tests -p 'test_netshort*.py'
+- node tests/netshort_ui.cjs（需 Playwright 和 Chrome）
+- node ops/netshort/test_menu.cjs 当前quick-nav.js路径 待上线导航JSON路径
+- node ops/navigation-editor/test_sidebar.cjs

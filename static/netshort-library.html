@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>NetShort 短剧库 · AI 自动后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+  <link rel="stylesheet" href="/netshort-library.css?v=20261224a">
+  <script defer src="/ui-topbar.js?v=128bb66e533b"></script>
+  <script defer src="/quick-nav.js?v=92100f741404"></script>
+  <script defer src="/netshort-library.js?v=20261224a"></script>
+</head>
+<body>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+      <a class="brand" href="/"><b>AI</b><span>AI 自动后台<small>创作与运营工作台</small></span></a>
+      <nav id="quickNav" class="nav" aria-label="功能导航"></nav>
+    </aside>
+    <button id="mask" aria-label="收起导航" hidden></button>
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="row"><button id="menu" aria-controls="sidebar" aria-expanded="false">☰ 导航</button><h1>NetShort 短剧库</h1></div>
+          <p>查看可推广剧目、获取素材和链接，核对订单与广告收益。</p>
+        </div>
+        <div class="top-actions">
+          <div id="userCard" class="user-card"></div>
+          <button id="refresh">刷新</button>
+          <button id="authButton">登录</button>
+        </div>
+      </header>
+      <p id="access" role="status" class="panel">正在确认登录状态…</p>
+      <div id="workspace" hidden>
+        <div class="panel overview">
+          <div class="row">
+            <span id="environment" class="pill"></span>
+            <span id="catalogStats"></span>
+            <span id="scope" class="muted"></span>
+          </div>
+          <button id="coverage" class="plain">接口说明</button>
+        </div>
+        <p class="notice" id="notice" hidden></p>
+        <section class="panel" aria-label="NetShort 数据">
+          <div class="bar">
+            <nav class="tabs" id="tabs" aria-label="数据类型">
+              <button data-view="catalog">短剧目录</button>
+              <button data-view="links">推广链接</button>
+              <button data-view="orders">订单明细</button>
+              <button data-view="ads">广告收益</button>
+            </nav>
+            <button class="primary" id="action" hidden></button>
+          </div>
+          <div class="tools">
+            <div id="adTabs" class="row" hidden>
+              <button data-kind="detail">按链接</button>
+              <button data-kind="campaign">按链接和活动</button>
+              <button data-kind="summary">日汇总</button>
+            </div>
+            <p id="note"></p>
+            <form id="filters" class="row">
+              <label id="queryField">关键词<input type="search" id="q" maxlength="200" autocomplete="off"></label>
+              <label id="langField">语言<select id="language"></select></label>
+              <label id="statusField">上架状态<select id="status"><option value="1">已上架</option><option value="0">已下架</option><option value="">全部状态</option></select></label>
+              <label id="startField">开始日期<input type="date" id="start"></label>
+              <label id="endField">结束日期<input type="date" id="end"></label>
+              <button class="primary">查询</button><button id="clear" type="button">重置</button>
+            </form>
+            <p id="syncState" role="status"></p>
+            <p id="problem" class="error" role="alert" hidden></p>
+          </div>
+          <div class="scroll"><table><thead id="columns"></thead><tbody id="rows"></tbody></table></div>
+          <footer class="bar">
+            <div class="row"><span id="summary" aria-live="polite"></span><select id="size" aria-label="每页条数"><option value="20">20 条/页</option><option value="50">50 条/页</option><option value="100">100 条/页</option></select></div>
+            <div class="row"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
+          </footer>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="viewer" aria-labelledby="title">
+    <header class="bar"><h2 id="title"></h2><button data-close aria-label="关闭">×</button></header>
+    <div id="content"></div>
+    <p id="message" role="status" hidden></p>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

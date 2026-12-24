@@ -1,0 +1,23 @@
+[Unit]
+Description=NetShort CPS drama library and attribution
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/netshort
+
+[Service]
+User=netshort-cps
+Group=netshort-cps
+WorkingDirectory=@SOURCE@
+EnvironmentFile=-/etc/default/netshort-cps
+ExecStart=/usr/bin/python3 -B -u -m features.netshort.server
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=infinity
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/mnt/data-disk/netshort/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
