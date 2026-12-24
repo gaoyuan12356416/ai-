@@ -27,16 +27,19 @@ def scope():
     require(s['user']==USER and s['operator']=='913' and len(set(s['pages']))==1878,'scope_invalid')
     return set(s['pages'])
 
-def fetch(disabled=None,rotate=False,actors=None):
+def fetch(disabled=None,rotate=False,actors=None,writer_ids=()):
     require(env["FB_AUTO_MYSQL_HOST"]=="101.32.56.53" and env["FB_AUTO_MYSQL_PORT"]=="63350","source")
     q="""SET SESSION MAX_EXECUTION_TIME=8000;START TRANSACTION READ ONLY;SELECT @@read_only;
     SELECT id,user_id,facebookUserID,HEX(accessToken) FROM kunlunads_dev.ads_facebook_info
     WHERE id IN (1,76,379) AND trim(accessToken)<>'';"""
     if rotate:
         targets=[TARGETS[a] for a in (actors or TARGETS)]
-        auth_ids=sorted({'1','76'}|{t.info for t in targets})
+        require(all(k.isdecimal() for k in writer_ids),'writer_id')
+        auth_ids=sorted({'1','76'}|{t.info for t in targets}|set(writer_ids))
         q=q.replace("IN (1,76,379)","IN ("+",".join(auth_ids)+")")
         ids=",".join("'"+t.graph+"'" for t in targets)
+        if writer_ids:
+            ids="SELECT facebookUserID FROM kunlunads_dev.ads_facebook_info WHERE facebookUserID IN ("+ids+") OR id IN ("+",".join(writer_ids)+")"
         q+="SELECT DISTINCT 'disabled',page_id,fb_user_id,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id IN ("+ids+") AND status=1;"
     elif disabled is not None:
         q+="SELECT DISTINCT 'disabled',page_id,0,0 FROM kunlunads_dev.ads_facebook_page_post WHERE fb_user_id='"+USER+"' AND status=1;"
@@ -75,6 +78,7 @@ class Graph:
             code=e.get('code',0);sub=e.get('error_subcode',0)
             if method=='POST' and response.status_code>=500:raise Failure('unknown_http')
             failure=Failure('graph_%s_%s_%s'%(response.status_code,code,sub))
+            failure.origin=getattr(self,'origin',None)
             delay=response.headers.get('Retry-After','')
             if delay.isdecimal():failure.retry_after=int(delay)
             raise failure

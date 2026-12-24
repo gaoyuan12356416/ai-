@@ -70,10 +70,12 @@ def held(state,actor,page,prior):
 def eligible(state,gs,page,disabled,actor,prior):
     t=TARGETS[actor]
     return ((t.graph,page) not in disabled and gs.covers(actor,page) and
-            not held(state,actor,page,prior))
+            (bool(state.get('issuers')) or not held(state,actor,page,prior)))
 
 
 def writer_for(state,gs,page,disabled,actor,prior):
+    if state.get('issuers'):
+        return gs.active_writer
     # Personal admins assign themselves. 913 receives access from a qualified
     # administrator. Never move a restricted or uncertain write to another sender.
     writers=(actor,) if actor!='913' else ADMINS
@@ -134,6 +136,9 @@ def confirmed(s,page,receipt):
 
 
 def summary(s):
+    if s.get('issuers'):
+        import grant_writers
+        return grant_writers.summary(s)
     holds=s.get('holds',{})
     unavailable=dict(s.get('operator_errors',{}))
     unavailable.update({a:h['reason'] for a,h in holds.items()})

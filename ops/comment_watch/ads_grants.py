@@ -12,6 +12,23 @@ import facebook
 LEDGER=engine.BASE/'fb-ads/fb/events.sqlite3'
 
 
+def queue_rescan(page,log):
+    # Move only unread, permission-denied stories into the existing worker's next
+    # selection. It still enforces the active advertising window and ownership.
+    try:
+        with closing(sqlite3.connect('file:'+str(LEDGER)+'?mode=rw',uri=True,
+                                     timeout=3,isolation_level=None)) as db:
+            changed=db.execute("""update posts set due=1 where page=? and through>=?
+                and ok=0 and cursor='' and due>1 and error in
+                ('missing_pages_read_user_content','no_page_authorization','http_400:190','http_401:190')
+                and exists (select 1 from ads a where a.post=posts.post and a.page=posts.page
+                    and a.brand in ('1479','979') and a.error='' and a.day>=? and a.checked>=?)""",
+                (page,ads_source.day(3),ads_source.day(3),g.ts()-86400)).rowcount
+        log('ad_rescan_queued',page=page,posts=changed)
+    except Exception as exc:
+        log('ad_rescan_deferred',page=page,error=type(exc).__name__)
+
+
 def posts(page):
     """Use only current unambiguous ad stories, never a general Page feed."""
     with closing(engine.source(LEDGER)) as db:
