@@ -64,6 +64,16 @@ class Writers(unittest.TestCase):
         self.assertTrue(all(b-a>=q.GAP for a,b in zip(times,times[1:])))
         self.assertEqual(w.budget(self.queue,self.now),0)
 
+    def test_outside_pages_do_not_consume_an_assignment_or_move_rotation(self):
+        self.queue.update(write_times=[self.now-800,self.now-700,self.now-600],writer_cursor=3)
+        for key in w.RECORD.values():
+            self.gs[key].pages.side_effect=lambda edge,p:[] if p in ['1000','1002'] else [{'id':p}]
+        self.tick()
+        self.assertEqual([x[0] for x in self.writes],list(w.ORDER[3:]+w.ORDER[:3]))
+        self.assertEqual(self.queue['jobs']['1000']['status'],'outside')
+        self.assertEqual(self.writes[0],('387','1','1001'))
+        self.assertEqual(self.writes[-1][2],'1008')
+
     def test_368_isolated_and_original_writer_only_after_verified_probe(self):
         self.failures['241']='graph_400_368_1390008'
         self.tick()

@@ -80,15 +80,23 @@ def preview():
         print('admins',sorted(gs.writers),'readers',sorted(gs.actors),'admin_errors',s['writer_errors'],
               'recipient_errors',gs.errors,'remaining_budget',writers.budget(s,g.ts()),flush=True)
         g.require(gs.writers and gs.actors and len(gs.graphs)>=2,'no_active_pair')
+        slots=writers.budget(s,g.ts())
         for p,write in batch:
+            if slots<=0:break
             if not write:continue
             receipt=q.previous(p)
             if not writers.bind(s,gs,p,disabled,receipt,True):continue
+            kind=q.kind_for(gs,p,s['jobs'][p]['kind'])
+            if not kind:
+                print('outside',p,flush=True)
+                continue
             a,cursor,who=q.team.select(s,gs,p,disabled,receipt)
             if not a:continue
             before=g.pair(gs,p,q.TARGETS[a].member)
-            print('preview',p,who,a,q.kind_for(gs,p,s['jobs'][p]['kind']),before,flush=True)
-            if who:s['writer_cursor']=(writers.ORDER.index(who)+1)%len(writers.ORDER)
+            print('preview',p,who,a,kind,before,flush=True)
+            if who:
+                s['writer_cursor']=(writers.ORDER.index(who)+1)%len(writers.ORDER)
+                slots-=1
             s['cursor']=cursor
     finally:
         for token in gs.values():token.c.close()

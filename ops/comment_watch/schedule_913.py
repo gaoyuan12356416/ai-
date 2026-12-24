@@ -311,7 +311,11 @@ def order(s,now):
     # Keep the six preflight-only receipts and the previously refused Page eligible.
     limit=len(rotation.ROTATION) if s.get('mode')=='ai' and s.get('rounds')==0 and s['phase']=='active' else LIMIT
     if s.get('team_intro'):limit=2
-    if s.get('issuers'):limit=min(limit,max(0,writers.budget(s,now)))
+    if s.get('issuers'):
+        # A Page with no BM relationship consumes no assignment. Read ahead
+        # within a bounded set, counting actual intents separately in tick().
+        remaining=writers.budget(s,now)
+        limit=(remaining+LIMIT) if remaining>0 else 0
     return [(p,False) for p in pending[:5]]+[(p,True) for p in work[:limit]]+[(p,False) for p in outside[:5]]
 
 def tick():
@@ -331,6 +335,7 @@ def tick():
         if (not STATE.exists() or not PUBLIC.exists() or g.read(STATE)!=s or
             g.read(PUBLIC).get('phase')=='paused'):save(s)
         return
+    slots=writers.budget(s,now) if pooled else LIMIT
     batch=order(s,now)
     if not batch:
         future=[j['due'] for j in s['jobs'].values() if j['status'] in ('outside','retry','pending','ready','review')]
@@ -361,6 +366,7 @@ def tick():
         with closing(source(BASE/'fb'/'events.sqlite3')) as d:
             for p,can_write in batch:
                 if PAUSE.exists():break
+                if pooled and can_write and slots<=0:continue
                 job=s['jobs'][p]
                 is_probe=s['phase']=='cooldown'
                 if can_write and s['last_write']:
@@ -382,6 +388,7 @@ def tick():
                             error in ('disagreement','tasks_changed') or error.startswith(('graph_400_200_','graph_403_200_')))):break
                 finally:
                     if s['last_write']!=sent_before:
+                        slots-=1
                         s['next']=max(s['next'],slot(s['last_write']+900))
                     save(s)
                     if pooled and job['status']=='granted':ads.queue_rescan(p,log)
