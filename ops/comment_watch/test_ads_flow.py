@@ -124,6 +124,17 @@ class Workflow(test_ads.Fixture):
         self.assertFalse(self.calls)
         self.assertEqual(web.snapshot(self.db)['1479']['events'],{'own_comment':1})
 
+    def test_large_grant_does_not_starve_other_pages(self):
+        self.db.execute("update posts set due=?", (src.NOW()-5,))
+        self.db.executemany("insert into posts(post,page,through,priority,due) values (?,?,?,?,1)",
+                            [(f'11111_{10000+i}','11111',src.day(),1) for i in range(5930)])
+        self.db.execute("""insert into ads(aid,brand,acct,operator,day,cost,page,post,checked)
+            values ('76543','1479','act_1234','17',?,5,'66666','66666_77777',?)""",(src.day(),src.NOW()))
+        self.db.execute("""insert into posts(post,page,through,priority,due)
+            values ('66666_77777','66666',?,5,1)""",(src.day(),))
+        chosen=worker.due(self.db,{'11111'},2,dry=True)
+        self.assertEqual(list(chosen),['66666',self.page])
+
     def test_product_queue(self):
         self.db.execute("update posts set due=0")
         self.db.execute("""insert into ads(aid,brand,acct,operator,day,cost,page,post,checked)

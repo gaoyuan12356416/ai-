@@ -225,10 +225,15 @@ def smaller_queue(db):
 
 def due(db,busy,count,dry=False,preferred=None):
     if count<1:return {}
-    # Indexed page-level selection. One worker at a time for a Page, short independent batches.
-    pages=db.execute("""select page from (select page,due,priority from posts indexed by due_posts
-        where due<=? and through>=? order by due limit 3500)
-        group by page order by min(due),max(priority) desc limit ?""",(NOW(),day(3),count+len(busy)+12)).fetchall()
+    # Newly readable Pages use due=1. Deduplicate that short lane before the
+    # normal post window so one large backfill cannot occupy the entire window.
+    window=count+len(busy)+12
+    since=day(3)
+    pages=db.execute("""select distinct page from posts indexed by due_posts
+        where due<=1 and through>=? order by due,page limit ?""",(since,window)).fetchall()
+    pages+=db.execute("""select page from (select page,due,priority from posts indexed by due_posts
+        where due>1 and due<=? and through>=? order by due limit 3500)
+        group by page order by min(due),max(priority) desc limit ?""",(NOW(),since,window)).fetchall()
     picks=[]
     if preferred:
         while preferred and len(picks)<max(1,count//5):
