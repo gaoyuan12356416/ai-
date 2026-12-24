@@ -147,7 +147,7 @@ function reset(){el("names").value=state.config.domains.join("\n");edit()}
 function draw(){
  const c=state.config;
  el("body").hidden=false;
- el("since").textContent="仅巡检 AI 后台发布成功的帖子。按北京时间 "+date(c.start)+" 起的评论和回复检查，包括老帖和旧评论下的新回复。YouTube 保留自营首评。";
+ el("since").textContent="仅巡检 AI 后台发布成功的帖子。检查北京时间 "+date(c.start)+" 以来的新评论和回复，包括老帖及旧评论下的新回复。YouTube 保留自营首评。";
  el("version").textContent="版本 "+c.version+" · "+(c.by||"系统")+" · "+date(c.updated);
  el("names").readOnly=!state.admin;
  for(const key of ["controls","preview","activity"])el(key).hidden=!state.admin;
@@ -156,13 +156,15 @@ function draw(){
   const v=state.lanes[lane],box=node("article",""),head=node("div","","line"),n=v.totals||{};
   const busy=!v.heartbeat||state.now-v.heartbeat>120||v.fault,missing=v.waiting&&!v.accounts,errors=(v.visited||0)-(v.ok||0);
   const missingLabel=lane==="tt"?"缺少评论权限":"待重新授权";
-  const msg=busy?"状态待查":missing?missingLabel:errors?"部分异常":!v.accounts?"暂无账号":v.visited<v.accounts?"首轮巡检":"巡检中";
-  head.append(node("h3",label),node("span",msg,"pill"+(busy||missing||errors?" caution":"")));
+  const msg=busy?"状态待查":missing?missingLabel:errors?"部分异常":!v.accounts?"暂无账号":v.visited<v.accounts?"首轮巡检":v.waiting?"部分待授权":"巡检中";
+  head.append(node("h3",label),node("span",msg,"pill"+(busy||v.waiting||errors?" caution":"")));
   box.append(head,node("b",v.heartbeat?String(n.verified||0):"—"),node("small","累计确认屏蔽（含历史记录）"));
-  box.append(node("p","巡检成功 "+(v.ok||0)+" / "+(v.accounts||0)+" 个账号 · "+errors+" 异常"));
+  box.append(node("p","巡检成功 "+(v.ok||0)+" / "+((v.accounts||0)+(v.waiting||0))+" 个账号"+(errors?" · "+errors+" 异常":"")));
   if(lane!=="fb"&&v.ai_scope){
    const s=v.ai_scope;
-   box.append(node("p","AI 发布回执已匹配 "+(s.posts+s.waiting_posts).toLocaleString("zh-CN")+" 个帖子 ID，其中 "+s.waiting_posts.toLocaleString("zh-CN")+" 个待账号授权"));
+   box.append(node("p","AI 发布回执已匹配 "+(s.posts+s.waiting_posts).toLocaleString("zh-CN")+" 个帖子 ID"+(s.waiting_posts?"，其中 "+s.waiting_posts.toLocaleString("zh-CN")+" 个待账号授权":"")));
+   if(v.visited)box.append(node("p","各账号最近一次已查评论区合计 "+s.checked.toLocaleString("zh-CN")+" 帖"));
+   if(v.errors?.["youtube.force-ssl"])box.append(node("p",v.errors["youtube.force-ssl"]+" 个频道缺少评论权限"));
    if(s.unresolved)box.append(node("p","另有 "+s.unresolved+" 条原回执缺帖子 ID"+(s.resolved?"，巡检回查已补到 "+s.resolved+" 帖":"，仅按原发布编号回查")));
    if(s.disabled)box.append(node("p",s.disabled+" 个视频已关闭评论"));
   }
