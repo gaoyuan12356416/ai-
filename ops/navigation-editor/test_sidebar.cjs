@@ -45,7 +45,16 @@ const saved = {groups:[
 
 (async () => {
   const original = JSON.stringify(saved);
-  const first = editor.mergeLayout(await editor.catalog(admin), saved);
+  const initial = await editor.catalog(admin);
+  const browser = 'data-quick-nav-key="browserIdentities"';
+  const tools = initial.find(g => g.key === 'tools');
+  assert.deepEqual(Array.from(tools.items.filter(i => i.key === 'browserIdentities'), i => i.href),
+                   ['/browser-identities.html']);
+  assert.ok(preview(null, {browser_identities:true}).includes(browser));
+  assert.ok(!preview(null, {staff:true}).includes(browser));
+  const hidden = {groups:[{key:'pinned', label:'常用', items:[{key:'browserIdentities',hidden:true}]}]};
+  assert.ok(!preview(editor.mergeLayout(initial, hidden)).includes(browser));
+  const first = editor.mergeLayout(initial, saved);
   assert.deepEqual(keys(preview(first)), ['demo_move','demo_admin','demo_b','demo_a']);
   assert.deepEqual(keys(preview(first, {edit:true})), []); // Moving does not remove the source group permission.
   assert.deepEqual(keys(preview(first, {staff:true})), ['demo_b','demo_a']);

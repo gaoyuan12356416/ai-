@@ -647,8 +647,6 @@
   // These entries still authorize legacy API requests in navigation.json.
   // Apply this rule only when projecting that configuration into sidebar links.
   const RETIRED_SHORTCUTS = new Map([
-    // Page temporarily paused. Keep the existing browser session permissions.
-    ["browserIdentities", "/browser-identities.html"],
     ["youtubeAnalytics", "/youtube-analytics.html"],
     ["ttAccountSettings", "/tt-account-settings.html"],
     ["ttPostPool", "/tt-post-pool.html"],
