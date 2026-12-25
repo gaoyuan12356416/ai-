@@ -1,6 +1,7 @@
 """Scoped account metadata reads in the account owner's filesystem namespace."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -35,6 +36,20 @@ def read_snapshot(path, account_id, actor, scope):
 
 def install_reader(runtime):
     from .transport import rpc, Error
+
+    def schedule_options(actor, navigation_item):
+        # The owner's schedule list includes restricted selections missing
+        # from /internal/accounts/query. Only the owner can reliably open its WAL.
+        try:
+            return rpc('http://127.0.0.1:8810', '/internal/posts/material-pool/account-options',
+                       os.environ['X_TAG_ACCOUNT_BROKER_TOKEN'],
+                       payload=dict(actor=actor, scope='all', navigation_item=navigation_item),
+                       timeout=15)
+        except Error as exc:
+            raise runtime.ServiceError(exc.code, str(exc), exc.status) from None
+
+    runtime._schedule_account_options = schedule_options
+
     def scoped(account_id, actor, scope='mine'):
         actor, scope = runtime.normalize_account_scope(actor, scope)
         try:

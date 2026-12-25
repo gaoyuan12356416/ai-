@@ -3495,7 +3495,11 @@ def _drama_pool_actor(payload):
 
 
 def post_schedule_account_options_request(payload, navigation_item):
-    _post_page_actor(payload, navigation_item)
+    actor = _post_page_actor(payload, navigation_item)
+    return _schedule_account_options(actor, navigation_item)
+
+
+def _schedule_account_options(actor, navigation_item):
     with _DB_LOCK:
         conn = db_connect()
         try:
@@ -3538,15 +3542,7 @@ def save_post_schedule_request(payload, source_type, navigation_item):
                 "version",
             )
         }
-    with _DB_LOCK:
-        conn = db_connect()
-        try:
-            rows = conn.execute(
-                "SELECT * FROM x_authorized_account ORDER BY id"
-            ).fetchall()
-        finally:
-            conn.close()
-    accounts = [row_to_item(row) for row in rows]
+    accounts = _schedule_account_options(actor, navigation_item)["items"]
     known_ids = [int(account["id"]) for account in accounts]
     XPostError, XPostStore, _publish_canary = _x_posts_api()
     try:

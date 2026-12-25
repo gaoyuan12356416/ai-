@@ -316,6 +316,50 @@ class XPostMultiScheduleStoreTests(unittest.TestCase):
             "x_post_schedule_version_conflict",
         )
 
+    def test_schedule_limit_applies_to_selection_not_account_directory(self):
+        now = datetime(2026, 12, 25, 18, 39, tzinfo=service.BEIJING_TZ)
+        known = list(range(1, 1020)) + [1390]
+        original = list(range(1, 43))
+        before = self.save_random_schedule("material", original, 1, now=now)
+        selected = original + [1390]
+        saved = self.store.save_schedule_config(
+            "material",
+            dict(before, account_ids=selected, random_template_enabled=True),
+            known_account_ids=known,
+            now=now,
+        )
+        reopened = service.XPostStore(self.db_path).get_schedule_config("material", now=now)
+        self.assertEqual(reopened["account_ids"], selected)
+        self.assertEqual(reopened["version"], before["version"] + 1)
+        self.assertTrue(reopened["random_template_enabled"])
+        self.assertEqual(saved["random_daily_plans"][0]["account_ids"], selected)
+
+    def test_large_account_directory_keeps_schedule_validation(self):
+        limit = service.MAX_SCHEDULE_ACCOUNTS
+        known = list(range(1, limit + 2))
+        now = datetime(2026, 12, 25, 8, 0, tzinfo=service.BEIJING_TZ)
+
+        def save(ids):
+            return self.store.save_schedule_config(
+                "material",
+                dict(enabled=True, account_ids=ids, publish_times=["09:00"], version=1),
+                known_account_ids=known,
+                now=now,
+            )
+
+        for ids, code in (
+            ([], "invalid_request"),
+            (known, "invalid_request"),
+            ([1, 1], "invalid_request"),
+            ([0], "invalid_request"),
+            ([limit + 2], "x_account_not_found"),
+        ):
+            with self.subTest(ids=ids):
+                with self.assertRaises(service.XPostError) as rejected:
+                    save(ids)
+                self.assertEqual(rejected.exception.code, code)
+        self.assertEqual(save(known[1:])["account_ids"], known[1:])
+
     def test_random_schedule_is_persisted_stable_spaced_and_next_day_only(self):
         template = "{{url}}\n🎬 {{drama_name}}\n{{desc}}"
         saved = self.save_random_schedule(

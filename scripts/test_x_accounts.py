@@ -489,6 +489,46 @@ class XAccountsTestCase(unittest.TestCase):
         self.assertTrue(by_id[configured["id"]]["publish_eligible"])
         self.assertTrue(by_id[manual_only["id"]]["publish_eligible"])
 
+    def test_tag_pool_reads_owner_options_for_both_listing_and_saving(self):
+        from features.x_tag_publish import account_snapshot, transport
+
+        nav = service.POST_MATERIAL_POOL_NAVIGATION_ITEM
+        request = dict(actor=self.owner, scope="all", navigation_item=nav)
+        settings = dict(enabled=True, account_ids=[1, 1390], publish_times=[],
+                        schedule_mode="random", random_daily_count=1, version=1)
+        items = [dict(id=1, publish_eligible=False), dict(id=1390, publish_eligible=True)]
+        with mock.patch.dict(os.environ, X_TAG_ACCOUNT_BROKER_TOKEN="test-broker"), \
+                mock.patch.object(transport, "rpc", return_value={"items": items}) as rpc, \
+                mock.patch.object(service, "db_connect", side_effect=sqlite3.OperationalError), \
+                mock.patch.multiple(service, _schedule_account_options=mock.DEFAULT,
+                                    find_scoped_account_row=mock.DEFAULT, find_account=mock.DEFAULT,
+                                    auto_template_accounts_request=mock.DEFAULT):
+            account_snapshot.install_reader(service)
+            with self.assertRaises(service.ServiceError) as denied:
+                service.post_schedule_account_options_request(dict(request, scope="mine"), nav)
+            self.assertEqual(denied.exception.status, 403)
+            with self.assertRaises(service.ServiceError):
+                service.save_post_schedule_request(dict(actor=self.owner, settings=settings), "material", nav)
+            rpc.assert_not_called()
+
+            self.assertEqual(service.post_schedule_account_options_request(request, nav)["items"], items)
+            saved = service.save_post_schedule_request(dict(request, settings=settings), "material", nav)
+            self.assertEqual(saved["item"]["account_ids"], [1, 1390])
+            self.assertEqual(rpc.call_count, 2)
+            for call in rpc.call_args_list:
+                self.assertEqual(call.args[1], "/internal/posts/material-pool/account-options")
+                self.assertEqual(call.kwargs["payload"]["actor"]["user_id"], self.owner["user_id"])
+                self.assertEqual(call.kwargs["payload"]["navigation_item"], nav)
+
+            rpc.side_effect = transport.Error("service_unavailable", status=503)
+            settings.update(version=2, account_ids=[1390])
+            with self.assertRaises(service.ServiceError) as unavailable:
+                service.save_post_schedule_request(dict(request, settings=settings), "material", nav)
+            self.assertEqual(unavailable.exception.status, 503)
+            current = service.query_post_schedule_request(request, "material", nav)["item"]
+            self.assertEqual(current["account_ids"], [1, 1390])
+            self.assertEqual(current["version"], 2)
+
     def test_internal_schedule_scope_keeps_claimed_account_after_config_change(self):
         from datetime import datetime
         from features.x_posts.service import BEIJING_TZ, XPostStore

@@ -4853,6 +4853,10 @@ def _schedule_account_ids(values, *, allow_empty=False):
             "account_ids必须包含1到%s个账号" % MAX_SCHEDULE_ACCOUNTS,
             400,
         )
+    return _unique_account_ids(values)
+
+
+def _unique_account_ids(values):
     normalized = []
     seen = set()
     for raw in values:
@@ -5727,12 +5731,8 @@ class XPostStore:
                 400,
             )
         if known_account_ids is not None:
-            known = set(
-                _schedule_account_ids(
-                    list(known_account_ids),
-                    allow_empty=True,
-                )
-            )
+            # The directory can be larger than a single schedule's selection.
+            known = set(_unique_account_ids(known_account_ids))
             missing = [
                 account_id
                 for account_id in account_ids
