@@ -158,15 +158,20 @@ class ChannelTests(unittest.TestCase):
                                    facts, self.path)
         channels.change_membership(self.actor, {"account_ids": ["11"]}, remove=True, facts=facts, path=self.path)
         grant["last_authorized_at"] = 10**10
+        new_grant = dict(grant, channel_id="12")
         with closing(sqlite3.connect(self.path)) as db, db:
+            backend_auth.add_authorized_members(db, "A", [grant, new_grant])
             backend_auth.add_authorized_members(db, "A", [grant])
-            backend_auth.add_authorized_members(db, "A", [grant])
+        self.assertEqual(channels.directory_ids(self.actor, facts, self.path), {"10", "12"})
         saved = channels._setting_rows(self.path, "A")["11"]
         self.assertEqual((json.loads(saved["policy_json"]), saved["enabled"]), (self.policy, 0))
         other = dict(self.actor, tenant_key="B")
         channels.directory_ids(other, {"items": []}, self.path)
         channels.change_membership(other, {"account_ids": ["10"]}, facts=facts, path=self.path)
         self.assertEqual(channels._setting_rows(self.path, "B"), {})
+        with closing(sqlite3.connect(self.path)) as db, db:
+            backend_auth.add_authorized_members(db, "B", [grant])
+        self.assertEqual(channels.directory_ids(other, facts, self.path), {"10", "11"})
 
     def test_first_edit_seeds_independent_policy_and_unknown_bulk_is_atomic(self):
         channels.save_settings(

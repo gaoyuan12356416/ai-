@@ -182,7 +182,7 @@ class DirectoryRegistrationTests(unittest.TestCase):
     start = accounts_test.AccountsTests.start
     grant = accounts_test.AccountsTests.grant
 
-    def test_oauth_registration_settings_remove_and_reauthorize(self):
+    def test_oauth_removal_survives_reauthorization_until_manual_add(self):
         from pathlib import Path
         from features.tt_promotion import channels
         aid = self.grant()
@@ -224,6 +224,10 @@ class DirectoryRegistrationTests(unittest.TestCase):
             self.assertEqual(channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"], [])
             self.assertEqual(channels.add_candidates(ACTOR, facts, path)["items"][0]["account_id"], cid)
             self.grant()
+            self.assertEqual(channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"], [])
+            candidate, = channels.add_candidates(ACTOR, facts, path)["items"]
+            self.assertEqual((candidate["account_id"], candidate["paused"]), (cid, True))
+            self.assertEqual(channels.change_membership(ACTOR, {"account_ids": [cid]}, facts=facts, path=path)["updated"], 1)
             listing = channels.channel_data(ACTOR, facts=facts, path=path, with_handoff=False)["items"]
             self.assertEqual([(r["account_id"], r["language"], r["enabled"]) for r in listing], [(cid, "es", False)])
             self.app.disconnect(ACTOR, aid)

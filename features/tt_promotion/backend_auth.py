@@ -142,14 +142,14 @@ def add_authorized_members(db, tenant, rows):
     if not directory:
         return
     members = set(json.loads(directory[0]))
-    additions = {r["channel_id"]: r["last_authorized_at"] for r in rows
+    additions = {r["channel_id"] for r in rows
                  if r.get("directory_authorized", r["backend_authorized"]) and r["channel_id"] not in members}
     if not additions:
         return
-    for aid, removed in db.execute("SELECT account_id,updated_at FROM promotion_channel_setting "
-                                   "WHERE tenant=? AND enabled=0", (tenant,)):
-        if aid in additions and datetime.fromisoformat(removed).timestamp() >= additions[aid]:
-            del additions[aid]
+    # Removal atomically drops membership and sets enabled=0. Only an explicit
+    # add may restore that combination, even after a new OAuth grant.
+    additions.difference_update(aid for (aid,) in db.execute(
+        "SELECT account_id FROM promotion_channel_setting WHERE tenant=? AND enabled=0", (tenant,)))
     if additions:
         from .channels import seed_new_channel_policies
         stamp = datetime.now(timezone.utc).isoformat()

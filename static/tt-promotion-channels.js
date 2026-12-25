@@ -135,7 +135,7 @@
     id("list-meta").textContent=labels.join(" · ");
     const pending=items.filter(row=>row.authorization_status==="pending").length;
     const connected=items.filter(row=>row.backend_authorized===true).length;
-    id("authorization-summary").textContent=`新后台已授权 ${connected} 个 · 待后台授权 ${pending} 个。通过 AI 后台授权的账号会自动加入频道管理。`;
+    id("authorization-summary").textContent=`新后台已授权 ${connected} 个 · 待后台授权 ${pending} 个。`;
     for(const b of id("directory-overview").querySelectorAll("button")){
       b.querySelector("strong").textContent=b.dataset.scope?items.filter(r=>readiness(r)===b.dataset.scope).length:items.length;
       b.setAttribute("aria-pressed",String(b.dataset.scope===selectedScope));
@@ -493,7 +493,7 @@
   }
   async function deleteChannel(account){
     const row=items.find(item=>byId(item)===account);if(!row)return;
-    const message=`删除「${name(row)}」（#${account}）？\n\n该频道将移出新版列表并暂停新版后续发布。历史记录、收入画像和原设置保留，之后可通过“添加频道”重新加入。\n\n旧版排期不受影响；已提交的平台任务仍会继续核对回执。`;
+    const message=`删除「${name(row)}」（#${account}）？\n\n该频道将移出新版列表并暂停新版后续发布。历史记录、收入画像和原设置保留。\n\n重新授权不会自动加回。只有通过“添加频道”才能恢复，恢复后仍保持暂停。\n\n旧版排期不受影响，已提交的平台任务仍会继续核对回执。`;
     if(!await confirmAction("删除频道",message,"删除频道"))return;
     await post("/channels/"+encodeURIComponent(account)+"/delete",{});
     ++listRequest;++detailRequest;detailCache.delete(account);selected.delete(account);
