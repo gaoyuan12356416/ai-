@@ -53,7 +53,13 @@ def drain(port):
             if port!=18968:return
             pid=subprocess.check_output(['systemctl','show','-p','MainPID','--value',SERVICE],text=True).strip()
             tasks=list(Path('/proc',pid,'task').glob('*/wchan'))
-            if len(tasks)==2 and any('sleep' in p.read_text() for p in tasks):return
+            # This host redacts wchan. In CPython 3.9 the sweep sleeps in
+            # select(0, ...); the HTTP main thread blocks in poll().
+            if len(tasks)==2:
+                worker=next((p.parent for p in tasks if p.parent.name!=pid),None)
+                if worker and ('sleep' in (worker/'wchan').read_text() or
+                        (worker/'syscall').read_text().split()[0] in ('23','35','230')):
+                    return
         time.sleep(.25)
     raise RuntimeError('still handling traffic; retain active service')
 def activate(path):
