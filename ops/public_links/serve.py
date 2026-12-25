@@ -92,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
                 ip=str(ipaddress.ip_address(self.headers.get('X-Real-IP','127.0.0.1')))
                 return self.reply(*forward(target,ip))
             with closing(connect()) as db:
-                body=materialize(db,target.path)
+                # Request headers are dropped at Nginx. This value is set only by our map.
+                body=materialize(db,target.path,want_h5=self.headers.get('X-DW-Variant')=='/alt')
             return self.reply(200,body)
         except FileNotFoundError:
             return self.reply(404,b'')
@@ -121,5 +122,6 @@ if __name__=='__main__':
     ThreadingHTTPServer.request_queue_size=128
     with closing(connect()) as db:
         db.execute("SELECT 1 FROM meta WHERE key='seed'").fetchone()
-        threading.Thread(target=sweep,daemon=True).start()
-        ThreadingHTTPServer(('127.0.0.1',18968),Handler).serve_forever()
+        if not os.environ.get('DW_HANDOVER_PORT'):
+            threading.Thread(target=sweep,daemon=True).start()
+        ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('DW_HANDOVER_PORT','18968'))),Handler).serve_forever()

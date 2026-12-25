@@ -10,6 +10,11 @@ import tempfile
 from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+try:
+    from .h5 import destination as h5_destination
+except ImportError:
+    from h5 import destination as h5_destination
+
 DISK = Path('/mnt/data-disk')
 ROOT = Path(os.environ.get('PUBLIC_LINKS_ROOT', str(DISK/'ai-public-links')))
 STATE = ROOT/'state'
@@ -216,16 +221,26 @@ def write_public(path,body):
     return True
 
 
-def materialize(db,path):
+def h5_body(content_id,cid):
+    # Public is the original campaign ID unless the registry had to disambiguate it.
+    return wrapper(h5_destination(content_id,cid))
+
+
+def materialize(db,path,*,want_h5=False):
     original,site=locate(path)
     r,sha=read_original(original,site)
     with db:
         db.execute('BEGIN IMMEDIATE')
         cid=assign(db,r)
-        body=render(r,cid,mobo_routes(db))
+        routes=mobo_routes(db)
+        body=render(r,cid,routes)
         bind(db,path,r.identity,sha,digest(body))
+    companion = None if r.identity in routes else h5_body(r.dp,cid)
+    if companion is not None:
+        # Publish the variant first so a direct static hit never races a missing H5.
+        write_public('/alt'+path,companion)
     write_public(path,body)
-    return body
+    return companion if want_h5 and companion is not None else body
 
 
 def bind(db,path,key,sha,body_sha):
