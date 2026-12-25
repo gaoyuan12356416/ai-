@@ -39,6 +39,19 @@ class SourceRangeTest(unittest.TestCase):
         self.assertEqual(result[0]["count"], 10)
         return dict(result[0], key=result[0]["source_key"])
 
+    def test_dw_auto_resolves_both_ids_and_reports_collisions(self):
+        self.cfg.update(style="dw_romance", free_only=False)
+        self.cat.query.side_effect = [
+            [self.row, dict(self.row, cid="42")],
+            [dict(self.row, id="42", cid="A2"), dict(self.row, id="43", cid="A3")],
+        ]
+        rows = self.sources.preview(self.cfg, "auto", [dict(id=i, count=5) for i in ["A1", "42", "43"]])
+        self.assertEqual("A1", rows[0]["content_id"])
+        self.assertEqual(0, rows[1]["count"])
+        self.assertIn("指定 ID 类型", rows[1]["error"])
+        self.assertEqual("A3", rows[2]["content_id"])
+        self.assertEqual([1, 2, 3, 5, 6], rows[2]["episodes"])
+
     def test_frozen_source_survives_order_change_and_intersects_episodes(self):
         target = self.preview()
         self.cat.query.return_value = [

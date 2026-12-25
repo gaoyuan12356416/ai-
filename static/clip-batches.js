@@ -13,7 +13,8 @@
   const urlFor = id => '/batches/' + encodeURIComponent(id);
   const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels'};
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
-  const styleNames = {hook: '爆点引流', long: '连贯剧情'};
+  const styleNames = {hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置'};
+  const romance = t => t?.style === 'dw_romance';
   const statuses = {
     running: ['制作中', 'blue'], pending: ['等待中', ''], ready: ['已完成', 'green'],
     partial: ['部分完成', 'amber'], failed: ['失败', 'red'], review: ['待审核', 'amber']
@@ -70,13 +71,16 @@
     return state.options?.languages.find(l => l.id === code)?.name || code || '语言未知';
   }
   function timeRange(t) {
+    if (romance(t) && t.min_seconds % 60 === 0 && t.max_seconds % 60 === 0) {
+      return (t.min_seconds === t.max_seconds ? t.min_seconds / 60 : `${t.min_seconds/60}–${t.max_seconds/60}`) + ' 分钟';
+    }
     return t.max_seconds == null ? `正文超过 ${t.min_seconds} 秒` : `${t.min_seconds}–${t.max_seconds} 秒`;
   }
-  function rules(t) {
+  function rules(t, showTime = true) {
     if (!t) return '';
     const values = [
       '产品 ' + (t.product_name || t.product_id), '剧库 ' + catalogNames[t.catalog], t.free_only ? '仅免费集' : '全部可用集',
-      styleNames[t.style], modeNames[t.mode], timeRange(t), t.intake === 'review' ? '人工审核' : '自动入库'
+      styleNames[t.style], modeNames[t.mode], showTime && timeRange(t), t.intake === 'review' ? '人工审核' : '自动入库'
     ];
     return '<div class="config">' + values.filter(Boolean).map(v => `<span>${esc(v)}</span>`).join('') + '</div>';
   }
@@ -110,7 +114,7 @@
       <div class="tags">${badge('产品 ' + (t.product_name || t.product_id), 'blue')}${badge('剧库 ' + catalogNames[t.catalog])}
         ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}</div>
       <dl>
-        <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
+        <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : romance(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
         <dt>语言范围</dt><dd>${esc(lang)}</dd>
         <dt>剪辑规则</dt><dd>${esc(styleNames[t.style])} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
         ${t.daily ? `<dt>自动运行</dt><dd>${esc(t.schedule)}</dd>` : ''}
@@ -323,12 +327,30 @@
   }
   function duration(t) {
     const longer = $('style').value === 'long';
-    for (const key of ['minSeconds','maxSeconds']) {
-      $(key).min = longer ? 600 : 10;
-      $(key).max = longer ? 1200 : 600;
+    const dw = $('style').value === 'dw_romance';
+    $('countField').hidden = !dw;
+    $('defaultCount').disabled = !dw;
+    $('defaultCount').value = t?.default_count ?? 5;
+    for (const key of ['mode', 'intake', 'product', 'catalog']) $(key).disabled = dw;
+    if (dw) {
+      $('product').value = '3214';
+      $('catalog').value = 'dramawave';
+      $('mode').value = 'independent';
+      $('intake').value = 'review';
+      if (!t) {
+        $('episodes').value = 'all';
+        $('languages').querySelectorAll('[data-lang]').forEach(b =>
+          b.setAttribute('aria-pressed', String(b.dataset.lang === 'en')));
+        languageHint();
+      }
+      refreshMode();
     }
-    $('minSeconds').value = t?.min_seconds ?? (longer ? 600 : 60);
-    $('maxSeconds').value = t?.max_seconds ?? (longer ? 1200 : 180);
+    for (const key of ['minSeconds','maxSeconds']) {
+      $(key).min = dw ? 60 : longer ? 600 : 10;
+      $(key).max = dw ? 1800 : longer ? 1200 : 600;
+    }
+    $('minSeconds').value = t?.min_seconds ?? (longer || dw ? 600 : 60);
+    $('maxSeconds').value = t?.max_seconds ?? (dw ? 1800 : longer ? 1200 : 180);
   }
   function languageHint() {
     const count = $('languages').querySelectorAll('[aria-pressed=true]').length;
@@ -352,6 +374,7 @@
   async function editTemplate(t, copy) {
     const {products, languages} = await loadOptions();
     $('templateForm').reset();
+    $('style').querySelector('[value="dw_romance"]').disabled = !products.some(p=>p.id === 3214);
     $('editorTitle').textContent = copy ? '复制剪辑任务模板' : t ? '编辑剪辑任务模板' : '新建剪辑任务模板';
     state.edit = t && !copy ? t : null;
     $('product').innerHTML = choices([['', products.length ? '选择成片入库产品' : '暂无可用产品'],
@@ -385,6 +408,7 @@
       free_only: $('episodes').value === 'free', distribution: $('distribution').value,
       languages: [...$('languages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
       mode: $('mode').value, variants: $('variants').valueAsNumber, style: $('style').value,
+      ...($('style').value === 'dw_romance' ? {default_count: $('defaultCount').valueAsNumber} : {}),
       min_seconds: $('minSeconds').valueAsNumber, max_seconds: $('maxSeconds').valueAsNumber,
       intake: $('intake').value, enabled: $('enabled').checked
     };
@@ -397,13 +421,25 @@
     $('submit').hidden = true;
     $('quantity').textContent = '';
     message('orderError','');
-    $('rows').placeholder = $('kind').value === 'drama' ? '123456  20\n123457  30' : 'XEY468  20\nXEY463  30';
+    if (romance(state.order)) {
+      $('rows').placeholder = $('kind').value === 'drama' ? 'Znt43J3CkD' : '38296';
+    } else {
+      $('rows').placeholder = $('kind').value === 'drama' ? '123456  20\n123457  30' : 'XEY468  20\nXEY463  30';
+    }
   }
   function openOrder(t) {
     state.order = t;
-    $('kind').value = 'drama';
+    const dw = romance(t);
+    $('dwOrder').hidden = $('autoKind').hidden = !dw;
+    $('kind').value = dw ? 'auto' : 'drama';
+    $('orderMin').value = t.min_seconds / 60;
+    $('orderMax').value = t.max_seconds / 60;
+    $('orderCount').value = t.default_count || 5;
+    $('rowsLabel').textContent = dw ? '剧 ID 或资源 ID' : 'ID 和制作条数';
+    $('pasteHint').textContent = dw ? '每行填一个 ID。单独指定条数时，在 ID 后加空格和数字，例如 38296 3。' :
+      '每行一个 ID 和对应条数，支持用空格、逗号或制表符分隔。可直接粘贴表格中的两列。';
     $('rows').value = '';
-    $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t)}
+    $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t, !dw)}
       <small>${t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配'} · ${t.languages?.length ? t.languages.map(x=>esc(language(x))).join('、') : '全部语言'}</small>`;
     resetPreview();
     $('order').showModal();
@@ -415,6 +451,7 @@
     $('rows').value.split(/\r?\n/).forEach((line,i) => {
       if (!line.trim()) return;
       const cols = line.trim().split(/[\s,，]+/);
+      if (romance(state.order) && cols.length === 1) cols.push($('orderCount').value);
       const [id, count] = cols;
       if (cols.length !== 2 || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id) ||
         !/^\d+$/.test(count) || !Number.isSafeInteger(+count) || +count <= 0) {
@@ -457,8 +494,15 @@
     const {rows, warnings} = parseRows();
     const {id: template_id, version} = state.order;
     const kind = $('kind').value;
+    const timing = {};
+    if (romance(state.order)) {
+      const a = $('orderMin').valueAsNumber, b = $('orderMax').valueAsNumber;
+      if (!(1 <= a && a <= b && b <= 30)) throw new Error('请填写 1–30 分钟内的有效时长范围。');
+      timing.min_seconds = Math.round(a*60);
+      timing.max_seconds = Math.round(b*60);
+    }
     $('preview').innerHTML = '<p class="meta" role="status">正在核对各语言版本和候选集数。多资源、多语言预览可能需要几分钟。</p>';
-    const result = await api('/preview', {template_id, version, kind, rows})
+    const result = await api('/preview', {template_id, version, kind, rows, ...timing})
       .finally(() => $('preview').replaceChildren());
     const valid = result.items.filter(t=>!t.error && t.key);
     const byLanguage = new Set();
@@ -477,7 +521,7 @@
       </tr>`;
     }).join('');
     state.preview = {token:result.token, initial:valid.reduce((sum,t)=>sum+t.count,0)};
-    $('preview').innerHTML = `<div class="stack"><h3>核对制作数量</h3>
+    $('preview').innerHTML = `<div class="stack"><h3>核对制作数量${romance(state.order) ? ' · 每条 ' + timeRange({...state.order, ...timing}) : ''}</h3>
       <small>可调整各版本条数，填 0 则跳过。制作前会复核每集片源和免费范围。</small>
       ${note(warnings.join('\n'))}
       <table><thead><tr><th>输入 ID</th><th>剧名与剧 ID</th><th>语言</th><th>候选集数</th><th>制作条数</th></tr></thead>
@@ -597,6 +641,7 @@
       });
     };
     $('rows').oninput = $('kind').onchange = resetPreview;
+    for (const key of ['orderMin','orderMax','orderCount']) $(key).oninput = resetPreview;
     $('preview').oninput = updateQuantity;
     $('resolve').onclick = () => run($('resolve'), preview);
     $('submit').onclick = () => run($('submit'), submitPreview);

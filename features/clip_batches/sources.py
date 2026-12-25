@@ -220,8 +220,9 @@ class Sources:
         return sorted(versions, key=lambda v: (v["language"], v["content_id"]))
 
     def preview(self, config, kind, rows):
+        auto = kind == "auto" and config.get("style") == "dw_romance"
         check(
-            kind in ("resource", "drama") and isinstance(rows, list) and rows,
+            (auto or kind in ("resource", "drama")) and isinstance(rows, list) and rows,
             "input",
             "请提供剧 ID 或资源 ID 和数量",
         )
@@ -241,13 +242,24 @@ class Sources:
 
         def resolve(ids):
             try:
-                groups = self._lookup(config["catalog"], kind, ids, config["languages"])
+                groups = self._lookup(config["catalog"], "drama" if auto else kind, ids, config["languages"])
+                if auto:
+                    resources = self._lookup("dramawave", "resource", ids, config["languages"])
             except Fault as exc:
                 for i in ids:
                     out.append(dict(id=i, error=exc.message, count=0))
                 return
             for i in ids:
-                versions = self._versions(config, groups[i])
+                versions = self._versions(config, groups.get(i, []))
+                is_drama = kind == "drama" or (auto and bool(versions))
+                if auto:
+                    linked = self._versions(config, resources.get(i, []))
+                    if versions and linked and (
+                        {v["source_key"] for v in versions} != {v["source_key"] for v in linked}
+                    ):
+                        out.append(dict(id=i, error="该 ID 同时匹配不同的剧和资源，请指定 ID 类型", count=0))
+                        continue
+                    versions = versions or linked
                 if not versions:
                     out.append(dict(id=i, error="未匹配所选剧库和语言的可用剧目", count=0))
                     continue
@@ -258,7 +270,7 @@ class Sources:
                     v.update(id=i, key=uuid.uuid4().hex, count=0)
                 for j, lang_versions in enumerate(by_lang.values()):
                     n = entries[i]
-                    if kind == "drama" or config["distribution"] == "total":
+                    if is_drama or config["distribution"] == "total":
                         n = split_count(n, len(by_lang), j)
                     for k, v in enumerate(lang_versions):
                         v["count"] = split_count(n, len(lang_versions), k)

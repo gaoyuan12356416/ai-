@@ -57,7 +57,7 @@ def normalize(data):
     for k, options in [
         ("catalog", ("dramawave", "moboreels")),
         ("distribution", ("total", "each")),
-        ("style", ("hook", "long")),
+        ("style", ("hook", "long", "dw_romance")),
         ("mode", ("independent", "variant", "mixed")),
         ("intake", ("auto", "review")),
     ]:
@@ -82,6 +82,21 @@ def normalize(data):
         "每套剪法支持 1 到 5 个版本",
     )
     low, high = (600, 1200) if config["style"] == "long" else (10, 600)
+    if config["style"] == "dw_romance":
+        check(
+            config["catalog"] == "dramawave" and config["product_id"] == 3214,
+            "product", "亲密戏前置仅支持 DramaWave 社媒产品",
+        )
+        check(
+            config["mode"] == "independent" and config["intake"] == "review",
+            "config", "亲密戏前置使用独立剪辑，成片需人工审核",
+        )
+        config["default_count"] = data.get("default_count", 5)
+        check(
+            type(config["default_count"]) is int and config["default_count"] > 0,
+            "count", "默认制作条数须为正整数",
+        )
+        low, high = 60, 1800
     a, b = config["min_seconds"], config["max_seconds"]
     check(
         type(a) is int and type(b) is int and low <= a <= b <= high,
@@ -149,7 +164,7 @@ class Store:
                         "config"
                     ]
                 )
-            if not config["enabled"] and all(prior[k] == v for k, v in config.items() if k != "enabled"):
+            if not config["enabled"] and all(prior.get(k) == v for k, v in config.items() if k != "enabled"):
                 product = dict(name=prior["product_name"])
             else:
                 product = self.sources.product(actor, config["product_id"])
@@ -194,6 +209,13 @@ class Store:
         with self.db() as db:
             config = self._template(db, actor, data.get("template_id"), data.get("version"))
         self.sources.product(actor, config["product_id"])
+        if config["style"] == "dw_romance":
+            # Freeze this order's timing in the draft. Later edits on the page
+            # cannot silently change a submitted timeline or the saved defaults.
+            for field in ("min_seconds", "max_seconds"):
+                if field in data:
+                    config[field] = data[field]
+            normalize(config)
         items = self.sources.preview(config, data.get("kind"), data.get("rows"))
         token = ident("pre_")
         with self.db(True) as db:

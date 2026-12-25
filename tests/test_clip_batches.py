@@ -78,6 +78,34 @@ class Batches(unittest.TestCase):
         )
         return result["items"]
 
+    def test_dw_order_duration_is_frozen_and_not_shared(self):
+        self.src.products = lambda actor: [dict(id=3214, name="DW", catalog="dramawave")]
+        spec = dict(self.cfg, product_id=3214, free_only=False, style="dw_romance",
+                    languages=["en"], min_seconds=600, max_seconds=1800)
+        template = self.call("/templates", spec)
+        self.assertEqual(5, template["default_count"])
+        request = dict(template_id=template["id"], version=1, kind="auto", rows=[dict(id="38296", count=5)])
+        draft = self.call("/preview", dict(request, min_seconds=900, max_seconds=900))
+        self.assertEqual([3, 2], [row["count"] for row in draft["items"]])
+        self.assertEqual([3, 3], [row["episodes"] for row in draft["items"]])
+        body = dict(token=draft["token"], operation_id="op_dw",
+                    items=[dict(key=i["key"], count=i["count"]) for i in draft["items"]])
+        bid = self.call("/batches", body)["id"]
+        self.assertEqual(bid, self.call("/batches", body)["id"])
+        batch = self.call("/batches/" + bid)
+        self.assertEqual(5, batch["total"])
+        self.assertEqual((900, 900), tuple(batch["template"][k] for k in ("min_seconds", "max_seconds")))
+        self.assertEqual(1800, self.call("/templates")["items"][0]["max_seconds"])
+        for overrides in (dict(min_seconds=59), dict(max_seconds=1801), dict(min_seconds=610, max_seconds=609)):
+            with self.assertRaises(Fault):
+                self.call("/preview", dict(request, **overrides))
+        for overrides in (dict(style="long"), dict(catalog="moboreels"), dict(mode="mixed"),
+                          dict(intake="auto"), dict(product_id=1479), dict(default_count=0)):
+            with self.assertRaises(Fault):
+                self.call("/templates", dict(spec, **overrides))
+        with self.assertRaises(Fault):
+            self.call("/preview", request, self.other)
+
     def test_distribution_versions_and_replay(self):
         self.assertEqual([v["count"] for v in self.draft()], [5, 5, 10, 10])
         with self.assertRaises(Fault):

@@ -20,6 +20,8 @@ from ai_video_editing import (
     story_planner as story,
     story_scenes,
 )
+from ai_video_editing.smart_common import SmartError
+from . import dw_romance
 
 KIND = "clip-batch-render"
 
@@ -135,13 +137,18 @@ def _plan(rt, actor, group, target, config, state):
     remaining = target["count"] - len(state["items"])
     variants = 1 if config["mode"] == "independent" else config["variants"]
     needed = (remaining + variants - 1) // variants
-    if not group or sum(s["duration_ms"] for s in group) < config["min_seconds"] * 1000:
+    romance = config["style"] == dw_romance.STYLE
+    if not group or (not romance and sum(s["duration_ms"] for s in group) < config["min_seconds"] * 1000):
         return []
     hashes = {s["source_id"]: s["asset"]["sha256"] for s in group}
     used = {item["script"] for item in state["items"]}
     candidates = _long_options if config["style"] == "long" else _hook_options
+    options = (
+        dw_romance.options(rt, actor, group, config, state, target["count"])
+        if romance else candidates(rt, actor, group, config)
+    )
     selected = []
-    for spans in candidates(rt, actor, group, config):
+    for spans in options:
         duration = story_long.output_ms(spans)
         if not config["min_seconds"] * 1000 <= duration <= config["max_seconds"] * 1000:
             continue
@@ -174,14 +181,15 @@ def _plan(rt, actor, group, target, config, state):
                     for s in spans
                 ],
             }
-            units.append(
-                (
-                    unit,
-                    dict(
-                        script=signature, segments=_describe(spans), duration_ms=story_long.output_ms(spans)
-                    ),
+            ref = dict(script=signature, segments=_describe(spans), duration_ms=story_long.output_ms(spans))
+            if romance:
+                unit["composition"] = dw_romance.composition(spans, target["language"])
+                ref.update(
+                    opening_hash=hashes[spans[0]["source_id"]],
+                    body_frames=dw_romance.body_frames(spans[1:]),
+                    segments=f"前置 · {_describe(spans[:1])} {spans[0]['reason']} / 正文 · {_describe(spans[1:])}",
                 )
-            )
+            units.append((unit, ref))
             remaining -= 1
     return units
 
@@ -303,7 +311,12 @@ class Engine:
         done = planned and ready + failed == len(outputs)
         problems = []
         if planned and short:
-            problems.append(f"可用独立剪法不足，缺 {short} 条")
+            if config["style"] == dw_romance.STYLE:
+                screens = state.get("screens", {})
+                hooks = sum(bool(s["hook"]) for s in screens.values())
+                problems.append(f"通过筛选的亲密戏开场 {hooks} 个，满足时长且正文不同的剪法还缺 {short} 条")
+            else:
+                problems.append(f"可用独立剪法不足，缺 {short} 条")
             if state["skipped"]:
                 problems.append(
                     f"{len(state['skipped'])} 集不可用，" + next(iter(state["skipped"].values()))
@@ -330,7 +343,8 @@ class Engine:
     def _advance(self, actor, config, target, episodes, state):
         rt = self.rt
         start = state["offset"]
-        width = 12 if config["style"] == "long" else 6
+        romance = config["style"] == dw_romance.STYLE
+        width = 12 if config["style"] == "long" or romance else 6
         end = min(start + width, len(episodes))
         page = episodes[start:end]
         ticket = {
@@ -359,22 +373,21 @@ class Engine:
             self._carry(config, state, page, width)
             return ""
 
-        try:
-            waiting = self._sources(actor, target, state, page)
-        except runtime.Fault as exc:
-            if exc.code == "catalog_queue_full":
-                return "等待剧集导入队列"
-            raise
-        if waiting:
-            return waiting
+        if not romance or state.get("planning") != ticket["operation_id"]:
+            try:
+                waiting = self._sources(actor, target, state, page)
+            except runtime.Fault as exc:
+                if exc.code == "catalog_queue_full":
+                    return "等待剧集导入队列"
+                raise
+            if waiting:
+                return waiting
         if state.get("planning") != ticket["operation_id"]:
             state["planning"] = ticket["operation_id"]
             return f"AI 选段 · 第{page[0]}–{page[-1]}集"
-        group = []
-        for ep in state["carry"] + page:
+
+        def source(ep):
             key = str(ep)
-            if key in state["skipped"]:
-                continue
             job = source_jobs.read(rt, actor, state["jobs"][key]["id"])
             asset = rt.asset(state["jobs"][key]["asset_id"], actor)
             snap = smart_api.snapshot(asset)
@@ -386,7 +399,37 @@ class Engine:
             )
             snap.update(json.loads(job["result"]))
             snap.update(episode=ep, identity=(target["catalog"], target["key"]), asset=asset)
-            group.append(snap)
+            return snap
+
+        selected = state["carry"] + page
+        if romance:
+            # Checkpoint one episode at a time. No first-page render can consume
+            # the requested quota before later paid episodes have been seen.
+            screens = state.setdefault("screens", {})
+            for ep in page:
+                key = str(ep)
+                if key in state["skipped"] or key in screens:
+                    continue
+                try:
+                    screens[key] = dw_romance.screen(rt, actor, source(ep))
+                except (SmartError, runtime.Fault, ValueError, OSError) as exc:
+                    if getattr(exc, "status", None) in (429, 502, 503, 504):
+                        attempts = state.setdefault("screen_attempts", {})
+                        attempts[key] = attempts.get(key, 0) + 1
+                        if attempts[key] < 3:
+                            return f"AI 选段 · 第{ep}集筛选重试"
+                    state["skipped"][key] = f"第{ep}集：" + getattr(exc, "message", "画面筛选失败")[:100]
+                return f"AI 选段 · 亲密戏筛选 {len(screens) + len(state['skipped'])}/{len(episodes)}"
+            if end < len(episodes):
+                state["offset"] = end
+                return "准备后续剧集"
+            selected = episodes
+        group = [source(ep) for ep in selected if str(ep) not in state["skipped"]]
+        if romance:
+            runtime.check(
+                all(screens[str(s["episode"])]["stamp"] == s["asset"]["sha256"] for s in group),
+                "source_changed", "亲密戏筛选后原片发生变更，请核对片源", 409,
+            )
         planned = _plan(rt, actor, group, target, config, state)
         receipt = _render(rt, actor, ticket, planned, page, state)
         state["items"].extend(receipt["items"])

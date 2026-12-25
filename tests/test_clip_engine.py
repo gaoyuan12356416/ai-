@@ -128,6 +128,83 @@ class BatchEngineTest(unittest.TestCase):
         self.assertIn("选段", planning["stage"])
         return planning["state"]
 
+    def dw_config(self, count, episodes, low, high):
+        self.target.update(catalog="dramawave", key=catalog.source_key(["dw", "app", "US", "en"]),
+                           episodes=list(range(1, episodes + 1)), count=count)
+        self.cfg.update(style="dw_romance", min_seconds=low, max_seconds=high)
+
+    @staticmethod
+    def screen(rt, actor, src):
+        ep = src["episode"]
+        hook = None
+        if ep in (5, 11, 23, 28, 36):
+            hook = dict(start_ms=12000, end_ms=27500, score=5 if ep == 28 else 4, reason="拥吻被打断")
+        return dict(body_ok=True, stamp=src["asset"]["sha256"], hook=hook)
+
+    def test_dw_waits_for_paid_episodes_and_cuts_five_distinct_stories(self):
+        self.dw_config(5, 46, 600, 1800)
+        state = None
+        with patch.object(engine.dw_romance, "screen", side_effect=self.screen) as scan:
+            for _ in range(4):
+                state = self.advance(state, duration=85000)
+                for _ in range(13):
+                    before = state
+                    result = self.step(state)
+                    state = result["state"]
+                    if result["outputs"] or state["offset"] > before["offset"]:
+                        break
+                if state["offset"] < 46:
+                    self.assertEqual([], result["outputs"])
+            self.assertEqual(46, scan.call_count)
+            self.assertEqual(5, len(result["outputs"]))
+            self.assertEqual(5, len({v["opening_hash"] for v in result["outputs"]}))
+            self.assertEqual(result["outputs"], self.step(before)["outputs"])
+        with self.rt.db() as db:
+            units = [json.loads(r[0]) for r in db.execute("SELECT unit_data FROM tasks")]
+            self.assertEqual(5, len(units))
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM ai_editor_material_intake").fetchone()[0])
+            self.assertEqual(f"aa_{28:032x}", units[0]["clips"][0]["source_id"])
+            for u in units:
+                clips = u["clips"]
+                body = [int(c["source_id"][3:], 16) for c in clips[1:]]
+                self.assertEqual(list(range(body[0], body[-1] + 1)), body)
+                self.assertIn(int(clips[0]["source_id"][3:], 16), body)
+                self.assertTrue(600000 <= engine.story_long.output_ms(clips) <= 1800000)
+                self.assertEqual(["EARLIER", "WATCH THE FULL STORY"], [c["text"] for c in u["composition"]["cues"]])
+                self.assertEqual(15500, u["composition"]["cues"][0]["start"])
+
+    def test_dw_no_unsafe_episodes_or_filler_and_frame_exact_duration(self):
+        self.dw_config(3, 12, 600, 600)
+        state = self.advance(duration=127033)
+        def screen(*args):
+            return dict(self.screen(*args), body_ok=args[-1]["episode"] != 5)
+        with patch.object(engine.dw_romance, "screen", side_effect=screen):
+            for _ in range(13):
+                result = self.step(state)
+                state = result["state"]
+        self.assertIn("缺 2 条", result["error"])
+        self.assertEqual([600000], [o["duration_ms"] for o in result["outputs"]])
+        self.assertTrue(all(ep > 5 for ep, a, b in result["outputs"][0]["body_frames"]))
+
+    def test_dw_screen_requires_positive_evidence_and_caches_by_owner(self):
+        self.dw_config(1, 1, 60, 120)
+        state = self.advance(duration=80000)
+        asset = self.rt.asset(state["jobs"]["1"]["asset_id"], self.actor)
+        row = dict(first=10, last=26, adults=True, mutual=True, covered=True,
+                   kind="near_kiss", score=4, reason="两人靠近被打断")
+        for invalid in [dict(adults=False), dict(mutual=None), dict(covered=1), dict(first=-1),
+                        dict(kind="conflict"), dict(last=99), dict(score=1)]:
+            self.assertIsNone(engine.dw_romance.opening(self.rt, self.actor, asset, dict(row, **invalid), 80, 1000))
+        with patch.object(story_scenes, "sheet_files", return_value=["frames"]), patch.object(
+            story_scenes, "infer", return_value=dict(body_ok=True, openings=[row])
+        ) as infer, patch.object(engine.dw_romance.story_edges, "boundaries",
+                return_value=dict(cuts=[], captions=[], quiet=[], cues=[], signatures=[])):
+            first = self.step(state)
+            again = self.step(state)
+            self.assertEqual(1, infer.call_count)
+            self.assertEqual(first["state"]["screens"], again["state"]["screens"])
+            self.assertEqual(4, first["state"]["screens"]["1"]["hook"]["score"])
+
     def test_render_replay_ranges_retry_and_owner(self):
         self.target.update(episodes=[2, 3, 4])
         previous = self.advance()

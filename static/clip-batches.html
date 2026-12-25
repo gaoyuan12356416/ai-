@@ -7,9 +7,9 @@
   <title>AI 投放素材剪辑 · AI 后台</title>
   <link rel="stylesheet" href="/ui-topbar.css">
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
-  <script defer src="/quick-nav.js?v=20261218-clip"></script>
+  <script defer src="/quick-nav.js?v=d8dbd8742883"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261223-1"></script>
+  <script defer src="/clip-batches.js?v=20261225-dw1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -125,11 +125,15 @@
           <small class="full" id="modeHint"></small>
           <label class="field">剪辑策略<select id="style">
             <option value="hook">爆点引流</option><option value="long">连贯剧情</option>
+            <option value="dw_romance">DramaWave · 亲密戏前置</option>
           </select></label>
           <div class="field">
             <span>目标时长（秒）</span>
             <div class="duration"><input required type="number" id="minSeconds" min="1" aria-label="最短时长（秒）"><span>至</span><input required type="number" id="maxSeconds" min="1" aria-label="最长时长（秒）"></div>
           </div>
+          <label id="countField" class="field full" hidden>每个 ID 默认制作条数
+            <input id="defaultCount" type="number" min="1" step="1" value="5">
+          </label>
           <label class="field full">入库方式<select id="intake">
             <option value="auto">自动入库 · 成片检查通过后自动写入所选产品</option>
             <option value="review">人工审核 · 预览并勾选后批量入库</option>
@@ -152,10 +156,22 @@
     </div>
     <div class="dialog-body">
       <div id="orderConfig"></div>
+      <fieldset id="dwOrder" class="grid" hidden>
+        <legend>本次制作</legend>
+        <div class="field"><span>每条时长（分钟）</span>
+          <div class="duration">
+            <input id="orderMin" type="number" min="1" max="30" step="any" aria-label="本次最短分钟数">
+            <span>至</span>
+            <input id="orderMax" type="number" min="1" max="30" step="any" aria-label="本次最长分钟数">
+          </div>
+        </div>
+        <label class="field">每个 ID 制作条数<input id="orderCount" type="number" min="1" step="1"></label>
+        <small class="full">可设 1–30 分钟，两端填相同数值可指定时长。逐集筛选成年角色的双向亲密戏，前置后回到连续剧情。独立片段不足时显示缺口。</small>
+      </fieldset>
       <label class="field" for="kind">ID 类型
-        <select id="kind"><option value="drama">剧 ID · 单个语言版本</option><option value="resource">资源 ID · 关联语言版本</option></select>
+        <select id="kind"><option id="autoKind" value="auto" hidden>自动识别剧 ID 或资源 ID</option><option value="drama" selected>剧 ID · 单个语言版本</option><option value="resource">资源 ID · 关联语言版本</option></select>
       </label>
-      <label class="field" for="rows">ID 和制作条数
+      <label class="field" for="rows"><span id="rowsLabel">ID 和制作条数</span>
         <textarea id="rows" rows="4" spellcheck="false" aria-describedby="pasteHint"></textarea>
         <small id="pasteHint">每行一个 ID 和对应条数，支持用空格、逗号或制表符分隔。可直接粘贴表格中的两列。</small>
       </label>
