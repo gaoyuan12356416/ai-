@@ -35,7 +35,8 @@ def main():
             db = connect(native, args.dispatch, auto, apply=args.apply)
             try:
                 result[lane] = reconcile(db, lane, apply=args.apply, limit=args.limit,
-                                         cursor=previous.get(lane, {}).get('cursor', 0))
+                                         cursor=previous.get(lane, {}).get('cursor', 0),
+                                         tag_readback_dir=args.x_readback if lane == 'x-tag' else None)
                 if lane != 'fb':
                     result[lane]['preflight'] = reconcile_preflight(db, apply=args.apply, limit=args.limit)
                     if lane == 'x-tag':

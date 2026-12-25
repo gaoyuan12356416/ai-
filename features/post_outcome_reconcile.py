@@ -1,8 +1,8 @@
 """Converge stopped FB/X jobs from original receipts; never contact a publisher.
 
-An elapsed lease is not evidence. Only acknowledged terminal executions whose
-complete operation history proves no post request are eligible. True external
-write uncertainty stays with the existing platform readback workers.
+An elapsed lease is not evidence. Stopped X Tag Posts can also settle from a
+verified explicit rejection or denied permit. Ambiguous writes stay with the
+existing platform readback workers.
 """
 from datetime import datetime, timezone
 import hashlib
@@ -243,7 +243,7 @@ def candidates(db, lane):
         ORDER BY l.queue_id""")]
 
 
-def reconcile(db, lane, *, apply=False, limit=100, cursor=0):
+def reconcile(db, lane, *, apply=False, limit=100, cursor=0, tag_readback_dir=None):
     ids = candidates(db, lane)
     ordered = [i for i in ids if i > cursor] + [i for i in ids if i <= cursor]
     result = dict(lane=lane, applied=apply, candidates=len(ids), resolved=[], review=[], cursor=cursor,
@@ -252,13 +252,19 @@ def reconcile(db, lane, *, apply=False, limit=100, cursor=0):
         result['cursor'] = identity
         try:
             db.execute('BEGIN IMMEDIATE' if apply else 'BEGIN')
-            if apply:
+            if lane == 'x-tag' and tag_readback_dir and db.execute(
+                    """SELECT 1 FROM d.pipeline_job j JOIN d.pipeline_operation op ON op.job_id=j.id
+                       WHERE j.source_key=? AND j.stage='publish' AND op.operation='x:POST:/2/tweets' LIMIT 1""",
+                    ('x:queue:' + str(identity),)).fetchone():
+                from features.x_tag_verified_failure import settle
+                proof = settle(db, identity, tag_readback_dir, apply=apply)
+            elif apply:
                 proof = project(db, lane, identity)
             else:
                 proof = (inspect_fb(db, identity) if lane == 'fb' else inspect_x(db, identity))[-1]
             db.commit()
             result['resolved'].append(dict(id=identity, **proof))
-        except (Review, sqlite3.Error, ValueError) as exc:
+        except (Review, sqlite3.Error, ValueError, TypeError, OSError) as exc:
             db.rollback()
             result['review'].append(dict(id=identity, reason=str(exc)[:160]))
         except BaseException:

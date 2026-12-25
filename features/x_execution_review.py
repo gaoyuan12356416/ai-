@@ -18,7 +18,7 @@ RUN_REVIEW = 'x_auto_run_outcome_review'
 MESSAGE = '原发布执行已结束，发布结果未核实；已退出执行重试，保留防重记录并继续只读核查。'
 
 
-def refresh_auto_run(db, run_id, stamp):
+def refresh_auto_run(db, run_id, stamp, *, use_task_times=False):
     children = rows(db, 'SELECT status,unknown_outcome,error_code,finished_at_utc FROM a.x_auto_task WHERE run_id=?', (run_id,))
     terminal = {'published', 'failed', 'skipped', 'no_candidate', 'canceled'}
     def ended_review(row):
@@ -27,10 +27,16 @@ def refresh_auto_run(db, run_id, stamp):
     review = any(ended_review(r) for r in children)
     failed = sum(r['status'] in {'failed', 'canceled'} for r in children)
     status = 'running' if active else 'failed' if failed == len(children) else 'partial_failed' if failed else 'completed'
+    finished = stamp
+    if use_task_times and not active and children:
+        from features.reconciled_failure_time import instant
+        ends = [instant(r['finished_at_utc']) for r in children]
+        if all(ends):
+            finished = max(ends).isoformat()
     db.execute("UPDATE a.x_auto_run SET status=?,updated_at=?,finished_at_utc=CASE WHEN ? THEN '' ELSE COALESCE(NULLIF(finished_at_utc,''),?) END,"
                "error_code=CASE WHEN ? THEN ? WHEN error_code=? THEN '' ELSE error_code END,"
                "error_message=CASE WHEN ? THEN ? WHEN error_code=? THEN '' ELSE error_message END WHERE id=? AND status<>'canceled'",
-               (status, stamp, active, stamp, review and not active, RUN_REVIEW, RUN_REVIEW,
+               (status, stamp, active, finished, review and not active, RUN_REVIEW, RUN_REVIEW,
                 review and not active, MESSAGE, RUN_REVIEW, run_id))
 
 
