@@ -1,7 +1,9 @@
 """Positive X GET evidence. Absence, age and API errors never prove failure."""
 from datetime import datetime, timedelta, timezone
 import hashlib
+import html
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -30,6 +32,40 @@ def snapshot(db, queue_id):
     return q, log, ops, fingerprint
 
 
+def frozen_mobo_link(post, log, operations):
+    """The Mobo template publishes its /m/ link, not the generic ledger URL.
+
+    Prove both the actual serialized create request and the complete returned
+    text. Expand only X's own t.co entities and remove only this Post's video
+    permalink. A similar caption, changed short code or shared domain fails.
+    """
+    from features.x_tag_verified_failure import request_digest
+    original = log.get('post_text') or ''
+    links = re.findall(r'https://ai\.yingliangads\.com/m/[A-Za-z0-9_-]+', original)
+    if len(links) != 1 or log['short_url'] in original:
+        return ''
+    creates = [r for r in operations if r['operation'] == 'x:POST:/2/tweets']
+    if len(creates) != 1 or creates[0].get('request_sha256') != request_digest(log):
+        return ''
+    text = post.get('text') or ''
+    seen = False
+    for entity in post.get('entities', {}).get('urls', []):
+        token = entity.get('url') or ''
+        expanded = entity.get('expanded_url') or ''
+        if not re.fullmatch(r'https://t\.co/[a-zA-Z0-9]+', token) or text.count(token) != 1:
+            return ''
+        if expanded == links[0]:
+            text = text.replace(token, expanded)
+            seen = True
+        elif (re.fullmatch(r'https://(?:x|twitter)\.com/[A-Za-z0-9_]+/status/' +
+                           re.escape(str(post['id'])) + r'/video/1', expanded)
+              and text.endswith(' ' + token)):
+            text = text[:-len(token)-1]
+        else:
+            return ''
+    return links[0] if seen and original in (text, html.unescape(text)) else ''
+
+
 def matching_posts(posts, log, author_id, operations):
     times = [instant(op['created_at']) for op in operations if op['operation'] == 'x:POST:/2/tweets']
     found = {}
@@ -38,7 +74,9 @@ def matching_posts(posts, log, author_id, operations):
             continue
         urls = {u.get(k, '') for u in post.get('entities', {}).get('urls', []) for k in ('expanded_url', 'unwound_url')}
         media = post.get('attachments', {}).get('media_keys', [])
-        if log['short_url'] not in urls or not any(str(k).split('_', 1)[-1] == log['x_media_id'] for k in media):
+        if not any(str(k).split('_', 1)[-1] == log['x_media_id'] for k in media):
+            continue
+        if log['short_url'] not in urls and not frozen_mobo_link(post, log, operations):
             continue
         try:
             created = instant(post['created_at'])
@@ -54,7 +92,7 @@ def timeline_readback(log, operations, account, get_json):
     require(times, 'no create-post operation')
     params = {'max_results': 100, 'start_time': (min(times) - timedelta(minutes=5)).strftime('%Y-%m-%dT%H:%M:%SZ'),
               'end_time': min(max(times) + timedelta(minutes=5), datetime.now(timezone.utc) - timedelta(seconds=30)).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'tweet.fields': 'created_at,author_id,entities,attachments', 'expansions': 'attachments.media_keys'}
+              'tweet.fields': 'created_at,author_id,entities,attachments,text', 'expansions': 'attachments.media_keys'}
     posts, pages, complete = [], 0, False
     for _ in range(5):
         payload = get_json('/2/users/' + str(account['x_user_id']) + '/tweets', params)
@@ -84,6 +122,13 @@ def inspect(db, evidence):
     require(str(account['x_user_id']) == str(evidence['x_user_id']), 'readback account identity changed')
     require(len(matching_posts([evidence['post']], log, account['x_user_id'], operations)) == 1, 'platform post does not match frozen identity')
     post_id = str(evidence['post']['id'])
+    log['verified_mobo_link'] = frozen_mobo_link(evidence['post'], log, operations)
+    if log['verified_mobo_link']:
+        require(evidence.get('complete') is True, 'incomplete Mobo readback')
+        require(not db.execute("SELECT 1 FROM x_post_publish_log WHERE x_post_id=? AND queue_id<>? LIMIT 1",
+                               (post_id, q['id'])).fetchone()
+                and not db.execute("SELECT 1 FROM d.pipeline_publication WHERE channel='x' AND publish_id=? AND source_key<>? LIMIT 1",
+                                   (post_id, 'x:queue:' + str(q['id']))).fetchone(), 'post already bound to another queue')
     require(log['status'] in {'post_creating', 'failed', 'published'} and log['x_post_id'] in ('', post_id), 'native post conflicts')
     require(not db.execute('SELECT 1 FROM x_post_repost_ledger WHERE queue_id=?', (q['id'],)).fetchone(), 'relay is not a direct post')
     key = 'x:queue:' + str(q['id'])
@@ -119,6 +164,8 @@ def project(db, evidence):
                  fingerprint=evidence['fingerprint'], checked_at=evidence['checked_at'],
                  x_user_id=evidence['x_user_id'], publish_id=post_id, published_at=published_at,
                  media_id=log['x_media_id'], short_url=log['short_url'])
+    if log.get('verified_mobo_link'):
+        proof.update(matched_url=log['verified_mobo_link'], match='frozen_mobo_body_and_media')
     db.execute("UPDATE x_post_publish_log SET status='published',unknown_outcome=0,x_post_id=?,x_post_url=?,published_at=?,error_code='',error_message='',updated_at=? WHERE id=?", (post_id, post_url, published_at, stamp, log['id']))
     db.execute("UPDATE x_post_queue SET status='published',updated_at=? WHERE id=?", (stamp, q['id']))
     if q['pool_item_id'] is not None:

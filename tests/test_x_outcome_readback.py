@@ -76,6 +76,54 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(result, {'confirmed': [], 'review': []})
         self.assertEqual(self.db.execute('SELECT status FROM d.pipeline_job').fetchone()[0], 'published')
 
+    def mobo(self):
+        from features.x_tag_verified_failure import request_digest
+        link = 'https://ai.yingliangads.com/m/abcDEF0000000123'
+        self.db.execute('UPDATE x_post_publish_log SET post_text=?', ('The story & more ' + link,))
+        log = snapshot(self.db, 1)[1]
+        for table in ('pipeline_x_operation', 'd.pipeline_operation'):
+            self.db.execute("UPDATE " + table + " SET request_sha256=? WHERE operation_id='real-post'",
+                            (request_digest(log),))
+        self.q, self.log, self.ops, self.fingerprint = snapshot(self.db, 1)
+        self.post.update(text='The story &amp; more https://t.co/link https://t.co/media',
+                         entities={'urls': [{'url': 'https://t.co/link', 'expanded_url': link},
+                                            {'url': 'https://t.co/media', 'expanded_url': 'https://x.com/user/status/9999/video/1'}]})
+        result = timeline_readback(self.log, self.ops, {'x_user_id': '1234'},
+                                   lambda *a: {'data': [self.post], 'meta': {}})
+        self.evidence.update(result, fingerprint=self.fingerprint)
+        self.save()
+        return link
+
+    def test_mobo_matches_the_frozen_post_instead_of_the_background_link(self):
+        link = self.mobo()
+        self.assertEqual(self.evidence['result'], 'confirmed')
+        result = reconcile(self.db, 'x', self.directory.name, apply=True)
+        self.assertEqual(result['review'], [])
+        self.assertEqual(result['confirmed'][0]['matched_url'], link)
+        self.assertEqual(tuple(self.db.execute('SELECT x_post_id,short_url,attempt_count FROM x_post_publish_log').fetchone()),
+                         ('9999', self.log['short_url'], 1))
+        self.assertFalse(reconcile(self.db, 'x', self.directory.name, apply=True)['confirmed'])
+
+    def test_mobo_rejects_changed_text_url_media_permalink_or_signature(self):
+        self.mobo()
+        for key in ('text', 'url', 'media_url', 'request'):
+            post, ops = copy.deepcopy(self.post), copy.deepcopy(self.ops)
+            if key == 'text':
+                post['text'] = 'Different ' + post['text']
+            elif key == 'url':
+                post['entities']['urls'][0]['expanded_url'] += 'X'
+            elif key == 'media_url':
+                post['entities']['urls'][1]['expanded_url'] = 'https://x.com/user/status/8888/video/1'
+            else:
+                next(r for r in ops if r['operation'] == 'x:POST:/2/tweets')['request_sha256'] = 'other'
+            result = timeline_readback(self.log, ops, {'x_user_id': '1234'}, lambda *a: {'data': [post]})
+            self.assertEqual(result['result'], 'review', key)
+        with self.assertRaises(Review):
+            inspect(self.db, dict(self.evidence, complete=False))
+        self.insert('d.pipeline_publication', source_key='another', channel='x', publish_id='9999')
+        with self.assertRaises(Review):
+            inspect(self.db, self.evidence)
+
     def test_wrong_author_media_shortlink_or_time_cannot_confirm(self):
         changes = [dict(author_id='different'), dict(attachments={'media_keys': ['7_other']}),
                    dict(entities={'urls': [{'expanded_url': 'https://example.test/s/2'}]}),
