@@ -424,6 +424,44 @@ class XAutoPostPublisherTests(unittest.TestCase):
         self.assertEqual(result.execution_run_id, 9001)
         self.assertTrue(self.store.material_is_reserved("123456"))
 
+    def _observing_creation(self):
+        bridge = FakeBridge(self._ready())
+        bridge.queue_status, bridge.queue_unknown = "publishing", True
+        executor = self._executor(bridge)
+        executor.dispatch_enabled = True
+        state = dict(source_key="x:queue:9002", stage="publish", status="running",
+                     has_operations=True, has_publication=False)
+        executor.dispatch_state_reader = lambda queue_id: state
+        return executor, bridge, state
+
+    def test_upload_checkpoint_cannot_veto_the_live_workers_post(self):
+        executor, bridge, state = self._observing_creation()
+        task = executor.execute_next("observe")["task"]
+        self.assertEqual(task["status"], "retry_wait")
+        self.assertFalse(task["unknown_outcome"])
+        with self.store._reader() as db:
+            phase = db.execute("SELECT claim_phase FROM x_auto_task WHERE id=?", (self.task.id,)).fetchone()[0]
+        self.assertEqual(phase, "reconcile")
+        self.clock.value += timedelta(minutes=1)
+        bridge.queue_status, bridge.queue_unknown = "published", False
+        self.assertEqual(executor.execute_next("observe")["task"]["status"], "published")
+        self.assertEqual(bridge.publish_calls, 0)
+
+    def test_unknown_or_different_dispatch_is_never_treated_as_active(self):
+        executor, bridge, state = self._observing_creation()
+        state["source_key"] = "x:queue:9003"
+        self.assertTrue(executor.execute_next("observe")["task"]["unknown_outcome"])
+        state["source_key"] = "x:queue:9002"
+        self.clock.value += timedelta(minutes=6)
+        self.assertTrue(executor.execute_next("observe")["task"]["unknown_outcome"])
+        self.assertEqual(bridge.publish_calls, 0)
+
+    def test_no_worker_proof_keeps_unknown(self):
+        executor, bridge, state = self._observing_creation()
+        state.clear()
+        self.assertTrue(executor.execute_next("observe")["task"]["unknown_outcome"])
+        self.assertEqual(bridge.publish_calls, 0)
+
     def test_unknown_publish_is_reconciled_without_second_publish(self):
         task = self._ready()
         bridge = FakeBridge(task)
