@@ -43,7 +43,12 @@ def income_split(report, row, platform=None):
     ad = money(row.get("iaa_cents")) if needed & covered else "待回传"
     if needed & covered and needed - covered:
         ad += "（部分站点已回传）"
-    return "充值 " + money(row.get("iap_cents")) + " · IAA 广告 " + ad
+    if not needed & covered and row.get("h5_cents") and row.get("iaa_cents"):
+        ad = money(row["iaa_cents"]) + "（仅 H5，App 待回传）"
+    line = "充值 " + money(row.get("iap_cents")) + " · IAA 广告 " + ad
+    if row.get("h5_cents"):
+        line += " · 其中 H5 " + money(row["h5_cents"])
+    return line
 
 
 def _available(quality):
@@ -106,6 +111,17 @@ def blocks(report):
                       "\n离职员工的收入和效果计入待归属。")
         if report["daily_attribution"]["tt_recipient"]:
             scope_text += "TikTok 通用短链及原待归属收入全部归郜远。"
+    h5 = report.get("quality", {}).get("billing", {}).get("h5")
+    if h5:
+        if h5["state"] == "pending":
+            scope_text += "\nH5 当日数据待同步，合计暂未包含 H5。"
+        elif h5["state"] == "no_match":
+            scope_text += "\n截至取数时暂无我方 H5 回传流水。"
+        else:
+            scope_text += "\nH5 已同步流水 %s，按原额计入业绩 %s。付费人数仅统计 App。" % (
+                money(h5["gross_cents"]), money(h5["assigned_cents"]))
+            if h5["unassigned_campaigns"]:
+                scope_text += "另有 %s 待归属，未计入个人及渠道合计。" % money(h5["unassigned_cents"])
     if report.get("prepared_at"):
         collected = datetime.fromisoformat(report["prepared_at"]).astimezone(timezone(timedelta(hours=8)))
         scope_text += "\n数据采集完成：北京时间 " + collected.strftime("%m-%d %H:%M:%S")

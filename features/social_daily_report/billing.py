@@ -40,6 +40,7 @@ class Bucket:
     iaa_cents: int = 0
     orders: int = 0
     users: set = field(default_factory=set)
+    h5_cents: int = 0
 
     def add(self, bill):
         kind = bill["event_name"]
@@ -56,16 +57,17 @@ class Bucket:
     def merge(self, other):
         self.revenue_cents += other.revenue_cents
         self.iaa_cents += other.iaa_cents
+        self.h5_cents += other.h5_cents
         self.orders += other.orders
         self.users.update(other.users)
 
     def public(self):
         return dict(revenue_cents=self.revenue_cents, iap_cents=self.revenue_cents - self.iaa_cents,
                     iaa_cents=self.iaa_cents, conversions=len(self.users),
-                    payment_orders=self.orders)
+                    payment_orders=self.orders, **({"h5_cents": self.h5_cents} if self.h5_cents else {}))
 
 
-def aggregate(catalog, bills, day, ad_groups=()):
+def aggregate(catalog, bills, day, ad_groups=(), *, h5_payload=None, known=None):
     """Resolve globally, then retain the existing successful-backend scope."""
     if not bills:
         # No purchase records anywhere cannot establish a completed financial feed.
@@ -145,16 +147,24 @@ def aggregate(catalog, bills, day, ad_groups=()):
         for bucket in (total, owners[identity], groups[identity + (platform,)],
                        platforms[platform], sites[site]):
             bucket.add(bill)
+    financials = dict(total=total, raw=raw, owners=owners, groups=groups, platforms=platforms,
+                      sites=sites, outside=outside, iaa_sites=sorted(coverage),
+                      tt_unassigned=tt_unassigned, tt_attributed=tt_attributed)
+    if h5_payload is not None:
+        from .h5_daily import integrate
+        integrate(h5_payload, day, index, resolved, financials, Bucket, known)
     if any(getattr(raw, k) != getattr(total, k) + sum(getattr(b, k) for b in outside.values())
            for k in ("revenue_cents", "iaa_cents", "orders")):
         raise ValueError("billing_reconciliation_failed")
-    return dict(total=total, raw=raw, owners=owners, groups=groups, platforms=platforms,
-                sites=sites, outside=outside, iaa_sites=sorted(coverage),
-                tt_unassigned=tt_unassigned, tt_attributed=tt_attributed)
+    return financials
 
 
 def _patch(row, bucket):
     """Only the two requested metrics and their existing derived values change."""
+    if bucket is not None and bucket.h5_cents:
+        row["h5_cents"] = bucket.h5_cents
+    else:
+        row.pop("h5_cents", None)
     row["revenue_cents"] = bucket.revenue_cents if bucket is not None else None
     row["iap_cents"] = bucket.revenue_cents - bucket.iaa_cents if bucket is not None else None
     row["iaa_cents"] = bucket.iaa_cents if bucket is not None else None
@@ -232,6 +242,9 @@ def apply(report, financials):
     report["quality"]["billing"] = audit
     audit["iaa_sites"] = financials["iaa_sites"]
     audit["revenue_events"] = ["af_purchase", "ad_revenue"]
+    if "h5" in financials:
+        audit["h5"] = financials["h5"]
+        audit["revenue_events"].extend(["h5_iap_d0", "h5_iaa_d0"])
     shared["billing_scope_audit"] = audit
     shared.setdefault("meta", {})["financial_source"] = SOURCE
     report["financial_source"] = SOURCE
@@ -343,7 +356,11 @@ def collect_financials(report, app, catalog):
                         groups += purchases
                         provisional_used = bool(orders)
                 ad_groups.extend(groups)
-        financials = aggregate(catalog, bills, day, ad_groups)
+        from . import h5_daily, h5_revenue
+        data = h5_daily.read(app, day) if bills and day >= h5_revenue.FIRST_DAY else None
+        known = {(p["owner_tenant"], p["owner"], platform)
+                 for p in report["rows"] for platform in p["platforms"]}
+        financials = aggregate(catalog, bills, day, ad_groups, h5_payload=data, known=known)
         report = apply(report, financials)
         if provisional_used:
             report["quality"]["billing"]["tiktok_purchase_source"] = "kunlunads_dev.ads_drama_bills_t0"
@@ -356,7 +373,8 @@ def collect_financials(report, app, catalog):
         safe_codes = {
             "billing_purchase_date_missing", "billing_row_limit", "billing_record_invalid",
             "billing_payer_missing", "billing_reconciliation_failed",
-            "billing_owner_not_in_report_snapshot",
+            "billing_owner_not_in_report_snapshot", "h5_reconciliation", "h5_invalid_amount",
+            "h5_row_limit_or_missing_control", "h5_group_conflict",
         }
         reason = str(exc) if isinstance(exc, ValueError) and str(exc) in safe_codes else type(exc).__name__
         return unavailable(report, reason)
