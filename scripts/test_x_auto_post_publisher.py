@@ -436,6 +436,28 @@ class XAutoPostPublisherTests(unittest.TestCase):
 
     def test_upload_checkpoint_cannot_veto_the_live_workers_post(self):
         executor, bridge, state = self._observing_creation()
+        # Reproduce the actual parent status, including its early finished_at,
+        # with the native projection rather than assuming the parent is running.
+        import sqlite3
+        from features.x_posts.service import XPostStore
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE x_post_queue(id,run_id,catchup_run_id,schedule_run_id,manual_run_id,status);
+            INSERT INTO x_post_queue VALUES(9002,NULL,NULL,NULL,9001,'publishing');
+            CREATE TABLE x_post_publish_log(queue_id,status,unknown_outcome,attempt_count,error_code);
+            INSERT INTO x_post_publish_log VALUES(9002,'post_creating',0,1,'');
+            CREATE TABLE x_post_manual_preflight_failure(manual_run_id);
+            CREATE TABLE x_post_manual_run(id,expected_count,status,queued_count,published_count,
+                failed_count,unknown_count,finished_at,updated_at);
+            INSERT INTO x_post_manual_run(id,expected_count,status) VALUES(9001,1,'running');
+        """)
+        XPostStore._sync_run(db, 9002, self.clock().isoformat())
+        parent = dict(db.execute("SELECT * FROM x_post_manual_run").fetchone())
+        self.assertEqual(parent["status"], "needs_review")
+        self.assertTrue(parent["finished_at"])
+        bridge.query_run = lambda rid: dict(bridge._run(), **parent)
         task = executor.execute_next("observe")["task"]
         self.assertEqual(task["status"], "retry_wait")
         self.assertFalse(task["unknown_outcome"])
@@ -443,6 +465,7 @@ class XAutoPostPublisherTests(unittest.TestCase):
             phase = db.execute("SELECT claim_phase FROM x_auto_task WHERE id=?", (self.task.id,)).fetchone()[0]
         self.assertEqual(phase, "reconcile")
         self.clock.value += timedelta(minutes=1)
+        parent["status"] = "completed"
         bridge.queue_status, bridge.queue_unknown = "published", False
         self.assertEqual(executor.execute_next("observe")["task"]["status"], "published")
         self.assertEqual(bridge.publish_calls, 0)
@@ -459,6 +482,13 @@ class XAutoPostPublisherTests(unittest.TestCase):
     def test_no_worker_proof_keeps_unknown(self):
         executor, bridge, state = self._observing_creation()
         state.clear()
+        self.assertTrue(executor.execute_next("observe")["task"]["unknown_outcome"])
+        self.assertEqual(bridge.publish_calls, 0)
+
+    def test_review_parent_with_worker_failure_stays_unknown(self):
+        executor, bridge, state = self._observing_creation()
+        state["status"] = "unknown"
+        bridge.query_run = lambda rid: bridge._run(status="needs_review")
         self.assertTrue(executor.execute_next("observe")["task"]["unknown_outcome"])
         self.assertEqual(bridge.publish_calls, 0)
 

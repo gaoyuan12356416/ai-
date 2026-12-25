@@ -872,14 +872,14 @@ class AutoPostExecutor:
         if self.dispatch_enabled and queue is not None:
             # Distributed workers own preparation and publication. Read their
             # canonical receipts without invoking legacy recover/publish paths.
-            # Native run queries also expose post_creating as unknown, starting
-            # at media upload completion, BEFORE the worker requests its Post
-            # permit. Don't turn that observation into a veto of the very same
-            # live worker. Never clear an actual unknown or request another Post.
+            # At media upload completion _sync_run maps post_creating to BOTH
+            # parent needs_review and queue unknown, before the Post permit.
+            # Neither flag alone proves dispatch ended. Observe that same live
+            # worker only; never clear an actual unknown or request another Post.
             observing_create = (
                 _queue_status(queue) == "publishing" and queue.get("unknown_outcome")
                 and not task.unknown_outcome and not queue.get("error_code")
-                and not queue.get("post_id") and run.get("status") not in {"stopped", "needs_review"}
+                and not queue.get("post_id") and run.get("status") in {"running", "needs_review"}
             )
             if _queue_status(queue) in {"queued", "reserved", "preparing", "publishing", "waiting_relay"} and (observing_create or not queue.get("unknown_outcome")):
                 observed: Mapping[str, Any] = {}
