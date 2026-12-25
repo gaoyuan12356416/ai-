@@ -16,7 +16,9 @@ const mockStatus = {
   sync:{catalog:{state:"succeeded",count:2,finishedAt:"2026-11-30T00:01:00Z"}}
 };
 async function run(browser) {
-  const page = await browser.newPage({ viewport:{width:1370,height:900} });
+  const page = await browser.newPage({ viewport:{width:1370,height:900}, timezoneId:"Asia/Shanghai" });
+  // In Beijing the new year has already started. NetShort still reports the previous UTC day.
+  await page.clock.setFixedTime(new Date("2026-12-31T16:30:00Z"));
   page.setDefaultTimeout(4500);
   const errors=[], calls=[], links=[];
   page.on("pageerror",e=>errors.push(e));
@@ -80,13 +82,25 @@ async function run(browser) {
   await click("#lookup");await see("推广链接 · 待核对");
   assert.equal(links.length,2);assert(!("shortPlayId" in links[1]));assert(links[1].requestId!==links[0].requestId);
   await close();await click("[data-view=orders]");await see("0.00");
+  const orderRange=calls.find(x=>x.name==="orders").query;
+  assert.deepEqual([orderRange.start,orderRange.end],["2026-12-25","2026-12-31"]);
+  assert.match(await text("#note"),/UTC\+0/);
   assert.equal(await text("#rows td:nth-child(4)"),"—");
   await click("[data-do=order]");await see("abc");await close();
-  await click("#action");await page.fill("[name=start]","2026-01-01");await page.fill("[name=end]","2026-03-31");await click("#range .primary");
+  await page.fill("#start",""); await page.fill("#end",""); await click("#filters .primary"); await see("0.00");
+  await click("#action");
+  assert.equal(await page.inputValue("#range [name=start]"),"2026-12-25");
+  assert.equal(await page.inputValue("#range [name=end]"),"2026-12-31");
+  await page.fill("[name=start]","2026-01-01");await page.fill("[name=end]","2026-03-31");await click("#range .primary");
   assert.match(await text("#message"),/31/);
   await page.fill("[name=end]","2026-01-31");await click("#range .primary");await see("已提交同步任务。");
   assert.deepEqual(calls.find(x=>x.name==="sync").payload,{kind:"orders",start:"2026-01-01",end:"2026-01-31"});
-  await click("[data-view=ads]");await see("1.22");await click("[data-kind=campaign]");await see("<ads>");
+  await click("[data-view=ads]");await see("1.22");
+  assert.equal(await page.inputValue("#end"),"2026-12-31");
+  assert.match(await text("#note"),/UTC\+0/);
+  await page.clock.setFixedTime(new Date("2027-01-01T00:00:00Z"));
+  await click("[data-kind=campaign]");await see("<ads>");
+  assert.equal(await page.inputValue("#end"),"2027-01-01");
   await click("[data-kind=summary]");await see("1.22");
   await click("#coverage");assert.equal(await page.locator(".help code").count(),9);await close();
   await page.setViewportSize({width:390,height:844});

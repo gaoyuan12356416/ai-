@@ -86,9 +86,10 @@
     }
     return data;
   }
-  function calendar(offset=0){
-    const now=new Date();
-    return new Date(now.getTime()-now.getTimezoneOffset()*60000+offset*86400000).toISOString().slice(0,10);
+  function recentUtcWeek(){
+    const now=Date.now();
+    const day=ms=>new Date(ms).toISOString().slice(0,10);
+    return {start:day(now-6*86400000),end:day(now)};
   }
   const localTime = value => value && /Z$/.test(value) && Number.isFinite(Date.parse(value))
     ? new Date(value).toLocaleString("zh-CN",{hour12:false}) : value;
@@ -163,14 +164,17 @@
     $("statusField").firstChild.nodeValue=k==="catalog"?"上架状态":k==="links"?"建链状态":"订单状态";
     $("status").innerHTML='<option value="">全部状态</option>'+Object.entries(statusOptions[k]||{}).map(([v,s])=>`<option value="${v}">${s}</option>`).join("");
     $("startField").hidden=$("endField").hidden=!report;
-    set("note",k==="orders"?"本地按订单创建日筛选，清空日期可查全部。上游按支付日同步，税后金额不代表佣金，空金额用 — 表示。"
-      :tab==="ads"?"按供应商收益日期查看。日汇总、链接和活动是同一笔收益的不同维度，请勿相加。"
+    set("note",k==="orders"?"按 UTC+0 统计。列表按创建日筛选，清空日期可查全部。同步按支付日，税后金额不代表佣金，空金额用 — 表示。"
+      :tab==="ads"?"按 UTC+0 收益日统计，分成以结算单为准。日汇总、链接和活动是同一笔收益的不同维度，请勿相加。"
       :k==="links"?"可用请求编号查询建链结果。若状态待核对，请保留编号，避免重复创建。":"");
     $("columns").innerHTML="<tr>"+labels[k].map(s=>"<th scope='col'>"+s+"</th>").join("")+"</tr>";
     syncUI();
     $("filters").reset();
     if(k==="catalog") $("status").value="1";
-    if(report){$("start").value=calendar(-6); $("end").value=calendar();}
+    if(report){
+      const {start,end}=recentUtcWeek();
+      $("start").value=start; $("end").value=end;
+    }
     search();
   }
   function chooseHash(){
@@ -370,11 +374,12 @@
     if(!status.canManage||!status.configured||busySync) return;
     if(kind==="catalog") return runSync({kind});
     const days=kind==="orders"?31:30;
+    const defaults=recentUtcWeek();
     show("同步"+({orders:"订单",summary:"广告日汇总",detail:"链接收益",campaign:"活动收益"})[kind],`
-      <form id="range"><p>${kind==="orders"?"按支付日拉取订单，本地列表按创建日筛选。":"按收益日同步当前维度。"}同步范围不受列表关键词限制，单次最多 ${days} 天。</p>
+      <form id="range"><p>${kind==="orders"?"按支付日拉取订单，本地列表按创建日筛选。":"按收益日同步当前维度。"}日期均为 UTC+0。同步范围不受列表关键词限制，单次最多 ${days} 天。</p>
         <div class="grid">
-          <label>开始日期<input name="start" type="date" required value="${esc(args.start||calendar(-6))}"></label>
-          <label>结束日期<input name="end" type="date" required value="${esc(args.end||calendar())}"></label>
+          <label>开始日期<input name="start" type="date" required value="${esc(args.start||defaults.start)}"></label>
+          <label>结束日期<input name="end" type="date" required value="${esc(args.end||defaults.end)}"></label>
         </div>
         <div class="row end"><button type="button" data-close>取消</button><button class="primary">开始同步</button></div>
       </form>`);
