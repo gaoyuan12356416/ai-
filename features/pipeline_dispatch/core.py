@@ -594,6 +594,18 @@ class DispatchStore:
         held = c.execute("SELECT * FROM pipeline_resource WHERE job_id=?", (row["id"],)).fetchall()
         legacy = c.execute("SELECT 1 FROM pipeline_legacy_resource WHERE job_id=?", (row["id"],)).fetchone()
         uncertain = row["status"] == "unknown" or bool(offer.get("unknown_outcome"))
+        # A submitted/processing snapshot of our own *current* upload is
+        # provisional. Its live generation already excludes concurrent work.
+        # A second legacy fence here would survive complete() and make the
+        # subsequent scheduled GET/comment claim block on its own task.
+        # Never remove an existing fence, nor infer safety from a timeout.
+        if (row["status"] == "running" and row["generation"] > 0
+                and offer.get("pending_youtube_schedule")
+                and offer.get("source_status") in ("submitted", "processing")
+                and offer.get("publish_id")
+                and any(h["resource_key"] == resources[0] and h["generation"] == row["generation"]
+                        and not h["legacy"] and not h["quarantined"] for h in held)):
+            uncertain = False
         # Change only the scope of exclusion. Claims, native leases, operation
         # permits, sessions and receipts remain valid, including active uploads.
         if held or row["status"] == "running":

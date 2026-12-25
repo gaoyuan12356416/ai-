@@ -150,6 +150,34 @@ class RecoveryTests(unittest.TestCase):
             c.execute('DELETE FROM pipeline_legacy_resource WHERE job_id=?',(job['id'],))
         return store,job['id'],adapter,pending,scheduled,snapshot,proof,continuation
 
+    def test_active_upload_is_not_its_own_legacy_publisher(self):
+        store, identity, adapter, pending, scheduled, snapshot, proof, continuation = self.appointment_race()
+        resource = 'youtube:task:' + str(pending['id'])
+        with store.transaction() as c:
+            c.execute("UPDATE pipeline_job SET status='running',external_intent=1 WHERE id=?", (identity,))
+            c.execute("INSERT INTO pipeline_resource VALUES(?,?,1,0,0)", (resource,identity))
+        for state in ('submitted','processing'):
+            store.offer(adapter.project(dict(pending,status=state)))
+        with store.transaction() as c:
+            self.assertEqual(tuple(c.execute('SELECT generation,quarantined,legacy FROM pipeline_resource WHERE job_id=?',(identity,)).fetchone()),(1,0,0))
+            self.assertFalse(c.execute('SELECT 1 FROM pipeline_legacy_resource WHERE job_id=?',(identity,)).fetchone())
+            c.execute("DELETE FROM pipeline_resource WHERE job_id=?",(identity,))
+            c.execute("UPDATE pipeline_job SET status='ready',external_intent=0 WHERE id=?", (identity,))
+        store.offer(adapter.project(scheduled))
+        with closing(store.connect()) as c:
+            self.assertFalse(c.execute('SELECT 1 FROM pipeline_legacy_resource WHERE job_id=?',(identity,)).fetchone())
+
+    def test_explicit_unknown_and_existing_legacy_fence_are_preserved(self):
+        store, identity, adapter, pending, _, snapshot, *_ = self.appointment_race()
+        resource = 'youtube:task:' + str(pending['id'])
+        with store.transaction() as c:
+            c.execute("UPDATE pipeline_job SET status='running' WHERE id=?", (identity,))
+            c.execute("INSERT INTO pipeline_resource VALUES(?,?,1,0,0)",(resource,identity))
+        store.offer(adapter.project(dict(pending,unknown_outcome=1)))
+        store.offer(snapshot)
+        with closing(store.connect()) as c:
+            self.assertTrue(c.execute('SELECT 1 FROM pipeline_legacy_resource WHERE resource_key=? AND job_id=?',(resource,identity)).fetchone())
+
     def test_submitted_snapshot_after_confirmation_is_ignored(self):
         store, identity, adapter, pending, scheduled, snapshot, *_ = self.appointment_race()
         for old in (snapshot, adapter.project(dict(pending,status='processing'))):
