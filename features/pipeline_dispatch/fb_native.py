@@ -52,6 +52,8 @@ class FBNativeBridge:
         self._tick_guard = threading.Lock()
         with runtime.store.connect() as conn:
             conn.executescript("""
+            CREATE TABLE IF NOT EXISTS pipeline_fb_copy_wait(
+              task_id INTEGER PRIMARY KEY, first_seen INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS pipeline_fb_claim(
               source_key TEXT NOT NULL,stage TEXT NOT NULL,generation INTEGER NOT NULL,
               claim_hash TEXT NOT NULL,task_json TEXT NOT NULL,descriptor_json TEXT NOT NULL,
@@ -229,6 +231,35 @@ class FBNativeBridge:
             conn.commit()
         logging.getLogger(__name__).warning("fb_preflight_deferred source=%s code=%s", job["source_key"], code)
 
+    def _waiting_for_caption(self, identity):
+        # Pre-claim only. The dispatcher's native source-busy path releases the
+        # Page lease for 30 s. Never sleep under a lock or reset on re-claim.
+        try:
+            from features.story_copy import store as captions
+            with captions.connection(readonly=True, timeout=0.05) as db:
+                if not captions.eligible(db, "fa", identity):
+                    return False
+                key = "fb:auto:" + str(identity)
+                draft = db.execute("SELECT state,final FROM jobs WHERE key=?", (key,)).fetchone()
+                if draft and (draft[0] not in ("pending","generating","retry_wait") or draft[1] is not None):
+                    return False
+            with self.runtime.store.connect() as db:
+                if db.execute("SELECT 1 FROM story_copy_receipt WHERE task_key=?", (key,)).fetchone():
+                    return False
+                if not db.execute("""SELECT 1 FROM fb_auto_task WHERE id=? AND status IN ('ready','queued')
+                    AND COALESCE(graph_post_id,'')='' AND unknown_outcome=0
+                    AND NOT EXISTS (SELECT 1 FROM fb_auto_publish_attempt WHERE task_id=?)""",
+                    (identity,identity)).fetchone():
+                    return False
+                now = int(time.time())
+                db.execute("INSERT OR IGNORE INTO pipeline_fb_copy_wait VALUES(?,?)", (identity, now))
+                start = db.execute("SELECT first_seen FROM pipeline_fb_copy_wait WHERE task_id=?", (identity,)).fetchone()[0]
+                db.commit()
+            return 0 <= now - start <= 90
+        except Exception as exc:
+            logging.getLogger(__name__).warning("caption grace unavailable: %s", type(exc).__name__)
+            return False
+
     def _reserve(self, job, claim):
         key = self._key(job)
         with self._source_lock(job):
@@ -244,6 +275,8 @@ class FBNativeBridge:
             identity = int(job["source_id"]) if family == "auto" else str(job["source_id"])
             if frozen and int(frozen["generation"]) >= int(job["generation"]):
                 raise AdapterError("canonical_prepare_generation_stale")
+            if stage == "publish" and family == "auto" and self._waiting_for_caption(identity):
+                raise AdapterError("canonical_source_busy")
             frozen_descriptor = self._resume_preparation(job, frozen) if frozen else None
             if family == "auto":
                 task = (self.runtime.store.claim_prepare_next(worker_id, 10200, task_id=identity) if stage == "prepare"

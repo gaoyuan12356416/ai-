@@ -120,14 +120,15 @@ def current_alert(c, row):
                 receipt = src.execute(
                     "SELECT source,reason,batch,created FROM story_copy_receipt WHERE task_key=?", (item["key"],)
                 ).fetchone()
+                if family in ("fa", "fv"):
+                    item = dict(item, publication=fb_publish_state(src, task))
                 if (family in ("fa", "fv") and receipt and receipt["source"] == "legacy"
                         and receipt["reason"] == "not_ready_at_publish"):
                     started = receipt["batch"] is not None or c.execute("""
                         SELECT 1 FROM retries WHERE key=? AND created<=? UNION ALL
                         SELECT 1 FROM provider_model_retries WHERE key=? AND created<=? LIMIT 1
                     """, (item["key"], receipt["created"], item["key"], receipt["created"])).fetchone()
-                    item = dict(item, generation_at_take="已开始但未就绪" if started else "未开始生成",
-                                publication=fb_publish_state(src, task))
+                    item = dict(item, generation_at_take="已开始但未就绪" if started else "未开始生成")
             if receipt:
                 state, reason = receipt["source"], receipt["reason"]
             if state in ("pending", "generating", "retry_wait"):
@@ -269,11 +270,14 @@ def message_for(siblings):
     lines = ["短剧 AI 文案异常", f"影响 {len(items)} 条。",
              "异常记录：" + datetime.fromtimestamp(occurred, zone).strftime("%m-%d %H:%M:%S"),
              "状态核对：" + datetime.now(zone).strftime("%m-%d %H:%M:%S")]
-    fb = [i for i in items if "generation_at_take" in i]
+    fb = [i for i in items if i.get("endpoint") == "fb" or "publication" in i or "generation_at_take" in i]
     if fb:
+        other = sum("generation_at_take" not in i for i in fb)
+        if other:
+            lines.append(f"FB 文案异常共 {len(fb)} 条，其中取稿未就绪 {len(fb)-other} 条，其他原因 {other} 条")
         for label, field, states in (("FB 取稿时", "generation_at_take", ("未开始生成", "已开始但未就绪")),
                                      ("FB 发布回执", "publication", ("已确认发布", "明确失败", "待确认"))):
-            lines.append(label + "　" + "，".join(f"{state} {sum(i[field] == state for i in fb)} 条"
+            lines.append(label + "　" + "，".join(f"{state} {sum(i.get(field, '待确认') == state for i in fb)} 条"
                                                 for state in states))
     shown = 0
     for (end, title, lang, reason, outcome), ids in groups.items():

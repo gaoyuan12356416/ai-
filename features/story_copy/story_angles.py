@@ -134,7 +134,12 @@ def assign(db, tasks, extract, *, recovery=False):
                     counts[i], -recent.index(i) if i in recent else 0, (i - seed) % len(choices)))
                 db.execute("INSERT OR REPLACE INTO story_angle_picks VALUES(?,?,?,?)",
                            (t["key"], source, bucket, index))
-            result.append(dict(t, story_focus=dict(ref=ref, **choices[index]),
+            focus = dict(ref=ref, **choices[index])
+            if retry and retry[0] == "story_focus_mismatch":
+                focus["revision"] = ("Rebuild from this exact quote and include this ref. "
+                                     "Choose a distinct opening and turn. Check both against "
+                                     "the supplied evidence before evaluating focus_check.")
+            result.append(dict(t, story_focus=focus,
                                _story_pick=(source, index, len(choices))))
     return result
 

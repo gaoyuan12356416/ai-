@@ -33,6 +33,15 @@ def fb_publish_order(now):
                 return None
             queued = []
         else:
+            # A short FB source defer releases the Page, not its copy deadline.
+            if any(r[1] == "error_code" for r in db.execute("PRAGMA table_info(pipeline_job)")):
+                claimed.extend(r[0] for r in db.execute("""
+                    SELECT j.source_key FROM pipeline_job j JOIN pipeline_cooldown d
+                    ON d.resource_key='job:'||j.id AND d.until_at>?
+                    WHERE j.channel='fb' AND j.stage='publish' AND j.status='queued'
+                    AND j.hold_reason='' AND j.error_code='canonical_source_busy'
+                    AND j.scheduled_at<=? ORDER BY d.until_at,j.id
+                """, (stamp(now), stamp(now))))
             queued = db.execute("""
             SELECT j.source_key, row_number() OVER (
                 PARTITION BY j.batch_key,(j.scheduled_at>:now) ORDER BY j.scheduled_at,j.id
@@ -321,7 +330,23 @@ def discover(c):
             )
 
 
-def discover_family(c, family):
+def discover_new_fb(c):
+    # Fast lane for newly committed plans. The regular pass still revisits
+    # earlier rows whose material or language was not available on first sight.
+    mark = initial_mark(c, "fa")
+    if mark is None:
+        return
+    last = c.execute("SELECT value FROM cursors WHERE name='fb:new-plan'").fetchone()
+    start = max(mark, last[0] if last else mark)
+    with store.connection(store.SOURCES["fa"][1], readonly=True, timeout=0.2) as src:
+        end = src.execute("SELECT max(id) FROM fb_auto_task").fetchone()[0]
+    if end and end > start:
+        discover_family(c, "fa", window=(start, end))
+        c.execute("INSERT OR REPLACE INTO cursors VALUES('fb:new-plan',?)", (end,))
+        c.commit()
+
+
+def discover_family(c, family, *, window=None):
     from .fb_facts import with_plan_facts
 
     _, path, table = store.SOURCES[family]
@@ -338,6 +363,9 @@ def discover_family(c, family):
         "ta": "material_id IS NOT NULL AND material_id<>'' AND status NOT IN ('published','failed','skipped','cancelled')",
     }
     with store.connection(path, readonly=True) as src:
+        if window and family == "fa":
+            mark = max(mark, window[0])
+            filters["fa"] += " AND id<=" + str(int(window[1]))
         if family == "fa":
             filters["fa"] += " AND NOT EXISTS (SELECT 1 FROM story_copy_receipt WHERE task_key='fb:auto:'||fb_auto_task.id)"
         candidates = " FROM " + table + " WHERE rowid>? AND " + filters[family]

@@ -382,7 +382,7 @@ def main():
         restore(c)
         # Populate deadlines on existing unfinished jobs before the first claims.
         sources.discover(c)
-    for fn, delay in ((sources.discover, 2), (sync_receipts, 3), (alerts.deliver, 6)):
+    for fn, delay in ((sources.discover_new_fb, 2), (sources.discover, 2), (sync_receipts, 3), (alerts.deliver, 6)):
         threading.Thread(target=background, args=(fn, delay), daemon=True).start()
     count = concurrency()
     LOG.info("caption generation workers=%s priority=fb_publish_queue", count)
