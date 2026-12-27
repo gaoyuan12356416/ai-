@@ -1,0 +1,205 @@
+--- a/features/tt_promotion/pub_native.py
++++ b/features/tt_promotion/pub_native.py
+@@ -136,13 +136,34 @@
+     cutoff = (now() if slot_key and not spec.get("_by_release") else asof) - timedelta(days=spec.get("material_window_days", 0))
+     excluded = set(spec.get("cooling") or [])
+ 
++    from features.tt_auto_posts.repositories import ReadOnlyMySQLRepository
++    batch = not slot_key and not allowed and isinstance(source, ReadOnlyMySQLRepository)
++
+     class ScopedSource:
++        # One selector per slot. Preserve ranking, never share rows across slots.
++        def list_material_rows(self, *, content_id, language):
++            if not batch:
++                return source.list_material_rows(content_id=content_id, language=language)
++            if content_id not in self.cache:
++                ix = self.positions[content_id]
++                keys = self.order[ix:ix+16]
++                rows = source.list_material_rows(
++                    content_id=content_id, language=language, extra_contents=keys[1:],
++                    created_since=int(cutoff.timestamp()) if spec.get("material_window_days") else None)
++                self.cache = {key: [] for key in keys}
++                for row in rows:
++                    if row.content_id in self.cache:
++                        self.cache[row.content_id].append(row)
++            return self.cache.pop(content_id)
++
+         def __getattr__(self, name):
+             return getattr(source, name)
+ 
+         def list_drama_rows(self, **kwargs):
+             if isinstance(launch, str):
+                 kwargs.update(now_epoch=latest, deploy_since_epoch=earliest)
++            if isinstance(source, ReadOnlyMySQLRepository):
++                kwargs["promotion_content"] = exact
+             rows = source.list_drama_rows(**kwargs)
+             # X hit promotion uses the case-sensitive business series_code across languages.
+             # Keep every source row for a matched ID so native ambiguity checks still apply.
+@@ -163,6 +184,14 @@
+ 
+     class Selector(TwoStageSelector):
+         def _eligible_dramas(self, request, rows, *args):
++            ranked = self._ranked(request, rows, *args)
++            if batch:
++                self.source.order = [d.content_id for d in ranked]
++                self.source.positions = {cid:i for i,cid in enumerate(self.source.order)}
++                self.source.cache = {}
++            return ranked
++
++        def _ranked(self, request, rows, *args):
+             if excluded:
+                 rows = [r for r in rows if r.content_id not in excluded]
+             if isinstance(launch, str):
+@@ -211,7 +240,7 @@
+                 duration_range = request.rules.material.duration_seconds
+                 if not duration_range.contains(rows[0].video_duration):
+                     raise MaterialDurationMismatch(rows[0], duration_range)
+-            if spec.get("material_window_days") and rows:
++            if not batch and spec.get("material_window_days") and rows:
+                 sql = f"""SELECT CAST(id AS CHAR) AS material_id FROM `{source.schema}`.ads_custom_source
+                          WHERE data_source=%s AND data_source_id=%s AND created_at>=FROM_UNIXTIME(%s)"""
+                 recent = {
+--- a/features/tt_promotion/pub_launch.py
++++ b/features/tt_promotion/pub_launch.py
+@@ -78,7 +78,7 @@
+     rows = source._stream_select(
+         f"""SELECT MAX(deploy_time) AS release_at FROM `{source.schema}`.ads_drama_info
+         WHERE app_id=%s AND content_id=%s AND BINARY content_id=BINARY %s
+-        AND language=%s AND release_status=1 AND deploy_time>0""",
++        AND language=%s AND drama_status=3 AND release_status=1 AND deploy_time>0""",
+         (source.app_id, content, content, language),
+     )
+     return next((int(r["release_at"]) for r in rows if r.get("release_at")), None)
+--- a/features/tt_promotion/publishing.py
++++ b/features/tt_promotion/publishing.py
+@@ -1278,7 +1278,8 @@
+                 key = f"auto:{t.id}:{acct}:{at}"
+                 self.plan(frozen, creator, [(acct, at)], {"mode": "template"}, key, key, "auto")
+ 
+-    def work(self, channels_for, *, limit=32):
++    def work(self, channels_for, *, limit=32, planner=False):
++        from .dispatch import START as hold_start, END as hold_end
+         self.schedule()
+         current = now()
+         with connection(self.path) as db:
+@@ -1290,12 +1291,13 @@
+                 AND s.next_at<=?
+                 AND (s.scheduled_at<=? OR (s.state='planned' AND
+                     (json_extract(s.opts,'$._requested_at')<=? OR json_extract(s.opts,'$._by_release')=1)))
+-                ORDER BY s.scheduled_at,s.job_id,s.rowid LIMIT ?""",
++                AND NOT (s.scheduled_at>=? AND s.scheduled_at<?)
++                ORDER BY CASE WHEN s.state='reserved' THEN 0 ELSE 1 END,s.scheduled_at,s.job_id,s.rowid LIMIT ?""",
+                 (
+                     iso(current),
+                     iso(current + timedelta(minutes=45)),
+                     iso(current + timedelta(minutes=45)),
+-                    limit,
++                    hold_start, hold_end, limit,
+                 ),
+             ).fetchall()
+         scopes = {}
+@@ -1325,6 +1327,8 @@
+                             row["state"],
+                         ),
+                     )
++        if planner:
++            return {"claimed": bool(slots)}
+         return self.runtime.step()
+ 
+     def _advance(self, s, ch, current, channels=()):
+@@ -1526,7 +1530,7 @@
+     from .channels import worker_channels
+ 
+     service = Publisher(path)
+-    report = service.work(worker_channels)
++    report = service.work(worker_channels, limit=8, planner=True)
+     # The native wire-format also has operational details unnecessary for journal output.
+     print(dump({"claimed": bool(report.get("claimed"))}))
+ 
+--- a/features/tt_auto_posts/repositories.py
++++ b/features/tt_auto_posts/repositories.py
+@@ -486,6 +486,7 @@
+         now_epoch: int,
+         deploy_since_epoch: Optional[int] = None,
+         resource_types: Sequence[str] = (),
++        promotion_content: Optional[str] = None,
+     ) -> List[DramaSourceRow]:
+         normalized_language = canonical_language(language)
+         normalized_types = tuple(
+@@ -505,6 +506,11 @@
+             0,
+             int(now_epoch),
+         ]
++        if promotion_content is not None:
++            predicates.append("i.drama_status=3")
++            if promotion_content:
++                predicates.append("i.content_id=%s")
++                params.append(promotion_content)
+         if deploy_since_epoch is not None:
+             predicates.append("i.deploy_time>=%s")
+             params.append(int(deploy_since_epoch))
+@@ -518,7 +524,7 @@
+             SELECT CAST(i.id AS CHAR) AS source_row_id,
+                    i.content_id,i.series_code,i.language,
+                    CAST(i.resource_type_v2 AS CHAR) AS resource_type_v2,
+-                   i.deploy_time,i.app_id,i.release_status,
++                   i.deploy_time,i.app_id,i.release_status,i.drama_status,
+                    COALESCE(i.name,'') AS name,
+                    COALESCE(i.app,'') AS app
+               FROM `{schema}`.ads_drama_info i
+@@ -531,6 +537,8 @@
+                 deploy_time = int(row.get("deploy_time"))
+                 app_id = int(row.get("app_id"))
+                 release_status = int(row.get("release_status"))
++                if promotion_content is not None and (app_id != self.app_id or release_status != 1 or int(row["drama_status"]) != 3):
++                    raise ValueError("invalid promotion scope")
+             except (TypeError, ValueError, OverflowError):
+                 raise SourceDataError(
+                     "tt_auto_drama_row_invalid",
+@@ -565,6 +573,8 @@
+         *,
+         content_id: str,
+         language: str,
++        extra_contents: Sequence[str] = (),
++        created_since: Optional[int] = None,
+     ) -> List[MaterialSourceRow]:
+         from features.x_posts.moboreels import source_enabled
+         product_filter = "" if source_enabled() else " AND s.product=%s"
+@@ -600,6 +610,15 @@
+             0,
+             3600,
+         )
++        if extra_contents:
++            if len(extra_contents) > 15:
++                raise ValueError("oversized material batch")
++            ids = tuple(_text(cid, "content_id", limit=128) for cid in extra_contents)
++            sql = sql.replace("s.data_source_id=%s", "s.data_source_id IN (" + ",".join(["%s"]*(len(ids)+1)) + ")")
++            params = params[:2] + ids + params[2:]
++        if created_since is not None:
++            sql = sql.replace("ORDER BY s.id", "AND s.created_at>=FROM_UNIXTIME(%s) ORDER BY s.id")
++            params += (created_since,)
+         rows: List[MaterialSourceRow] = []
+         for row in self._stream_select(sql, params):
+             try:
+--- a/features/tt_auto_posts/core.py
++++ b/features/tt_auto_posts/core.py
+@@ -2142,6 +2142,10 @@
+             raise TTAutoPostStoreError("tt_auto_claim_phases_invalid", "readback may only claim reconciliation", 400)
+         active_placeholders = ",".join("?" for _ in ACTIVE_ACCOUNT_TASK_STATUSES)
+         with self._transaction() as conn:
++            permit = None
++            if getattr(self, "promotion_lane", None):
++                from features.tt_promotion.dispatch import admission
++                permit = admission(conn, current, self.promotion_lane)
+             # Only exact committed authorizations can cross the historical
+             # date floor. Freeze the small verified ID set in this transaction;
+             # normal account/phase/unknown guards below still apply.
+@@ -2253,6 +2257,8 @@
+                     continue
+                 # Admission and leases belong to this task. An older task
+                 # on the same account has no ordering or failure dependency.
++                if permit is not None and not permit(candidate, candidate_phase):
++                    continue
+                 selected = candidate
+                 break
+             if selected is None:
