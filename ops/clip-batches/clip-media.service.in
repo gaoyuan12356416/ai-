@@ -1,0 +1,30 @@
+[Unit]
+Description=AI clip original ingest and T4 contact sheets
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/clip-media/current/features
+EnvironmentFile=/etc/clip-media/worker.env
+Environment=CLIP_LIMIT_FILE=/etc/clip-media/concurrency
+Environment=CLIP_NVDEC=1
+Environment=CLIP_DECODERS=3
+Environment=AI_VIDEO_EDITING_FFMPEG=/data/pipeline-dispatch/tools/tt/ffmpeg
+Environment=AI_VIDEO_EDITING_FFPROBE=/data/pipeline-dispatch/tools/tt/ffprobe
+ExecStart=@PYTHON@ -B -m clip_batches.media_worker
+DynamicUser=yes
+PrivateTmp=yes
+NoNewPrivileges=true
+ProtectHome=true
+UMask=0077
+Nice=-5
+CPUWeight=500
+KillMode=mixed
+TimeoutStopSec=infinity
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

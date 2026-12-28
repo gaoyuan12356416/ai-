@@ -16,6 +16,7 @@ from ai_video_editing.catalog import Catalog
 from ai_video_editing.cloud_uploads import CloudUploads
 from ai_video_editing.runtime import Runtime, check, Fault
 from .api import api
+from . import media_bridge
 from .processing import Coordinator, editor_actor
 from .sources import Sources
 from .store import Store
@@ -33,6 +34,16 @@ class Handler(EditorHandler):
                 ready = all(t.is_alive() for t in self.server.coordinator.threads)
                 return self.reply(200 if ready else 503, dict(ready=ready, version=self.server.version))
             check(parsed.path.startswith(BASE + "/"), "not_found", "接口不存在", 404)
+            if parsed.path == BASE + "/internal-media" and self.command == "POST":
+                node = media_bridge.authenticate(self.headers)
+                try:
+                    result = media_bridge.dispatch(self.server.coordinator, node, self.payload())
+                except Fault:
+                    raise
+                except Exception as exc:
+                    LOG.warning("Media request %s failed %s", node, type(exc).__name__)
+                    return self.reply(503, dict(error="节点处理暂不可用"))
+                return self.reply(200, result)
             if not self._require_cookie_module("video_editing"):
                 return
             session = self._session() or {}
