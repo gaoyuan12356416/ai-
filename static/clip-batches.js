@@ -13,7 +13,7 @@
   const urlFor = id => '/batches/' + encodeURIComponent(id);
   const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels'};
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
-  const styleNames = {hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
+  const styleNames = {dw_recut: '每日高光二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
   const isHighlight = t => t?.style === 'dw_highlight';
   const social = t => t?.style === 'dw_romance' || isHighlight(t);
   const statuses = {
@@ -72,7 +72,7 @@
     return state.options?.languages.find(l => l.id === code)?.name || code || '语言未知';
   }
   function timeRange(t) {
-    if (social(t) && t.min_seconds % 60 === 0 && t.max_seconds % 60 === 0) {
+    if ((social(t) || t?.style === "dw_recut") && t.min_seconds % 60 === 0 && t.max_seconds % 60 === 0) {
       return (t.min_seconds === t.max_seconds ? t.min_seconds / 60 : `${t.min_seconds/60}–${t.max_seconds/60}`) + ' 分钟';
     }
     return t.max_seconds == null ? `正文超过 ${t.min_seconds} 秒` : `${t.min_seconds}–${t.max_seconds} 秒`;
@@ -106,6 +106,7 @@
     const lang = t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
     const button = (action, label, cls = '') =>
       `<button type="button" data-action="${action}" data-index="${index}" class="${cls}">${label}</button>`;
+    if (t.style === 'dw_recut') return recutCard(t, button);
     const dailyLink = t.latest_id ? `<a href="${link(t.latest_id)}" class="button">查看最近批次</a>` : '<a href="#tasks">查看制作任务</a>';
     const actions = t.daily ? dailyLink : t.can_edit === false ? '' :
       button('edit', '编辑') + button('copy', '复制') + button('toggle', t.enabled ? '停用' : '启用') +
@@ -131,7 +132,7 @@
     return `<a href="${link(b.id)}" class="batch">
       <div class="stack"><h3>${esc(b.name)}</h3><small>${[b.created_at, b.owner].filter(Boolean).map(esc).join(' · ')}</small></div>
       ${progress}<div class="stack"><div class="tags">${status(b)}${b.daily ? badge('每日自动') : ''}</div>
-      <small>${esc(b.stage)}</small>${alerts.some(([,n])=>n) ? `<small class="amber">${alerts.filter(([,n])=>n).map(([s,n])=>s+' '+esc(n)).join(' · ')}</small>` : ''}</div>
+      <small>${esc(b.stage)}${b.automation?.stage ? " · "+esc(b.automation.stage) : ""}</small>${alerts.some(([,n])=>n) ? `<small class="amber">${alerts.filter(([,n])=>n).map(([s,n])=>s+' '+esc(n)).join(' · ')}</small>` : ''}</div>
       <span class="blue">查看详情 ›</span></a>`;
   }
 
@@ -143,7 +144,7 @@
     const filter = $('filter').value, word = $('search').value.trim().toLowerCase();
     const entries = state.items.map((item, index) => {
       const key = isTemplates ? (item.enabled ? 'on' : item.enabled === false ? 'off' : '') : item.status;
-      if (filter && (filter === 'daily' ? !item.daily : filter !== key)) return '';
+      if (filter && (filter === 'daily' ? !item.daily && !item.recut && !item.template?.recut : filter !== key)) return '';
       if (!matches(word, [item.name, item.owner, item.id, item.product_name, item.created_at])) return '';
       return isTemplates ? templateCard(item, index) : batchCard(item);
     }).filter(Boolean);
@@ -163,6 +164,7 @@
     ];
     return `<section class="summary">
       <div class="bar"><h2>${esc(b.name)}</h2>${b.daily ? badge('每日自动 · 只读') : ''}${status(b)}</div>
+      ${cutProgress(b)}
       <div>${rules(b.template)}<div class="meta">${[b.created_at, b.owner, '批次 '+b.id].filter(Boolean).map(esc).join(' · ')}</div></div>
       <div class="stats">${stats.map(([label,n,tone]) => `<div class="stat"><small>${label}</small><strong class="${n && tone || ''}">${b.unavailable ? '—' : esc(n ?? '—')}</strong></div>`).join('')}</div>
       <p>${esc(b.stage)}</p>
@@ -305,7 +307,7 @@
     $('resultCount').textContent = '';
     $('live').hidden = isTemplates;
     $('updated').textContent = '正在读取…';
-    $('create').hidden = !isTemplates;
+    $('create').hidden = $('createRecut').hidden = !isTemplates;
     $('returnTemplates').hidden = isTemplates;
     $('list').hidden = !!state.batchId;
     $('detail').hidden = !state.batchId;
@@ -623,7 +625,141 @@
     }
   }
 
+  const cutFields = {
+    window:'统计天数', mature:'收入成熟天数 N', posts:'最低发帖数', paid:'最低有收入账号数',
+    pages:'主选最低覆盖账号数', revenue:'最低总收入（美元）', floor:'剔除头部后每帖下限（美元）',
+    multiple:'剔除头部后均收倍数', daily:'每日最多制作条数', trials:'其中最多探索条数',
+    parent_days:'同一母素材间隔（天）', resource_days:'同剧资源间隔（天）',
+    hook_score:'AI 开场最低分', overlap:'与历史正文重合低于（%）'
+  };
+  let editingCut, destinations = [], cutFetch = 0;
+  function recutCard(t, button) {
+    const p = t.recut, last = t.latest;
+    return `<article class="card daily">
+      <div class="bar"><h3>${esc(t.name)}</h3>${t.enabled ? badge('定时已开启','green') : badge('定时已关闭')}</div>
+      <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(language(t.languages[0]))}</div>
+      <dl><dt>自动制作</dt><dd>每天 ${esc(p.time)}（北京）· 最多 ${p.daily} 条 · ${esc(timeRange(t))}</dd>
+      <dt>选材条件</dt><dd>${p.source === 'facebook' ? 'FB' : 'X'} 近 ${p.window} 天 · 至少 ${p.paid} 个有收入账号 · 主选覆盖 ≥ ${p.pages} 个账号</dd>
+      <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name) : '仅制作入库，未选发布模板'}</dd>
+      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${note(last.error)}</dd>` : ''}
+      </dl><small>${esc(t.owner)} · 版本 ${t.version} · ${esc(t.updated_at)}</small>
+      <footer>${t.can_edit ? button('edit','编辑计划','primary') : ''}${button('copy','复制')}
+      ${t.can_edit && t.enabled ? button('toggle','关闭定时') : ''}
+      ${last?.batch ? `<a href="${link(last.batch)}">查看最近批次</a>` : ''}</footer></article>`;
+  }
+
+  function cutProgress(b) {
+    const a = b.automation;
+    if (!a?.stage) return '';
+    const dest = b.template.destination;
+    return `<div class="stack"><strong>${esc(dest ? b.template.recut.channel.toUpperCase()+' · '+dest.name : '仅入库')} · ${esc(a.stage)}</strong>
+      ${note(a.error)}${a.deliveries.map(d=>`<small>${esc(d.state)} · 成片 ${d.count} 条 · 匹配 ${d.matched??'—'} 条 · 已确认 ${d.published??0} 帖 · 待核对 ${d.unknown??'—'} · 任务 ${esc(d.run || d.plan || '待回执')}</small>${note(d.error)}`).join('')}
+      ${a.selection?.picks?.length ? `<small>母素材 ${a.selection.picks.map(v=>esc(v.mid)).join('、')} · 统计 ${esc(a.selection.start)} 至 ${esc(a.selection.end)}</small>` : ''}</div>`;
+  }
+
+  function cutSchedule() {
+    const time = $('cutTime').value;
+    const now = new Date(Date.now()+8*3600000).toISOString().slice(11,16);
+    $('cutNext').textContent = $('cutEnabled').checked ?
+      (time > now ? '今天' : time === now ? '本分钟' : '明天')+'起按北京时间执行，每天最多一次。当天已执行的计划不会重跑。' :
+      '定时已关闭，保存后不会自动制作或发布。关闭计划不撤回已提交的任务。';
+  }
+  function cutHint() {
+    const dest = destinations.find(t=>t.id === $('cutDest').value);
+    $('cutHint').textContent = !$('cutLane').value ? '不提交任何发布任务。' : !dest ?
+      '选择一个发布模板。仅提交本批次已确认入库的成片。' :
+      [dest.minimum || dest.maximum ? '模板时长 '+(dest.minimum || 0)+' 至 '+(dest.maximum || '不限')+' 秒' : '',
+        ...(dest.limits || []), '按爆款素材发布单独触发，不改变原模板定时。账号、语言、去重和素材条件仍生效，未匹配时不发帖。'].filter(Boolean).join(' · ');
+    $('cutSave').textContent = $('cutEnabled').checked ? ($('cutLane').value ? '保存并开启制作与发布' : '保存并开启制作') : '保存（定时关闭）';
+  }
+  async function loadDestinations(selected='') {
+    const gen = ++cutFetch, lane = $('cutLane').value, target = $('cutDest');
+    destinations = [];
+    target.innerHTML = choices([['',lane ? '读取中…' : '无']]);
+    target.disabled = !lane;
+    target.required = !!lane;
+    message('recutError','');
+    cutHint();
+    if (!lane) return;
+    try {
+      const result = await api('/publish-targets/'+lane);
+      if (gen !== cutFetch) return;
+      destinations = result.items;
+      target.innerHTML = choices([['',destinations.length ? '选择一个模板' : '无可用模板'],
+        ...destinations.map(t=>[t.id, t.name+' · #'+t.id+(t.active?'':'（原定时关闭）')])]);
+      target.value = selected;
+      if (selected && !target.value) message('recutError','原模板已不可用，请重新选择。');
+      cutHint();
+    } catch(e) {
+      if (gen !== cutFetch) return;
+      target.innerHTML = choices([['','读取失败，请重新选择平台']]);
+      message('recutError',e.message);
+    }
+  }
+  async function editCut(t,copy) {
+    const opts = await loadOptions(), p = {...opts.recut_defaults,...t?.recut};
+    editingCut = copy ? null : t;
+    $('cutName').value = (t?.name || 'DramaWave · 每日优质素材二剪')+(copy ? ' 副本' : '');
+    $('cutLang').innerHTML = choices(opts.languages.map(l=>[l.id,l.name]));
+    $('cutLang').value = t?.languages[0] || 'en';
+    $('cutMin').value = (t?.min_seconds || 600)/60;
+    $('cutMax').value = (t?.max_seconds || 1200)/60;
+    $('cutTime').value = p.time;
+    $('cutSource').value = p.source;
+    $('cutEnabled').checked = !copy && !!t?.enabled;
+    const field = key=>{
+      const [low,high] = opts.recut_limits[key];
+      return `<label class="field">${cutFields[key]}<input type="number" required id="cut_${key}" min="${low}" max="${high}" step="${['floor','multiple','revenue'].includes(key)?'any':'1'}" value="${p[key]}"></label>`;
+    };
+    const keys = Object.keys(cutFields);
+    $('cutRules').innerHTML = '<legend>选材阈值</legend>'+keys.slice(0,8).map(field).join('');
+    $('cutControl').innerHTML = '<legend>数量与防重复</legend>'+keys.slice(8).map(field).join('');
+    $('cutEstimate').replaceChildren();
+    $('cutLane').value = copy ? '' : p.channel;
+    cutSchedule();
+    $('recut').showModal();
+    $('recut').scrollTop = 0;
+    await loadDestinations(copy ? '' : p.template);
+  }
+  function cutPayload(preview=false) {
+    const recut={time:$('cutTime').value, source:$('cutSource').value,
+      channel:preview?'':$('cutLane').value, template:preview?'':$('cutDest').value};
+    for (const key of Object.keys(cutFields)) recut[key] = Number($('cut_'+key).value);
+    return {id:editingCut?.id,version:editingCut?.version,name:$('cutName').value,style:'dw_recut',
+      product_id:3214,catalog:'dramawave',mode:'independent',intake:'auto',variants:1,
+      free_only:false,distribution:'total',languages:[$('cutLang').value],recut,
+      min_seconds:Number($('cutMin').value)*60,max_seconds:Number($('cutMax').value)*60,
+      enabled:$('cutEnabled').checked,destination_version:destinations.find(t=>t.id===recut.template)?.version};
+  }
+  function bindCuts() {
+    $('createRecut').onclick = e=>run(e.currentTarget,()=>editCut(null,false));
+    $('cutLane').onchange = ()=>loadDestinations();
+    $('cutDest').onchange = cutHint;
+    $('cutTime').oninput = cutSchedule;
+    $('cutEnabled').onchange = ()=>{cutSchedule();cutHint();};
+    $('recutForm').oninput = ()=>$('cutEstimate').replaceChildren();
+    $('cutPreview').onclick = e=>run(e.currentTarget,async()=>{
+      const a=await api('/recut-preview',cutPayload(true));
+      $('cutEstimate').innerHTML = `<strong>预计入选 ${a.picks.length} 条 · 仅试算，不制作、不发布</strong>
+        <small>${esc(a.start)} 至 ${esc(a.end)} · ${a.posts} 帖 · 均收 ${a.average} 美元 · 主选 ${a.main} 部 · 探索 ${a.trials} 部 · 缺数据 ${a.missing} 帖</small>
+        ${a.picks.map(v=>`<div>${badge(v.trial?'探索':'主选','blue')} ${esc(v.mid)} · ${esc(v.title)} · 收入 ${v.revenue} 美元 · 覆盖 ${v.pages} 个账号</div>`).join('')}
+        <small>实际制作时会再核对原剧可用性与开场质量，条数不足时不降低阈值。</small>`;
+      $('recut').scrollTop=$('recut').scrollHeight;
+    });
+    $('recutForm').onsubmit = e=>{
+      e.preventDefault();
+      run($('cutSave'),async()=>{
+        const saved=await api('/templates',cutPayload());
+        $('recut').close();
+        $('search').value = $('filter').value = '';
+        await loadData();
+        toast(saved.enabled?'每日计划已开启。':'模板已保存，定时关闭。');
+      });
+    };
+  }
+
   function bindTemplates() {
+    bindCuts();
     $('create').onclick = e => run(e.currentTarget, ()=>editTemplate(null, false));
     $('entries').onclick = e => {
       const button = e.target.closest('button[data-action]');
@@ -637,7 +773,8 @@
           await api('/templates', {...t, enabled: !t.enabled});
           await loadData();
           toast(t.enabled ? '模板已停用。已提交的任务继续制作。' : '模板已启用。');
-        } else await editTemplate(t, action === 'copy');
+        } else if (t.style === 'dw_recut') await editCut(t, action === 'copy');
+        else await editTemplate(t, action === 'copy');
       });
     };
     $('product').onchange = setProduct;

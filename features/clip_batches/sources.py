@@ -247,7 +247,7 @@ class Sources:
         return result
 
     def preview(self, config, kind, rows, *, actor=None):
-        highlight = config.get("style") == "dw_highlight"
+        highlight = config.get("style") in ("dw_highlight", "dw_recut")
         auto = kind == "auto" and (highlight or config.get("style") == "dw_romance")
         material = kind == "material" and highlight
         check(

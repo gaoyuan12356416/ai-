@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=d8dbd8742883"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261228-highlight1"></script>
+  <script defer src="/clip-batches.js?v=20261228-daily3"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -55,6 +55,7 @@
           </div>
           <div class="actions">
             <span class="meta" id="resultCount"></span>
+            <button id="createRecut" type="button" hidden>＋ 每日二剪</button>
             <button class="primary" id="create" type="button">＋ 新建模板</button>
             <a class="button" href="#templates" id="returnTemplates" hidden>从模板发起剪辑</a>
           </div>
@@ -89,6 +90,44 @@
       </section>
     </div>
   </main>
+
+  <dialog id="recut" aria-labelledby="recutTitle">
+    <form id="recutForm">
+      <div class="dialog-head">
+        <h2 id="recutTitle">DramaWave · 每日二剪</h2>
+        <button type="button" data-close aria-label="关闭" class="close">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field"><label for="cutName">模板名称</label><input id="cutName" maxlength="100" required></div>
+        <fieldset class="grid"><legend>每日计划</legend>
+          <label class="field">制作时间（北京时间）<input id="cutTime" type="time" required></label>
+          <label class="check"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
+          <label class="field">效果数据<select id="cutSource"><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
+          <label class="field">素材语言<select id="cutLang" required></select></label>
+          <div class="meta full" id="cutNext"></div>
+        </fieldset>
+        <fieldset class="grid" id="cutRules"></fieldset>
+        <div class="meta">按发帖日统计，到第 N 天结束计入收入。剔除最高收入账号后，剩余每帖均收须达到下限并超过所设倍数的全样本均收。设为 0 可取消该项限制。覆盖不足的合格素材仅占探索名额，探索不足时由主选补齐。</div>
+        <fieldset class="grid" id="cutControl"></fieldset>
+        <fieldset class="grid"><legend>成片与发布</legend>
+          <label class="field">最短时长（分钟）<input id="cutMin" type="number" min="10" max="30" required></label>
+          <label class="field">最长时长（分钟）<input id="cutMax" type="number" min="10" max="30" required></label>
+          <div class="meta full">按母素材定位原剧，AI 重新选择 3–5 秒高光开场及连续正文。每剧一版，仅自动入库 3214「Drama-社媒专用素材」。</div>
+          <label class="field">爆款素材发布<select id="cutLane">
+            <option value="">仅制作入库</option><option value="fb">Facebook（FB）</option>
+            <option value="tt">TikTok（TT）</option><option value="x">X</option></select></label>
+          <label class="field">自动发布模板<select id="cutDest"></select></label>
+          <div class="meta full" id="cutHint"></div>
+        </fieldset>
+        <div id="cutEstimate" aria-live="polite" class="stack"></div>
+      </div>
+      <div class="dialog-foot">
+        <div class="error" id="recutError" role="alert"></div>
+        <button type="button" id="cutPreview">试算选材</button>
+        <button type="submit" id="cutSave" class="primary">保存</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="editor" aria-labelledby="editorTitle">
     <form id="templateForm">

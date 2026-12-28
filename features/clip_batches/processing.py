@@ -127,7 +127,16 @@ def batch_dto(db, batch, detail=True):
         status, stage = "partial", "部分完成"
     else:
         status, stage = "failed", "未能出片"
+    automation = {}
+    if config.get('style') == 'dw_recut':
+        from . import recut
+        run = db.execute('SELECT stage,error,info FROM recut_run WHERE bid=?',(bid,)).fetchone()
+        if run:
+            automation = dict(stage=run['stage'], error=run['error'], deliveries=recut.deliveries(db,bid))
+            if detail:
+                automation['selection'] = json.loads(run['info'])
     return dict(
+        automation=automation,
         id=bid,
         name=config["name"],
         template=config,
@@ -212,6 +221,17 @@ class Coordinator:
                 db.execute(
                     "UPDATE targets SET target=?,stage='准备剧集' WHERE id=?", (packed(target), row["id"])
                 )
+        if config.get("style") == "dw_recut" and not state:
+            with self.store.db() as db:
+                rows = db.execute("""SELECT t.state FROM targets t JOIN batches b ON b.id=t.batch
+                    WHERE b.owner=(SELECT owner FROM batches WHERE id=?) AND t.id<>?
+                    AND json_extract(t.target,'$.content_id')=? AND json_extract(t.target,'$.language')=?
+                    AND json_extract(b.config,'$.style') IN ('dw_highlight','dw_recut')
+                    ORDER BY t.rowid DESC LIMIT 40""",
+                    (row["batch"],row["id"],target["content_id"],target["language"])).fetchall()
+            target["history"] = [dict(opening_hash=v["opening_hash"], body_frames=v["body_frames"])
+                                 for r in rows for v in json.loads(r[0]).get("items",[])
+                                 if v.get("opening_hash") and v.get("body_frames")]
         result = self.engine.step(editor_actor(actor), config, target, state, retry=bool(row["retry"]))
         with self.store.db(True) as db:
             db.execute(
@@ -376,5 +396,7 @@ class Coordinator:
                 self.workflow.tick,
             )
         ]
+        from . import recut
+        self.threads.append(threading.Thread(target=recut.run, args=(self.store, self.stop), name="dw_daily"))
         for t in self.threads:
             t.start()

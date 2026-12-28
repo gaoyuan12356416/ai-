@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ai_video_editing.runtime import check, packed, owner
 from .sources import LANGUAGE_NAMES
+from . import recut_rank
 
 TZ = timezone(timedelta(hours=8))
 
@@ -57,7 +58,7 @@ def normalize(data):
     for k, options in [
         ("catalog", ("dramawave", "moboreels")),
         ("distribution", ("total", "each")),
-        ("style", ("hook", "long", "dw_romance", "dw_highlight")),
+        ("style", ("hook", "long", "dw_romance", "dw_highlight", recut_rank.STYLE)),
         ("mode", ("independent", "variant", "mixed")),
         ("intake", ("auto", "review")),
     ]:
@@ -104,6 +105,9 @@ def normalize(data):
             "count", "默认制作条数须为正整数",
         )
         low, high = (600 if highlight else 60), 1800
+    if config["style"] == recut_rank.STYLE:
+        recut_rank.normalize(data, config)
+        low, high = 600, 1800
     a, b = config["min_seconds"], config["max_seconds"]
     check(
         type(a) is int and type(b) is int and low <= a <= b <= high,
@@ -139,6 +143,14 @@ class Store:
             CREATE INDEX IF NOT EXISTS out_pending ON outputs(intake,next_at);
             CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE,created TEXT NOT NULL);
             INSERT OR IGNORE INTO schedules VALUES('daily-mobo','mobo-ai-cut.timer',datetime('now','+8 hours'));
+            CREATE TABLE IF NOT EXISTS recut_run(
+              template TEXT NOT NULL,day TEXT NOT NULL,version INTEGER NOT NULL,bid TEXT UNIQUE,
+              info TEXT NOT NULL,stage TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',updated REAL NOT NULL,
+              PRIMARY KEY(template,day));
+            CREATE TABLE IF NOT EXISTS recut_delivery(
+              op TEXT PRIMARY KEY,bid TEXT NOT NULL, pairs TEXT NOT NULL, state TEXT NOT NULL,
+              result TEXT NOT NULL, updated REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS recut_delivery_batch ON recut_delivery(bid);
             """)
 
     @contextmanager
@@ -177,6 +189,21 @@ class Store:
                 product = self.sources.product(actor, config["product_id"])
         else:
             product = self.sources.product(actor, config["product_id"])
+        if tid and (config["style"] == recut_rank.STYLE or prior["style"] == recut_rank.STYLE):
+            check(config["style"] == prior["style"], "style", "请新建独立的每日二剪模板")
+            with self.db() as db:
+                check(db.execute("select owner from templates where id=?",(tid,)).fetchone()[0] == owner(actor),
+                      "owner","请复制到本账号后设置自动发布",403)
+        if config["style"] == recut_rank.STYLE:
+            p=config["recut"]
+            if p["channel"]:
+                from . import recut_publish
+                if tid and not config["enabled"] and p=={k:prior["recut"].get(k) for k in p}:
+                    config["destination"]=prior.get("destination", {})
+                else:
+                    config["destination"]=recut_publish.resolve(self.sources.cat.platform,owner(actor),config)
+                    check(data.get("destination_version")==config["destination"]["version"],
+                          "destination_changed","发布模板版本已更新，请重新选择后保存",409)
         with self.db(True) as db:
             if tid:
                 old = access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())
@@ -212,9 +239,10 @@ class Store:
         )
         return config
 
-    def preview(self, actor, data):
+    def preview(self, actor, data, *, scheduled=False):
         with self.db() as db:
             config = self._template(db, actor, data.get("template_id"), data.get("version"))
+        check(config["style"] != recut_rank.STYLE or scheduled, "scheduled", "每日二剪按选材计划运行")
         self.sources.product(actor, config["product_id"])
         if config["style"] in ("dw_romance", "dw_highlight"):
             # Freeze this order's timing in the draft. Later edits on the page
@@ -223,7 +251,7 @@ class Store:
                 if field in data:
                     config[field] = data[field]
             normalize(config)
-        kwargs = {"actor": actor} if config["style"] == "dw_highlight" else {}
+        kwargs = {"actor": actor} if config["style"] in ("dw_highlight", recut_rank.STYLE) else {}
         items = self.sources.preview(config, data.get("kind"), data.get("rows"), **kwargs)
         token = ident("pre_")
         with self.db(True) as db:
@@ -243,7 +271,7 @@ class Store:
             ],
         )
 
-    def create(self, actor, data):
+    def create(self, actor, data, *, recut=None):
         op, token, items = data.get("operation_id"), data.get("token"), data.get("items")
         check(
             isinstance(op, str)
@@ -267,6 +295,11 @@ class Store:
             check(draft and draft["expires"] > time.time(), "expired", "请重新预览剧集范围和数量", 409)
             config = json.loads(draft["template"])
             self._template(db, actor, config["id"], config["version"])
+            check((config['style']==recut_rank.STYLE) == bool(recut), "scheduled", "批次来源不匹配")
+            if recut:
+                check(owner(actor)==db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0],
+                      "owner","计划所属账号不符",403)
+                config['recut_day']=recut['day']
             valid = {v["key"]: v for v in json.loads(draft["items"]) if not v["error"]}
             bid = ident("cb_")
             db.execute(
@@ -297,6 +330,10 @@ class Store:
                     (target["id"], bid, packed(target)),
                 )
             check(seen, "empty", "请至少选择一条可制作的剧目")
+            if recut:
+                db.execute("""INSERT INTO recut_run(template,day,version,bid,info,stage,updated)
+                    VALUES(?,?,?,?,?,'制作中',?)""",
+                    (config['id'],recut['day'],config['version'],bid,packed(recut),time.time()))
             db.execute("DELETE FROM drafts WHERE token=?", (token,))
             return dict(id=bid)
 

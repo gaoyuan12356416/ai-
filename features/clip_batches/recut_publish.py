@@ -1,0 +1,203 @@
+"""Bridge to each existing publisher. Submission is distinct from a verified post."""
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from . import dw_clip_pool
+
+from ai_video_editing.runtime import check
+
+ROOT = Path('/mnt/data-disk')
+DB = {'fb': ROOT/'fb-auto-post-publisher/fb-auto-post.sqlite3',
+      'tt': ROOT/'tt-auto-post-publisher/tt-auto-post.sqlite3',
+      'x': ROOT/'x-tag-publisher/auto/x-auto-post.sqlite3'}
+SUB = ROOT/'x-tag-publisher/submissions/queue.sqlite3'
+NAV = {'fb':'fbAutoPublishTemplates','tt':'ttAutoPublishTemplates','x':'xTagAutoPublishTemplates'}
+
+
+def read(path, sql, params=()):
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True, timeout=5)) as db:
+        db.row_factory=sqlite3.Row
+        return [dict(r) for r in db.execute(sql, params)]
+
+
+def actor_for(platform, who, lane=''):
+    tenant, uid=json.loads(who)
+    rows=read(platform.JOB_DB_PATH, """SELECT user_id,tenant_key,name,email,role,status,permissions_json
+              FROM drama_admin_user WHERE user_id=? AND tenant_key=?""",(uid,tenant))
+    check(len(rows)==1 and rows[0]['status']=='active','owner','模板负责人不可用',403)
+    a=rows[0]
+    a['permissions']=platform.normalize_user_permissions(json.loads(a.pop('permissions_json') or '{}'), a['role'])
+    a['admin']=platform.session_is_admin(a)
+    check(platform.has_module_permission(a,'video_editing'),'owner','缺少剪辑权限',403)
+    if lane:
+        check(lane in NAV and platform.navigation_item_access(
+            a,NAV[lane],platform.load_navigation_config()).get('allowed'),'access','没有此平台的自动发布模板权限',403)
+        if lane=='x':
+            check(platform.has_module_permission(a,'x_accounts'),'access','没有 X 账号权限',403)
+    return a
+
+
+def public_actor(a):
+    return {k:a.get(k,'') for k in ('user_id','tenant_key','name','email','admin')}
+
+
+def templates(platform, who, lane):
+    check(lane in DB,'recut_channel','请选择 FB、TT 或 X')
+    a=actor_for(platform,who,lane)
+    args=()
+    if lane=='fb':
+        scope=platform.fb_auto_post_actor_scope(a)
+        status="t.status='enabled'"
+        where="t.status!='deleted'"
+        if not scope['is_admin']:
+            where+=" AND t.owner_user_id=?"
+            args=(scope['owner_user_id'],)
+    elif lane=='x':
+        status='t.enabled'
+        where="coalesce(t.deleted_at_utc,'')='' AND t.created_by_tenant_key=?"
+        args=(a['tenant_key'],)
+    else:
+        status='t.enabled'
+        where='1=1'
+    result=[]
+    for r in read(DB[lane],f"""select t.id,t.name,t.current_version version,{status} active,v.config_json
+        from {lane}_auto_template t join {lane}_auto_template_version v
+        on t.id=v.template_id and t.current_version=v.version where {where} order by t.id""",args):
+        cfg=json.loads(r.pop('config_json'))
+        if 'dramawave' not in [str(p).casefold() for p in cfg.get('material_products',['Dramawave'])]:
+            continue
+        if any('{{m_url}}' in str(cfg.get(k,'')) for k in ('message_template','body_template','caption_template')):
+            continue
+        rule=cfg.get('material_rule') or {}
+        limits=[]
+        for k, name in [('spend_min','消耗'),('roas_min','ROAS'),('x_revenue_min','收入'),
+                        ('x_likes_min','点赞'),('x_views_min','播放'),('x_shares_min','分享'),('x_comments_min','评论')]:
+            if rule.get(k) not in (None,'',0,'0'):
+                limits.append(name+' ≥ '+str(rule[k]))
+        if rule.get('social_top_percent'):
+            limits.append('社媒排名前 '+str(rule['social_top_percent'])+'%')
+        r.update(id=str(r['id']), active=bool(r['active']), limits=limits,
+                 minimum=rule.get('duration_min_seconds'),maximum=rule.get('duration_max_seconds'))
+        result.append(r)
+    return result
+
+
+def resolve(platform, who, cfg):
+    p=cfg['recut']
+    t=next((t for t in templates(platform,who,p['channel']) if t['id']==p['template']),None)
+    check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
+    check((not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and
+          (not t['maximum'] or int(t['maximum'])>=cfg['min_seconds']),
+          'duration','制作时长与发布模板没有交集，请调整时长或目标模板',409)
+    return t
+
+
+def transport(lane):
+    # The same loopback client configuration as the authenticated admin gateway.
+    pid=subprocess.check_output(['systemctl','show','drama-material-api','-p','MainPID','--value'],
+                                text=True,timeout=10).strip()
+    check(pid.isdigit() and int(pid)>0,'api','发布网关未就绪',503)
+    prefix=lane.upper()+'_AUTO_POST_'
+    pairs=(Path('/proc')/pid/'environ').read_bytes().decode('utf8','ignore').split(chr(0))
+    return dict(v.split('=',1) for v in pairs if v.startswith(prefix) and '=' in v)
+
+
+def authorize(lane,tid,uid,version,key,pairs):
+    # Write only social IDs and a target digest; publisher accounts cannot create or replace files.
+    dest=dw_clip_pool.ROOT
+    dest.mkdir(mode=0o711,exist_ok=True)
+    obj=dict(pairs=pairs,scope=dw_clip_pool.fingerprint(lane,tid,uid,version,pairs))
+    with tempfile.NamedTemporaryFile(dir=dest,delete=False) as temp:
+        temp.write(json.dumps(obj,separators=(',',':')).encode())
+        temp.flush()
+        os.fchmod(temp.fileno(),0o644)
+        os.fsync(temp.fileno())
+    try:
+        os.link(temp.name,dest/key)
+    except FileExistsError:
+        check(json.loads((dest/key).read_bytes())==obj,'order','已有不同发布目标',409)
+    finally:
+        os.unlink(temp.name)
+
+
+def submit(platform, actor, lane, tid, version, key, pairs):
+    ids=[v[0] for v in pairs]
+    authorize(lane, tid, actor['user_id'], version, key, pairs)
+    payload=dict(expected_version=version,candidate_pool={'kind':'material','ids':ids})
+    if lane=='fb':
+        from features.fb_auto_posts.client import FB_AUTO_ADMIN_PREFIX, request_admin
+        return request_admin("POST",f"{FB_AUTO_ADMIN_PREFIX}/templates/{tid}/run-now",
+                             payload=dict(payload,operation_id=key,_actor=platform.fb_auto_post_actor_scope(actor)),
+                             environ=transport(lane))
+    payload.update(idempotency_key=key,confirmed=True)
+    if lane=='tt':
+        from features.tt_auto_posts.client import TT_AUTO_ADMIN_PREFIX, request_admin
+        return request_admin('POST',f'{TT_AUTO_ADMIN_PREFIX}/templates/{tid}/run-now',
+            payload=dict(payload,_actor={k:actor[k] for k in ('user_id','name')}),environ=transport(lane))
+    check(lane=='x' and SUB.is_file(),'x_queue','X 投稿队列暂不可用',503)
+    # Keep the X gateway's imports isolated from the editing process.
+    program="""import sys,json
+from features.x_tag_publish.submissions import Submissions
+path,tid,payload,actor=json.load(sys.stdin)
+r=Submissions(path).accept(tid,payload,actor)
+print(json.dumps(r))"""
+    env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LANG':'C.UTF-8','PYTHONDONTWRITEBYTECODE':'1'}
+    res=subprocess.run([sys.executable,'-B','-c',program],cwd='/opt/x-tag-publisher/current',
+        input=json.dumps([str(SUB),int(tid),payload,public_actor(actor)]),text=True,
+        capture_output=True,timeout=30,check=True,env=env)
+    return json.loads(res.stdout)
+
+
+def receipt(lane, tid, key, pairs, who):
+    expected=[r[0] for r in pairs]
+    tenant,uid=json.loads(who)
+    if lane=='fb':
+        rows=read(DB[lane],"""select id,status state,run_id,candidate_json,error_code from fb_auto_due_slot
+            where template_id=? and slot_key=?""",(tid,'manual:candidate-pool:'+key))
+        if not rows:return
+        row=rows[0]
+        data=json.loads(row['candidate_json'])
+        request=data['request']
+        check(data['actor']['user_id']==uid and request['operation_id']==key,'receipt','FB 发布身份冲突',409)
+    elif lane=='x':
+        rows=read(SUB,"select id,state,run_id,owner,tenant,request from submission where template_id=? and operation=?",(tid,key))
+        if not rows:return
+        row=rows[0]
+        request=json.loads(row['request'])
+        check(row['tenant']==tenant and row['owner']==uid and request['idempotency_key']==key,'receipt','X 发布身份冲突',409)
+    else:
+        digest=hashlib.sha256(key.encode()).hexdigest()[:32]
+        rows=read(DB[lane],"""select id,status state,id run_id,blacklist_snapshot_json,created_by_user_id from tt_auto_run
+            where template_id=? and run_key=?""",(tid,'tt-auto:manual:v1:'+digest))
+        if not rows:return
+        row=rows[0]
+        request=json.loads(row['blacklist_snapshot_json'])
+        check(row['created_by_user_id']==uid,'receipt','TT 发布身份冲突',409)
+    pool=request['candidate_pool']
+    check(pool['kind']=='material' and pool['ids']==expected,'receipt','发布回执素材不一致',409)
+    run=row['run_id']
+    result=dict(plan=row['id'],run=run or '',state=row['state'],published=0,unknown=0,matched=0,
+                error=row.get('error_code') or '')
+    if not run:
+        return result
+    k=lane
+    table=k+'_auto_task'
+    post='graph_post_id' if k=='fb' else 'publish_id'
+    clauses=' OR (t.status=\'unknown\')'
+    cond=f"t.status='published' AND coalesce(t.{post},'')<>'' AND t.unknown_outcome=0"
+    if k=='fb':
+        cond+=" AND EXISTS(SELECT 1 FROM fb_auto_publish_ledger l WHERE l.task_id=t.id AND l.page_id=t.page_id AND l.material_id=t.material_id AND l.status='published' AND l.unknown_outcome=0 AND l.graph_post_id=t.graph_post_id)"
+    counts=read(DB[k],f"""select count(distinct case when {cond} then t.{post} end) published,
+        count(distinct t.material_id) matched, count(case when t.unknown_outcome=1 {clauses} then 1 end) unknown
+        from {table} t where t.run_id=? and t.template_id=? and t.material_id in ({','.join('?' for i in expected)})""",
+        [run,tid]+expected)[0]
+    progress=read(DB[k],f"select status from {k}_auto_run where id=? and template_id=?",(run,tid))
+    if progress:result['state']=progress[0]['status']
+    return dict(result,**counts)
+

@@ -1,0 +1,253 @@
+"""Scheduled DramaWave selection and handoff, run only by the clip-batches owner."""
+import hashlib
+import json
+import logging
+import time
+from datetime import datetime, timedelta
+
+from ai_video_editing.runtime import check,owner,packed
+from . import recut_publish as pub, recut_rank
+from .store import TZ, normalize
+
+LOG=logging.getLogger('dw-clip-daily')
+
+
+def reason(exc):
+    return str(getattr(exc,'message',None) or '处理异常 · '+type(exc).__name__)[:180]
+
+
+def history(store,who,cfg,day):
+    p=cfg['recut']
+    cooling={'mid':set(),'rid':set()}
+    with store.db() as db:
+        for r in db.execute("""select r.day,r.info from recut_run r join batches b on b.id=r.bid
+                where b.owner=? and r.day>=? and r.day<=? and json_extract(b.config,'$.languages[0]')=?""",
+                (who,(day-timedelta(days=max(p['resource_days'],p['parent_days']))).isoformat(),
+                 day.isoformat(),cfg['languages'][0])):
+            age=(day-datetime.fromisoformat(r['day']).date()).days
+            for v in json.loads(r['info'])['picks']:
+                if age<p['resource_days']:cooling['rid'].add(v['rid'])
+                if age<p['parent_days']:cooling['mid'].add(v['mid'])
+        generated={r[0] for r in db.execute("""select m.material_id from ai_youtube_final_material m
+            join outputs o on m.task_id=o.id join targets t on t.id=o.target join recut_run r on t.batch=r.bid
+            where m.state='ready'""")}
+    return cooling,generated
+
+
+def preview(store,actor,data):
+    config=normalize(data)
+    check(config['style']==recut_rank.STYLE,'style','请选择每日二剪')
+    store.sources.product(actor,3214)
+    now=datetime.now(TZ).date()
+    result=recut_rank.rank(config,now,*history(store,owner(actor),config,now))
+    result.pop('reserves',None)
+    return result
+
+
+def latest(db,tid):
+    row=db.execute("""select day,bid,stage,error,info from recut_run where template=?
+                       order by day desc limit 1""",(tid,)).fetchone()
+    if not row:return {}
+    return dict(day=row['day'],batch=row['bid'],stage=row['stage'],error=row['error'],
+                picks=len(json.loads(row['info']).get('picks',[])))
+
+
+def deliveries(db,bid):
+    return [dict(state=r['state'],count=len(json.loads(r['pairs'])),**json.loads(r['result']))
+            for r in db.execute("select * from recut_delivery where bid=? order by rowid",(bid,))]
+
+
+def start(store,who,cfg,day):
+    platform=store.sources.cat.platform
+    p=cfg['recut']
+    a=pub.actor_for(platform,who,p['channel'])
+    actor=pub.public_actor(a)
+    if p['channel']:
+        check(pub.resolve(platform,who,cfg)['version']==cfg['destination']['version'],
+              'changed','目标模板版本已变更，请编辑后保存',409)
+    info=recut_rank.rank(cfg,day,*history(store,who,cfg,day))
+    info['day']=day.isoformat()
+    picks=info['picks']+info.pop('reserves')
+    accepted=[]
+    omitted=[]
+    if picks:
+        snapshot=store.preview(actor,dict(template_id=cfg['id'],version=cfg['version'],
+            kind='material',rows=[dict(id=v['mid'],count=1) for v in picks]),scheduled=True)
+        valid={str(t['id']):t for t in snapshot['items'] if not t.get('error') and t.get('count')==1}
+        items=[]
+        for r in picks:
+            v=valid.get(r['mid'])
+            if not v or v['content_id']!=r['cid'] or v['language']!=cfg['languages'][0]:
+                omitted.append(r['mid'])
+                continue
+            items.append(dict(key=v['key'],count=1))
+            accepted.append(r)
+            if len(accepted)>=p['daily']:break
+    info.update(picks=accepted,skipped=omitted)
+    if accepted:
+        return store.create(actor,dict(operation_id='recut:'+cfg['id']+':'+info['day'],
+                    token=snapshot['token'],items=items),recut=info)
+    with store.db(True) as db:
+        db.execute("""insert or ignore into recut_run(template,day,version,info,stage,error,updated)
+                 values(?,?,?,?,?,?,?)""",(cfg['id'],info['day'],cfg['version'],packed(info),
+                 '原剧不可用' if omitted else '无合格素材',
+                 ('无法匹配素材 '+', '.join(omitted[:6])) if omitted else '',time.time()))
+
+
+def due(store,now):
+    today=now.date()
+    with store.db() as db:
+        settings=db.execute("""select t.owner,t.config from templates t
+           where json_extract(t.config,'$.style')='dw_recut' and json_extract(t.config,'$.enabled')=1
+             and not exists(select 1 from recut_run r where r.template=t.id and r.day=?) order by t.rowid""",
+             (today.isoformat(),)).fetchall()
+    for row in settings:
+        cfg=json.loads(row['config'])
+        scheduled=today.isoformat()+' '+cfg['recut']['time']
+        if now.strftime('%Y-%m-%d %H:%M')<scheduled or cfg['updated_at'][:16]>scheduled:
+            continue
+        try:
+            start(store,row['owner'],cfg,today)
+        except Exception as exc:
+            LOG.warning('Daily clip %s: %s',cfg['id'],type(exc).__name__)
+            with store.db(True) as db:
+                db.execute("""insert or ignore into recut_run(template,day,version,info,stage,error,updated)
+                values(?,?,?,'{}','选材待重试',?,?)""",(cfg['id'],today.isoformat(),cfg['version'],reason(exc),time.time()))
+
+
+def eligible(store,bid):
+    with store.db() as db:
+        rows=db.execute("""select t.target,t.done,t.error,o.id,o.output,o.intake,m.state,m.snapshot,
+               m.material_id,m.receipt_id,m.sha256,m.version from targets t left join outputs o on o.target=t.id
+               left join ai_youtube_final_material m on o.id=m.task_id where t.batch=? order by t.rowid,o.rowid""",
+               (bid,)).fetchall()
+    pairs=[]
+    pending=bad=0
+    for r in rows:
+        if r['state']=='ready' and r['intake']=='sent':
+            snap=json.loads(r['snapshot'])
+            drama=snap['drama']
+            target=json.loads(r['target'])
+            mid=str(r['material_id'] or '')
+            if (r['receipt_id'] and r['sha256'] and str(drama['product_id'])=='3214' and
+                    str(snap['request']['app_id'])=='3214' and drama['product']=='dramawave' and
+                    drama['content_id']==target['content_id']==snap['request']['content_id'] and
+                    drama['language']==target['language'] and mid.isdigit() and int(mid)>0
+                    and mid!=target['input_id'] and json.loads(r['output'])['status']=='ready'):
+                if [mid,drama['content_id']] not in pairs:pairs.append([mid,drama['content_id']])
+            else:bad+=1
+        elif not r['done'] or r['intake']=='pending' or (r['intake']=='sent' and r['state'] not in ('failed','unknown')):
+            pending+=1
+        else:bad+=1
+    return pairs,pending,bad
+
+
+def stage(store,bid,label,error=''):
+    with store.db(True) as db:
+        db.execute("update recut_run set stage=?,error=?,updated=? where bid=? and (stage<>? or error<>?)",
+                   (label,error,time.time(),bid,label,error))
+
+
+def record(store,key,state,result):
+    with store.db(True) as db:
+        db.execute("update recut_delivery set state=?,result=?,updated=? where op=?",
+                   (state,packed(result),time.time(),key))
+
+
+def handoff(store,row):
+    cfg=json.loads(row['config'])
+    current=json.loads(row['current'])
+    bid=row['bid']
+    who=row['owner']
+    p=cfg['recut']
+    platform=store.sources.cat.platform
+    lane,tid=p['channel'],p['template']
+    pairs,pending,bad=eligible(store,bid)
+    if not lane:
+        stage(store,bid,'制作中' if pending else ('入库完成' if not bad else '部分未入库'))
+        return
+    with store.db() as db:
+        orders=db.execute('select * from recut_delivery where bid=?',(bid,)).fetchall()
+    sent={m for r in orders for m,c in json.loads(r['pairs'])}
+    ready=[q for q in pairs if q[0] not in sent]
+    if not ready:
+        if pending: stage(store,bid,'制作入库中')
+        elif not sent: stage(store,bid,'未取得有效入库回执')
+        return
+    if not current['enabled'] or current['version']!=cfg['version']:
+        stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
+        return
+    # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
+    if pending and time.time()-row['updated']<3600:return
+    a=pub.actor_for(platform,who,lane)
+    version=cfg['destination']['version']
+    check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
+    key='dwcut_'+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
+    with store.db(True) as db:
+        live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
+        if not live['enabled'] or live['version']!=cfg['version']:return
+        # Persist the exact intent before any network call. No time-based unlock, including after a crash.
+        if not db.execute("""insert or ignore into recut_delivery(op,bid,pairs,state,result,updated)
+                values(?,?,?,'核对中','{}',?)""",(key,bid,packed(ready),time.time())).rowcount:return
+    try:
+        result=pub.submit(platform,a,lane,tid,version,key,ready)
+        record(store,key,'已提交',dict(plan=result.get('due_slot_id') or result.get('submission_id') or result.get('run_id'),
+                    run=result.get('run_id') or '',published=0))
+        stage(store,bid,'发布已提交')
+    except Exception as exc:
+        certain=getattr(exc,'status',None) in (400,401,403,404,409,422)
+        record(store,key,'提交被拒' if certain else '核对中',dict(error=reason(exc)))
+        stage(store,bid,'提交被拒' if certain else '发布待核对',reason(exc))
+
+
+def reconcile(store,row):
+    cfg=json.loads(row['config'])
+    p=cfg['recut']
+    rec=pub.receipt(p['channel'],p['template'],row['op'],json.loads(row['pairs']),row['owner'])
+    if not rec:return
+    state=rec.pop('state')
+    final=state in ('completed','finished','published','success','partial','partial_failed','failed','canceled','cancelled','skipped','no_candidate','rejected')
+    if rec['unknown']:
+        label='发布待核对'
+    elif not final:
+        label='发布处理中'
+    elif rec['published']:
+        label='已发布'
+    elif state in ('failed','rejected','canceled','cancelled'):
+        label='发布失败'
+    else:
+        label='无成功帖'
+    record(store,row['op'],label,dict(rec,native=state))
+    stage(store,row['bid'],label,rec.get('error',''))
+
+
+def run(store,stop):
+    while not stop.is_set():
+        try:
+            now=datetime.now(TZ)
+            with store.db(True) as db:
+                db.execute("""delete from recut_run where day=? and stage='选材待重试' and bid is null and updated<?""",
+                           (now.date().isoformat(),time.time()-600))
+            due(store,now)
+            with store.db() as db:
+                pending=db.execute("""select r.*,b.owner,b.config,t.config as current from recut_run r
+                    join batches b on b.id=r.bid join templates t on r.template=t.id
+                    where r.stage not in ('入库完成','停止交接')
+                    and (r.stage in ('制作中','制作入库中','交接待重试') or exists (
+                      select 1 from targets g join outputs o on g.id=o.target join ai_youtube_final_material m on m.task_id=o.id
+                      where g.batch=r.bid and m.state='ready' and not exists
+                      (select 1 from recut_delivery d,json_each(d.pairs) j where d.bid=r.bid and json_extract(j.value,'$[0]')=cast(m.material_id as text))))""").fetchall()
+                follow=db.execute("""select d.*,b.owner,b.config from recut_delivery d join batches b on b.id=d.bid
+                    where d.state in ('已提交','核对中','发布处理中','发布待核对') and d.updated<=?""",(time.time()-40,)).fetchall()
+            for row in pending:
+                if stop.is_set():return
+                try:handoff(store,row)
+                except Exception as exc:stage(store,row['bid'],'交接待重试',reason(exc))
+            for row in follow:
+                if stop.is_set():return
+                try:reconcile(store,row)
+                except Exception as exc:LOG.warning('Clip receipt %s: %s',row['bid'],type(exc).__name__)
+        except Exception:
+            LOG.exception('Daily clip cycle')
+        stop.wait(45)
+

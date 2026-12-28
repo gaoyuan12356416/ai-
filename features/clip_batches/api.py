@@ -1,7 +1,7 @@
 """HTTP-independent endpoints. The caller provides the verified Feishu actor."""
 
 from ai_video_editing.runtime import Fault, check, owner
-from . import daily
+from . import daily, recut, recut_publish, recut_rank
 from .processing import batch_dto
 from .sources import LANGUAGE_NAMES
 from .store import access
@@ -10,14 +10,21 @@ from .store import access
 def api(store, actor, verb, path, body):
     admin = actor["admin"]
     if verb == "GET":
+        if path.startswith("/publish-targets/"):
+            return dict(items=recut_publish.templates(store.sources.cat.platform, owner(actor), path[len("/publish-targets/"):]))
         if path == "/options":
             return dict(
                 products=store.sources.products(actor),
-                admin=admin,
+                admin=admin, recut_defaults=recut_rank.DEFAULT, recut_limits=recut_rank.LIMITS,
                 languages=[dict(id=k, name=v) for k, v in LANGUAGE_NAMES.items()],
             )
         if path == "/templates":
             values = store.templates(actor)
+            with store.db() as db:
+                for t in values:
+                    if t['style'] == recut_rank.STYLE:
+                        t.update(latest=recut.latest(db, t['id']), can_edit=owner(actor)==db.execute(
+                            'SELECT owner FROM templates WHERE id=?',(t['id'],)).fetchone()[0])
             if admin:
                 with store.db() as db:
                     attached = db.execute("SELECT 1 FROM schedules WHERE id='daily-mobo'").fetchone()
@@ -49,6 +56,8 @@ def api(store, actor, verb, path, body):
     if verb == "POST":
         if path == "/templates":
             return store.save(actor, body)
+        if path == "/recut-preview":
+            return recut.preview(store, actor, body)
         if path == "/preview":
             return store.preview(actor, body)
         if path == "/batches":

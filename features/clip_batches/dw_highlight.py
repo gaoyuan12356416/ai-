@@ -94,6 +94,8 @@ def windows(sources, original, screens, config, preferred):
     for i, segment in enumerate(original):
         screen = screens[str(segment["episode"])]
         for hook in screen["hooks"]:
+            if hook["score"] < config.get("recut", {}).get("hook_score", 80):
+                continue
             a, b = hook["start_ms"], hook["end_ms"]
             length = story_long.frame(b) - story_long.frame(a)
             if not (segment["start_ms"] <= a < b <= segment["end_ms"] and 90 <= length <= 150):
@@ -138,8 +140,9 @@ def options(rt, actor, group, config, state, count):
             original, _ = story_long.continuous(rt, actor, sources)
             choices.extend(windows(sources, original, screens, config, preferred))
     choices.sort(key=lambda item: -item[0])
-    used = {item["opening_hash"] for item in state["items"]}
-    previous = [item["body_frames"] for item in state["items"]]
+    prior_items = state["items"] + state.get("recut_history", [])
+    used = {item["opening_hash"] for item in prior_items}
+    previous = [item["body_frames"] for item in prior_items]
     while choices:
         best = None
         for quality, stamp, opener, start, end, original, offsets in choices:
@@ -151,7 +154,7 @@ def options(rt, actor, group, config, state, count):
             frames = social.body_frames(body)
             shared = max((social.overlap(frames, prior) for prior in previous), default=0)
             score = quality - 32 * shared
-            if shared < 0.80 and (not best or score > best[0]):
+            if shared < config.get("recut", {}).get("overlap", 80) / 100 and (not best or score > best[0]):
                 best = score, stamp, [opener, *body], frames
         if not best:
             return

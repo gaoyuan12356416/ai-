@@ -28,7 +28,7 @@ from ai_video_editing.smart_common import SmartError
 from . import dw_highlight, dw_romance
 
 KIND = "clip-batch-render"
-FULL_SERIES = {dw_romance.STYLE: dw_romance, dw_highlight.STYLE: dw_highlight}
+FULL_SERIES = {dw_romance.STYLE: dw_romance, dw_highlight.STYLE: dw_highlight, "dw_recut": dw_highlight}
 LOG = logging.getLogger(__name__)
 
 
@@ -322,6 +322,8 @@ class Engine:
             if state
             else dict(identity=identity, items=[], jobs={}, skipped={}, offset=0, attempt=0, carry=[])
         )
+        if config["style"] == "dw_recut":
+            state.setdefault("recut_history", target.get("history", []))
         runtime.check(state["identity"] == identity, "target_changed", "剪辑目标与已保存的批次不一致", 409)
         runtime.check(
             count > 0 and 1 <= config["variants"] <= len(story.VARIANT_ZOOM),
@@ -352,7 +354,7 @@ class Engine:
                 screens = state.get("screens", {})
                 hooks = sum(bool(s["hook"]) for s in screens.values())
                 problems.append(f"通过筛选的亲密戏开场 {hooks} 个，满足时长且正文不同的剪法还缺 {short} 条")
-            elif config["style"] == dw_highlight.STYLE:
+            elif config["style"] in (dw_highlight.STYLE, "dw_recut"):
                 hooks = sum(len(s["hooks"]) for s in state.get("screens", {}).values())
                 problems.append(f"找到 {hooks} 个高光开场，满足时长、剧情连续且正文不同的剪法还缺 {short} 条")
             else:
