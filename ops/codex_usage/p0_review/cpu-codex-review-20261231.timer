@@ -1,0 +1,13 @@
+[Unit]
+Description=Once after 72h of CPU Codex metering (2026-12-31 12:40 Beijing)
+RequiresMountsFor=/mnt/data-disk
+
+[Timer]
+OnCalendar=2026-12-31 12:40:00 Asia/Shanghai
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=true
+Unit=cpu-codex-review-20261231.service
+
+[Install]
+WantedBy=timers.target

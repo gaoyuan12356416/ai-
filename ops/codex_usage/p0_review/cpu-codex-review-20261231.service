@@ -1,0 +1,22 @@
+[Unit]
+Description=CPU Codex 72-hour comparison and private Feishu delivery
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/data-disk
+StartLimitIntervalSec=3600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/mnt/data-disk/cpu-codex-review-20261231
+Environment=TZ=Asia/Shanghai PYTHONUTF8=1
+ExecStart=/usr/bin/python3 -B /mnt/data-disk/cpu-codex-review-20261231/current/ops/codex_usage/p0_review/review.py run
+UMask=0077
+Nice=12
+IOSchedulingClass=idle
+Restart=on-failure
+RestartSec=180s
+RestartPreventExitStatus=70
+RuntimeMaxSec=20min
+NoNewPrivileges=true
