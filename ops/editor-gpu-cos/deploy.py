@@ -43,7 +43,7 @@ def switch(record,manifest,rollback=False):
         if role=='cpu':
             spec=importlib.util.spec_from_file_location('editor_previous_deploy',Path(record['repo'])/'ops/editor-performance/deploy.py')
             helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
-            helper.idle(pid)
+            helper.idle(pid,separate_batch_workers=record.get('separate_batch_workers',False))
         else:
             # A frozen worker cannot claim a job between the idle check and TERM.
             work=Path('/data/ai-video-editing/work')

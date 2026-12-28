@@ -169,7 +169,12 @@ def claim(rt, *, batches=False):
                 "UPDATE catalog_imports SET status='failed',error='导入多次中断，请重试',updated=? WHERE status='downloading' AND expires<? AND attempts>=3",
                 (now, now),
             )
-        row = next_import(db, now, batches, ranks)
+            from .batch_queue import first
+            row = first(rt, db, "catalog_imports",
+                        "status='queued' OR (status='downloading' AND expires<? AND attempts<3)",
+                        now, "created,episode")
+        else:
+            row = next_import(db, now, batches, ranks)
         if not row:
             return None
         lease = ident("clip" if batches else "lease")
