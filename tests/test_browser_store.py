@@ -178,18 +178,71 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.items(ADMIN, "/proxies")[0]["bound_count"], 3)
         self.assertEqual(enter(LI), 409)
 
+    def test_fixed_ua_concurrent_create_and_replay(self):
+        def create(i):
+            return self.call((LI, YU, OTHER)[i % 3], "POST", "/profiles",
+                             name=f"test{i}", country="JP", ua="", request_id=f"ua-{i}")["profile"]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            profiles = list(pool.map(create, range(48)))
+        self.assertEqual(len({p["ua"] for p in profiles}), len(profiles))
+        for profile in profiles:
+            self.assertIn("Linux x86_64", profile["ua"])
+            self.assertRegex(profile["ua"], r" Chrome/\d+\.0\.\d+\.\d+ Safari/537\.36$")
+        first = profiles[0]
+        self.assertEqual(first, create(0))
+        path = "/profiles/" + first["id"]
+        for ua in ("", first["ua"]):
+            self.assertEqual(first["ua"], self.call(LI, "PATCH", path, name="改名", ua=ua)["profile"]["ua"])
+        self.fails(409, LI, "PATCH", path, ua=profiles[1]["ua"])
+        self.assertEqual(first["ua"], Store(self.root).dispatch(LI, "GET", path)["profile"]["ua"])
+
+    def test_existing_profiles_get_one_assignment_and_keep_other_settings(self):
+        a = self.profile(self.proxy(), idle_minutes=30)
+        b = self.call(LI, "POST", "/profiles", name="草稿", country="DE")["profile"]
+        c = self.call(YU, "POST", "/profiles", name="未绑定", country="GB")["profile"]
+        d = self.call(YU, "POST", "/profiles", name="原配置", country="JP")["profile"]
+        with self.s._db(write=True) as db:
+            db.execute("UPDATE profiles SET ua='' WHERE id<>?", (d["id"],))
+            db.execute("UPDATE profiles SET ua='existing-custom' WHERE id=?", (d["id"],))
+        before = {p["id"]:p for p in self.items(ADMIN, "/profiles")}
+        self.s = Store(self.root)
+        self.assertEqual(self.s.assign_missing_uas(), 3)
+        after = {p["id"]:p for p in self.items(ADMIN, "/profiles")}
+        self.assertEqual(before[d["id"]], after[d["id"]])
+        for p in (a, b, c):
+            row = after[p["id"]]
+            self.assertTrue(row["ua"])
+            self.assertEqual(row, dict(before[p["id"]], ua=row["ua"], updated_at=row["updated_at"],
+                                       version=p["version"] + 1))
+        self.assertEqual(len({p["ua"] for p in after.values()}), 4)
+        self.s = Store(self.root)
+        self.assertEqual(self.s.assign_missing_uas(), 0)
+        self.assertEqual(after, {p["id"]:p for p in self.items(ADMIN, "/profiles")})
+        self.assertEqual(sum(e["action"] == "profile.ua_assign" for e in self.items(ADMIN, "/audit")), 3)
+
+    def test_ua_exhaustion_does_not_reuse_or_invalidate_existing_profiles(self):
+        with patch("features.browser_identities.store._UA_GROUPS", (("only-value",),)):
+            data = dict(name="first", country="US", request_id="once", ua="ignored-client-value")
+            saved = self.call(LI, "POST", "/profiles", **data)
+            self.assertEqual(saved["profile"]["ua"], "only-value")
+            self.fails(409, YU, "POST", "/profiles", name="second", country="JP")
+            self.assertEqual(self.call(LI, "POST", "/profiles", **data), saved)
+            self.assertEqual(self.items(ADMIN, "/profiles"), [saved["profile"]])
+
     def test_pending_configuration_and_idle_version(self):
         a, b = self.proxy(), self.proxy(2)
-        person = self.profile(a, idle_minutes=30, ua="one")
+        person = self.profile(a, idle_minutes=30)
+        fixed = person["ua"]
         pid = person["id"]
         path = "/profiles/" + pid
         active = self.call(LI, "POST", path + "/start")["profile"]
         self.assertEqual(active["state"], "starting")
         self.assertEqual(self.call(LI, "POST", path + "/start")["profile"], active)
         self.s.set_runtime(pid, "running")
-        self.call(LI, "PATCH", path, ua="two", proxy_id=b)
+        self.fails(409, LI, "PATCH", path, ua="two", proxy_id=b)
+        self.call(LI, "PATCH", path, proxy_id=b)
         self.assertFalse(self.s.idle_stop(pid, active["version"]))
-        self.assertEqual(self.s.runtime_config(pid)[0]["ua"], "one")
+        self.assertEqual(self.s.runtime_config(pid)[0]["ua"], fixed)
         self.assertEqual(self.s.runtime_config(pid)[1]["id"], a)
         self.assertEqual(self.s.runtime_config(pid)[1]["password"], SECRET)
         self.profile(b, YU)  # no reservation until confirmed stop
@@ -203,11 +256,12 @@ class StoreTests(unittest.TestCase):
         current = self.s.set_runtime(pid, "running")
         self.assertFalse(self.s.idle_stop(pid, current["version"]))
         self.call(ADMIN, "PATCH", "/proxies/" + b, max_bindings=2)
-        self.call(LI, "PATCH", path, ua="two", proxy_id=b)
+        self.call(LI, "PATCH", path, proxy_id=b)
         self.call(LI, "POST", path + "/stop")
         self.assertEqual(self.s.runtime_config(pid)[1]["id"], a)
         self.s.set_runtime(pid, "stopped")
-        self.assertEqual(self.s.runtime_config(pid)[0]["ua"], "two")
+        self.assertEqual(self.s.runtime_config(pid)[0]["ua"], fixed)
+        self.assertEqual(self.call(LI, "POST", path + "/start")["profile"]["ua"], fixed)
         self.assertEqual(self.s.runtime_config(pid)[1]["id"], b)
         self.assertEqual(self.items(ADMIN, "/proxies")[0]["bound_count"], 0)
 

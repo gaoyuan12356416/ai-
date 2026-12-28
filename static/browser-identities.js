@@ -174,8 +174,8 @@ async function edit(id, reapply = false) {
   const running = p && ["running","starting","stopping","unknown"].includes(p.state);
   $("content").innerHTML = `<form id="profileForm" class="panel form-panel">
     ${heading(p ? "身份配置" : "新建身份", p ? p.owner_name : "国家按账号所属地填写。",button("返回列表","section","profiles","link"))}
-    ${running ? '<div class="info">当前窗口继续使用原配置。UA 和代理修改将在正常停止后生效，目标代理名额届时重新检查。</div>' : ""}
-    ${p?.pending ? `<div class="between info amber">有待生效的修改。当前 UA 为 ${esc(p.ua || "Chrome 默认")}，当前出口为 ${esc(p.proxy_name || "未分配")}。${button("撤销待生效修改","discard",p.id,"small")}</div>` : ""}
+    ${running ? '<div class="info">代理修改将在当前窗口正常停止后生效，届时会重新检查目标代理的名额。</div>' : ""}
+    ${p?.pending ? `<div class="between info amber">代理修改待生效。当前出口为 ${esc(p.proxy_name || "未分配")}。${button("撤销待生效修改","discard",p.id,"small")}</div>` : ""}
     <div class="grid">
       ${field("身份名称",`<input id="name" required maxlength="80" placeholder="例如日语频道 01" value="${esc(p?.name)}">`)}
       ${field("账号所属国家",countrySelect(p?.country || "JP") + '<input id="countryCode" type="text" pattern="[A-Za-z]{2}" maxlength="2" placeholder="输入两位国家码" hidden>')}
@@ -189,7 +189,9 @@ async function edit(id, reapply = false) {
       </fieldset>
       <div class="wide info amber" id="placeNote" role="status" hidden></div>
       <label class="field wide" id="proxyBox">同国出口<select id="proxy"></select><small id="proxyHint"></small></label>
-      ${field("UA 字符串",`<input id="ua" maxlength="512" autocomplete="off" placeholder="留空使用 Chrome 默认" value="${esc(p?.pending?.ua ?? p?.ua ?? "")}">`)}
+      ${field("UA 字符串", p
+        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">已固定，每次打开都使用此 UA。</small>`
+        : `<input id="ua" readonly value="创建时随机分配" aria-describedby="uaHelp"><small id="uaHelp">每个身份的 UA 都不同，保存后固定。</small>`, Boolean(p))}
       ${field("运行策略",`<select id="policy">${choices({always:"默认常驻",idle:"空闲后关闭"},p?.idle_minutes ? "idle" : "always")}</select>`)}
       ${field("空闲时长（分钟）",`<input id="minutes" type="number" min="1" max="43200" step="1" value="${esc(p?.idle_minutes || 30)}"><small>最后一个操作页断开后开始计时</small>`)}
     </div>
@@ -240,7 +242,7 @@ function syncProfile() {
 }
 async function saveProfile() {
   const p = editor.profile;
-  const body = {name:$("name").value.trim(),ua:$("ua").value.trim(),idle_minutes:$("policy").value==="idle"?Number($("minutes").value):0,
+  const body = {name:$("name").value.trim(),idle_minutes:$("policy").value==="idle"?Number($("minutes").value):0,
     request_id:editor.nonce};
   const fresh = $("newIP").checked;
   const proxy = $("proxy").value;
@@ -450,7 +452,7 @@ function nodeDialog() {
 }
 function auditPage() {
   const names = {"node.create":"登记节点","node.enable":"启用节点","node.disable":"暂停出口节点","worker.pause":"暂停 CPU 节点分配","worker.resume":"恢复 CPU 节点分配","proxy.import":"导入代理",
-    "proxy.update":"更新代理","proxy.check":"检测出口","profile.create":"创建身份","profile.edit":"修改身份","profile.start":"启动身份",
+    "proxy.update":"更新代理","proxy.check":"检测出口","profile.create":"创建身份","profile.ua_assign":"为已有身份分配 UA","profile.edit":"修改身份","profile.start":"启动身份",
     "profile.stop":"停止身份","profile.idle_stop":"空闲停止","ip.pending":"新 IP 申请","ip.approved":"批准新 IP",
     "ip.rejected":"驳回申请","ip.cancelled":"撤回申请"};
   return heading("操作记录","按时间倒序，最多展示最近 300 条。")+(data.audit.length ?

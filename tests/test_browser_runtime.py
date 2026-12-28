@@ -128,7 +128,7 @@ class DockerSmoke(unittest.TestCase):
             requested, ua, creds, cookie = server.events.get(timeout=12)
             if requested == path:
                 break
-        self.assertEqual("DesktopQA-" + server.uid, ua)
+        self.assertEqual(server.expected_ua, ua)
         expected = base64.b64encode(f"{server.uid}:fixture".encode()).decode()
         self.assertEqual("Basic " + expected, creds)
         if path == "/status":
@@ -210,22 +210,28 @@ class DockerSmoke(unittest.TestCase):
                 await asyncio.gather(viewer.wait_closed(), control.wait_closed())
 
     def test_two_desktops_restart_and_verified_exit(self):
+        from features.browser_identities.store import Store
+
         with tempfile.TemporaryDirectory(dir=os.environ["BROWSER_DOCKER_TEST_ROOT"]) as root, \
                 fixture("a") as a, fixture("b") as b, contextlib.ExitStack() as cleanup:
-            service = runtime.Runtime(root)
+            store = Store(root)
+            actor = {"id": "fixture"}
+            service = runtime.Runtime(Path(root) / "profiles")
             profiles = {}
             for server in (a, b):
                 uid = server.uid
-                profile = {"id": uid, "ua": "DesktopQA-" + uid}
+                profile = store.dispatch(actor, "POST", "/profiles", {"name": uid, "country": "US"})["profile"]
+                server.expected_ua = profile["ua"]
+                pid = profile["id"]
                 proxy = dict(host="127.0.0.1", port=server.server_port,
                              username=uid, password="fixture")
-                cleanup.callback(service.stop, uid)
+                cleanup.callback(service.stop, pid)
                 started = service.ensure(profile, proxy)
                 self.assertEqual("running", started["state"])
                 ident = started["instance_id"]
-                self.assertEqual(ident, runtime.Runtime(root).ensure(profile, proxy)["instance_id"])
-                path, _, control = service.target(uid, False)
-                self.assertNotEqual(control, service.target(uid, True)[2])
+                self.assertEqual(ident, runtime.Runtime(service.root).ensure(profile, proxy)["instance_id"])
+                path, _, control = service.target(pid, False)
+                self.assertNotEqual(control, service.target(pid, True)[2])
                 with socket.socket(socket.AF_UNIX) as rfb:
                     rfb.settimeout(5)
                     rfb.connect(path)
@@ -235,13 +241,16 @@ class DockerSmoke(unittest.TestCase):
                 self.assertFalse(info["HostConfig"]["Privileged"])
                 self.assertFalse(info["NetworkSettings"]["Ports"])
                 self.visit(ident, server, "/login")
-                profiles[uid] = (ident, profile, proxy)
-            self.assertNotEqual(service.target("a", True)[0], service.target("b", True)[0])
+                profiles[uid] = (ident, pid, proxy)
+            self.assertNotEqual(a.expected_ua, b.expected_ua)
+            self.assertNotEqual(service.target(profiles["a"][1], True)[0], service.target(profiles["b"][1], True)[0])
             for server in (a, b):
                 self.visit(profiles[server.uid][0], server, "/status")
-            self.assertFalse(service.stop("a")["running"])
-            self.assertEqual(profiles["b"][0], service.inspect("b")["instance_id"])
-            old, profile, proxy = profiles["a"]
+            old, pid, proxy = profiles["a"]
+            self.assertFalse(service.stop(pid)["running"])
+            self.assertEqual(profiles["b"][0], service.inspect(profiles["b"][1])["instance_id"])
+            profile = Store(root).dispatch(actor, "GET", "/profiles/" + pid)["profile"]
+            self.assertEqual(a.expected_ua, profile["ua"])
             second = service.ensure(profile, proxy)["instance_id"]
             self.assertNotEqual(old, second)
             self.visit(second, a, "/status")

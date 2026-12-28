@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import secrets
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -88,6 +89,25 @@ def hidden():
 
 def as_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+# Offline Chrome releases, grouped by preference. No profile identifiers in headers.
+_UA_TEMPLATE = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/{} Safari/537.36")
+_UA_GROUPS = tuple(
+    tuple(_UA_TEMPLATE.format(version) for version in group.split())
+    for group in Path(__file__).with_name("chrome_versions.txt").read_text(encoding="ascii").strip().split("\n\n")
+)
+
+
+def _new_ua(db):
+    """Reserve via the caller's profile write in the same BEGIN IMMEDIATE."""
+    used = {row[0] for row in db.execute("SELECT ua FROM profiles")}
+    for group in _UA_GROUPS:
+        available = [ua for ua in group if ua not in used]
+        if available:
+            return secrets.choice(available)
+    raise DomainError(409, "可用 UA 已全部分配，请联系管理员补充 Chrome 版本")
 
 
 SCHEMA = """
@@ -177,6 +197,17 @@ class Store:
             db.executescript(SCHEMA)
             if not any(c["name"] == "protocol" for c in db.execute("PRAGMA table_info(nodes)")):
                 db.execute("ALTER TABLE nodes ADD COLUMN protocol TEXT NOT NULL DEFAULT 'http'")
+
+    def assign_missing_uas(self):
+        """One-time upgrade for existing identities. Safe to repeat without reassigning."""
+        with self._db(write=True) as db:
+            missing = db.execute("SELECT id,tenant FROM profiles WHERE ua='' ORDER BY created_at,id").fetchall()
+            for row in missing:
+                db.execute("UPDATE profiles SET ua=?,version=version+1,updated_at=? WHERE id=?",
+                           (_new_ua(db), now(), row["id"]))
+                self._log(db, {"id": "system", "name": "系统", "tenant": row["tenant"]},
+                          "profile.ua_assign", row["id"])
+            return len(missing)
 
     @contextmanager
     def _db(self, write=False, init=False):
@@ -538,7 +569,7 @@ class Store:
             item = uid()
             db.execute("INSERT INTO profiles(id,tenant,owner_id,owner_name,name,country,ua,idle_minutes,"
                        "state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                       (item, tenant, actor["id"], actor.get("name") or "", name, cc, "", 0,
+                       (item, tenant, actor["id"], actor.get("name") or "", name, cc, _new_ua(db), 0,
                         "unassigned", now(), now()))
         old = self._profile(db, item, actor)
         if not create and "version" in data:
@@ -553,7 +584,9 @@ class Store:
 
         pending = {} if data.get("discard_pending") else old["pending"] or {}
         target = pending.get("proxy_id", old["proxy_id"])
-        ua = string(data.get("ua", pending.get("ua", old["ua"])), 512, "UA")
+        # An older form may echo the value it loaded or the old blank default.
+        if not create and data.get("ua"):
+            require(data["ua"] == old["ua"], "UA 已固定，不能更改，请刷新后重试", 409)
         if mode == "existing":
             target = data.get("proxy_id")
             require(target, "请选择已有出口")
@@ -569,14 +602,15 @@ class Store:
         pending = None
         state, detail = old["state"], old["detail"]
         if active:
-            if (target, ua) != (old["proxy_id"], old["ua"]):
-                pending = as_json({"proxy_id": target, "ua": ua})
-            target, ua = old["proxy_id"], old["ua"]
+            if target != old["proxy_id"]:
+                # Older managers also read 'ua' from pending during a code rollback.
+                pending = as_json({"proxy_id": target, "ua": old["ua"]})
+            target = old["proxy_id"]
         elif target != old["proxy_id"] or cc != old["country"]:
             state, detail = ("stopped" if target else "unassigned"), ""
-        db.execute("UPDATE profiles SET name=?,country=?,ua=?,proxy_id=?,idle_minutes=?,pending=?,"
+        db.execute("UPDATE profiles SET name=?,country=?,proxy_id=?,idle_minutes=?,pending=?,"
                    "state=?,detail=?,version=version+?,updated_at=? WHERE id=?",
-                   (name, cc, ua, target, idle, pending, state, detail, int(not create), now(), item))
+                   (name, cc, target, idle, pending, state, detail, int(not create), now(), item))
         self._log(db, actor, "profile.create" if create else "profile.edit", item)
         new_id = self._new_request(db, actor, self._profile(db, item)) if mode == "new" else None
         if token:
@@ -699,7 +733,7 @@ class Store:
                 "未知运行状态")
         with self._db(write=True) as db:
             profile = self._profile(db, profile_id)
-            target, ua, pending = profile["proxy_id"], profile["ua"], profile["pending"]
+            target, pending = profile["proxy_id"], profile["pending"]
             desired = profile["desired"]
             # Show only safe messages (never raw exception bodies, URLs or credentials).
             detail = str(detail or "")
@@ -714,15 +748,15 @@ class Store:
                     # Old binding persists; a fresh explicit choice or discard is required.
                     desired, detail = "stopped", "待生效的出口不可用或已满，请改选或取消修改"
                 else:
-                    target, ua, pending = pending["proxy_id"], pending["ua"], None
+                    target, pending = pending["proxy_id"], None
             if state == "stopped" and not target:
                 state = "unassigned"
             if state in ("starting", "running") and desired == "stopped":
                 state = "stopping"
             if (profile["state"], profile["desired"], profile["detail"], profile["pending"]) != (
                     state, desired, detail, pending):
-                db.execute("UPDATE profiles SET state=?,desired=?,detail=?,proxy_id=?,ua=?,pending=?,"
+                db.execute("UPDATE profiles SET state=?,desired=?,detail=?,proxy_id=?,pending=?,"
                            "version=version+?,updated_at=? WHERE id=?",
-                           (state, desired, detail, target, ua, as_json(pending) if pending else None,
+                           (state, desired, detail, target, as_json(pending) if pending else None,
                             int(pending != profile["pending"]), now(), profile_id))
             return self._profile(db, profile_id)

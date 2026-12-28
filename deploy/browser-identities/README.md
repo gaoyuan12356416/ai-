@@ -1,5 +1,12 @@
 # 浏览器身份首版部署
 
+## 2026 年 12 月 28 日固定 UA 更新
+
+- 新建身份（含草稿、已有出口和新 IP 申请）在写入身份的同一事务内随机选择尚未占用的 Linux 桌面 Chrome UA。请求重试按原回执返回。配置页可查看和复制完整值。改名、改代理、重开及服务重启均沿用保存值。只设置 UA 字符串，浏览器内核和其他指纹不变。
+- `features/browser_identities/chrome_versions.txt` 是离线版本清单。首组选取运行镜像对应主版本的 Linux 稳定版，后续按主版本从新到旧分组，空行分隔。来源为 [Linux 稳定版本](https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions?pageSize=250) 和 [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/known-good-versions.json)，保留 140 至 159 的不重复版本。升级镜像时更新此清单，保留历史已分配值。候选全部占用时只拒绝新建，不重复使用其他身份的 UA。
+- 此次从 `a372a535` 升级，并沿用 `d968ca39` 的导航版本。将 GitHub 的新提交解包到数据盘 `/mnt/data-disk/browser-identities/releases/<完整提交>`。验证独立测试身份的请求头和重开后 Cookie。仅在该模块没有运行中的身份和控制连接时，从该发布目录运行 `bash deploy/browser-identities/release-ua.sh apply`。只给原来 UA 为空的身份补值，保留其余配置和登录资料。该操作会切换独立管理服务和两份静态页面，主 API 和调度不用重启。
+- 备份位于 `/mnt/data-disk/browser-identities/backups/<完整提交>/`。在同一个新发布目录执行 `bash deploy/browser-identities/release-ua.sh rollback` 可切回原代码和页面。保留最新身份库、操作记录、既有 UA 和绑定，禁止整库覆盖。旧版本也能读取已分配 UA，但不再自动给新身份分配。
+
 ## 范围
 
 在现有 AI 后台提供 /browser-identities.html。登录采用现有飞书会话，管理员可在用户管理分配“浏览器身份”权限。员工默认无权，授权后只可管理自己的身份。管理员可旁观或显式接管。云账号、SDK、订单执行器和网络资源都没有接入生产。审批通过停在待开通。不要把已审批视为真实出口。
