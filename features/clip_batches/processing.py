@@ -2,11 +2,12 @@
 
 import json
 import logging
+import os
 import threading
 import time
 from collections import Counter
 
-from ai_video_editing import output_storage, youtube_material as delivery
+from ai_video_editing import catalog_imports, output_storage, source_jobs, youtube_material as delivery
 from ai_video_editing.runtime import check, owner, packed
 from ai_video_editing.youtube_material_io import MaterialIO, resolve_drama
 from .engine import Engine, _outputs
@@ -352,12 +353,23 @@ class Coordinator:
                 LOG.error("Coordinator %s: %s", job.__name__, type(exc).__name__)
                 self.stop.wait(5)
 
+    def analyze(self):
+        return source_jobs.execute_one(self.rt, batches=True)
+
+    def download(self):
+        job = catalog_imports.claim(self.rt, batches=True)
+        if not job:
+            return False
+        catalog_imports.process(self.rt, self.store.sources.cat, job)
+        return True
+
     def start(self):
         self.threads = [
             threading.Thread(target=self.run, args=(job,), name=job.__name__)
             for job in (
-                self.step,
-                self.step,
+                *([self.step] * max(2, min(8, int(os.getenv("CLIP_TARGET_WORKERS", "2"))))),
+                *([self.download] * max(0, min(16, int(os.getenv("CLIP_DOWNLOAD_WORKERS", "0"))))),
+                *([self.analyze] * max(0, min(24, int(os.getenv("CLIP_SOURCE_WORKERS", "0"))))),
                 self.poll,
                 self.reconcile_renders,
                 self.prepare,

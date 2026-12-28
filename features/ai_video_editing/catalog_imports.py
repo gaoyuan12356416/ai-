@@ -64,6 +64,12 @@ def submit(rt, actor, body):
         return submit_rows(db, actor, body)
 
 
+def queue_limit(who):
+    if who.startswith('["clip-batches:'):
+        return max(20, min(240, int(os.getenv("CLIP_IMPORT_QUEUE", "20"))))
+    return 20
+
+
 def submit_rows(db, actor, body):
     product, key, numbers = body.get("product"), body.get("key"), body.get("episodes")
     decode_key(key, product)
@@ -88,9 +94,9 @@ def submit_rows(db, actor, body):
         ).fetchone()
         if not previous:
             check(
-                active < 20,
+                active < queue_limit(who),
                 "catalog_queue_full",
-                "已有 20 集正在导入，请等待完成",
+                f"已有 {queue_limit(who)} 集正在导入，请等待完成",
                 429,
             )
             active += 1
@@ -131,7 +137,7 @@ def retry(rt, actor, jid):
             "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading')",
             (owner(actor),),
         ).fetchone()[0]
-        check(active < 20, "catalog_queue_full", "导入队列已满", 429)
+        check(active < queue_limit(owner(actor)), "catalog_queue_full", "导入队列已满", 429)
         db.execute(
             "UPDATE catalog_imports SET status='queued',stage='queued',error='',attempts=0,bytes=0,total=0,speed=0,updated=? WHERE id=?",
             (time.time(), jid),
@@ -139,16 +145,19 @@ def retry(rt, actor, jid):
     return {"ok": True}
 
 
-def claim(rt):
+def claim(rt, *, batches=False):
     now = time.time()
     with rt.db(True) as db:
-        db.execute(
-            "UPDATE catalog_imports SET status='failed',error='导入多次中断，请重试',updated=? WHERE status='downloading' AND expires<? AND attempts>=3",
-            (now, now),
-        )
+        if not batches:
+            db.execute(
+                "UPDATE catalog_imports SET status='failed',error='导入多次中断，请重试',updated=? WHERE status='downloading' AND expires<? AND attempts>=3",
+                (now, now),
+            )
         row = db.execute(
-            "SELECT * FROM catalog_imports WHERE status='queued' OR (status='downloading' AND expires<? AND attempts<3) ORDER BY created,episode LIMIT 1",
-            (now,),
+            """SELECT * FROM catalog_imports
+               WHERE (status='queued' OR (status='downloading' AND expires<? AND attempts<3))
+                 AND (?=0 OR owner LIKE ?) ORDER BY created,episode LIMIT 1""",
+            (now, batches, '["clip-batches:%'),
         ).fetchone()
         if not row:
             return None

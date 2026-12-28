@@ -5,7 +5,9 @@ Keep the original initiator separately for product intake. Every step returns
 JSON state, and each render wave is recoverable from the editor DB itself.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 import json
 import logging
 import sqlite3
@@ -31,7 +33,7 @@ LOG = logging.getLogger(__name__)
 
 
 def fill_import_slots(rt, actor, target, episodes):
-    """Use free places for a started full-series target, up to one page ahead.
+    """Use free places for a started full-series target, in episode order.
 
     Regular page submission is atomic. A full 12-episode page otherwise needs
     12 places to open simultaneously, and can lose them to a fresh title.
@@ -43,13 +45,14 @@ def fill_import_slots(rt, actor, target, episodes):
             "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading')",
             (who,),
         ).fetchone()[0]
-        if active >= 20:
+        limit = catalog_imports.queue_limit(who)
+        if active >= limit:
             return
         existing = {r[0] for r in db.execute(
             "SELECT episode FROM catalog_imports WHERE owner=? AND product=? AND source_key=?",
             (who, target["catalog"], target["key"]),
         )}
-        missing = [n for n in episodes if n not in existing][:20 - active]
+        missing = [n for n in episodes if n not in existing][:min(20, limit - active)]
         if missing:
             catalog_imports.submit_rows(
                 db, actor, dict(product=target["catalog"], key=target["key"], episodes=missing)
@@ -410,9 +413,10 @@ class Engine:
             self._carry(config, state, page, width)
             return ""
 
-        if strategy and (start or state["jobs"]) and state.get("planning") != ticket["operation_id"]:
+        lookahead = max(1, min(6, int(os.getenv("CLIP_LOOKAHEAD_PAGES", "1"))))
+        if strategy and (start or state["jobs"]) and (lookahead > 1 or state.get("planning") != ticket["operation_id"]):
             try:
-                fill_import_slots(rt, actor, target, episodes[start:end + width])
+                fill_import_slots(rt, actor, target, episodes[start:end + lookahead * width])
             except (runtime.Fault, sqlite3.Error) as exc:
                 LOG.warning("Lookahead skipped for %s (%s)", target["id"], type(exc).__name__)
         if not strategy or state.get("planning") != ticket["operation_id"]:
@@ -445,22 +449,30 @@ class Engine:
 
         selected = state["carry"] + page
         if strategy:
-            # Checkpoint one episode at a time. No first-page render can consume
-            # the requested quota before later paid episodes have been seen.
+            # Only the coordinator mutates the checkpoint. Keep episode order
+            # regardless of which inference finishes first.
             screens = state.setdefault("screens", {})
-            for ep in page:
-                key = str(ep)
-                if key in state["skipped"] or key in screens:
-                    continue
-                try:
-                    screens[key] = strategy.screen(rt, actor, source(ep))
-                except (SmartError, runtime.Fault, ValueError, OSError) as exc:
-                    if getattr(exc, "status", None) in (429, 502, 503, 504):
-                        attempts = state.setdefault("screen_attempts", {})
-                        attempts[key] = attempts.get(key, 0) + 1
-                        if attempts[key] < 3:
-                            return f"AI 选段 · 第{ep}集筛选重试"
-                    state["skipped"][key] = f"第{ep}集：" + getattr(exc, "message", "画面筛选失败")[:100]
+            width_screen = max(1, min(12, int(os.getenv("CLIP_SCREEN_WORKERS", "1"))))
+            pending = [ep for ep in page if str(ep) not in state["skipped"] and str(ep) not in screens]
+            if pending:
+                retry = None
+                with ThreadPoolExecutor(max_workers=width_screen) as pool:
+                    work = [(ep, pool.submit(lambda n: strategy.screen(rt, actor, source(n)), ep))
+                            for ep in pending[:width_screen]]
+                    for ep, future in work:
+                        key = str(ep)
+                        try:
+                            screens[key] = future.result()
+                        except (SmartError, runtime.Fault, ValueError, OSError) as exc:
+                            if getattr(exc, "status", None) in (429, 502, 503, 504):
+                                attempts = state.setdefault("screen_attempts", {})
+                                attempts[key] = attempts.get(key, 0) + 1
+                                if attempts[key] < 3:
+                                    retry = retry or ep
+                                    continue
+                            state["skipped"][key] = f"第{ep}集：" + getattr(exc, "message", "画面筛选失败")[:100]
+                if retry:
+                    return f"AI 选段 · 第{retry}集筛选重试"
                 label = "剧情高光" if strategy is dw_highlight else "亲密戏"
                 return f"AI 选段 · {label}筛选 {len(screens) + len(state['skipped'])}/{len(episodes)}"
             if end < len(episodes):

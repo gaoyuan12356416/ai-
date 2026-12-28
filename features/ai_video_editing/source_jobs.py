@@ -15,7 +15,7 @@ from .smart_common import encode
 LOG = logging.getLogger(__name__)
 VERSION = 'smart-v2-emotion/source-v1'
 LEASE = 120
-_vision = threading.Lock()
+_vision = threading.BoundedSemaphore(max(1, min(32, int(os.getenv('CLIP_MODEL_SLOTS', '1')))))
 _metrics = threading.local()
 _threads = {}
 _lock = threading.Lock()
@@ -94,14 +94,21 @@ def read(rt, actor, jid):
     return dict(row)
 
 
-def claim(rt):
+def claim(rt, *, batches=False):
     from .smart_api import transaction
     now = time.time()
     with transaction(rt) as db:
-        if db.execute("SELECT count(*) FROM editor_source_jobs WHERE status='running' AND expires>?",(now,)).fetchone()[0] >= 2:
+        if not batches and db.execute("SELECT count(*) FROM editor_source_jobs WHERE status='running' AND expires>?",(now,)).fetchone()[0] >= 2:
             return None
-        db.execute("UPDATE editor_source_jobs SET status='failed',error='解析多次中断，请重试该素材',lease='',expires=0,updated=? WHERE status='running' AND expires<? AND attempts>=3",(now,now))
-        row = db.execute("SELECT * FROM editor_source_jobs WHERE status='queued' OR (status='running' AND expires<? AND attempts<3) ORDER BY created,id LIMIT 1",(now,)).fetchone()
+        prefix = '["clip-batches:%'
+        if batches and db.execute("SELECT 1 FROM editor_source_jobs WHERE status='queued' AND owner NOT LIKE ? LIMIT 1", (prefix,)).fetchone():
+            # Leave room for the interactive editor's two original workers.
+            return None
+        if not batches:
+            db.execute("UPDATE editor_source_jobs SET status='failed',error='解析多次中断，请重试该素材',lease='',expires=0,updated=? WHERE status='running' AND expires<? AND attempts>=3",(now,now))
+        row = db.execute("""SELECT * FROM editor_source_jobs
+            WHERE (status='queued' OR (status='running' AND expires<? AND attempts<3))
+              AND (?=0 OR owner LIKE ?) ORDER BY created,id LIMIT 1""",(now,batches,prefix)).fetchone()
         if not row:
             return None
         token = uuid.uuid4().hex
@@ -125,9 +132,9 @@ def notify(rt):
             event.set()
 
 
-def execute_one(rt):
+def execute_one(rt, *, batches=False):
     from . import smart_api
-    job = claim(rt)
+    job = claim(rt, batches=True) if batches else claim(rt)
     if not job:
         return False
     tenant,user = json.loads(job['owner'])
@@ -150,7 +157,18 @@ def execute_one(rt):
         root = Path(os.environ.get('AI_VIDEO_EDITING_SMART_WORK_ROOT') or (Path(rt.db_path).parent/'smart-work'))
         root.mkdir(parents=True,exist_ok=True,mode=0o700)
         with tempfile.TemporaryDirectory(prefix=job['id']+'-',dir=root) as folder:
-            result = smart_api.process_source(rt,actor,json.loads(job['snapshot']),folder)
+            for attempt in range(3 if batches else 1):
+                if attempt:
+                    LOG.warning('Retrying batch analysis %s attempt=%d', job['id'], attempt+1)
+                    time.sleep((4, 16)[attempt-1])
+                try:
+                    result = smart_api.process_source(rt,actor,json.loads(job['snapshot']),folder)
+                except Exception as exc:
+                    if batches and attempt < 2 and getattr(exc, 'status', None) in (429,502,503,504):
+                        continue
+                    raise
+                if result.get('engine') == 'multimodal':
+                    break
     except Exception as exc:
         status = 'failed'
         error = getattr(exc,'message','') or ('素材解析未完成，请重试该素材')
