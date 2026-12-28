@@ -1,5 +1,7 @@
 import hashlib
 import math
+import os
+import sys
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import shutil
@@ -11,6 +13,46 @@ from unittest.mock import patch
 
 from features.ai_video_editing import render_worker as worker
 from features.ai_video_editing.runtime import Runtime
+
+
+class EditorPriorityTests(unittest.TestCase):
+    def test_busy_encoder_is_admitted_but_low_memory_is_not(self):
+        with patch.dict(os.environ,AI_VIDEO_EDITING_ENCODER="h264_nvenc"), \
+             patch.object(worker.subprocess, "run") as query:
+            for output,expected in [("512, 100",True),("511, 0",False),("511, N/A",False),
+                                    ("12000, 99",True),("N/A, N/A",True)]:
+                query.return_value.stdout = output
+                self.assertEqual(worker.gpu_capacity_available(), expected)
+            query.side_effect = OSError("unavailable")
+            self.assertTrue(worker.gpu_capacity_available())
+
+    @unittest.skipUnless(os.name == "posix", "production uses POSIX record locks")
+    def test_signal_lasts_only_while_encoding_under_pressure(self):
+        check = ("import fcntl,sys; f=open(sys.argv[1],'rb')\n"
+                 "try: fcntl.lockf(f,fcntl.LOCK_SH|fcntl.LOCK_NB)\n"
+                 "except BlockingIOError: sys.exit(3)")
+        with tempfile.TemporaryDirectory() as temp:
+            marker = str(Path(temp) / "active")
+            def locked():
+                code = subprocess.call([sys.executable, "-c", check, marker])
+                self.assertIn(code, (0,3))
+                return code == 3
+            with patch.dict(os.environ, AI_VIDEO_EDITING_PRIORITY_FILE=marker), \
+                 patch.object(worker,"gpu_sample",side_effect=[(4096,30),(4096,100),(None,None)]):
+                with worker.encoder_priority(["ffprobe"]) as update:
+                    self.assertIsNone(update)
+                    self.assertFalse(Path(marker).exists())
+                with worker.encoder_priority(["ffmpeg","-c:v","h264_nvenc"]) as update:
+                    self.assertTrue(locked())
+                    for now,expected in ((1,False),(4,True),(7,False)):
+                        with patch.object(worker.time,"monotonic",return_value=now):
+                            update()
+                        self.assertEqual(locked(),expected)
+                with self.assertRaises(ValueError):
+                    with worker.encoder_priority(["h264_nvenc"]):
+                        self.assertTrue(locked())
+                        raise ValueError("failed encode")
+                self.assertFalse(locked())
 
 
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'needs ffmpeg and ffprobe')

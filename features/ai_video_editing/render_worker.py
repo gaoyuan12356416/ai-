@@ -1,5 +1,6 @@
 """Single-consumer portable FFmpeg worker for the independent AI video editor."""
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -60,9 +61,55 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
+@contextlib.contextmanager
+def encoder_priority(args):
+    """Let this host's background queue see contention only during an actual encode."""
+    path = os.getenv('AI_VIDEO_EDITING_PRIORITY_FILE')
+    if not path or 'h264_nvenc' not in args:
+        yield None
+        return
+    try:
+        import fcntl
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
+    except (OSError, ImportError) as exc:
+        LOG.warning('NVENC priority notification unavailable (%s)', type(exc).__name__)
+        yield None
+        return
+    # Only the renderer can take a write lock. A crash closes the descriptor;
+    # neither the existence nor the age of a marker can stall another worker.
+    with os.fdopen(fd, 'r+b') as handle:
+        active = False
+
+        def announce(busy):
+            nonlocal active
+            if busy == active:
+                return
+            try:
+                if busy:
+                    os.fchmod(fd, 0o644)  # renderer uses UMask=0077
+                fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB if busy else fcntl.LOCK_UN)
+                active = busy
+            except OSError as exc:
+                LOG.warning('NVENC priority signal skipped (%s)', type(exc).__name__)
+
+        # Give the encoder the next start, then allow background work whenever
+        # there is capacity. Probes never delay other hosts or grant a lease.
+        announce(True)
+        next_sample = 0
+
+        def update():
+            nonlocal next_sample
+            if time.monotonic() >= next_sample:
+                next_sample = time.monotonic() + 2
+                _, usage = gpu_sample()
+                announce(usage is not None and usage >= 90)
+
+        yield update
+
+
 def run_tool(args, stopped=None, timeout=3600):
     deadline = time.monotonic() + timeout
-    with tempfile.TemporaryFile() as log:
+    with tempfile.TemporaryFile() as log, encoder_priority(args) as priority_update:
         with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log) as proc:
             while True:
                 try:
@@ -75,6 +122,8 @@ def run_tool(args, stopped=None, timeout=3600):
                         if stopped and stopped.is_set():
                             raise LeaseLost()
                         raise RenderError('媒体处理超时')
+                    if priority_update:
+                        priority_update()
             if proc.returncode:
                 # Keep driver and codec diagnostics local; never expose input paths.
                 log.seek(0, 2)
@@ -419,6 +468,7 @@ def run_job(api, job, root, encoder, ffmpeg, ffprobe):
         upload_saved(api, folder)
         keep = False
         LOG.info('render completed task=%s frames=%d sha256=%s', tid, meta['frames'], meta['sha256'])
+        return True
     except LeaseLost:
         keep = False
     except (TransferError, OSError) as exc:
@@ -464,19 +514,24 @@ def reconcile(api, root):
         shutil.rmtree(folder)
 
 
-def gpu_capacity_available():
-    # NVENC is a dedicated engine. Check its load and available framebuffer
-    # before claiming; do not suspend unrelated CUDA training or other jobs.
-    if os.environ.get('AI_VIDEO_EDITING_ENCODER', 'h264_nvenc') != 'h264_nvenc':
-        return True
+def gpu_sample():
     try:
         sample = subprocess.run(['nvidia-smi', '-i', '0', '--query-gpu=memory.free,utilization.encoder',
                                  '--format=csv,noheader,nounits'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                text=True, timeout=4, check=True)
-        memory, usage = sample.stdout.strip().split(',')[:2]
-        return int(memory.strip()) >= 512 and (not usage.strip().isdigit() or int(usage.strip()) < 90)
+                                text=True, timeout=2, check=True)
+        memory, _, usage = sample.stdout.strip().partition(',')
+        return int(memory), int(usage) if usage.strip().isdigit() else None
     except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+
+
+def gpu_capacity_available():
+    # Other sessions' NVENC load must never starve the single editor consumer.
+    # Keep the existing framebuffer floor and best-effort monitoring behavior.
+    if os.environ.get('AI_VIDEO_EDITING_ENCODER', 'h264_nvenc') != 'h264_nvenc':
         return True
+    memory, _ = gpu_sample()
+    return memory is None or memory >= 512
 
 
 def main():
@@ -500,18 +555,20 @@ def main():
                           'https://ai.yingliangads.com/api/ai-video-editing/internal'), token_file.read_text().strip(),
                           output_store=worker_client())
         while not draining.is_set():
+            completed = False
             try:
                 reconcile(api, root)
                 job = api.post('/claim').get('item') if gpu_capacity_available() else None
                 if job:
-                    run_job(api, job, root, os.environ.get('AI_VIDEO_EDITING_ENCODER', 'h264_nvenc'),
-                            os.environ.get('AI_VIDEO_EDITING_FFMPEG', '/usr/bin/ffmpeg'),
-                            os.environ.get('AI_VIDEO_EDITING_FFPROBE', '/usr/bin/ffprobe'))
+                    completed = run_job(api, job, root, os.environ.get('AI_VIDEO_EDITING_ENCODER', 'h264_nvenc'),
+                                        os.environ.get('AI_VIDEO_EDITING_FFMPEG', '/usr/bin/ffmpeg'),
+                                        os.environ.get('AI_VIDEO_EDITING_FFPROBE', '/usr/bin/ffprobe'))
             except Exception as exc:
                 LOG.warning('worker cycle deferred (%s)', type(exc).__name__)
             if args.once:
                 return
-            draining.wait(5)
+            if not completed:
+                draining.wait(5)
 
 
 if __name__ == '__main__':
