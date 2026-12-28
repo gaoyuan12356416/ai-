@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from ai_video_editing import catalog_imports, source_jobs, runtime
 from clip_batches import media_bridge
+from clip_batches import archive_sources
 
 
 class BatchCapacityTest(unittest.TestCase):
@@ -56,6 +57,29 @@ class BatchCapacityTest(unittest.TestCase):
                     media_bridge.authenticate(headers)
             self.assertEqual('hk1', media_bridge.authenticate(
                 {'X-Clip-Node':'hk1','Authorization':'Bearer test-token'}))
+
+    def test_cpu_copy_scope_and_digest(self):
+        aid = 'aa_' + 'a'*32
+        data = b'existing-original'
+        path = self.rt.root/'uploads'/(aid+'.mp4')
+        path.write_bytes(data)
+        self.rt.cloud = Mock()
+        with self.rt.db(True) as db:
+            db.execute("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?)", (aid,self.batch,'s','d',1,
+                hashlib.sha256(data).hexdigest(),'{}',1))
+            db.execute("""INSERT INTO catalog_imports
+                (id,owner,product,source_key,episode,status,asset_id,created,updated)
+                VALUES ('1',?,'dramawave','key',1,'ready',?,0,0)""",(self.batch,aid))
+        self.assertEqual([],archive_sources.local_rows(self.rt,self.batch,{('dramawave','key',2)}))
+        selected = {('dramawave','key',1)}
+        row = archive_sources.local_rows(self.rt,self.batch,selected)[0]
+        with patch.object(archive_sources,'object_info',side_effect=[dict(stored=True),dict(key='f')]):
+            self.assertEqual(1,archive_sources.archive(self.rt,row))
+        self.assertEqual(data,path.read_bytes())
+        self.assertEqual([],archive_sources.local_rows(self.rt,self.batch,selected))
+        path.write_bytes(b'changed')
+        with self.assertRaises(runtime.Fault):
+            archive_sources.archive(self.rt,row)
 
     def test_node_lease_and_private_receipt(self):
         with self.rt.db(True) as db:
