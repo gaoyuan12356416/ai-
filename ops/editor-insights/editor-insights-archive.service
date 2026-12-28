@@ -1,0 +1,20 @@
+[Unit]
+Description=Resume optional historical acquisition and remarketing archive
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/editor-insights
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/editor-insights/staging
+Environment=PYTHONPATH=/mnt/data-disk/editor-insights/packages
+Environment=TZ=Asia/Shanghai
+ExecStart=/usr/bin/python3 -B -u @SOURCE@/ops/editor-insights/split.py
+Nice=12
+TimeoutStartSec=infinity
+Restart=on-failure
+RestartSec=900
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

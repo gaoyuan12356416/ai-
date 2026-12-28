@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh editor analytics partitions and effective-dated Feishu groups
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/editor-insights
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/editor-insights/staging
+Environment=PYTHONPATH=/mnt/data-disk/editor-insights/packages
+Environment=TZ=Asia/Shanghai
+ExecStart=/usr/bin/python3 -B -u @SOURCE@/ops/editor-insights/snapshot.py
+Nice=8
+TimeoutStartSec=infinity
+UMask=0027

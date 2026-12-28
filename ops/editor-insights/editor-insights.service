@@ -1,0 +1,23 @@
+[Unit]
+Description=Editor and operations group report
+After=network.target
+RequiresMountsFor=/mnt/data-disk/editor-insights
+
+[Service]
+User=editor-insights
+Group=editor-insights
+WorkingDirectory=/mnt/data-disk/editor-insights/state
+Environment=PYTHONPATH=/mnt/data-disk/editor-insights/packages
+Environment=TZ=Asia/Shanghai
+ExecStart=/usr/bin/python3 -B -u @SOURCE@/ops/editor-insights/server.py
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/mnt/data-disk/editor-insights/state
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

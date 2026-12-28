@@ -43,7 +43,7 @@ def options():
     meta=edition()
     rev=teams.revision()
     meta.update(teams=sorted({teams.NONE}|{r['team'] for r in teams.records(rev)}),revision=rev,
-                sync=read(DATA/'teams.json',{}),status=read(DATA/'status.json',{}),
+                split=read(DATA/'split'/'range.json'),sync=read(DATA/'teams.json',{}),status=read(DATA/'status.json',{}),
                 stale=(datetime.now()-datetime.fromisoformat(meta['updated'])).total_seconds()>7200)
     return meta
 
@@ -87,7 +87,7 @@ def view_days(db,folder,f):
     days=folder/'days'
     if kind!='0':
         days=DATA/'split'/kind
-        info=read(days/'range.json',{})
+        info=read(days.parent/'range.json',{})
         if not info or f['from']<info['start'] or f['to']>info['end']:
             raise ValueError('旧版新增和再营销数据未覆盖所选日期，请选择统一口径或调整日期')
     chosen=sorted(p.as_posix() for p in days.glob('*.parquet') if f['from']<=p.stem<=f['to'])

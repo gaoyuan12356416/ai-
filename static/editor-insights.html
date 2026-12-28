@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>剪辑师与运营组统计 · AI 自动后台</title>
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
+  <link rel="stylesheet" href="/editor-insights.css?v=20261228a">
+  <script defer src="/ui-topbar.js?v=128bb66e533b"></script>
+  <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
+  <script defer src="/editor-insights.js?v=20261228a"></script>
+</head>
+<body>
+<div class="layout">
+  <aside id="sidebar" class="sidebar">
+    <a class="brand" href="/"><b>AI</b><span>AI 自动后台<small>创作与运营工作台</small></span></a>
+    <nav id="quickNav" class="nav" aria-label="功能导航"></nav>
+  </aside>
+  <button id="mask" aria-label="收起导航" hidden></button>
+  <main>
+    <header class="topbar">
+      <div>
+        <div class="line"><button id="menu" aria-controls="sidebar" aria-expanded="false">☰ 导航</button><h1>剪辑师与运营组统计</h1></div>
+        <p id="asof" class="muted">素材效果报表 · 每小时更新</p>
+      </div>
+      <div class="top-actions">
+        <div id="userCard" class="user-card"></div>
+        <button id="refresh">刷新</button><button id="authButton">登录</button>
+      </div>
+    </header>
+    <p role="status" id="access" class="card message">正在确认登录状态…</p>
+    <div id="workspace" hidden>
+      <div id="notice" role="status" hidden></div>
+      <form id="filters" class="card">
+        <div class="line between">
+          <div class="line dates"><h2>查询条件</h2><div class="line shortcuts" id="shortcuts">
+            <button type="button" data-range="1">今日</button><button type="button" data-range="7">近 7 天</button>
+            <button type="button" data-range="30">近 30 天</button><button type="button" data-range="month">本月</button>
+            <button type="button" data-range="prev">上月</button>
+          </div></div>
+          <div class="line">
+            <button type="button" class="link" id="explain">统计口径</button>
+            <button type="button" class="link" id="manage" hidden>运营组维护</button>
+          </div>
+        </div>
+        <div class="grid">
+          <div class="field wide"><span>统计时间</span><div class="datepair"><input type="date" id="from" required aria-label="统计开始日期"><span>至</span><input type="date" id="to" required aria-label="统计结束日期"></div></div>
+          <div class="field wide"><span>素材创建时间 <button type="button" class="link tiny" id="clearDates">清空</button></span><div class="datepair"><input type="date" id="madeFrom" aria-label="创建开始日期"><span>至</span><input type="date" id="madeTo" aria-label="创建结束日期"></div></div>
+          <div class="field multi" id="editors" data-label="剪辑师"></div>
+          <div class="field multi" id="teams" data-label="运营组"></div>
+          <label class="field">资源 ID<input id="series" placeholder="可输入多个 ID"></label>
+          <label class="field">Content ID<input id="content" placeholder="可输入多个 ID"></label>
+          <div class="field multi" id="languages" data-label="语言"></div>
+          <div class="field multi" id="products" data-label="素材产品"></div>
+          <div class="field multi" id="apps" data-label="投放产品"></div>
+          <div class="field multi" id="platforms" data-label="平台"></div>
+          <label class="field wide">素材名关键词<input id="words" placeholder="用逗号隔开，如 迭代，跑量迭代"></label>
+          <label class="field">分组维度<select id="group"><option value="editor">剪辑师与运营组</option><option value="team">运营组汇总</option><option value="initiator">发起人</option></select></label>
+          <div class="line actions"><button type="button" id="more" class="link" aria-expanded="false">更多筛选 ▾</button><button type="button" id="reset">重置</button><button type="submit" id="search" class="primary">查询</button></div>
+        </div>
+        <div class="grid advanced" id="advanced" hidden>
+          <label class="field">短剧标题<input id="title" placeholder="包含文字"></label>
+          <div class="field multi" id="rounds" data-label="短剧类型"></div>
+          <div class="field multi" id="statuses" data-label="上架状态"></div>
+          <div class="field multi" id="owner" data-label="优化负责组"></div>
+          <div class="field multi" id="op" data-label="运营负责组"></div>
+          <label class="field">素材标签<input id="tag" placeholder="标签或关键词"></label>
+          <div class="field multi" id="events" data-label="投放类型"></div>
+          <div class="field multi" id="optimizers" data-label="优化师"></div>
+          <div class="field multi" id="adtypes" data-label="广告类型"></div>
+          <label class="field wide">数据类型<select id="dataType"><option value="0">统一</option><option value="1">新增</option><option value="2">再营销</option></select></label>
+          <span class="muted" id="splitNote"></span>
+        </div>
+      </form>
+      <p id="error" role="alert" hidden></p>
+      <section id="results" class="card">
+        <div class="line between resultsHead">
+          <div class="line"><h2>统计结果</h2><span id="summary" class="muted" aria-live="polite"></span></div>
+          <div class="line">
+            <button id="expand" disabled>全部展开</button>
+            <button id="export" class="primary" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出 Excel</button>
+          </div>
+        </div>
+        <div class="line categories"><span>分类明细</span><div class="line" id="types"></div><span class="muted" id="hint">点击姓名展开，勾选仅影响明细</span></div>
+        <div class="tableBox" tabindex="0" aria-label="报表结果，可横向滚动">
+          <table id="table" aria-label="剪辑师与运营组数据"><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+          <div id="empty" class="message muted" hidden>暂无匹配记录，请调整筛选条件。</div>
+        </div>
+        <div class="line between pager">
+          <span id="rowsInfo" class="muted"></span>
+          <div class="line">
+            <select id="size" aria-label="每页行数"><option value="10">10 条 / 页</option><option value="20">20 条 / 页</option><option value="30">30 条 / 页</option><option value="50" selected>50 条 / 页</option><option value="100">100 条 / 页</option></select>
+            <button id="prev" aria-label="上一页">‹</button><span id="page"></span><button id="next" aria-label="下一页">›</button>
+          </div>
+        </div>
+      </section>
+      <p class="foot muted" id="basis"></p>
+    </div>
+  </main>
+</div>
+<dialog id="help">
+  <div class="line between"><h2>统计口径</h2><button data-close>关闭</button></div>
+  <dl>
+    <dt>制作与消耗</dt><dd>制作数按创建时间统计，包含未投放素材。未选创建时间时，制作数统计本期创建的素材，投放指标包含旧素材。设置创建时间后，两类指标都只看这批素材，投放仍按统计时间计算。</dd>
+    <dt>跑量与爆款</dt><dd>按素材 ID 合并所有投放产品、所有平台截至最新数据日的历史消耗。严格超过 1,000 美元计跑量，严格超过 10,000 美元同时计爆款。后续达标回记到制作期。历史不足以判断时标记为待核实。</dd>
+    <dt>投放表现</dt><dd>消耗素材数按有正消耗的素材 ID 去重。D0 ROAS 为收入合计除以花费合计，零花费时显示横线。投放产品、平台、投放类型、优化师及广告类型只影响投放指标。FB 违规按已关联到素材的违规事件去重，同一素材可有多次。未选择 Facebook 时显示不适用。</dd>
+    <dt>历史归属与合计</dt><dd>制作、跑量和爆款按创建日归组，投放按发生日归组。组别按剪辑师确定，发起人视图也沿用此规则。跨组时全表消耗素材数再次去重。无法匹配运营组时计入未分组。没有对应人员的记录单列未归因，缺少素材 ID 的消耗保留金额。</dd>
+    <dt>关键词和分类</dt><dd>多个关键词以逗号分隔，只统计命中素材。优先匹配最长的词，等长按输入顺序。主行包含全部类别，六类明细按素材原始分类展示，其他类别仅计入主行。</dd>
+    <dt>导出与更新</dt><dd>Excel 按上次查询结果导出所有页和已勾选分类。页面使用北京时间，金额单位为美元。小时更新期间仍可查看和导出上一版。</dd>
+  </dl>
+</dialog>
+<dialog id="mapping">
+  <div class="line between"><h2>运营组维护</h2><button data-close>关闭</button></div>
+  <p class="muted" id="syncInfo"></p>
+  <label class="field">剪辑师<select id="person"></select></label>
+  <div id="timeline"></div>
+  <form id="adjust">
+    <div class="line"><h3 id="editTitle">新增归属</h3><button class="link" type="button" id="newEntry">取消修正</button></div>
+    <div class="editgrid">
+      <label class="field">生效日期<input type="date" id="effective" required></label>
+      <label class="field">运营组<input id="teamName" maxlength="80" required list="teamNames"><datalist id="teamNames"></datalist></label>
+      <button class="primary" type="submit" id="save">保存</button>
+    </div>
+    <p class="muted">新增归属从生效日开始。修正会替换所选记录并保留历史。飞书分组没有变化时，会保留手工修正。</p>
+    <p id="mappingStatus" role="status"></p>
+  </form>
+</dialog>
+</body>
+</html>
