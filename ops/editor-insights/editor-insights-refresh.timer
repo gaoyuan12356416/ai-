@@ -2,7 +2,6 @@
 Description=Refresh editor insights every hour
 
 [Timer]
-OnActiveSec=25s
 OnCalendar=*-*-* *:05:00 Asia/Shanghai
 AccuracySec=15s
 Persistent=true
