@@ -49,6 +49,14 @@ class RomanceTest(unittest.TestCase):
         # A generic description only prompts inspection. It does not approve a clip.
         self.assertTrue(list(dw.seeds(src, dict(body_ok=True, openings=[]), 1000)))
 
+    def test_smiles_and_ceremonial_kisses_cannot_be_promoted_by_scores(self):
+        for reason in ("男子托起她的下巴，女子微笑着靠近他，手始终贴在男子胸前。", "婚礼上双方接吻，宾客起哄。"):
+            self.assertIsNone(dw.opening(None, None, self.asset, dict(self.row, reason=reason), 60, 300))
+        nominated = [dict(self.row, first=1, peak=2, last=4), dict(self.row, first=10, peak=12, last=16)]
+        ranges = list(dw.seeds(self.src[0], dict(body_ok=True, openings=nominated), 1000))
+        self.assertIn((9000, 16000), ranges)
+        self.assertEqual(2, len(ranges))
+
     def test_denser_review_cannot_expand_or_lose_the_peak(self):
         with patch.object(dw.story_edges, "boundaries", return_value={}), patch.object(
                 dw.story_edges, "snap", return_value=(0, 99999, [])):
@@ -57,9 +65,9 @@ class RomanceTest(unittest.TestCase):
         self.assertLessEqual(h["peak_ms"] - h["start_ms"], 2000)
 
     def test_overlapping_windows_keep_the_stronger_action_and_localize_failure(self):
-        high = dict(start_ms=12000, end_ms=16800, score=5, beat="escalation", reviewed=True)
+        high = dict(start_ms=12000, end_ms=16800, peak_ms=12400, score=5, beat="escalation", reviewed=True)
         weak = dict(high, score=4, start_ms=10500)
-        separate = dict(high, start_ms=62000, end_ms=68300)
+        separate = dict(high, start_ms=22400, end_ms=28300, peak_ms=23600)
         with patch.object(dw, "seeds", return_value=[(0, 1)] * 4), patch.object(
                 dw, "review_scene", side_effect=[weak, SmartError("timeout", "", 503), high, separate]
         ), self.assertLogs(dw.LOG, level="WARNING"):

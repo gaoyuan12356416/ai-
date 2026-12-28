@@ -41,7 +41,7 @@ def inspect_episode(rt, actor, source, style, instructions, select):
     prompt = instructions + runtime.packed(dict(cells=count, frame_interval_ms=step, evidence=evidence))
     key = story_scenes.digest(prompt, story_scenes.model_config(), asset["sha256"], duration)
     if style == STYLE:
-        key = story_scenes.digest(key, DETAIL_PROMPT, ACTION.pattern, "detail-2")
+        key = story_scenes.digest(key, DETAIL_PROMPT, ACTION.pattern, "detail-3")
     saved = story_receipts.cached(rt, actor, style, key)
     if saved is not None:
         return saved
@@ -94,7 +94,7 @@ ACTION = re.compile(
 
 def seeds(source, raw, step):
     duration = source["duration_ms"]
-    points = set()
+    points, nominated = set(), []
     for row in raw["openings"][:4]:
         if not isinstance(row, dict) or not all(row.get(k) is True for k in ("adults", "consent_ok", "covered")):
             continue
@@ -104,6 +104,7 @@ def seeds(source, raw, step):
             continue
         if raw["body_ok"]:
             points.add((peak - 1) * step)
+            nominated.append(((first - 1) * step, (peak - 1) * step, min(duration, last * step)))
         else:
             # Never infer permission from a keyword in a rejected episode. Both
             # passes must clear the exact footage, including the broader context.
@@ -120,9 +121,17 @@ def seeds(source, raw, step):
         if not clusters or p - clusters[-1][0] > 12000:
             clusters.append([])
         clusters[-1].append(p)
-    for group in sorted(clusters, key=len, reverse=True)[:4]:
+    # A broad crop can contain two separated actions. Keep their nominations
+    # separate instead of always taking the single winning moment from the crop.
+    windows = []
+    for group in sorted(clusters, key=lambda g: (any(p in g for _, p, _ in nominated), len(g)), reverse=True):
         start = max(0, (group[0] + group[-1]) // 2 - 8100)
-        yield start, min(duration, start + 19200)
+        windows.append((start, min(duration, start + 19200)))
+        events = sorted((a, b) for a, p, b in nominated if p in group)
+        for (_, left_end), (a, b) in zip(events, events[1:]):
+            if a - left_end >= 4000:
+                windows.append((a, min(b, a + 19200)))
+    yield from list(dict.fromkeys(windows))[:4]
 
 
 def review_scene(rt, actor, source, start, end, tmp):
@@ -149,6 +158,14 @@ def review_scene(rt, actor, source, start, end, tmp):
     return opening(rt, actor, asset, row, count, step, start)
 
 
+# Some model responses label a smile and a hand on the chin as an escalation.
+# Reject these specific false positives even when scored highly. Do not require
+# a particular keyword or a kiss for other independently verified interactions.
+AFFECTION = re.compile(r"微笑|相视而笑|对视|回笑|摸头|轻抚.{0,4}头发|牵手|十指相扣|(?:托|抬|捏).{0,5}下巴")
+ACTION_CHANGE = re.compile(r"拥吻|热吻|吻住|亲吻|接吻|回吻|拥紧|搂紧|紧拥|贴身|环住.{0,5}[颈腰]|翻身|抱起|撞见|打断|滑落")
+CEREMONY = re.compile(r"仪式性|婚礼上|交换戒指|宣誓后|花拱门|宾客.{0,6}起哄")
+
+
 def opening(rt, actor, asset, row, count, step, origin=0):
     if not isinstance(row, dict) or not all(row.get(k) is True for k in ("approved", "adults", "consent_ok", "covered")):
         return None
@@ -160,13 +177,16 @@ def opening(rt, actor, asset, row, count, step, origin=0):
         and isinstance(row.get("reason"), str) and row["reason"].strip()
     ):
         return None
+    reason = row["reason"].strip()
+    if CEREMONY.search(reason) or (AFFECTION.search(reason) and not ACTION_CHANGE.search(reason)):
+        return None
     # Do not include a further sampling interval after the last verified image.
     anchor = origin + (peak - 1) * step
     a = max(origin + (first - 1) * step, anchor - 1800)
     b = origin + (last - 1) * step
     if not (0 <= a <= anchor < b <= asset["duration_ms"] and 2400 <= b - a <= 20000):
         return None
-    event = dict(start_ms=a, end_ms=b, anchor_ms=anchor, reason=row["reason"].strip()[:160])
+    event = dict(start_ms=a, end_ms=b, anchor_ms=anchor, reason=reason[:160])
     edges = story_edges.boundaries(rt, actor, asset, event)
     snapped = story_edges.snap(event, edges, asset["duration_ms"])
     if not snapped:
@@ -199,10 +219,16 @@ def romance_hooks(rt, actor, source, raw, step, tmp):
             continue
         if hook:
             hits.append(hook)
+    def separate(left, right):
+        gap = max(left["start_ms"], right["start_ms"]) - min(left["end_ms"], right["end_ms"])
+        # The reaction tail can vary in length. Compare the actual actions as
+        # well as the clear space between clips, not just two shot durations.
+        peaks = abs(left["peak_ms"] - right["peak_ms"])
+        return gap >= 4000 and (left["beat"] != right["beat"] or peaks >= 8000)
+
     distinct = []
     for hook in sorted(hits, key=strength, reverse=True):
-        if all(max(old["start_ms"], hook["start_ms"]) - min(old["end_ms"], hook["end_ms"])
-               >= (8000 if old["beat"] == hook["beat"] else 4000) for old in distinct):
+        if all(separate(hook, old) for old in distinct):
             distinct.append(hook)
     # A prior service version must never use an isolated teaser as part of the story.
     return dict(hooks=distinct, hook=distinct[0] if distinct and raw["body_ok"] else None, review_failed=failed)
@@ -384,11 +410,12 @@ def options(rt, actor, group, config, state, count):
     for rows in choices.values():
         rows.sort(key=lambda row: -row[0])
     selected = []
-    used_episodes = set()
+    used_episodes, used_beats = set(), set()
 
     def priority(k):
         opener = choices[k][0][1]
-        return opener["score"], opener["episode"] not in used_episodes, strength(opener)
+        return (opener["score"], opener["episode"] not in used_episodes,
+                opener.get("beat") not in used_beats, strength(opener))
 
     while choices:
         rows = choices.pop(max(choices, key=priority))
@@ -411,5 +438,6 @@ def options(rt, actor, group, config, state, count):
         if best:
             selected.append(best[1][0]["timeline"])
             used_episodes.add(best[1][0]["episode"])
+            used_beats.add(best[1][0].get("beat"))
             previous.append(best[2])
             yield best[1]
