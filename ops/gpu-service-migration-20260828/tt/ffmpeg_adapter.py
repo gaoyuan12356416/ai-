@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 from pathlib import Path, PurePosixPath
 
 BINARY_SHA256 = "c34815e5271aecd549e2334a659eebee62de5c86f763d1f15026b11582f1184d"
@@ -106,6 +107,28 @@ def adapt_arguments(arguments: list[str]) -> list[str]:
     return arguments if has_output_rate else [*arguments[:-1], "-r", "30", arguments[-1]]
 
 
+def yield_to_editor(arguments, marker="/run/ai-edit-nvenc/active"):
+    """Give a contended editor encode first use, before starting a new encoder.
+
+    The caller already has a running preparation deadline. Wait at most ten
+    seconds for this segment, never hold up probing, stream copy or uploads.
+    """
+    if not any(value in ("h264_nvenc", "hevc_nvenc") for value in arguments):
+        return
+    try:
+        import fcntl
+        with open(marker, "rb") as handle:
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                try:
+                    fcntl.lockf(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    time.sleep(0.2)
+    except (OSError, ImportError):
+        pass  # No local editor or unavailable signal.
+
+
 def main() -> int:
     try:
         arguments = adapt_arguments(sys.argv[1:])
@@ -113,6 +136,7 @@ def main() -> int:
         print("TT private FFmpeg: unsupported direct-outro command; refusing to infer output options", file=sys.stderr)
         return 78
     binary = Path(__file__).resolve().with_name("ffmpeg.bin")
+    yield_to_editor(arguments)
     os.execv(str(binary), [str(binary), *arguments])
     return 127
 
