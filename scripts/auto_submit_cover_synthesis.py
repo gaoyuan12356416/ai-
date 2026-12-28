@@ -126,7 +126,7 @@ def fetch_candidates(args):
       IF(SUM(spend), ROUND(SUM(af_revenue0) / SUM(spend) * 100, 2), 0) AS af_roas0,
       IF(SUM(spend), ROUND(SUM(revenue) / SUM(spend) * 100, 2), 0) AS fb_roas,
       ROUND(SUM(revenue), 2) AS fb_revenue
-    FROM {db}.{insight_table} FORCE INDEX (psdd)
+    FROM {db}.{insight_table} FORCE INDEX ({metric_index})
     WHERE product IN {product_sql}
       AND dt = {date_sql}
       AND platform = {platform}
@@ -137,12 +137,13 @@ def fetch_candidates(args):
     """.format(
         db=mysql_identifier(database),
         insight_table=mysql_identifier(insight_table),
+        metric_index="pss" if getattr(args, "daily_limit", 0) else "psdd",
         product_sql=product_sql,
         date_sql=date_sql,
         platform=mysql_escape(args.platform),
         target_app_id=mysql_escape(args.target_app_id),
         having_sql=having_sql,
-        spend_order="SUM(spend)" if getattr(args, "top_n", 0) else "spend",
+        spend_order="SUM(spend)" if getattr(args, "top_n", 0) or getattr(args, "daily_limit", 0) else "spend",
     )
     rows = run_mysql(metric_sql, args.mysql_timeout, [
         "content_id",
@@ -160,6 +161,20 @@ def fetch_candidates(args):
         return []
 
     product = get_product(args.target_app_id)
+    if getattr(args, "daily_limit", 0):
+        # Use the same latest metadata row as validate_screenshot_request.
+        sql = """SELECT content_id, name, cover, language
+            FROM {db}.{table}
+            WHERE app_id={aid} AND type={kind} AND content_id IN ({ids})
+              AND TRIM(COALESCE(cover,'')) <> ''
+            ORDER BY updated_at DESC, id DESC""".format(
+                db=mysql_identifier(database), table=mysql_identifier(source_table),
+                aid=mysql_escape(product["app_id"]), kind=int(product["cover_type"]),
+                ids=",".join(mysql_escape(cid) for cid in content_ids))
+        latest = {}
+        for row in run_mysql(sql, args.mysql_timeout, ["content_id", "drama_name", "cover", "language"]):
+            latest.setdefault(row["content_id"], row)
+        return [dict(row, **latest[row["content_id"]]) for row in rows if row["content_id"] in latest]
     episode_filter = "" if product and product["cover_only"] else "AND sub_number > 0 AND sub_url <> ''"
     resource_sql = """
     SELECT
@@ -267,12 +282,17 @@ def build_parser():
     parser.add_argument("--mysql-timeout", type=int, default=int(os.environ.get("AUTO_COVER_MYSQL_TIMEOUT", "180")))
     parser.add_argument("--dry-run", action="store_true")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--all-products", action="store_true", help="Run the three fixed automatic product profiles.")
+    selection.add_argument("--all-products", action="store_true", help="Run all automatic product profiles.")
     selection.add_argument("--profile", choices=[p["name"] for p in AUTO_PROFILES])
     return parser
 
 
 def run_product(args):
+    daily = next((p for p in AUTO_PROFILES if p.get("daily_limit")
+                  and p["app_id"] == str(args.target_app_id)), None)
+    if daily:
+        from features.daily_screenshot import run_daily
+        return run_daily(profile_args(args, daily), fetch_candidates, api_token, submit_job)
     started_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     candidates = fetch_candidates(args)
     existing = existing_jobs(args.db_path, args.target_app_id, [row["content_id"] for row in candidates])
@@ -350,6 +370,7 @@ def profile_args(args, profile):
     result.min_roas = profile["min_roas"]
     result.spend_operator = profile["spend_operator"]
     result.top_n = profile.get("top_n", 0)
+    result.daily_limit = profile.get("daily_limit", 0)
     return result
 
 

@@ -24,6 +24,10 @@ AUTO_PROFILES = (
      "min_spend": 0.0, "spend_operator": ">", "min_roas": None, "top_n": 5},
     {"name": "moboshort", "product": "MoboShort", "app_id": "2373",
      "min_spend": 0.0, "spend_operator": ">", "min_roas": None, "top_n": 5},
+    {"name": "popkon", "product": "Popkon-Dramas", "app_id": "3434",
+     "min_spend": 0.0, "spend_operator": ">", "min_roas": None, "daily_limit": 3},
+    {"name": "wowio", "product": "Wowio", "app_id": "3613",
+     "min_spend": 0.0, "spend_operator": ">", "min_roas": None, "daily_limit": 3},
 )
 
 
