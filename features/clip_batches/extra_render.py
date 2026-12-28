@@ -1,4 +1,4 @@
-"""Allow a second single-consumer renderer to take only this batch's queued cuts."""
+"""Lease queued batch cuts by creation time, retaining single-batch deployments."""
 import hmac
 import json
 import re
@@ -11,22 +11,23 @@ from .processing import editor_actor
 
 def claim(rt, store, batch):
     with store.db() as db:
-        row = db.execute("SELECT actor FROM batches WHERE id=?", (batch,)).fetchone()
-        if not row:
-            return None
-        who = owner(editor_actor(json.loads(row[0])))
-        ids = [r[0] for r in db.execute("""SELECT o.id FROM outputs o
-            JOIN targets t ON t.id=o.target WHERE t.batch=? AND t.done=0""", (batch,))]
+        ids = {}
+        for tid, actor in db.execute("""SELECT o.id,b.actor FROM outputs o
+                JOIN targets t ON t.id=o.target JOIN batches b ON b.id=t.batch
+                WHERE (?='fifo' OR b.id=?) AND t.done=0
+                ORDER BY b.created,b.rowid,o.rowid""", (batch, batch)):
+            ids[tid] = owner(editor_actor(json.loads(actor)))
     if not ids:
         return None
     with rt.db(True) as db:
         # Do not reclaim stale sessions. Their original worker retains its
         # receipt recovery path. All renderers share the same write lock.
-        selected = set(ids)
-        task = next((r for r in db.execute("""SELECT id,unit_data FROM tasks
-            WHERE owner=? AND status='queued' ORDER BY created""", (who,)) if r['id'] in selected), None)
-        if not task:
+        queued = {r['id']: r for r in db.execute("""SELECT id,owner,unit_data FROM tasks
+            WHERE status='queued' AND owner LIKE ?""", ('["clip-batches:%',)) if ids.get(r['id']) == r['owner']}
+        task = next((queued[tid] for tid in ids if tid in queued), None)
+        if task is None:
             return None
+        who = task['owner']
         unit = json.loads(task['unit_data'])
         lease = uuid.uuid4().hex
         db.execute("""UPDATE tasks SET status='running',lease=?,expires=?,attempts=attempts+1
@@ -48,7 +49,8 @@ def dispatch(handler, path):
     check(match, 'not_found', '接口不存在', 404)
     with coord.store.db() as db:
         check(db.execute("""SELECT 1 FROM outputs o JOIN targets t ON t.id=o.target
-                         WHERE t.batch=? AND o.id=?""",(batch,match[1])).fetchone(),
+                         JOIN batches b ON b.id=t.batch
+                         WHERE (?='fifo' OR t.batch=?) AND o.id=?""",(batch,batch,match[1])).fetchone(),
               'not_found','未找到该批次的成片',404)
     # The editor checks the lease, source membership, immutable object,
     # duration and audio. The node cannot migrate outputs or claim imports.

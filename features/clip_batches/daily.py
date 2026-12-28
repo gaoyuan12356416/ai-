@@ -392,7 +392,16 @@ def _read(d, now, full):
             if board:
                 stages = Counter(t["stage"] for t in items.values() if not t["finished"])
                 label = " · ".join(f"{stage} {n} 项" for stage, n in stages.items())
-                return dict(base, status="running", stage=label or "等待补选或推荐榜更新")
+                if label:
+                    return dict(base, status="running", stage=label)
+                # The board owner stays up between polls even when board_jobs
+                # is empty. Only an actual reservation indicates production.
+                if done != intake["stored"]:
+                    return dict(base, status="pending", stage="等待入库核验，暂无在制任务")
+                if done:
+                    return dict(base, status="partial", shortage=total - done,
+                                stage=f"已入库 {done} 条，暂无在制任务，等待补选或推荐榜更新")
+                return dict(base, status="pending", stage="等待补选或推荐榜更新")
             return dict(base, status="running", stage="自动选剧与剪辑" if not done else "自动剪辑与入库")
         if worker is None:
             return dict(base, stage="已读取进度，原任务运行状态待核对")

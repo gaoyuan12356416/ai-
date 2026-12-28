@@ -19,6 +19,47 @@ def editor_actor(actor):
     return dict(actor, tenant_key="clip-batches:" + str(actor["tenant_key"]), user_id=str(actor["user_id"]))
 
 
+class BatchOrder:
+    """Carry the oldest requesting batch's position into derived episode work."""
+    def __init__(self, store, rt):
+        self.store, self.rt = store, rt
+        self.lock = threading.Lock()
+        self.until = 0
+
+    def __call__(self):
+        # Take both read snapshots before acquiring an editor writer lock.
+        with self.lock:
+            if time.monotonic() < self.until:
+                return self.ranks
+            episodes, assets, series = {}, {}, set()
+            with self.store.db() as db:
+                rows = db.execute("""SELECT b.actor,t.target,b.id FROM batches b
+                    JOIN targets t ON t.batch=b.id WHERE t.done=0
+                    ORDER BY b.created,b.rowid,t.rowid""")
+                batches = {}
+                for row in rows:
+                    rank = batches.setdefault(row["id"], len(batches))
+                    t = json.loads(row["target"])
+                    if not t["count"]:
+                        continue
+                    who = owner(editor_actor(json.loads(row["actor"])))
+                    key = (who, t["catalog"], t["key"])
+                    series.add(key)
+                    for number in t["episodes"]:
+                        episodes.setdefault((*key, number), rank)
+            with self.rt.db() as db:
+                for key in series:
+                    for ep, asset in db.execute("""SELECT episode,asset_id FROM catalog_imports
+                            WHERE owner=? AND product=? AND source_key=? AND asset_id!=''""", key):
+                        rank = episodes.get((*key, ep))
+                        if rank is not None:
+                            ident = (key[0], asset)
+                            assets[ident] = min(rank, assets.get(ident, rank))
+            self.ranks = episodes, assets
+            self.until = time.monotonic() + 1
+            return self.ranks
+
+
 def output_dto(row):
     result = json.loads(row["output"])
     state = row["intake"]
@@ -153,6 +194,7 @@ def batch_dto(db, batch, detail=True):
 class Coordinator:
     def __init__(self, store, rt, io=None):
         self.store, self.rt = store, rt
+        rt.batch_order = BatchOrder(store, rt)
         self.engine = Engine(rt)
         # Separate receipt DB. The old editor consumer must never claim ads
         # requests or apply the default social product to an approved output.
@@ -173,7 +215,8 @@ class Coordinator:
                         """SELECT t.*,b.actor,b.config FROM targets t
               JOIN batches b ON t.batch=b.id WHERE done=0 AND next_at<=?
               AND (?=0 OR (t.stage NOT LIKE 'AI 选段%' AND t.stage!='排队中'))
-              ORDER BY CASE WHEN t.stage='等待剧集导入队列' AND t.progress=0 THEN 1 ELSE 0 END,
+              ORDER BY b.created,b.rowid,
+                       CASE WHEN t.stage='等待剧集导入队列' AND t.progress=0 THEN 1 ELSE 0 END,
                        next_at,t.rowid""",
                         (time.time(), light),
                     )

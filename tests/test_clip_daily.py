@@ -117,6 +117,22 @@ class DailyTest(unittest.TestCase):
         batch = daily.detail(KEY)
         self.assertEqual((batch["total"], batch["stored"], len(batch["targets"])), (100, 2, 4))
 
+    def test_board_polling_is_not_production(self):
+        self.board({"A": 19})
+        self.assertEqual(daily.batches()[0]["status"], "pending")
+        for n in range(1, 8):
+            save(self.day / f"slot-{n:02d}.json", slot(n))
+        for batch in (daily.batches()[0], daily.detail(KEY)):
+            self.assertEqual((batch["status"], batch["stored"], batch["finished"],
+                              batch["shortage"]), ("partial", 7, 7, 12))
+            self.assertIn("暂无在制任务", batch["stage"])
+        self.assertEqual(len(daily.detail(KEY)["targets"]), 7)
+        save(self.day / "queue.json", [row(8)])
+        save(self.day / "scratch/8/lease.json", dict(number=8, sid=row(8)["sid"]))
+        self.assertEqual(daily.batches()[0]["status"], "running")
+        save(self.day / "slot-08.json", slot(8, "accepted"))
+        self.assertEqual(daily.batches()[0]["status"], "pending")
+
     def test_board_waits_for_ranking_and_receipts(self):
         self.board({})
         waiting = daily.detail(KEY)

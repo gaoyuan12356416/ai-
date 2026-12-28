@@ -96,6 +96,8 @@ def read(rt, actor, jid):
 
 def claim(rt, *, batches=False):
     from .smart_api import transaction
+    order = getattr(rt, "batch_order", None) if batches else None
+    ranks = order()[1] if order else {}
     now = time.time()
     with transaction(rt) as db:
         if not batches and db.execute("SELECT count(*) FROM editor_source_jobs WHERE status='running' AND expires>?",(now,)).fetchone()[0] >= 2:
@@ -106,9 +108,12 @@ def claim(rt, *, batches=False):
             return None
         if not batches:
             db.execute("UPDATE editor_source_jobs SET status='failed',error='解析多次中断，请重试该素材',lease='',expires=0,updated=? WHERE status='running' AND expires<? AND attempts>=3",(now,now))
-        row = db.execute("""SELECT * FROM editor_source_jobs
+        if ranks:
+            db.create_function("clip_rank", 2, lambda *key: ranks.get(key, 2**31))
+        sort = "clip_rank(owner,asset_id)," if ranks else ""
+        row = db.execute(f"""SELECT * FROM editor_source_jobs
             WHERE (status='queued' OR (status='running' AND expires<? AND attempts<3))
-              AND (?=0 OR owner LIKE ?) ORDER BY created,id LIMIT 1""",(now,batches,prefix)).fetchone()
+              AND (?=0 OR owner LIKE ?) ORDER BY {sort}created,id LIMIT 1""",(now,batches,prefix)).fetchone()
         if not row:
             return None
         token = uuid.uuid4().hex

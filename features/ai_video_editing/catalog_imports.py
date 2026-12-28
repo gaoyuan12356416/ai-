@@ -145,7 +145,23 @@ def retry(rt, actor, jid):
     return {"ok": True}
 
 
+def next_import(db, now, batches, ranks, *, media=False):
+    if ranks:
+        db.create_function("clip_rank", 4, lambda *key: ranks.get(key, 2**31))
+    order = "clip_rank(owner,product,source_key,episode)," if ranks else ""
+    eligible = ("product='dramawave' AND status='queued' AND attempts<2" if media else
+                "(status='queued' OR (status='downloading' AND expires<? AND attempts<3))")
+    args = () if media else (now,)
+    return db.execute(
+        f"""SELECT * FROM catalog_imports WHERE {eligible} AND (?=0 OR owner LIKE ?)
+            ORDER BY {order}created,episode,id LIMIT 1""",
+        (*args, batches or media, '["clip-batches:%'),
+    ).fetchone()
+
+
 def claim(rt, *, batches=False):
+    order = getattr(rt, "batch_order", None) if batches else None
+    ranks = order()[0] if order else {}
     now = time.time()
     with rt.db(True) as db:
         if not batches:
@@ -153,12 +169,7 @@ def claim(rt, *, batches=False):
                 "UPDATE catalog_imports SET status='failed',error='导入多次中断，请重试',updated=? WHERE status='downloading' AND expires<? AND attempts>=3",
                 (now, now),
             )
-        row = db.execute(
-            """SELECT * FROM catalog_imports
-               WHERE (status='queued' OR (status='downloading' AND expires<? AND attempts<3))
-                 AND (?=0 OR owner LIKE ?) ORDER BY created,episode LIMIT 1""",
-            (now, batches, '["clip-batches:%'),
-        ).fetchone()
+        row = next_import(db, now, batches, ranks)
         if not row:
             return None
         lease = ident("lease")

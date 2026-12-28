@@ -17,10 +17,11 @@ class ExtraRenderTest(unittest.TestCase):
         who = owner(extra_render.editor_actor(actor))
         self.ids = ['at_'+str(i)*32 for i in range(4)]
         with self.rt.db(True) as db:
-            db.executescript("""CREATE TABLE batches(id,actor);
+            db.executescript("""CREATE TABLE batches(id,actor,created);
                 CREATE TABLE targets(id,batch,done);
                 CREATE TABLE outputs(id,target);""")
-            db.execute("INSERT INTO batches VALUES('chosen',?)", (json.dumps(actor),))
+            db.execute("INSERT INTO batches VALUES('chosen',?,1)", (json.dumps(actor),))
+            db.execute("INSERT INTO batches VALUES('other',?,2)", (json.dumps(actor),))
             for i, tid in enumerate(self.ids):
                 db.execute("INSERT INTO targets VALUES(?,?,0)",(i,'other' if i==0 else 'chosen'))
                 db.execute("INSERT INTO outputs VALUES(?,?)",(tid,i))
@@ -37,6 +38,14 @@ class ExtraRenderTest(unittest.TestCase):
             self.rt.leased(db,job['id'],job['lease'])
             self.rt.leased(db,self.ids[2],'active')
             self.assertEqual(2,db.execute("SELECT count(*) FROM tasks WHERE status='queued'").fetchone()[0])
+
+    def test_fifo_skips_foreign_owner_and_inflight_even_if_newer_queued_first(self):
+        job = extra_render.claim(self.rt, self.rt, "fifo")
+        self.assertEqual(self.ids[3], job["id"])
+        self.assertEqual(self.ids[0], extra_render.claim(self.rt, self.rt, "fifo")["id"])
+        self.assertIsNone(extra_render.claim(self.rt, self.rt, "fifo"))
+        with self.rt.db() as db:
+            self.rt.leased(db, self.ids[2], 'active')
 
     def test_auth_and_route_boundary(self):
         server = SimpleNamespace(runtime=self.rt,worker_token='test',render_batch='chosen',

@@ -103,7 +103,8 @@ class BatchCapacityTest(unittest.TestCase):
                 VALUES (?,?,'dramawave',?,1,'queued',?,0)""", (str(i), self.batch,key,i))
         cat = Mock()
         cat.episodes.return_value = dict(items=[dict(number=1,name='drama',language='en',url='url')])
-        job = media_bridge.claim(self.rt, cat, 'hk1', self.batch, ['preferred'])
+        self.rt.batch_order = lambda: ({(self.batch, 'dramawave', 'preferred', 1): 0}, {})
+        job = media_bridge.claim(self.rt, cat, 'hk1')
         self.assertEqual(job['id'],'1')
         coord = SimpleNamespace(rt=self.rt)
         req = dict(action='finish', **job, sha256='f'*64, md5='1'*32, size=100,

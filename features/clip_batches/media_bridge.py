@@ -28,14 +28,12 @@ def authenticate(headers):
     return node
 
 
-def claim(rt, cat, node, preferred='', keys=()):
+def claim(rt, cat, node):
+    order = getattr(rt, "batch_order", None)
+    ranks = order()[0] if order else {}
     now = time.time()
-    placeholders = ','.join('?' for _ in keys) or "NULL"
     with rt.db(True) as db:
-        row = db.execute(f"""SELECT * FROM catalog_imports WHERE owner LIKE ?
-          AND product='dramawave' AND status='queued' AND attempts<2
-          ORDER BY CASE WHEN owner=? AND source_key IN ({placeholders}) THEN 0 ELSE 1 END,
-          created,episode LIMIT 1""", (PREFIX, preferred, *keys)).fetchone()
+        row = catalog_imports.next_import(db, now, True, ranks, media=True)
         if not row:
             return {}
         lease = ident(node)
@@ -150,20 +148,7 @@ def dispatch(coord, node, body):
     if action == 'claim':
         if coord.stop.is_set():
             return {}
-        preferred, keys = '', []
-        if os.getenv('CLIP_MEDIA_PRIORITY_BATCH'):
-            from .processing import editor_actor
-            from ai_video_editing.runtime import owner
-            with coord.store.db() as db:
-                row = db.execute("SELECT actor FROM batches WHERE id=?",
-                    (os.environ['CLIP_MEDIA_PRIORITY_BATCH'],)).fetchone()
-                keys = [json.loads(r[0])['key'] for r in db.execute(
-                    "SELECT target FROM targets WHERE batch=? AND done=0 AND stage!='排队中'"
-                    " AND (progress>0 OR stage!='等待剧集导入队列') LIMIT 800",
-                    (os.environ['CLIP_MEDIA_PRIORITY_BATCH'],))]
-            if row:
-                preferred = owner(editor_actor(json.loads(row[0])))
-        return claim(rt, coord.store.sources.cat, node, preferred, keys)
+        return claim(rt, coord.store.sources.cat, node)
     with rt.db() as db:
         job = db.execute("""SELECT * FROM catalog_imports WHERE id=? AND lease=?
             AND status='downloading' AND owner LIKE ?""", (body.get('id'),body.get('lease'),PREFIX)).fetchone()
