@@ -35,12 +35,19 @@ def atomic(path,data):
     tmp=path.with_name('.editor-next-'+path.name);tmp.write_bytes(data);tmp.replace(path)
 def link(target):
     tmp=CURRENT.with_name('.editor-next');tmp.symlink_to(target);tmp.replace(CURRENT)
-def idle(pid,full=False):
+def idle(pid,full=False,*,separate_batch_workers=False):
     with closing(sqlite3.connect(DB.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         checks={'studio_runs':"status IN ('analyzing','preparing') AND lease<>''",'ai_edit_smart_analysis':"status='running'",
                 'catalog_imports':"status='downloading'",'ai_youtube_final_material':"lease<>''",'transcript_jobs':"status='running'",
                 'editor_source_jobs':"status='running'"}
+        if separate_batch_workers and not full:
+            # Only the standalone clip service and HK workers issue these
+            # prefixes. Untagged editor leases, including batch work, still block.
+            checks['catalog_imports'] += """ AND NOT (owner LIKE '["clip-batches:%' AND
+                 (lease GLOB 'clip_*' OR lease GLOB 'hk1_*' OR lease GLOB 'hk2_*'))"""
+            checks['editor_source_jobs'] += """ AND NOT (owner LIKE '["clip-batches:%'
+                                                        AND lease GLOB 'clip_*')"""
         if full:
             checks.update(editor_source_jobs="status IN ('queued','running')",editor_previews="status IN ('queued','running')",
                           studio_source_batches="status IN ('queued','preparing')",studio_runs="status IN ('waiting_sources','needs_attention') OR (status IN ('analyzing','preparing') AND lease<>'')")
