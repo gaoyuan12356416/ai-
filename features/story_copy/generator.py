@@ -358,9 +358,18 @@ def _run_request(instructions, request, emit, usage, *, model=None, permit):
                     stream.finish()
             elif method == "thread/tokenUsage/updated":
                 u = params.get("tokenUsage", {}).get("total", {})
+                # One ephemeral turn. Each notification replaces the cumulative
+                # counters. Missing optional fields are unknown, never zero.
                 for key in ("inputTokens", "outputTokens"):
                     if key in u:
                         usage[key] = int(u[key])
+                for key, parent in (("cachedInputTokens", "inputTokens"),
+                                    ("reasoningOutputTokens", "outputTokens")):
+                    value = u.get(key)
+                    if type(value) is int and 0 <= value <= usage.get(parent, -1) and parent in u:
+                        usage[key] = value
+                    else:
+                        usage.pop(key, None)
             elif method == "turn/completed":
                 stream.finish()
                 turn = params.get("turn", {})
