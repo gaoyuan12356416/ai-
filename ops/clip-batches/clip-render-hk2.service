@@ -1,0 +1,36 @@
+[Unit]
+Description=AI editing second T4 renderer for the selected clip batch
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/clip-render-hk2/current
+Environment=AI_VIDEO_EDITING_INTERNAL_URL=https://ai.yingliangads.com/api/clip-batches/batch-render
+Environment=AI_VIDEO_EDITING_ENCODER=h264_nvenc
+Environment=AI_VIDEO_EDITING_FFMPEG=/opt/clip-media/bin/ffmpeg
+Environment=AI_VIDEO_EDITING_FFPROBE=/opt/clip-media/bin/ffprobe
+Environment=AI_VIDEO_EDITING_RENDER_ROOT=/var/lib/clip-render-hk2
+Environment=AI_VIDEO_EDITING_WORKER_TOKEN_FILE=/run/credentials/clip-render-hk2.service/worker.token
+Environment=FONTCONFIG_FILE=/opt/clip-render-hk2/current/ops/clip-batches/render-fonts.conf
+EnvironmentFile=/etc/clip-media/render.env
+LoadCredential=worker.token:/etc/clip-media/render.token
+ExecStart=/opt/pipeline-dispatch/venv/bin/python -B -m features.ai_video_editing.render_worker
+StateDirectory=clip-render-hk2
+StateDirectoryMode=0700
+DynamicUser=yes
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077
+Nice=-10
+CPUWeight=900
+IOWeight=900
+KillMode=mixed
+TimeoutStopSec=infinity
+Restart=on-failure
+RestartSec=8
+
+[Install]
+WantedBy=multi-user.target

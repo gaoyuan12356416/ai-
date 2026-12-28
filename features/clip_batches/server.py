@@ -16,7 +16,7 @@ from ai_video_editing.catalog import Catalog
 from ai_video_editing.cloud_uploads import CloudUploads
 from ai_video_editing.runtime import Runtime, check, Fault
 from .api import api
-from . import media_bridge
+from . import extra_render, media_bridge
 from .processing import Coordinator, editor_actor
 from .sources import Sources
 from .store import Store
@@ -34,6 +34,8 @@ class Handler(EditorHandler):
                 ready = all(t.is_alive() for t in self.server.coordinator.threads)
                 return self.reply(200 if ready else 503, dict(ready=ready, version=self.server.version))
             check(parsed.path.startswith(BASE + "/"), "not_found", "接口不存在", 404)
+            if parsed.path.startswith(BASE + "/batch-render/"):
+                return extra_render.dispatch(self, parsed.path[len(BASE + "/batch-render"):])
             if parsed.path == BASE + "/internal-media" and self.command == "POST":
                 node = media_bridge.authenticate(self.headers)
                 try:
@@ -95,11 +97,21 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", 18973), Handler) as http:
             http.runtime = rt
             http.coordinator = coordinator
+            http.render_batch = os.getenv("CLIP_EXTRA_RENDER_BATCH", "")
+            key = os.getenv("CLIP_EXTRA_RENDER_KEY", "")
+            http.worker_token = Path(key).read_text().strip() if key and Path(key).is_file() else ""
             http.version = Path("VERSION").read_text().strip()
 
             def drain(*_):
                 coordinator.stop.set()
-                threading.Thread(target=http.shutdown, daemon=True).start()
+                def finish_active():
+                    # Continue serving readbacks, uploads and worker pulses while
+                    # the active batch/model steps finish. New claims stop first.
+                    for thread in getattr(coordinator, "threads", ()):
+                        if thread.ident is not None:
+                            thread.join()
+                    http.shutdown()
+                threading.Thread(target=finish_active, daemon=True).start()
 
             signal.signal(signal.SIGTERM, drain)
             coordinator.start()
