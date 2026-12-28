@@ -76,6 +76,9 @@ def process(source, output, top, bottom, encoder, ffmpeg):
             encode = subprocess.Popen([ffmpeg, '-v', 'error', '-y', '-nostdin', '-threads', '2',
                                        '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', '720x1280', '-r', '30', '-i', 'pipe:0',
                                        '-i', source, '-map', '0:v:0', '-map', '1:a:0', *codec,
+                                       # The renderer stream-copies MOV segments together. Keep
+                                       # their time base identical across mirrored and plain shots.
+                                       *(['-video_track_timescale', '90000'] if Path(output).suffix == '.mov' else []),
                                        '-pix_fmt', 'yuv420p', '-c:a', ('pcm_s16le' if Path(output).suffix == '.mov' else 'aac'), '-movflags', '+faststart', output],
                                       stdin=subprocess.PIPE, stderr=errors)
             processes.append(encode)
