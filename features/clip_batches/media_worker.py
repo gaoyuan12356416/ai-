@@ -38,7 +38,7 @@ def ingest(http, job, tmp, state):
     def progress(count, total):
         state['progress'] = (count, total)
 
-    digest = catalog_imports.download(job['url'], path, progress)
+    digest = catalog_imports.download(job['url'], path, progress, resume=True)
     elapsed = round((time.monotonic()-start)*1000)
     began = time.monotonic()
     md5 = hashlib.md5()
