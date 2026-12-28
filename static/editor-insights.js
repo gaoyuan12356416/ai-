@@ -15,7 +15,7 @@ const tooltips={produced:"创建期内的所有素材，含未投放",paid:"统�
 const apiRoot="/api/editor-insights/";
 let auth={},meta,result,sort="spent",desc=true,page=1,active=null,loading=false,replacing=0,revision=0,seq=0;
 const opened=new Set(),picks={};
-const textKeys=["from","to","madeFrom","madeTo","series","content","words","title","tag","group","dataType"];
+const textKeys=["from","to","madeFrom","madeTo","series","content","words","title","tag","group","dataType","compare"];
 const iso=d=>d.toISOString().slice(0,10);
 const datecn=s=>String(s||"").replace("T"," ");
 const warning=text=>{$("error").textContent=text;$("error").hidden=!text;};
@@ -114,7 +114,7 @@ function initOptions(){
   $("notice").hidden=!messages.length;$("notice").textContent=messages.join("\n");
   $("asof").classList.toggle("stale",!!messages.length);
   const split=meta.split;
-  $("splitNote").textContent=split?"旧口径可查 "+split.start+" 至 "+split.end:"旧版新增、再营销数据截至 2026-09-19，正在核实可查范围。";
+  $("splitNote").textContent=split?"旧口径可查 "+split.start+" 至 "+split.end:"正在导入历史新增和再营销数据，可先查统一口径。";
   Array.from($("dataType").options).slice(1).forEach(o=>o.disabled=!split);
   $("syncInfo").textContent="飞书最近同步 "+(datecn(meta.sync.checked)||"待核实")+" · "+(meta.sync.matched??"—")+" 人 · "+(meta.sync.teams??"—")+" 组";
 }
@@ -155,14 +155,15 @@ function sortRows(a,b){
 function render(){
   if(!result)return;
   const f=result.filters,group=f.group||"editor",words=!!f.words,teamOnly=group==="team";
+  const shown=f.compare==="1"?{...metrics,quality:"当期超千数"}:metrics;
   const captions={name:group==="initiator"?"发起人":"剪辑师",team:"运营组",word:"关键词"};
   const dims=[...(teamOnly?[]:["name"]),"team",...(words?["word"]:[]),"period"];
   const head=make("tr");
-  for(const key of [...dims,...Object.keys(metrics)]){
+  for(const key of [...dims,...Object.keys(shown)]){
     const th=make("th",null,dims.includes(key)?"dimension":"");
     if(key==="period"){th.textContent="统计时间";head.append(th);continue;}
     th.setAttribute("aria-sort",key!==sort?"none":desc?"descending":"ascending");
-    th.append(btn((metrics[key]||captions[key])+(key===sort?(desc?" ↓":" ↑"):" ↕"),()=>{
+    th.append(btn((shown[key]||captions[key])+(key===sort?(desc?" ↓":" ↑"):" ↕"),()=>{
       if(sort===key)desc=!desc;else{sort=key;desc=!dims.includes(key);}
       page=1;render();
     }));th.title=tooltips[key]||"点击排序";head.append(th);
@@ -188,7 +189,7 @@ function render(){
       tr.append(td);
     });
     const values=part?r.details[part]:r;
-    for(const k in metrics){
+    for(const k in shown){
       const v=values[k];const td=make("td",format(k,v),v==null?"na":k==="hot"&&v>0?"accent":"");
       tr.append(td);
     }
@@ -206,7 +207,7 @@ function render(){
   $("hint").textContent="点击"+(teamOnly?"运营组":captions.name)+"展开，勾选仅影响明细";
   $("summary").textContent=rows.length+" 行 · "+(result.elapsed/1000).toFixed(3)+" 秒"+(result.cached?" · 已缓存":"");
   $("asof").textContent="数据截至 "+result.latest+"　·　更新于 "+datecn(result.updated)+"　·　每小时更新";
-  $("basis").textContent="投放 "+f.from+" 至 "+f.to+"　·　制作 "+(f.madeFrom||f.from)+" 至 "+(f.madeTo||f.to)
+  $("basis").textContent=(f.from<result.earliest||f.to>result.latest?"所选区间超出覆盖范围，投放数据仅覆盖 "+result.earliest+" 至 "+result.latest+"。 ":"")+"投放 "+f.from+" 至 "+f.to+"　·　制作 "+(f.madeFrom||f.from)+" 至 "+(f.madeTo||f.to)
     +"　·　累计消耗至 "+result.latest+"　·　跑量 > $1,000，爆款 > $10,000　·　FB 仅计能关联到素材的违规事件。";
 }
 async function query(){
@@ -216,7 +217,7 @@ async function query(){
   loading=true;$("search").disabled=true;$("search").textContent="查询中…";$("export").disabled=true;
   try{
     result=await request("query",{filters:f});opened.clear();page=1;
-    if((sort==="word"&&!result.filters.words)||(sort==="name"&&f.group==="team")){sort="spent";desc=true;}
+    if((sort==="quality"&&!f.compare)||(sort==="word"&&!result.filters.words)||(sort==="name"&&f.group==="team")){sort="spent";desc=true;}
     render();document.querySelector(".tableBox").scrollTop=0;
   }catch(e){warning(e.message+(result?"。下方保留上次查询结果。":""));}
   finally{loading=false;$("search").disabled=false;$("search").textContent="查询";$("export").disabled=!result;}
@@ -271,6 +272,17 @@ async function boot(first){
     if(!auth.authenticated){hideReport("请先使用飞书登录。");return;}
     meta=await request("options");initOptions();$("access").hidden=true;$("workspace").hidden=false;
     if(first||!result) reset();
+    $("from").min=meta.earliest;$("to").max=meta.latest;
+    if(first) {
+      const params=new URLSearchParams(location.search);
+      const values=params.getAll("user_id[]").filter(id=>meta.editors.includes(id));
+      for(const [param,id] of [["dt[start]","from"],["dt[end]","to"],["resource_created_at[start]","madeFrom"],["resource_created_at[end]","madeTo"]]){
+        const d=params.get(param);
+        if(d && /^\d{4}-\d{2}-\d{2}$/.test(d))$(id).value=d;
+      }
+      if(params.has("dt[start]"))document.querySelectorAll("[data-range]").forEach(b=>b.classList.remove("selected"));
+      values.forEach(id=>picks.editors.selected.add(id));picks.editors.refresh();
+    }
     await search();
   }catch(e){hideReport(e.message);}
 }

@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 import json
 import re
 import threading
+import tempfile
 import time
 
 from source import connect
@@ -16,7 +17,7 @@ FILTERS={'from':'统计起日','to':'统计止日','madeFrom':'创建起日','ma
          'series':'资源 ID','content':'Content ID','languages':'语言','products':'素材产品',
          'apps':'投放产品','platforms':'平台','editors':'剪辑师','teams':'运营组','words':'关键词',
          'title':'标题','owner':'优化负责组','op':'运营负责组','rounds':'短剧类型','statuses':'上架状态',
-         'events':'投放类型','tag':'标签','optimizers':'优化师','adtypes':'广告类型','group':'维度','dataType':'数据类型'}
+         'events':'投放类型','tag':'标签','optimizers':'优化师','adtypes':'广告类型','group':'维度','dataType':'数据类型','compare':'当期超千对照'}
 ARR={'series','content','languages','products','apps','platforms','editors','teams','words','rounds',
      'statuses','events','optimizers','adtypes','owner','op'}
 CACHE=OrderedDict()
@@ -196,17 +197,36 @@ def run_sql(db,meta,rev,f):
         count(*) filter(where born=1 and dt<$earliest and not running),
         count(*) filter(where born=1 and dt<$earliest and not hot)
       from attributed group by grouping sets ((person,team,kw,category),(person,team,kw),())"""
+    compare=f.get('compare')=='1'
+    if compare:
+        # The legacy comparison uses the selected delivery window, including its filters.
+        # Reaggregate by ID inside each grouping set to handle a transfer in the period.
+        sql=sql.split("select grouping(person)",1)[0]+"""
+        , per_id as (
+           select grouping(person) grand,person,team,kw,category,mid,sum(born) n,
+             max((mid>0 and has_spend)::int) paid_count,sum(running::int) runners,sum(hot::int) hits,
+             sum(spent) spend_sum,sum(income) income_sum,sum(violations) issues,
+             count(*) filter(where born=1 and dt<$earliest and not running) unknown_run,
+             count(*) filter(where born=1 and dt<$earliest and not hot) unknown_hot
+           from attributed group by grouping sets ((person,team,kw,category,mid),(person,team,kw,mid),(mid)))
+        select grand,person,team,kw,category,sum(n),sum(paid_count),sum(runners),sum(hits),
+              sum(spend_sum),sum(income_sum),sum(issues),sum(unknown_run),sum(unknown_hot),
+              count(*) filter(where mid>0 and spend_sum>1000) from per_id group by all"""
     rows=db.execute(sql,params).fetchall()
     result=defaultdict(dict)
     blank={k:0 for k in METRICS}
     blank['roas']=None
+    if compare:
+        blank['quality']=0
     if not fb:
         blank['violations']=None
     total=blank.copy()
-    for overall,pid,team,word,category,n,paidcnt,running,hot,spent,income,violations,unknown_run,unknown_hot in rows:
+    for overall,pid,team,word,category,n,paidcnt,running,hot,spent,income,violations,unknown_run,unknown_hot,*extra in rows:
         metrics=dict(produced=n or 0,paid=paidcnt or 0,running=None if unknown_run else running or 0,
                      hot=None if unknown_hot else hot or 0,spent=float(spent or 0),income=float(income or 0),
                      roas=float(income/spent) if spent else None,violations=(violations or 0) if fb else None)
+        if compare:
+            metrics['quality']=extra[0]
         if overall:
             total=metrics
         else:
@@ -231,6 +251,8 @@ def query(body):
             raise ValueError('分组版本无效')
         rev=requested
     f=clean(body.get('filters'))
+    if f['from']>meta['latest'] or f['to']<meta['earliest']:
+        raise ValueError('投放数据覆盖 '+meta['earliest']+' 至 '+meta['latest']+'，请选择有数据的统计时间')
     key=(meta['version'],rev,json.dumps(f,sort_keys=True,ensure_ascii=False))
     with STRIPES[hash(key)%len(STRIPES)]:
         with LOCK:
@@ -239,7 +261,8 @@ def query(body):
             if hit:
                 CACHE.move_to_end(key)
         if not hit:
-            with WORKERS,connect('2300MB',4) as db:
+            with WORKERS,tempfile.TemporaryDirectory(dir=teams.STATE) as spill,connect('2300MB',4) as db:
+                db.execute('set temp_directory=?',[spill])
                 value=run_sql(db,meta,rev,f)
             with LOCK:
                 CACHE[key]=value

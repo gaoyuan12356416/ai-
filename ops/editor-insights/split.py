@@ -1,5 +1,6 @@
 """Backfill Kunlun's archived 新增 and 再营销 breakouts, newest complete dates first."""
 from datetime import date,timedelta
+from pathlib import Path
 import json
 import os
 import time
@@ -33,6 +34,8 @@ def load():
                 return
             # A single gated reader. No queries on the source are made by the web handler.
             for mode in (1,2):
+                if os.environ.get('EDITOR_ARCHIVE_UNIT') and not Path(os.environ['EDITOR_ARCHIVE_UNIT']).exists():
+                    return
                 folder=root/str(mode)
                 out=folder/(str(day)+'.parquet')
                 if out.exists():

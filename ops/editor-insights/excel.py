@@ -16,8 +16,9 @@ def render(result,body):
     cats=[x for x in CATS if x in body.get('types',CATS)]
     if not cats:
         raise ValueError('导出前请至少勾选一个分类')
+    metrics=METRICS if f.get('compare')!='1' else dict(METRICS,quality='当期超千素材数')
     sort=body.get('sort','spent')
-    if sort not in [*METRICS,'name','team','word']:
+    if sort not in [*metrics,'name','team','word']:
         raise ValueError('排序字段无效')
     rows=sorted(result['rows'],key=lambda r:(r[sort] is not None,r[sort]),reverse=body.get('desc',True))
     if not body.get('desc',True):
@@ -32,6 +33,8 @@ def render(result,body):
         values=f[key] if isinstance(f[key],list) else [f[key]]
         summary.append(label+' '+ '、'.join(labels.get(v,v) for v in values))
     note='统计时间按投放日，制作和达标按创建日。跑量 > $1,000，爆款 > $10,000，按全部投放产品及平台截至 '+result['latest']+' 的累计消耗判定。'
+    if f['from']<result['earliest'] or f['to']>result['latest']:
+        note+=' 投放数据只覆盖 '+result['earliest']+' 至 '+result['latest']+'。'
     if result['total']['violations'] is None:
         note+=' 所选平台不含 Facebook。'
     output=io.BytesIO()
@@ -57,8 +60,10 @@ def render(result,body):
                 cols.append('素材类型')
                 widths.append(14)
             base=len(cols)
-            cols+=list(METRICS.values())
+            cols+=list(metrics.values())
             widths += [13,17,16,16,18,18,14,16]
+            if 'quality' in metrics:
+                widths.append(19)
             for col,width in enumerate(widths):
                 sheet.set_column(col,col,width)
             line1='剪辑师与运营组统计  /  '+name+'     '+period+'     更新于 '+result['updated'].replace('T',' ')+'     版本 '+result['version']+' · '+str(result['revision'])
@@ -69,12 +74,12 @@ def render(result,body):
             sheet.write_row(3,0,cols,labels)
             sheet.freeze_panes(4,4)
             line=4
-            def write_row(values,metrics,band):
+            def write_row(values,record,band):
                 nonlocal line
                 sheet.set_row(line,21)
                 sheet.write_row(line,0,values,cells[band,'text'])
-                for j,key in enumerate(METRICS):
-                    value=metrics[key]
+                for j,key in enumerate(metrics):
+                    value=record[key]
                     style='money' if key in ('spent','income') else 'roas' if key=='roas' else 'number'
                     if value is None:
                         value='不适用' if key=='violations' else '—' if key=='roas' else '待核实'

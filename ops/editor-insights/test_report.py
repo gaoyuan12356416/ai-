@@ -58,6 +58,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(get(words=["x' OR 1=1 --"])['rows'],[])
         self.assertTrue(get(editors=[1])['cached'])
 
+    def test_comparison_and_fast_path(self):
+        fast=get(editors=[1],compare='1')
+        self.assertEqual(fast['total']['quality'],2)
+        self.assertEqual(fast['total']['running'],3)
+        full=get(editors=[1],compare='1',apps=['A','B'])
+        self.assertEqual(fast['total'],full['total'])
+        self.assertEqual(fast['rows'],full['rows'])
+        export=excel.render(fast,{'types':['混剪','精剪']})
+        with zipfile.ZipFile(io.BytesIO(export)) as book:
+            self.assertIn('当期超千素材数',book.read('xl/worksheets/sheet2.xml').decode())
+        with self.assertRaises(ValueError):
+            get(dataType='2')
+
     def test_permissions(self):
         from server import Server,Handler
         api=Server(('127.0.0.1',0),Handler)

@@ -155,26 +155,30 @@ def build(db,folder,meta):
     db.execute(f"create view materials as from '{folder}/materials/*.parquet'")
     # The common query avoids both the 5M-row material join and the much larger ad-grain scan.
     # Roll up within each day before joining searchable names. Fall back to full partitions for
-    # placement filters or earlier dates. Group corrections remain live in both paths.
+    # placement filters. Group corrections remain live in both paths.
     db.execute("drop table lifetime")
     db.execute("drop table labels")
     db.execute("drop table shows")
     db.execute("drop table fallback")
     quick=folder/'quick'
     quick.mkdir()
-    cutoff=latest-timedelta(days=95)
+    cutoff=date.fromisoformat(meta['earliest'])
     db.execute("""create temp table keys_for_day as select mid,category,made,matname
        from materials where mid in (select mid from effects where dt>=? and mid>0)""",[cutoff])
     months=sorted(set(p.stem[:7] for p in (folder/'days').glob('*.parquet') if p.stem>=str(cutoff)))
     for month in months:
-        # Include the partial first month from the cutoff onwards only.
-        day=max(date.fromisoformat(month+'-01'),cutoff)
+        # Explicit monthly files avoid repeatedly enumerating the entire archive.
+        daily=(folder/'days'/f'{month}-*.parquet').as_posix()
         parquet(db,f"""select p.*,m.category,m.made,m.matname from
              (select dt,mid,uid,initiator,sum(spent)::decimal(20,2) spent,
                      sum(income)::decimal(24,2) income,bool_or(spent>0) has_spend
-              from effects where dt>=date '{day}' and dt<date '{month}-01'+interval 1 month group by all) p
+              from '{daily}' group by all) p
              left join keys_for_day m on m.mid=p.mid order by p.dt,p.uid,p.mid""",quick/(month+'.parquet'))
     db.execute('drop table keys_for_day')
+    amounts=db.execute(f"select sum(spent),sum(income) from '{quick}/*.parquet'").fetchone()
+    if amounts!=db.execute("select sum(spent),sum(income) from effects").fetchone():
+        raise RuntimeError('daily totals disagree with delivery data')
+    log('daily aggregates verified',len(months),'months')
     db.execute(f"create view people as from '{CAT}/users.parquet'")
     total,first_made,last_made=db.execute("select count(*),min(made),max(made) from materials").fetchone()
     if not total or total!=db.execute('select count(*) from lookup').fetchone()[0]:

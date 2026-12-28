@@ -130,7 +130,14 @@ def activate(install):
     run("python3", "-B", HEALTH, "run", "--lane", "youtube", "--audit-dir", audit,
         "--", "systemctl", "restart", SERVICE)
     run("systemctl", "is-active", SERVICE)
-    modules = get_json(8787, "/api/ui/topbar")["modules"]
+    for i in range(100):
+        try:
+            modules = get_json(8787, "/api/ui/topbar")["modules"]
+            break
+        except (OSError, http.client.HTTPException, RuntimeError):
+            if i==99:
+                raise
+            time.sleep(.5)
     for key, title, *_ in MODULES:
         check((modules.get(key) == title) if install else (key not in modules), "module " + key)
     state = json.loads(output("python3", "-B", DRAIN, "status", "--unit=" + SERVICE))
@@ -210,7 +217,7 @@ def verify(manifest):
         check(hash_of(read(path)) == entry["after"], path)
     check(get_json(19143, "/health")["ready"], "not ready")
     check(all(k in get_json(8787, "/api/ui/topbar")["modules"] for k, *_ in MODULES), "registry")
-    run("systemctl", "is-active", "nginx", SERVICE, UNIT.name)
+    run("systemctl", "is-active", "nginx", SERVICE, UNIT.name,TIMER.name)
     print("Editor insights installed", SRC.name, "backup", BACKUP)
 
 
@@ -230,12 +237,11 @@ def rollback():
     if APP / "app.py" in changes:
         while not main_ready():
             time.sleep(5)
+    if TIMER in changes:
+        run("systemctl","disable","--now",TIMER.name)
+    if ARCHIVE in changes:
+        run("systemctl","disable",ARCHIVE.name)
     if UNIT in changes:
-        if TIMER in changes:
-            run("systemctl","disable","--now",TIMER.name)
-        if ARCHIVE in changes:
-            run("systemctl","disable",ARCHIVE.name)
-        # Allow the current read-only page to finish. Removing the unit will not terminate it.
         run("systemctl", "disable", "--now", UNIT.name)
     for path, (data, expected) in changes.items():
         replace(path, data, expected)

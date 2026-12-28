@@ -9,6 +9,7 @@ Type=oneshot
 WorkingDirectory=/mnt/data-disk/editor-insights/staging
 Environment=PYTHONPATH=/mnt/data-disk/editor-insights/packages
 Environment=TZ=Asia/Shanghai
+Environment=EDITOR_ARCHIVE_UNIT=/etc/systemd/system/editor-insights-archive.service
 ExecStart=/usr/bin/python3 -B -u @SOURCE@/ops/editor-insights/split.py
 Nice=12
 TimeoutStartSec=infinity
