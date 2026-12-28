@@ -66,6 +66,14 @@ class Daily(unittest.TestCase):
         self.assertFalse((self.root / "daily-submissions.sqlite3").exists())
         self.post.assert_not_called()
 
+    def test_usable_large_covers_preferred_without_rejecting_small_only_catalogue(self):
+        self.probe.side_effect = lambda r: "thumbnail" if r["content_id"] == "1" else ""
+        out = self.batch(dry=True)
+        self.assertNotIn("1", [r["content_id"] for r in out["preview"]])
+        self.assertEqual(out["skipped"],[dict(content_id="1",reason="prefer_larger_cover")])
+        self.rows = self.rows[:1]
+        self.assertTrue(self.batch(dry=True)["preview"][0]["thumbnail"])
+
     def test_all_strict_beat_fallback_and_old_jobs_skip_across_midnight(self):
         self.rows.extend([row(7, 1100, 50), row(8, 2000, 46)])
         self.assertEqual([x["content_id"] for x in self.batch()["submitted"]], ["8","7","4"])

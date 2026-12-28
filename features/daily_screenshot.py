@@ -57,6 +57,8 @@ def source_problem(row):
                 return "cover_http_%s" % resp.status_code
             with Image.open(io.BytesIO(resp.content)) as image:
                 image.load()
+                if max(image.size) <= 320:
+                    return "thumbnail"
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         return "cover_" + type(exc).__name__
     return ""
@@ -79,21 +81,28 @@ def order(row, last_slot):
 
 def pick(rows, seen, slots, skipped):
     eligible = {r["content_id"]: r for r in rows if r["content_id"] not in seen}
+    thumbnails = {}
     selected = []
-    while eligible and len(selected) < slots:
+    while (eligible or thumbnails) and len(selected) < slots:
         last = len(selected) + 1 == slots
-        for row in sorted(eligible.values(), key=lambda r: order(r, last)):
+        pool = eligible if eligible else thumbnails
+        for row in sorted(pool.values(), key=lambda r: order(r, last)):
             cid = row["content_id"]
-            del eligible[cid]
-            problem = source_problem(row)
+            del pool[cid]
+            problem = source_problem(row) if pool is eligible else ""
+            if problem == "thumbnail":
+                thumbnails[cid] = row
+                continue
             if problem:
                 skipped.append(dict(content_id=cid, reason=problem))
                 continue
             rank = order(row, last)[0]
             selected.append(dict(content_id=cid, drama_name=row["drama_name"],
                                  spend=row["spend"], af_roas0=row["af_roas0"],
+                                 thumbnail=pool is thumbnails,
                                  reason="both" if rank == 0 else "roas" if rank < 3 else "spend"))
             break
+    skipped.extend(dict(content_id=cid, reason="prefer_larger_cover") for cid in thumbnails)
     return selected
 
 
