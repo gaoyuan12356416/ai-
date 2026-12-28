@@ -10,6 +10,7 @@ from unittest.mock import patch
 from ai_video_editing import catalog_imports, source_jobs, runtime
 from clip_batches import media_bridge
 from clip_batches import archive_sources
+from clip_batches import batch_download
 
 
 class BatchCapacityTest(unittest.TestCase):
@@ -80,6 +81,19 @@ class BatchCapacityTest(unittest.TestCase):
         path.write_bytes(b'changed')
         with self.assertRaises(runtime.Fault):
             archive_sources.archive(self.rt,row)
+
+    def test_accelerator_yields_inflight_and_prefers_near_completion(self):
+        with self.rt.db(True) as db:
+            for i,key in enumerate(['unrelated','many','few','busy']):
+                db.execute("""INSERT INTO catalog_imports
+                    (id,owner,product,source_key,episode,status,created,updated)
+                    VALUES (?,?,'dramawave',?,1,?,?,0)""",
+                    (str(i),self.batch,key,'downloading' if key=='busy' else 'queued',i))
+        ranks = {('dramawave','many',1):20,('dramawave','few',1):3,('dramawave','busy',1):1}
+        for key in ['few','many']:
+            job=batch_download.pick(self.rt,self.batch,ranks)
+            self.assertEqual(key,job['source_key'])
+        self.assertIsNone(batch_download.pick(self.rt,self.batch,ranks))
 
     def test_node_lease_and_private_receipt(self):
         with self.rt.db(True) as db:
