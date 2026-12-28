@@ -38,6 +38,9 @@ let auth, actor, current = "profiles", page = 0, busy = false, denied = false;
 let data = {profiles:[], proxies:[], nodes:[], workers:[], requests:[], audit:[]};
 let filters = {name:"", country:"", state:"", owner:"", scope:"", request:""};
 let editor = null, review = null, stream = null, activeId = "", opened = [], clipboardTarget = null;
+let smooth = true;
+const appleKeyboard = /Mac|iPhone|iPad/.test(navigator.platform);
+const pasteShortcut = appleKeyboard ? "⌘V" : "Ctrl+V";
 const standalone = new URLSearchParams(location.search).get("open");
 function notice(message = "", style = "") {
   const box = $("modal").open ? $("dialogNotice") : $("notice");
@@ -470,6 +473,7 @@ function disconnect() {
     if (old.prior) disposePrior(old.prior);
     clearInterval(old.poll);
     clearTimeout(old.timer);
+    clearTimeout(old.hiddenTimer);
     if (old.rfb) {
       old.rfb.viewOnly = true;
       if (old.socket?.readyState === WebSocket.OPEN) old.rfb.disconnect();
@@ -488,16 +492,25 @@ function streamFailure(s, message) {
   $("controlText").textContent = message;
   $("controlState").className = "between info amber";
 }
+function applyQuality(rfb) {
+  // Keep the remote desktop size fixed. Adjust only this viewer's Tight encoding.
+  rfb.qualityLevel = smooth ? 3 : 6;
+  rfb.compressionLevel = smooth ? 4 : 2;
+}
+function qualityLabel() { return smooth ? "切换到清晰" : "切换到流畅"; }
 function updateControl(s, status) {
   if (!isLive(s)) return;
   const control = s.mode === "control";
   const other = status.controller;
   const label = control ? "你正在操作" + (status.viewers ? ` · ${status.viewers} 路旁观` : "") :
     other ? `只读查看 · ${other} 正在操作` : "只读查看 · 当前无人控制";
-  $("controlText").textContent = label;
+  const text = control ? label + " · 点选远程输入框后按 " + pasteShortcut + " 粘贴" : label;
+  if ($("controlText").textContent === text) return;
+  $("controlText").textContent = text;
   $("controlState").className = `between info ${control?"good":"amber"}`;
-  $("controls").innerHTML = control ? row(button("输入文字","paste"),button(actor.admin?"交还控制权":"释放控制权","release")) :
-    !other ? row(button("继续操作","resume","","primary")) : actor.admin ? row(button("接管","takeover","","primary")) : "";
+  const quality = button(qualityLabel(),"quality");
+  $("controls").innerHTML = control ? row(quality,button("输入文字","paste"),button(actor.admin?"交还控制权":"释放控制权","release")) :
+    row(quality,!other ? button("继续操作","resume","","primary") : actor.admin ? button("接管","takeover","","primary") : "");
 }
 async function pollControl(s) {
   if (!isLive(s) || s.checking) return;
@@ -547,6 +560,7 @@ async function connect(action, prior) {
         socket.send(JSON.stringify({ticket:grant.ticket}));
         $("screen").replaceChildren();
         const rfb = s.rfb = new RFB($("screen"),socket,{shared:true});
+        applyQuality(rfb);
         rfb.scaleViewport = true;
         rfb.resizeSession = false;
         rfb.viewOnly = s.mode !== "control";
@@ -581,6 +595,7 @@ async function handoff(action) {
   if (!old?.ready) return;
   old.rfb.viewOnly = true;
   clearInterval(old.poll);
+  clearTimeout(old.hiddenTimer);
   old.ready = false;
   await connect(action,old);
 }
@@ -609,6 +624,8 @@ async function showViewer(id,action) {
   notice();
   current = "viewer";
   tabs();
+  // Fetch the viewer while checking the profile and starting Chrome.
+  import("/browser-client/core/rfb.js").catch(()=>{});
   $("content").innerHTML = empty("正在读取浏览器状态…");
   if (!await load(["profiles"],token)) return;
   if (!id) id = data.profiles.find(p=>p.state==="running")?.id;
@@ -632,6 +649,8 @@ async function showViewer(id,action) {
     </div>
     <div class="between info" id="controlState"><b id="controlText" role="status">正在读取实例…</b><div id="controls"></div></div>
     <div id="screen" aria-label="Chrome 远程画面"></div></section>`;
+  $("screen").addEventListener("keydown",pasteShortcutDown,true);
+  $("screen").addEventListener("paste",pasteFromDevice,true);
   openRunning(token,item,action).catch(error=>{
     if (token!==page) return;
     $("controlText").textContent = error.message;
@@ -646,19 +665,53 @@ function detach() {
   $("content").innerHTML = empty("已断开画面","常驻身份会继续在服务器运行。",row(
     button("重新连接","reconnect","","primary"),'<a class="btn" href="/browser-identities.html">返回列表</a>'));
 }
+function canPaste(s) {
+  return s?.ready && isLive(s) && !document.hidden && s.mode==="control" &&
+    !s.rfb.viewOnly && s.socket.readyState===WebSocket.OPEN;
+}
+function pasteShortcutDown(event) {
+  if (!canPaste(stream) || event.altKey || event.isComposing) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="v") {
+    // Let the browser dispatch a native paste. noVNC otherwise cancels the
+    // default action and pastes stale remote data with a second key sequence.
+    event.stopPropagation();
+    if (event.repeat) return event.preventDefault();
+    // noVNC maps Command to Alt/Super on the remote Linux keyboard.
+    if (appleKeyboard && event.metaKey) {
+      stream.rfb.sendKey(0xffe9,"MetaLeft",false);
+      stream.rfb.sendKey(0xffeb,"MetaRight",false);
+    }
+  }
+}
+function pasteFromDevice(event) {
+  if (!canPaste(stream) || $("modal").open || !$("screen").contains(document.activeElement)) return;
+  event.preventDefault();
+  const text = event.clipboardData?.getData("text/plain");
+  if (!text) return notice("请复制纯文本，或用「输入文字」发送。","amber");
+  if (text.length>10000) return notice("一次最多粘贴 10000 个字符，请分段粘贴。","amber");
+  notice();
+  sendText(stream,text);
+}
 function pasteDialog() {
-  if (!stream?.ready || stream.mode!=="control") return;
+  if (!canPaste(stream)) return;
   clipboardTarget = stream;
   modal("输入文字",`<p>仅发送至当前受控窗口。先在远程页中选中输入框。</p>
     <form id="pasteForm" autocomplete="off">${field("文字",'<textarea required id="pasteText" spellcheck="false" rows="5" maxlength="10000"></textarea>')}
     <div class="actions"><button class="primary">发送并粘贴</button></div></form>`);
 }
-function paste() {
-  if (!stream?.ready || stream!==clipboardTarget || stream.mode!=="control") throw new Error("控制权已失效，请重新连接。");
-  const rfb = stream.rfb;
-  rfb.clipboardPasteFrom($("pasteText").value);
-  closeModal();
-  rfb.focus();
+function sendText(s,text) {
+  if (!canPaste(s)) throw new Error("控制权已失效，请重新连接。");
+  const rfb = s.rfb;
+  if (/^[\x20-\x7e]+$/.test(text)) {
+    // RFB ClientCutText carries printable ASCII in one message, without an
+    // extra clipboard request round trip. Use noVNC's UTF-8 path otherwise.
+    const packet = new Uint8Array(8 + text.length);
+    packet[0] = 6;
+    new DataView(packet.buffer).setUint32(4,text.length);
+    new TextEncoder().encodeInto(text,packet.subarray(8));
+    s.socket.send(packet);
+  } else rfb.clipboardPasteFrom(text);
+  rfb.focus({preventScroll:true});
   rfb.sendKey(0xffe3,"ControlLeft",true);
   rfb.sendKey(0x0076,"KeyV");
   rfb.sendKey(0xffe3,"ControlLeft",false);
@@ -693,6 +746,13 @@ async function act(action,id) {
     case "detach": return detach();
     case "reconnect": return showViewer(activeId,"reconnect");
     case "paste": return pasteDialog();
+    case "quality":
+      if (!stream?.ready) return;
+      smooth = !smooth;
+      applyQuality(stream.rfb);
+      $("controls").querySelector('[data-act="quality"]').textContent = qualityLabel();
+      stream.rfb.focus({preventScroll:true});
+      return;
     case "fullscreen": return $("screen").requestFullscreen();
     case "close": return closeModal();
     case "request": return showRequest(id);
@@ -732,7 +792,11 @@ async function submit(form) {
       await api("/nodes","POST",{name:$("nodeName").value.trim(),country:$("nodeCountry").value.toUpperCase(),
         host:$("nodeHost").value.trim(),port:Number($("nodePort").value),protocol:$("nodeProtocol").value});
       return go("nodes");
-    case "pasteForm": return paste();
+    case "pasteForm": {
+      const target = clipboardTarget, text = $("pasteText").value;
+      closeModal();
+      return sendText(target,text);
+    }
   }
 }
 async function work(fn, trigger) {
@@ -788,8 +852,17 @@ $("sidebarButton").addEventListener("click",()=>{
 document.addEventListener("visibilitychange",()=>{
   if (current!=="viewer" || !activeId || denied || !$("screen")) return;
   if (document.hidden) {
-    if (stream) streamFailure(stream,"页面已隐藏，暂停传输。");
-  } else if (!stream) {
+    const s = stream;
+    // Briefly switching tabs to copy text must not surrender an active grant.
+    if (s?.ready && s.mode==="control") {
+      s.hiddenTimer = setTimeout(()=>{
+        if (document.hidden) streamFailure(s,"页面已隐藏，暂停传输。");
+      },30000);
+    } else if (s) streamFailure(s,"页面已隐藏，暂停传输。");
+  } else if (stream) {
+    clearTimeout(stream.hiddenTimer);
+    if (stream.ready) pollControl(stream);
+  } else {
     connect("reconnect");
   }
 });

@@ -33,9 +33,17 @@ export default class RFB extends EventTarget {
     this.socket = socket;
     socket.onmessage = () => {
       container.textContent = this.viewOnly ? "测试旁观" : "测试控制";
+      this.canvas = container.appendChild(document.createElement("canvas"));
+      this.canvas.tabIndex = -1;
+      this.canvas.addEventListener("keydown", e => e.preventDefault());
+      window.display = this;
+      window.sent ??= [];
       this.dispatchEvent(new Event("connect"));
     };
   }
+  focus() { this.canvas.focus(); }
+  clipboardPasteFrom(text) { window.sent.push(text); }
+  sendKey(sym, code, down) { window.sent.push([code,down]); }
   disconnect() { this.socket.close(1000, "detached"); }
 }
 """
@@ -47,6 +55,7 @@ class Fixture:
         self.gateway = Gateway(self.store, None)
         self.actor = ADMIN
         self.actions = []
+        self.packets = []
         self.workers_offline = False
         self.workers = [
             dict(id="local", name="本地 CPU", local=True, healthy=True, paused=False,
@@ -111,6 +120,9 @@ class Fixture:
         assert ws.url == "ws://localhost/api/browser/stream"
 
         def receive(payload):
+            if isinstance(payload, bytes):
+                self.packets.append(payload)
+                return
             token = json.loads(payload)["ticket"]
             link = self.gateway.redeem(token, self.actor, self.actor["id"])
             assert not link.dead
@@ -233,8 +245,49 @@ def exercise(page, fixture):
     page.fill("#name", "日语频道")
     click("保存并打开")
     expect(page.locator("#screen")).to_have_text("测试控制")
+    canvas = page.locator("#screen canvas")
+    canvas.focus()
+
+    def paste_text(text):
+        canvas.evaluate("""(el, value) => {
+            const data = new DataTransfer();
+            data.setData('text/plain', value);
+            el.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+        }""", text)
+
+    assert canvas.evaluate("""el => el.dispatchEvent(new KeyboardEvent('keydown',
+        {key:'v',ctrlKey:true,bubbles:true,cancelable:true}))""")
+    sample = "测试 🌏\nline two"
+    paste_text(sample)
+    keys = [["ControlLeft", True], ["KeyV", None], ["ControlLeft", False]]
+    assert page.evaluate("sent") == [sample, *keys]
+    paste_text("x"*10001)
+    expect(page.locator("#notice")).to_contain_text("10000")
+    act("paste")
+    page.fill("#pasteText", "dialog")
+    paste_text("blocked")
+    click("发送并粘贴")
+    assert page.evaluate("sent") == [sample, *keys, *keys]
+    assert fixture.packets == [b"\x06\0\0\0\0\0\0\x06dialog"]
+    assert page.evaluate("display.qualityLevel") == 3
+    act("quality")
+    assert page.evaluate("display.qualityLevel") == 6
+    page.evaluate("""() => {
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    paste_text("hidden")
+    page.evaluate("""() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    expect(page.locator("#screen")).to_have_text("测试控制")
     act("release")
     expect(page.locator("#screen")).to_have_text("测试旁观")
+    canvas.focus()
+    paste_text("viewer")
+    assert page.evaluate("sent") == [sample, *keys, *keys]
+    assert len(fixture.packets) == 1
     act("resume")
     expect(page.locator("#screen")).to_have_text("测试控制")
     assert fixture.actions == ["open", "release", "resume"]
