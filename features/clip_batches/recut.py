@@ -171,7 +171,7 @@ def handoff(store,row):
     sent={m for r in orders for m,c in json.loads(r['pairs'])}
     ready=[q for q in pairs if q[0] not in sent]
     if not ready:
-        if pending: stage(store,bid,'制作入库中')
+        if pending and not sent: stage(store,bid,'制作入库中')
         elif not sent: stage(store,bid,'未取得有效入库回执')
         return
     if not current['enabled'] or current['version']!=cfg['version']:
@@ -207,7 +207,7 @@ def reconcile(store,row):
     if not rec:return
     state=rec.pop('state')
     final=state in ('completed','finished','published','success','partial','partial_failed','failed','canceled','cancelled','skipped','no_candidate','rejected')
-    if rec['unknown']:
+    if rec['unknown'] or state=='attention_required':
         label='发布待核对'
     elif not final:
         label='发布处理中'
@@ -225,8 +225,12 @@ def run(store,stop):
     while not stop.is_set():
         try:
             now=datetime.now(TZ)
-            with store.db(True) as db:
-                db.execute("""delete from recut_run where day=? and stage='选材待重试' and bid is null and updated<?""",
+            with store.db() as db:
+                retry=db.execute("""select 1 from recut_run where day=? and stage='选材待重试' and bid is null and updated<? limit 1""",
+                           (now.date().isoformat(),time.time()-600)).fetchone()
+            if retry:
+                with store.db(True) as db:
+                    db.execute("""delete from recut_run where day=? and stage='选材待重试' and bid is null and updated<?""",
                            (now.date().isoformat(),time.time()-600))
             due(store,now)
             with store.db() as db:
@@ -250,4 +254,3 @@ def run(store,stop):
         except Exception:
             LOG.exception('Daily clip cycle')
         stop.wait(45)
-

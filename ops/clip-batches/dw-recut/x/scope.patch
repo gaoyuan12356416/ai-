@@ -1,0 +1,24 @@
+--- a/features/x_tag_publish/candidate_pool.py
++++ b/features/x_tag_publish/candidate_pool.py
+@@ -66 +66,11 @@
+-                frozen = resolve_pool(pool, source, template.config)
++                from features.dw_clip_pool import PRODUCT, authorization
++                pairs = authorization('x', request['idempotency_key'], template_id, actor.user_id,
++                                      template.version, pool['ids'])
++                if pairs and (pool['kind'] != 'material' or 'Dramawave' not in selected(template.config)):
++                    raise ValueError('二剪仅限 DramaWave 成片')
++                scope = dict(template.config, material_products=[PRODUCT]) if pairs else template.config
++                frozen = resolve_pool(pool, source, scope)
++                if pairs:
++                    if set(pools.allowed_content(frozen)) - {c for m,c in pairs}:
++                        raise ValueError('二剪成片剧目与入库回执不匹配')
++                    frozen['dw_recut'] = True
+@@ -71 +81 @@
+-            catalog_source = CatalogSource(source, selected(template.config))
++            catalog_source = CatalogSource(source, selected(scope))
+--- a/features/x_tag_publish/selection.py
++++ b/features/x_tag_publish/selection.py
+@@ -207,0 +208,3 @@
++                if frozen['candidate_pool'].get('dw_recut'):
++                    from features.dw_clip_pool import PRODUCT
++                    request = replace(request, rules=replace(request.rules, material_products=(PRODUCT,)))

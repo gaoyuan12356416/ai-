@@ -1,0 +1,45 @@
+--- a/features/tt_auto_posts/service.py
++++ b/features/tt_auto_posts/service.py
+@@ -669,0 +670 @@
++        recut_pairs=None,
+@@ -699,0 +701,2 @@
++                if existing.blacklist_snapshot.get("dw_recut") != recut_pairs:
++                    raise AutoPostServiceError("operation_conflict", "操作标识已用于其他候选池", 409)
+@@ -713 +716,4 @@
+-                blacklist_snapshot=_blacklist_dict(blacklist),
++                blacklist_snapshot={**_blacklist_dict(blacklist), **({
++                    "dw_recut": recut_pairs,
++                    "candidate_pool": {"kind": "material", "ids": [m for m,c in recut_pairs]},
++                } if recut_pairs else {})},
+@@ -736 +742 @@
+-        if set(payload).difference({"expected_version", "confirmed", "idempotency_key"}):
++        if set(payload).difference({"expected_version", "confirmed", "idempotency_key", "candidate_pool"}):
+@@ -750,0 +757,15 @@
++        pairs = None
++        if "candidate_pool" in payload or request_key.startswith("dwcut_"):
++            from features.dw_clip_pool import authorization
++            from features.x_posts.moboreels import contains_macro
++            pool = payload.get("candidate_pool")
++            if (not isinstance(pool, dict) or set(pool) != {"kind","ids"} or pool["kind"] != "material"
++                    or not isinstance(pool["ids"],list) or not 1 <= len(pool["ids"]) <= 200
++                    or contains_macro(template.config.get("caption_template"))):
++                raise AutoPostServiceError("invalid_request", "二剪仅限 DramaWave 成片", 409)
++            try:
++                pairs = authorization("tt", request_key, template.id, actor.user_id, template.version, pool["ids"])
++                if not pairs:
++                    raise ValueError("请使用每日二剪的入库回执")
++            except ValueError as exc:
++                raise AutoPostServiceError("candidate_pool_invalid", str(exc), 409) from None
+@@ -757,0 +779 @@
++            recut_pairs=pairs,
+--- a/features/tt_auto_posts/publisher.py
++++ b/features/tt_auto_posts/publisher.py
+@@ -624 +624,7 @@
+-            self._phase_selector(claim_token).select_and_reserve(request)
++            selector = self._phase_selector(claim_token)
++            pairs = self.store.get_run(task.run_id).blacklist_snapshot.get("dw_recut")
++            if pairs:
++                from features.dw_clip_pool import PRODUCT, RestrictedSource
++                selector.source = RestrictedSource(selector.source, pairs)
++                selector.product = PRODUCT
++            selector.select_and_reserve(request)

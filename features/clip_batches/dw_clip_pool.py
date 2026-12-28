@@ -47,4 +47,3 @@ class RestrictedSource:
     def list_material_rows(self, **kw):
         return [r for r in self.inner.list_material_rows(**kw)
                 if r.product==PRODUCT and self.mapping.get(str(r.material_id))==str(r.content_id)]
-

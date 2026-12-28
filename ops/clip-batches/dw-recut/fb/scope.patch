@@ -1,0 +1,21 @@
+--- a/features/fb_auto_posts/candidate_pool.py
++++ b/features/fb_auto_posts/candidate_pool.py
+@@ -104 +104,11 @@
+-        frozen = pools.resolve(pool, resolve_one, mysql.select, mysql.schema, selected(config))
++        from features.dw_clip_pool import PRODUCT, authorization
++        pairs = authorization('fb', request['operation_id'], template_id, actor.user_id,
++                              request['expected_version'], pool['ids'])
++        if pairs and (pool['kind'] != 'material' or is_mobo or 'Dramawave' not in selected(config)):
++            raise ValueError('二剪仅限 DramaWave 成片')
++        frozen = pools.resolve(pool, resolve_one, mysql.select, mysql.schema,
++                               (PRODUCT,) if pairs else selected(config))
++        if pairs:
++            if set(pools.allowed_content(frozen)) - {c for m,c in pairs}:
++                raise ValueError('二剪成片剧目与入库回执不匹配')
++            frozen['dw_recut'] = True
+--- a/features/fb_auto_posts/core.py
++++ b/features/fb_auto_posts/core.py
+@@ -637,0 +638,3 @@
++                if submitted_pool and submitted_pool.get('dw_recut'):
++                    from features.dw_clip_pool import PRODUCT
++                    config['material_products'] = [PRODUCT]

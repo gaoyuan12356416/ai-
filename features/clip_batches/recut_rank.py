@@ -108,7 +108,9 @@ def rank(config, day, cooling, generated, root=ROOT):
         meta = json.loads(db.execute('select value from metadata').fetchone()[0])
         check(meta.get('revenue_through') and not meta.get('revenue_incomplete_sites'),
               'snapshot', '收入快照尚未完整，等待同步', 503)
-        end = min(day-timedelta(days=1), date.fromisoformat(meta['revenue_through']))-timedelta(days=p['mature'])
+        through = date.fromisoformat(meta['revenue_through'])
+        check((day-through).days <= 2, 'snapshot', '收入快照已超过两天，待同步后再选材', 503)
+        end = min(day-timedelta(days=1), through)-timedelta(days=p['mature'])
         start = end-timedelta(days=p['window']-1)
         source = 'auto_template' if p['source']=='facebook' else 'tag'
         rows = db.execute("""
@@ -127,4 +129,3 @@ def rank(config, day, cooling, generated, root=ROOT):
         result = select(rows,p,resources,cooling,generated)
         result.update(start=start.isoformat(), end=end.isoformat(), version=meta['generated_at'])
         return result
-

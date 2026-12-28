@@ -166,7 +166,7 @@ def receipt(lane, tid, key, pairs, who):
         request=data['request']
         check(data['actor']['user_id']==uid and request['operation_id']==key,'receipt','FB 发布身份冲突',409)
     elif lane=='x':
-        rows=read(SUB,"select id,state,run_id,owner,tenant,request from submission where template_id=? and operation=?",(tid,key))
+        rows=read(SUB,"select id,state,run_id,owner,tenant,request,message error_code from submission where template_id=? and operation=?",(tid,key))
         if not rows:return
         row=rows[0]
         request=json.loads(row['request'])
@@ -191,13 +191,30 @@ def receipt(lane, tid, key, pairs, who):
     post='graph_post_id' if k=='fb' else 'publish_id'
     clauses=' OR (t.status=\'unknown\')'
     cond=f"t.status='published' AND coalesce(t.{post},'')<>'' AND t.unknown_outcome=0"
+    if k=='tt':
+        cond+=" AND coalesce(t.published_at_utc,'')<>''"
     if k=='fb':
         cond+=" AND EXISTS(SELECT 1 FROM fb_auto_publish_ledger l WHERE l.task_id=t.id AND l.page_id=t.page_id AND l.material_id=t.material_id AND l.status='published' AND l.unknown_outcome=0 AND l.graph_post_id=t.graph_post_id)"
     counts=read(DB[k],f"""select count(distinct case when {cond} then t.{post} end) published,
         count(distinct t.material_id) matched, count(case when t.unknown_outcome=1 {clauses} then 1 end) unknown
         from {table} t where t.run_id=? and t.template_id=? and t.material_id in ({','.join('?' for i in expected)})""",
         [run,tid]+expected)[0]
+    if k=='x' and counts['published']:
+        tasks=read(DB[k],f"""select t.execution_queue_id q,t.execution_log_id l,t.publish_id p,t.material_id m
+             from x_auto_task t where t.run_id=? and t.template_id=? and {cond}
+             and t.material_id in ({','.join('?' for i in expected)})""",[run,tid]+expected)
+        proof=set()
+        for i in range(0,len(tasks),400):
+            ids=[r['l'] for r in tasks[i:i+400]]
+            ledger=read(ROOT/'x-tag-publisher/posts.sqlite3',f"""select l.queue_id q,l.id l,l.x_post_id p,q.material_id m
+                from x_post_publish_log l join x_post_queue q on l.queue_id=q.id where l.status='published'
+                and l.unknown_outcome=0 and l.id in ({','.join('?' for n in ids)})""",ids)
+            proof.update(tuple(str(v[k]) for k in 'qlpm') for v in ledger)
+        counts['published']=len({r['p'] for r in tasks if tuple(str(r[k]) for k in 'qlpm') in proof})
     progress=read(DB[k],f"select status from {k}_auto_run where id=? and template_id=?",(run,tid))
     if progress:result['state']=progress[0]['status']
+    claimed=read(DB[k],f"""select count(distinct t.{post}) n from {table} t where t.run_id=? and t.template_id=?
+          and t.status='published' and t.unknown_outcome=0 and t.material_id in ({','.join('?' for i in expected)})""",
+          [run,tid]+expected)[0]['n']
+    counts['unknown']+=max(0,claimed-counts['published'])
     return dict(result,**counts)
-
