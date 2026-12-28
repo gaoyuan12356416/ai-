@@ -185,6 +185,25 @@ def execute_claim(job, client, outbox, seal_key, executor):
     return payload
 
 
+def editor_has_priority(config, stage):
+    """Only defer new GPU preparations on the same host as a busy AI encoder."""
+    if stage != "prepare" or config.get("backend") != "gpu":
+        return False
+    marker = os.environ.get("AI_VIDEO_EDITING_PRIORITY_FILE")
+    if not marker:
+        return False
+    try:
+        import fcntl
+        with open(marker, "rb") as handle:
+            try:
+                fcntl.lockf(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except (OSError, ImportError):
+        pass  # Renderer offline or notification unavailable: keep serving.
+    return False
+
+
 def process_worker(config, stage, index):
     from .gpu_affinity import bind_prepare_process
     gpu_device = bind_prepare_process(config, stage, index)
@@ -210,6 +229,10 @@ def process_worker(config, stage, index):
                 continue
             if state.get("drain") or state.get("enabled") is False:
                 stopping.wait(5)
+                continue
+            if editor_has_priority(config, stage):
+                idle_reason = "ai_editing_nvenc_priority"
+                stopping.wait(1)
                 continue
             response = client.post("jobs/claim", {**identity, "capabilities": executor.capabilities(stage), "reserve_separately": True})
             job = response.get("job")
