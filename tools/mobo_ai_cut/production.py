@@ -75,21 +75,30 @@ def jobs(d, plan, accepted, history, capacity):
 
 def board_jobs(d, plan, accepted, history, capacity, meta, running=()):
     """One live take per resource. Approval (including pending intake) consumes a place."""
+    from preflight import summary
+
     by_code = defaultdict(list)
     for item in accepted:
         by_code[item["row"]["resource"]].append(item)
     busy = {job["row"]["resource"] for job in running}
     used = {x["number"] for x in accepted} | {job["number"] for job in running}
-    failed = {p.stem for name in ("rejects", "unavailable") for p in (d / name).glob("*.json")}
+    rejected = {p.stem:p for p in (d / "rejects").glob("*.json")}
+    excluded = {p.stem for name in ("unavailable", "repairs") for p in (d / name).glob("*.json")}
+    excluded.update(s["row"]["sid"] for s in accepted if s["row"].get("repair_only"))
     options = defaultdict(list)
     for i, row in enumerate(plan):
         code, sid = row["resource"], row["sid"]
         take = len(by_code[code]) + 1
-        if code in busy or sid in failed or take > meta["resources"].get(code, 0):
+        if code in busy or sid in excluded or take > meta["resources"].get(code, 0):
+            continue
+        repair_score = summary(rejected[sid])[0] if sid in rejected else 0
+        if sid in rejected and not repair_score:
             continue
         require(row["rec_day"] == meta["board_day"] and row["rec_resource"] == code, "wrong board")
         index = 3 * i + take
-        root = d / "scratch" / ("%04d-%s" % (index, sid))
+        # A crash after saving a refusal can leave the old render in place.
+        # Give the targeted repair a distinct workspace and its own lease.
+        root = d / "scratch" / (("%07d-%s" if repair_score else "%04d-%s") % (index, sid))
         state = load(root / "lease.json", {})
         require(not state or state["sid"] == sid, "lease identity")
         number = state.get("number")
@@ -99,11 +108,13 @@ def board_jobs(d, plan, accepted, history, capacity, meta, running=()):
         previous = [s["row"] for s in by_code[code]]
         # Prefer the listed versions, then other usable languages of the same
         # resource, then a distinct recut of the same story version.
-        priority = (not state, any(r["sid"] == sid for r in previous),
+        # Finish the existing lease first. Only revisit a rated, safe version
+        # after ordinary options for this resource have been exhausted.
+        priority = (not state, bool(repair_score), -repair_score, any(r["sid"] == sid for r in previous),
                     sid not in meta["listed"], any(r["lang"] == row["lang"] for r in previous),
                     not any(lane.get(row["lang"]) for lane in capacity.values()),
                     bool(history.get(sid)), i)
-        options[code].append((priority,dict(row=dict(row,take=take),root=root,number=number,
+        options[code].append((priority,dict(row=dict(row,take=take,repair_only=bool(repair_score)),root=root,number=number,
                                             index=index,started=bool(state),prior=bool(history.get(sid)),
                                             retry=state.get("retry",0),after=state.get("after",0))))
     return [min(items,key=lambda item:item[0])[1] for items in options.values()]

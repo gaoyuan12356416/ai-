@@ -29,6 +29,7 @@ from library import Artifacts, advance, request, valid_owner
 from render import render
 from sample import NoSourceToday, study
 from selection import refresh, select
+from preflight import repair_base, shared_hints, windows
 
 
 def note(*args):
@@ -193,9 +194,22 @@ def prep(row, root):
 
 def make_one(row, src, root, history, meta, n):
     feedback = []
-    if history and src["dur"] < 705:
+    repair = row.get("repair_only")
+    if repair:
+        record = load(root.parent.parent / "rejects" / (row["sid"] + ".json"))
+        require(record and record.get("sid")==row["sid"], "missing repair source")
+        base = repair_base(record)
+        require(base, "no repairable cut")
+        feedback.append(base)
+    # Even the two shortest legal bodies must overlap by at least this much.
+    # Only use this bound for old cuts on the same source timeline.
+    if history and src["dur"] < 696 and any(
+        sum(b-a for _,a,b in h["body"]) > 600 and
+        all(0 < ep <= len(src["episodes"]) and 0 <= a < b <= src["episodes"][ep-1]["dur"]
+            for ep,a,b in h["body"]) for h in history
+    ):
         raise Unsuitable("insufficient distinct footage for another long edit")
-    for version in (1, 2, 3):
+    for version in ((1,) if repair else (1, 2, 3)):
         if version > 1 and time.time() >= meta.get("deadline", float("inf")):
             break
         directory = root / f"v{version}"
@@ -205,7 +219,10 @@ def make_one(row, src, root, history, meta, n):
                 rough = directory / "rough.json"
                 plan = load(rough)
                 if not plan:
-                    plan = write_cut(row, src, root, history, feedback)
+                    if repair:
+                        plan = feedback[0][0]
+                    else:
+                        plan = write_cut(row, src, root, history, feedback)
                     save(rough, plan)
                 plan = refine(row, src, root, plan, feedback)
             require(not any(too_close(plan, x) for x in history), "insufficient story variation")
@@ -214,8 +231,8 @@ def make_one(row, src, root, history, meta, n):
                     last[0]
                     and last[0].get("cold") == plan["cold"]
                     and last[0].get("body") == plan["body"]
-                    and last[0].get("hook") == plan["hook"]
-                    and last[0].get("close") == plan["close"]
+                    and (repair or (last[0].get("hook") == plan["hook"]
+                                    and last[0].get("close") == plan["close"]))
                     for last in feedback
                 ),
                 "unchanged rejected plan",
@@ -239,6 +256,9 @@ def make_one(row, src, root, history, meta, n):
                 save(directory / "score.json", mark)
             note("review", row["sid"], sum(mark["rubric"]), ok)
             if ok:
+                if repair:
+                    require(all(qa["sha"] != m.get("sha") for m in record.get("reviews", [])),
+                            "unchanged repaired film")
                 req = request(meta, n, row, qa, mark)
                 return dict(
                     row=row,
@@ -289,7 +309,9 @@ def make_job(job, prior, meta):
         else:
             with PREP:
                 src = prep(row, root)
-        note("study ready", n, row["sid"], src["dur"])
+        spans = windows(src)
+        note("study ready", n, row["sid"], src["dur"], "longest clear",
+             spans[0]["seconds"] if spans else 0, "repair", bool(row.get("repair_only")))
         slot = make_one(row, src, root, prior, meta, n)
         return "ok", slot
     except NoSourceToday:
@@ -378,6 +400,7 @@ def work(rt, cos, d, meta, deadline):
                         counts[row["lang"]] += 1
                         note("dispatch", n, row["sid"], row["lang"], job["retry"])
                         if board:
+                            row["join_hints"] = shared_hints(d, plan, row)
                             row["other_edits"] = [
                                 dict(lang=item["row"]["lang"], angle=item["cut"]["angle"],
                                      payoff=item["cut"]["payoff"])
@@ -435,7 +458,7 @@ def work(rt, cos, d, meta, deadline):
                     outages = 0
                 note("replace", sid, result)
                 save(
-                    d / "rejects" / (sid + ".json"),
+                    d / ("repairs" if row.get("repair_only") else "rejects") / (sid + ".json"),
                     dict(
                         sid=sid,
                         reason=result,

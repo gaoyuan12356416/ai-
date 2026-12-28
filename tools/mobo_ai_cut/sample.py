@@ -230,7 +230,9 @@ def study(rt, row, root):
     with ThreadPoolExecutor(2) as pool:
         facts = list(pool.map(lambda e: download(row, e, r), eps))
     duration = sum(e["dur"] for e in facts)
-    require(duration > 612, "insufficient free duration")
+    # Compare actual frames. A shorter margin can still fit a complete story
+    # after trimming. The checked body must independently exceed 600 seconds.
+    require(sum(round(e["dur"] * 25) for e in facts) > 600 * 25, "insufficient free duration")
     spoken = None
     # One independent chronological scan per story. Do not hold up speech
     # recognition on the 1080p black-frame and thumbnail decode.

@@ -120,9 +120,10 @@ def review_counts(d, seq, record_index=False):
                 compact["quality_ok"] = previous["quality_ok"]
         marks[mark["sha"]] = (sid, compact)
 
-    for path in (d / "rejects").glob("*.json"):
-        for mark in load(path, {}).get("reviews", []):
-            record(path.stem, mark)
+    for subdir in ("rejects", "repairs"):
+        for path in (d / subdir).glob("*.json"):
+            for mark in load(path, {}).get("reviews", []):
+                record(path.stem, mark)
     for path in (d / "scratch").glob("*/v*/score.json"):
         record(path.parent.parent.name.split("-")[-1], load(path),
                load(path.parent / "qa01/record.json", {}).get("duration"))
