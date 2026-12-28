@@ -1,0 +1,10 @@
+[Unit]
+Description=Fill remaining Popkon-Dramas and Wowio cover quotas twice daily in Beijing
+
+[Timer]
+OnCalendar=*-*-* 10,22:00:00 Asia/Shanghai
+AccuracySec=1s
+Unit=popkon-wowio-daily.service
+
+[Install]
+WantedBy=timers.target

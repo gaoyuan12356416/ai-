@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from features.screenshot_products import AUTO_PROFILES, get_product
+from features.screenshot_products import AUTO_PROFILES, DAILY_PROFILES, get_product
 
 
 DEFAULT_ENV_FILE = "/root/drama_material_service/.env"
@@ -282,14 +282,13 @@ def build_parser():
     parser.add_argument("--mysql-timeout", type=int, default=int(os.environ.get("AUTO_COVER_MYSQL_TIMEOUT", "180")))
     parser.add_argument("--dry-run", action="store_true")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--all-products", action="store_true", help="Run all automatic product profiles.")
-    selection.add_argument("--profile", choices=[p["name"] for p in AUTO_PROFILES])
+    selection.add_argument("--all-products", action="store_true", help="Run the three main cron profiles.")
+    selection.add_argument("--profile", choices=[p["name"] for p in AUTO_PROFILES + DAILY_PROFILES])
     return parser
 
 
 def run_product(args):
-    daily = next((p for p in AUTO_PROFILES if p.get("daily_limit")
-                  and p["app_id"] == str(args.target_app_id)), None)
+    daily = next((p for p in DAILY_PROFILES if p["app_id"] == str(args.target_app_id)), None)
     if daily:
         from features.daily_screenshot import run_daily
         return run_daily(profile_args(args, daily), fetch_candidates, api_token, submit_job)
@@ -378,7 +377,7 @@ def run_selected_products(args):
     if args.all_products:
         profiles = AUTO_PROFILES
     elif args.profile:
-        profiles = [p for p in AUTO_PROFILES if p["name"] == args.profile]
+        profiles = [p for p in AUTO_PROFILES + DAILY_PROFILES if p["name"] == args.profile]
     else:
         # Preserve the original one-product CLI and its environment defaults.
         return [run_product(args)]

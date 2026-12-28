@@ -1,0 +1,11 @@
+[Unit]
+Description=Popkon-Dramas and Wowio daily AI covers and material ingestion
+After=network-online.target drama-material-api.service
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/drama_material_service
+ExecStart=/usr/bin/python3 -B -u @STAGE@/ops/popkon-wowio-covers/daily.py --submit
+TimeoutStartSec=infinity
+Restart=no

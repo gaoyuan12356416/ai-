@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from features import daily_screenshot as daily, screenshot_products as products
 from features import cover_material_source as material
 from scripts import auto_submit_cover_synthesis as run
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops/popkon-wowio-covers"))
+import daily as timer
 
 
 def row(cid, spend, roas=0):
@@ -51,7 +53,7 @@ class Daily(unittest.TestCase):
         a = run.build_parser().parse_args(["--profile", product, "--date", "2026-12-27",
                     "--db-path", str(self.db), "--submit-delay", "0"])
         a.dry_run = dry
-        return run.profile_args(a, next(p for p in products.AUTO_PROFILES if p["name"] == product))
+        return run.profile_args(a, next(p for p in products.AUTO_PROFILES + products.DAILY_PROFILES if p["name"] == product))
 
     def batch(self, product="popkon", dry=False):
         return daily.run_daily(self.args(product, dry), self.fetch, lambda: "fixture", self.post)
@@ -130,8 +132,8 @@ class Daily(unittest.TestCase):
         self.assertEqual(sorted(counts), [0, 3])
 
     def test_profiles_share_native_dispatch_and_keep_existing_rules(self):
-        self.assertEqual([p['name'] for p in products.AUTO_PROFILES],
-                         ['dramawave','moboreels','moboshort','popkon','wowio'])
+        self.assertEqual([p['name'] for p in products.AUTO_PROFILES], ['dramawave','moboreels','moboshort'])
+        self.assertEqual([p['name'] for p in products.DAILY_PROFILES], ['popkon','wowio'])
         for name in ("popkon", "wowio"):
             a = self.args(name)
             with patch.object(run, "fetch_candidates", self.fetch), patch.object(run, "api_token", return_value="fixture"), \
@@ -143,6 +145,44 @@ class Daily(unittest.TestCase):
             with patch.object(run,"fetch_candidates",self.fetch), patch.object(run,"existing_jobs",return_value={}):
                 self.assertEqual(run.run_product(self.args(name,True))["selected_count"],count)
         self.assertEqual((self.args("dramawave").min_spend,self.args("dramawave").min_roas),(1000,45))
+
+    def test_timer_uses_native_actor_and_waits_for_receipts(self):
+        actor = object()
+        app = Mock()
+        worker = Mock()
+        worker.name = "screenshot-job-test"
+        def submit(payload, session):
+            self.assertIs(session, actor)
+            return {"job_id":payload["app_id"] + "-" + payload["content_id"]}
+        app.submit_screenshot_job.side_effect = submit
+        app.fetch_screenshot_job_row.side_effect = lambda j: {"status":"done" if worker.join.called else "queued"}
+        args = self.args()
+        with patch.object(run,"build_parser") as parser, patch.object(run, "fetch_candidates", self.fetch), \
+             patch.object(timer, "report"), patch.object(timer.threading,"enumerate",return_value=[worker]):
+            parser.return_value.parse_args.return_value = args
+            self.assertEqual(timer.schedule(app, actor, run, daily, False),0)
+            app.submit_screenshot_job.assert_not_called()
+            worker.join.reset_mock()
+            self.assertEqual(timer.schedule(app, actor, run, daily, True),0)
+            worker.join.assert_called_once()
+            self.assertEqual(timer.schedule(app, actor, run, daily, True),0)
+            self.assertEqual(app.submit_screenshot_job.call_count,6)
+            self.assertEqual(app.append_audit_log.call_count,6)
+            self.assertEqual(app.fetch_screenshot_job_row.call_count,6)
+
+    def test_timer_isolates_products_and_never_reposts_unknown(self):
+        app = Mock()
+        app.submit_screenshot_job.side_effect = [RuntimeError(), {"job_id":"2"}, {"job_id":"3"}]
+        app.fetch_screenshot_job_row.return_value = {"status":"done"}
+        args = self.args()
+        with patch.object(run,"build_parser") as parser, patch.object(run, "fetch_candidates",
+                  side_effect=[ValueError(),self.rows,self.rows[:0]]) as fetch, patch.object(timer,"report"):
+            parser.return_value.parse_args.return_value = args
+            self.assertEqual(timer.schedule(app, object(), run, daily, True),1)
+            self.assertEqual(timer.schedule(app, object(), run, daily, True),0)
+            self.assertEqual(app.submit_screenshot_job.call_count,3)
+            self.assertEqual(fetch.call_count,3)
+            self.assertEqual(self.batch("wowio")["unresolved_ids"], ["4"])
 
     def test_sql_scope_source_type_and_latest_match(self):
         with contextlib.closing(sqlite3.connect(":memory:")) as db:
