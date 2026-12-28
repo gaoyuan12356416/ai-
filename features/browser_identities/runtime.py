@@ -253,7 +253,9 @@ class _Desktop:
             (self.proxy.parent, "/egress", True),
             (self.tmp / "desktop.json", "/config/desktop.json", True),
         ], [
-            "--security-opt", f"seccomp={SECCOMP}", "--pids-limit", "320",
+            # Linux counts Chrome threads and socat's per-connection children
+            # together. Hitting 320 kills the bridge during parallel page loads.
+            "--security-opt", f"seccomp={SECCOMP}", "--pids-limit", "768",
             "--memory", os.getenv("BROWSER_NODE_MAX_MEMORY", "1536m"),
             "--shm-size", "256m", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=256m",
         ])

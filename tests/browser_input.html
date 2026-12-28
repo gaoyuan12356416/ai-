@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Isolated desktop input test</title>
+<style>
+  body { margin:0; background:#142438; }
+  textarea, input { display:block; box-sizing:border-box; width:100%; height:100px; font:24px sans-serif; }
+  output { display:block; height:80px; font:28px/80px sans-serif; color:white; background:#303030; }
+</style>
+<textarea autofocus placeholder="Paste test text"></textarea>
+<input type="password" autocomplete="off" placeholder="Test value only">
+<output>Waiting for input</output>
+<canvas width="1440" height="420"></canvas>
+<script>
+  // Only compare fixed demo values locally. No clipboard contents leave this page.
+  const result = document.querySelector("output");
+  addEventListener("input", e => {
+    const ok = ["test@example.test", "本地粘贴 🌏\n第二行", "Test!@#123", "a".repeat(10000)].includes(e.target.value);
+    result.style.background = ok ? "#009842" : "#d12331";
+    result.textContent = ok ? "Exact match" : "Other input";
+  });
+  // Each F2 toggles the same two full-width images for wire traffic comparisons.
+  const canvas = document.querySelector("canvas"), ctx = canvas.getContext("2d");
+  let seed = 1234, index = 0;
+  const frames = [0,1].map(i => {
+    const frame = ctx.createImageData(canvas.width,canvas.height);
+    for (let p=0; p<frame.data.length; p+=4) {
+      seed = (1664525 * seed + 1013904223) >>> 0;
+      const x = (p/4) % canvas.width, y = Math.floor(p/4/canvas.width);
+      const noise = (seed >>> 26) - 32;
+      frame.data[p] = x/6 + noise;
+      frame.data[p+1] = 110 + Math.sin(x/22 + y/34 + i)*90 + noise;
+      frame.data[p+2] = y/2 + noise;
+      frame.data[p+3] = 255;
+    }
+    return frame;
+  });
+  addEventListener("keydown", e => {
+    if (e.key !== "F2") return;
+    index ^= 1;
+    ctx.putImageData(frames[index],0,0);
+    ctx.fillStyle = index ? "white" : "black";
+    ctx.fillRect(0,0,80,80);
+  });
+</script>

@@ -54,6 +54,10 @@ async def run(root, secret):
                         body = json.dumps({"ip": f"203.0.113.{seq}", "country": "JP"}).encode()
                         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                                      b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                    elif header.startswith(b"GET http://identity.test/input "):
+                        body = Path(__file__).with_name("browser_input.html").read_bytes()
+                        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                     b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
                     else:
                         writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                     await writer.drain()

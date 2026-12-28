@@ -49,6 +49,8 @@ class RuntimeTests(unittest.TestCase):
                 desktop.create("sha256:fixture", {"password": "protected-credential"}, "private-UA")
                 relay, chrome = [" ".join(call.args) for call in cli.call_args_list]
                 self.assertIn("--network none", chrome)
+                self.assertIn("--pids-limit 768", chrome)
+                self.assertIn("--pids-limit 32", relay)
                 self.assertIn("--cap-drop ALL", chrome)
                 self.assertIn("--read-only", chrome)
                 self.assertNotIn("relay.json", chrome)
