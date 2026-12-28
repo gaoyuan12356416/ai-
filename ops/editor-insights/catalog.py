@@ -38,7 +38,7 @@ def violations(lo,hi):
  ON a.ad_id=cast(v.ad_id as char charset utf8mb4) collate utf8mb4_unicode_ci and v.ad_id>0
  LEFT JOIN ads_source b ON b.id=if(a.source_id regexp '^[0-9]{{1,12}}$',cast(a.source_id as unsigned),0)
  WHERE v.id>{lo} and v.id<={hi} AND v.created_at>='2024-09-01'
- AND (v.issues_info regexp '"global"[[:space:]]*:[[:space:]]*[{][[:space:]]*"'
+ AND (v.issues_info regexp '"global"[[:space:]]*:[[:space:]]*[{{][[:space:]]*"'
  OR (v.issues_info like '%2490468%' and v.issues_info regexp '"level"[[:space:]]*:[[:space:]]*"AD"'
  and v.issues_info not regexp '"level"[[:space:]]*:[[:space:]]*"(AD_SET|ACCOUNT|CAMPAIGN|PAGE)"'))
  GROUP BY v.id,v.created_at"""
