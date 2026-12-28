@@ -70,10 +70,10 @@ def rollback(rows):
     print("Restored original files and symlinks:", len(rows))
 
 
-def main(mode):
+def run_plan(mode, plan, changes):
     if mode in ("verify", "rollback"):
-        return (verify if mode == "verify" else rollback)(json.loads(PLAN.read_text()))
-    require(mode in ("check", "apply") and not PLAN.exists(), PLAN)
+        return (verify if mode == "verify" else rollback)(json.loads(plan.read_text()))
+    require(mode in ("check", "apply") and not plan.exists(), plan)
     work = list(changes())
     rows = [snapshot(*change, i) for i, change in enumerate(work)]
     print("Planned changes:", len(rows), "linked pages:", sum("before_link" in r for r in rows))
@@ -83,7 +83,7 @@ def main(mode):
     for row, (_, original, _) in zip(rows, work):
         (RELEASE / row["backup"]).write_bytes(original)
         backup(row)
-    with PLAN.open("x") as out:
+    with plan.open("x") as out:
         json.dump(rows, out, indent=2)
     installed = []
     try:
@@ -94,6 +94,10 @@ def main(mode):
     except BaseException:
         rollback(installed)
         raise
+
+
+def main(mode):
+    run_plan(mode, PLAN, changes)
 
 
 if __name__ == "__main__":

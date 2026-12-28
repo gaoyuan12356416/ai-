@@ -1046,18 +1046,25 @@
     ["facebook_platform", "Facebook 社媒"],
     ["x_platform", "X 社媒"],
     ["youtube_platform", "YouTube 社媒"],
-    ["social_reports", "数据报表"],
+    ["social_reports", "社媒运营报表"],
+    ["material_reports", "素材效果报表"],
+    ["partner_revenue", "合作方收益"],
     ["partner_libraries", "剧库与选剧"],
-    ["production", "素材制作"],
+    ["production", "剧集与封面合成"],
+    ["video_editing", "视频剪辑"],
+    ["campaign_assets", "投放素材"],
     ["tools", "运营工具"],
     ["system", "系统设置"],
   ];
   const ITEM_SECTIONS = new Map([
     ["commentWatch", "pipeline_overview"], ["fbAdComments", "pipeline_overview"],
+    ["xMaterialEffects", "material_reports"], ["aiCutEffects", "material_reports"],
+    ["moboreelsReport", "partner_revenue"], ["netshortReport", "partner_revenue"],
+    ["dramaAdCopy", "campaign_assets"],
     ["dramaPayRank", "partner_libraries"], ["moboreelsMediaAccounts", "tools"],
   ]);
   const GROUP_SECTIONS = new Map([
-    ["drama", "production"], ["voiceover", "production"], ["video_editing", "production"],
+    ["drama", "production"], ["voiceover", "campaign_assets"],
     ["browser_tools", "tools"], ["meta_asset_delete", "tools"],
   ]);
 
@@ -1088,8 +1095,9 @@
         });
       }
     }
-    // Put the monitor first and the destructive cleanup tool last.
+    // Order across source groups only in the default sidebar, before saved layout overrides.
     sections.get("pipeline_overview").items.sort((a,b) => Number(b.key === "pipelineMonitor") - Number(a.key === "pipelineMonitor"));
+    sections.get("campaign_assets").items.sort((a,b) => Number(b.key === "dramaAdCopy") - Number(a.key === "dramaAdCopy"));
     sections.get("tools").items.sort((a,b) => Number(a.key === "fbPostAdDelete") - Number(b.key === "fbPostAdDelete"));
     return [...sections.values()].filter(section => section.items.length);
   }

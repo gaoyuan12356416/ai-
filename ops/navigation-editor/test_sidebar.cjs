@@ -77,5 +77,37 @@ const saved = {groups:[
   assert.match(html, /href="\/v2"[^>]*><strong>自定名称<\/strong><span>自定说明<\/span>/);
   assert.doesNotMatch(html, /data-quick-nav-key="clipTemplates"/, 'Auto-registration cannot revive a hidden item');
   assert.equal(JSON.stringify(saved), original, 'Merging must not mutate the saved layout');
+  // The layout groups are independent of the source groups used for permissions.
+  config.push(
+    {key:'drama', module:'drama_synthesis', items:[feature('tasks'), feature('screenshots', {module:'cover_synthesis'})]},
+    {key:'voiceover', module:'voiceover_drama_tasks', items:[feature('voiceoverTasks')]},
+    {key:'social_reports', module:'social_analytics', items:[
+      feature('socialAnalytics', {order:10}), feature('moboreelsReport', {module:'moboreels_report', order:65})
+    ]},
+    {key:'drama_reports', items:[
+      feature('dramaAdCopy', {module:'drama_ad_copy'}), feature('netshortReport', {module:'netshort_report', order:110})
+    ]}
+  );
+  const menus = await editor.catalog(admin);
+  const start = menus.findIndex(g => g.key === 'social_reports');
+  const groups = Array.from(menus.slice(start, start + 7), g => [g.label, Array.from(g.items, i => i.key)]);
+  assert.equal(groups[3][0], '剧库与选剧');
+  groups.splice(3, 1);
+  assert.deepEqual(groups, [
+    ['社媒运营报表', ['socialAnalytics','socialkitAnalytics']],
+    ['素材效果报表', ['xMaterialEffects','aiCutEffects']],
+    ['合作方收益', ['moboreelsReport','netshortReport']],
+    ['剧集与封面合成', ['tasks','screenshots']],
+    ['视频剪辑', ['videoEditing','videoEditingAi','clipTemplates','clipBatches']],
+    ['投放素材', ['dramaAdCopy','voiceoverTasks']]
+  ]);
+  const effects = preview(null, {x_material_effects:true});
+  assert.match(effects, /data-quick-nav-key="xMaterialEffects"/);
+  assert.doesNotMatch(effects, /aiCutEffects|合作方收益|投放素材/);
+  assert.match(preview(null, {x_material_effects:true, moboreels_report:true}), /data-quick-nav-key="aiCutEffects"/);
+  const copy = preview(null, {drama_ad_copy:true});
+  assert.match(copy, /data-quick-nav-key="dramaAdCopy"/);
+  assert.doesNotMatch(copy, /voiceoverTasks|社媒运营报表/);
+  assert.doesNotMatch(preview(null, {cover_synthesis:true}), /data-quick-nav-key="screenshots"/);
   console.log('PASS sidebar layout, registration changes, visibility and permissions');
 })().catch(error => { console.error(error); process.exitCode = 1; });
