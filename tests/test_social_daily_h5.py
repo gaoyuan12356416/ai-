@@ -85,6 +85,19 @@ class H5DailyTests(unittest.TestCase):
                 rows = h5_daily.registry(DAY, ["long", "old", "future", "mobo", "no-path", "LONG"])
             self.assertEqual(list(rows), ["long"])
             self.assertEqual(rows["long"]["original"], "old")
+            alias_path = path + ".ab"
+            ab = sqlite3.connect(alias_path)
+            ab.executescript("""
+                CREATE TABLE visits(visitor TEXT, arm TEXT);
+                CREATE TABLE links(visitor TEXT, alias TEXT, public TEXT, at INTEGER);
+                INSERT INTO visits VALUES('1','A'),('2','B');
+                INSERT INTO links VALUES('1','control','long',0),('2','web','long',0),
+                ('2','later','long',4102444800),('2','other','mobo',0);
+            """)
+            ab.close()
+            with patch.dict(os.environ, AI_PUBLIC_ID_DATABASE=path, DW_GLOBAL_AB_DB=alias_path):
+                trial = h5_daily.registry(DAY, ["control", "web", "later", "other"])
+                self.assertEqual(trial, {"web": rows["long"]})
 
     def test_no_matching_campaign_and_feed_not_ready_are_distinct(self):
         for count, state in ((1, "no_match"), (0, "pending")):

@@ -1,6 +1,7 @@
 """Match H5 public campaigns to the original immutable publishing identities."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -27,6 +28,26 @@ def registry(day, ids):
         return {}
     path = Path(os.environ.get("AI_PUBLIC_ID_DATABASE", "/mnt/data-disk/ai-public-links/state/ids.sqlite3"))
     end = int((datetime.fromisoformat(day).replace(tzinfo=timezone.utc) + timedelta(days=1)).timestamp())
+    # A browser-scoped web trial ID is only a lookup alias. Preserve the original
+    # receipt and resolve the frozen public identity before attributing income.
+    alias_path = Path(os.environ.get("DW_GLOBAL_AB_DB", "/mnt/data-disk/dw-global-ab-20261228/state/ab.sqlite3"))
+    aliases = {}
+    try:
+        if not alias_path.is_file():
+            raise FileNotFoundError()
+        with closing(sqlite3.connect(alias_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as ab:
+            for off in range(0, len(keys), 400):
+                batch = keys[off:off+400]
+                marks = ",".join("?" for _ in batch)
+                aliases.update(ab.execute(
+                    f"SELECT l.alias,l.public FROM links l JOIN visits v USING(visitor) "
+                    f"WHERE v.arm='B' AND l.at<? AND l.alias IN ({marks})", [end, *batch]))
+    except FileNotFoundError:
+        pass
+    except sqlite3.Error:
+        logging.warning("H5 trial aliases unavailable. Unmatched campaigns stay unassigned.")
+    requested = set(keys)
+    keys = sorted(requested.union(aliases.values()))
     result = {}
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=6)) as db:
         db.row_factory = sqlite3.Row
@@ -39,7 +60,14 @@ def registry(day, ids):
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mobo:'||l.identity)"""
             for r in db.execute(sql, [*batch, end]):
                 result[r["public"]] = dict(r)
-    return result
+    for alias, public in aliases.items():
+        if alias in result:
+            logging.warning("Ambiguous H5 trial ID left unassigned.")
+            del result[alias]
+            continue
+        if public in result:
+            result[alias] = result[public]
+    return {k: v for k, v in result.items() if k in requested}
 
 
 def match(link, index, resolved, day):
