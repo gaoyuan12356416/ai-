@@ -181,9 +181,17 @@ async function run(browser) {
   assert(await page.locator("[data-do=episodes]").first().isDisabled());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await shots("mobile");
+  status={...mockStatus,canReport:false,allReports:false,canManage:false};
+  const before=calls.length;
+  await page.goto(home+"?role=library#effects");await see("ID "+ID);
+  assert(await page.locator("[data-view=effects]").isHidden());
+  assert(await page.locator("[data-view=orders]").isHidden());
+  assert(!calls.slice(before).some(x=>x.name==="effects"));
   status={...status,canLibrary:false,canLink:false,canManage:false,allReports:false,catalog:{}};
+  status.canReport=true;
   await page.goto(home+"?role=report#reports");await see("0.00");
   assert(await page.locator("[data-view=catalog]").isHidden());
+  assert(await page.locator("[data-view=effects]").isVisible());
   assert(await page.locator("#action").isHidden());
   await click("[data-view=ads]");await see("1.22");
   assert(await page.locator("[data-kind=summary]").isHidden());

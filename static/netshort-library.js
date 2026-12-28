@@ -106,14 +106,14 @@
     const env=st.environment;
     set("environment",!st.configured?"待配置":env==="test"?"测试环境":"正式环境");
     $("environment").className="pill "+(st.configured && env==="production"?"good":"warn");
-    set("catalogStats",st.canLibrary && st.catalog ? `剧库 ${st.catalog.total} 部 · 已上架 ${st.catalog.active} 部 · ${st.catalog.languages.length} 种语言` : "");
+    set("catalogStats",st.canLibrary && st.catalog ? `剧库 ${st.catalog.total} 条 · 已上架 ${st.catalog.active} 条 · ${st.catalog.languages.length} 种语言` : "");
     set("scope",st.allReports?"全部记录":st.canReport||st.canLink?"仅本人记录":"");
     const notice=!st.configured?"尚未配置 NetShort 接口。可以浏览本地数据，在线取材、同步和建链暂不可用。"
       :st.canLink && !st.channels?.length?"尚未配置推广渠道，暂不能创建链接。"
       :env==="test"?"当前使用测试环境，推广链接和收益数据仅供联调。":"";
     set("notice",notice); $("notice").hidden=!notice;
     document.querySelectorAll("[data-view]").forEach(el=>{
-      el.hidden=({catalog:!st.canLibrary,links:!st.canLink,orders:!st.canReport,ads:!st.canReport})[el.dataset.view];
+      el.hidden=!({catalog:st.canLibrary,links:st.canLink,orders:st.canReport,ads:st.canReport,effects:st.canReport})[el.dataset.view];
     });
     document.querySelector('[data-kind="summary"]').hidden=!st.allReports;
     const language=$("language").value;
