@@ -48,10 +48,14 @@ class FifoTest(unittest.TestCase):
         self.assertEqual(c.advance.call_args.args[0]["id"], "late")
 
     def test_episode_and_analysis_inherit_batch_order(self):
-        self.assertEqual(source_jobs.claim(self.rt, batches=True)["id"], "early")
+        job = source_jobs.claim(self.rt, batches=True)
+        self.assertEqual(job["id"], "early")
+        self.assertTrue(job["lease"].startswith("clip_"))
         self.assertEqual(source_jobs.claim(self.rt, batches=True)["id"], "late")
         with self.rt.db(True) as db:
             db.execute("UPDATE catalog_imports SET status='queued',asset_id='' WHERE id!='closed'")
-        self.assertEqual(catalog_imports.claim(self.rt, batches=True)["id"], "early")
+        job = catalog_imports.claim(self.rt, batches=True)
+        self.assertEqual(job["id"], "early")
+        self.assertTrue(job["lease"].startswith("clip_"))
         self.assertEqual(catalog_imports.claim(self.rt, batches=True)["id"], "late")
         self.assertIsNone(catalog_imports.claim(self.rt, batches=True))

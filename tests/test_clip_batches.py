@@ -78,6 +78,24 @@ class Batches(unittest.TestCase):
         )
         return result["items"]
 
+    def test_closed_before_start_excluded_from_work_and_shortage(self):
+        self.draft()
+        bid = self.call("/batches", self.req)["id"]
+        prior = self.call("/batches/" + bid)
+        first = prior["targets"][0]
+        with self.store.db(True) as db:
+            db.execute("""UPDATE targets SET done=1,target=json_set(target,'$.count',0),
+                          state=? WHERE id=?""",
+                       (packed(dict(closed_before_start=dict(original_count=first["count"]))), first["id"]))
+        detail = self.call("/batches/" + bid)
+        listing = self.call("/batches")["items"][0]
+        for result in (listing, detail):
+            self.assertEqual(result["total"], prior["total"] - first["count"])
+            self.assertEqual(result["closed_before_start"], first["count"])
+            self.assertIn("已关闭", result["stage"])
+            self.assertFalse(result["shortage"])
+        self.assertNotIn(first["id"], {x["id"] for x in detail["targets"]})
+
     def test_dw_order_duration_is_frozen_and_not_shared(self):
         self.src.products = lambda actor: [dict(id=3214, name="DW", catalog="dramawave")]
         spec = dict(self.cfg, product_id=3214, free_only=False, style="dw_romance",

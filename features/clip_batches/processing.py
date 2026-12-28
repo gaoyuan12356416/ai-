@@ -103,6 +103,7 @@ def batch_dto(db, batch, detail=True):
         all_outputs.setdefault(out["target"], []).append(output_dto(out))
     counts = dict(
         total=0,
+        closed_before_start=0,
         finished=0,
         failed=0,
         shortage=0,
@@ -117,6 +118,11 @@ def batch_dto(db, batch, detail=True):
     for row in db.execute("SELECT * FROM targets WHERE batch=? ORDER BY rowid", (bid,)):
         t = json.loads(row["target"])
         outputs = all_outputs.get(row["id"], [])
+        if row["done"] and not t["count"] and not outputs:
+            closed = json.loads(row["state"]).get("closed_before_start")
+            if closed:
+                counts["closed_before_start"] += closed["original_count"]
+                continue
         ready = [o for o in outputs if o["status"] == "ready"]
         failed = sum(o["status"] == "failed" for o in outputs)
         counts["total"] += t["count"]
@@ -168,6 +174,12 @@ def batch_dto(db, batch, detail=True):
         status, stage = "partial", "部分完成"
     else:
         status, stage = "failed", "未能出片"
+    if counts["closed_before_start"]:
+        note = f"已关闭 {counts['closed_before_start']} 条未开始任务"
+        if counts["total"]:
+            stage += " · " + note
+        else:
+            status, stage = "partial", note
     automation = {}
     if config.get('style') == 'dw_recut':
         from . import recut

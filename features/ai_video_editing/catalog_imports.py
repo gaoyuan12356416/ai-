@@ -172,7 +172,7 @@ def claim(rt, *, batches=False):
         row = next_import(db, now, batches, ranks)
         if not row:
             return None
-        lease = ident("lease")
+        lease = ident("clip" if batches else "lease")
         db.execute(
             "UPDATE catalog_imports SET status='downloading',stage='resolving',lease=?,expires=?,attempts=attempts+1,updated=?,started=? WHERE id=?",
             (lease, now + 120, now, now, row["id"]),

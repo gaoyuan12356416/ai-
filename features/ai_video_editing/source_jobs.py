@@ -116,7 +116,7 @@ def claim(rt, *, batches=False):
               AND (?=0 OR owner LIKE ?) ORDER BY {sort}created,id LIMIT 1""",(now,batches,prefix)).fetchone()
         if not row:
             return None
-        token = uuid.uuid4().hex
+        token = ("clip_" if batches else "") + uuid.uuid4().hex
         db.execute("UPDATE editor_source_jobs SET status='running',lease=?,expires=?,attempts=attempts+1,started=?,updated=? WHERE id=?",(token,now+LEASE,now,now,row['id']))
         return dict(row,lease=token)
 
