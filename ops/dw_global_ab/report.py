@@ -30,7 +30,8 @@ def read_day(d,manual=False):
     AND COALESCE(LOWER(TRIM(af_channel)),'')<>'socialkit' AND RIGHT(adset,29) LIKE '-vd3-%';
     SELECT 'WEB';
     SELECT HEX(JSON_OBJECT('tag',MIN(campaign_id),'users',sum(users),'p',sum(purchase_d0_count),
-    'i',round(sum(revenue_iap_d0)*10000),'a',round(sum(revenue_iaa_d0)*10000),'n',COUNT(*)))
+    'i',round(sum(revenue_iap_d0)*10000),'a',round(sum(revenue_iaa_d0)*10000),'n',COUNT(*),
+    'invalid',SUM(users IS NULL OR purchase_d0_count IS NULL OR revenue_iap_d0 IS NULL OR revenue_iaa_d0 IS NULL)))
     FROM ads_popsreel_h5_revenues FORCE INDEX(dt) WHERE dt='{iso(d).replace('-','')}'
     AND BINARY campaign_name='gyshemei' GROUP BY BINARY campaign_id; COMMIT;"""
     args=['/usr/bin/mysql.real' if manual else '/usr/bin/mysql','--protocol=tcp','--host=101.32.56.53',
@@ -84,6 +85,8 @@ def evaluate(w,cut,ledger_data,days):
                 excluded['unknown']+=1;continue
             if x['type']!='install' or x['first']<max(when,w['start']) or x['first']>x['ts']:
                 if x['kind']=='install':old.add(v)
+                if x['type']=='install' and x['kind']=='ad_revenue' and x['first']>x['ts']:
+                    excluded['ad_time']+=int(x.get('amount') or 0)
                 excluded['app_filtered']+=1;continue
             if d>t//DAY+6:continue
             if x['kind']=='install':
@@ -93,6 +96,8 @@ def evaluate(w,cut,ledger_data,days):
                 continue
             if byuser.get(u)!=(tag,x['first']):
                 excluded['unverified']+=1;continue
+            if x.get('amount') is None:
+                missing.append(iso(d)+' App');continue
             a=rows[d,'A']
             amount=int(x['amount'])
             if x['kind']=='af_purchase':
@@ -107,7 +112,7 @@ def evaluate(w,cut,ledger_data,days):
             v,_,_,at=links[tag]
             arm,entered=visitors[v]
             if arm!='B' or not (w['start']<=at<w['end'] and at//DAY<=d<=entered//DAY+6):continue
-            if any(x[k] is None for k in ('i','a','p','users')):
+            if x.get('invalid') or any(x[k] is None for k in ('i','a','p','users')):
                 missing.append(iso(d)+' H5');continue
             # New IDs only. A later row must follow a DNU signal on this exact key.
             if x['users']>0:first_web.add(tag)
@@ -117,6 +122,10 @@ def evaluate(w,cut,ledger_data,days):
             for k in ('i','a','p'):b[k]+=int(x[k])
             b['new']+=int(x['users'])
             b['records']+=int(x['n'])
+        # A returning receipt on another day must not hide an unsynced new cohort.
+        for arm,field,label in [('A','new','App'),('B','records','H5')]:
+            if rows[d,arm]['visits'] and not rows[d,arm][field]:
+                missing.append(iso(d)+' '+label)
     obj=dict(asof=iso(cut),missing=sorted(set(missing)),excluded=dict(excluded),days={},
              filtered=len(old),paying_users=len(payers),start=w['start'],end=w['end'])
     for arm,rate in [('A',55),('B',80)]:
@@ -150,14 +159,19 @@ def compose(obj,prior=None,stopped=False):
     def group(arm,label,tot):
         lines.append('—— '+label+' ——')
         today=Counter(obj['days'][asof][arm])
-        lines.append('当日曝光 {:,} 次，首次入组 {:,}，分成 {:,.2f} 美元'.format(today['hits'],today['visits'],today['income']/1e6))
+        head='当日曝光 {:,} 次，首次入组 {:,}'.format(today['hits'],today['visits'])
+        if asof in obj['missing'] or asof+(' App' if arm=='A' else ' H5') in obj['missing']:
+            lines.append(head+'，当日转化和收入待核')
+        else:
+            lines.append(head+'，新增 {:,}，购买 {:,}，分成 {:,.2f} 美元'.format(
+                today['new'],today['p'],today['income']/1e6))
         lines.append('累计曝光 {:,} 次，入组 {:,} 个浏览器'.format(tot['hits'],tot['visits']))
         if arm=='A':
             lines.append('新增安装用户 {:,}，付费 {:,} 人，购买 {:,} 笔'.format(tot['new'],obj['paying_users'],tot['p']))
         else:
             lines.append('H5 表新增用户数合计 {:,}，购买事件 {:,} 次，不能按人去重'.format(tot['new'],tot['p']))
         per='{:,.2f}'.format(tot['income']/1000/tot['visits']) if tot['visits'] and g is not None else '待核'
-        lines.append('充值 {:,.2f}，广告 {:,.2f}，分成 {:,.2f}，每千名 {} 美元'.
+        lines.append('充值 {:,.2f}，广告 {:,.2f}，分成 {:,.2f}，每千个入组浏览器分成 {} 美元'.
                      format(tot['i']/1e4,tot['a']/1e4,tot['income']/1e6,per))
         if prior and not prior['missing'] and not obj['missing'] and prior['asof']<asof:
             earlier=sum(row[arm]['income'] for day,row in obj['days'].items() if day<=prior['asof'])
@@ -165,13 +179,16 @@ def compose(obj,prior=None,stopped=False):
     group('A','A · App 对照 55%',a)
     group('B','B · H5 测试 80%',b)
     if g is not None:
-        change='，每千名相对变化 {:+.1%}'.format(b['income']*a['visits']/(a['income']*b['visits'])-1) if a['income'] else ''
-        lines.append('按同等入组人数，H5 分成差额 {:+,.2f} 美元{}'.format(g,change))
+        change='，每千个入组浏览器相对变化 {:+.1%}'.format(b['income']*a['visits']/(a['income']*b['visits'])-1) if a['income'] else ''
+        lines.append('按同等入组量，H5 分成差额 {:+,.2f} 美元{}'.format(g,change))
         if g<=-25:lines.append('达到止损线' if g<=-200 else '达到预警线')
     else:lines.append('数据不足，暂不比较。金额为当前已回传部分。')
     lines.append('App 排除旧安装和再营销，过滤 {:,} 个浏览器。退款单列 {:,.2f} 美元。待核事件 {:,} 条。'.format(
         obj['filtered'],a['refund']/1e4,obj['excluded'].get('unverified',0)+obj['excluded'].get('unknown',0)))
-    lines.append('H5 仅计实验新 ID 在 revenues 表出现新增用户后的增量，不重复累加快照，不能逐人排除老用户。未确认 {:,.2f} 美元未计入。'.format(obj['excluded'].get('h5_unknown',0)/1e4))
+    if obj['excluded'].get('ad_time'):
+        lines.append('App 时间早于安装的广告回传 {:,.2f} 美元未计入。'.format(obj['excluded']['ad_time']/1e4))
+    pending=obj['excluded'].get('h5_unknown',0)/1e4
+    lines.append('H5 实验新 ID 在 revenues 表累计新增 {:,.2f} 美元，其中无新增用户信号的 {:,.2f} 美元未计入对比。快照去重，无法逐人排除老用户。'.format((b['i']+b['a'])/1e4+pending,pending))
     lines.append('按入组 UTC 日起 7 个统计日累计，未满首周的批次仍会变化。')
     return '\n'.join(lines)
 

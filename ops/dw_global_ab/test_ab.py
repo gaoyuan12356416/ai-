@@ -83,6 +83,17 @@ class AB(unittest.TestCase):
         unverified=r.evaluate(self.w,20500,ledger,{20500:(day0[0],[web(n=0)])})
         self.assertEqual(unverified['B']['income'],0)
         self.assertEqual(unverified['excluded']['h5_unknown'],200000)
+        self.assertIsNone(r.gap(unverified))
+        self.assertIn('当日转化和收入待核',r.compose(unverified))
+        # Missing one arm on a new day must not cause a spurious loss stop.
+        v,links,hits=ledger
+        v=dict(v,second=('B',self.t+86400))
+        partial=r.evaluate(self.w,20501,(v,links,hits),{20500:day0,20501:([],[web('history')])})
+        self.assertIsNone(r.gap(partial))
+        self.assertIn(r.iso(20501)+' H5',partial['missing'])
+        partial=r.evaluate(self.w,20500,ledger,{20500:(day0[0],[dict(web(),invalid=1)])})
+        self.assertIsNone(r.gap(partial))
+        self.assertEqual(partial['B']['income'],0)
     def test_expire(self):
         with patch.object(s,'SLOT',self.root/'window'),patch.object(s,'STOP',self.root/'stop'):
             self.assertFalse(s.active(self.t))
@@ -92,6 +103,29 @@ class AB(unittest.TestCase):
             self.assertFalse(s.active(self.t+604800))
             s.STOP.touch()
             self.assertFalse(s.active(self.t))
+    def test_delivery_window_and_loss(self):
+        self.hit('A','a');self.hit('B','b')
+        snap=r.evaluate(self.w,20500,r.ledger(20500,self.db),{})
+        first=20501*86400+2*3600
+        with patch.object(r,'OUT',self.root),patch.object(r,'SLOT',self.root/'config'),patch.object(r,'STOP',self.root/'stop'), \
+             patch.object(r,'deliver',return_value='sample') as send,patch.object(r,'compute',return_value=snap) as calc:
+            r.SLOT.write_text(json.dumps(self.w))
+            r.due(first-86400+1800)
+            r.due(first+600)
+            calc.assert_called_once_with(self.w,20500)
+            self.assertFalse(send.called)
+            self.assertFalse(r.STOP.exists())
+            r.due(first+1800)
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(send.call_args.args[0],r.iso(20500))
+            self.assertIn('待补齐',send.call_args.args[1])
+            r.due(first+1800+13*86400)
+            self.assertIn('观察结束',send.call_args.args[1])
+            r.due(first+1800+14*86400)
+            self.assertEqual(send.call_count,2)
+            with patch.object(r,'gap',return_value=-201):
+                r.due(first+600+86400)
+                self.assertTrue(r.STOP.is_file())
     def test_private_once(self):
         import requests
         target='ou_'+'f'*32
