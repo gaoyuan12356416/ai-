@@ -1,0 +1,19 @@
+[Unit]
+Description=DramaWave global short-link experiment, anonymous assignments
+After=network.target
+RequiresMountsFor=/mnt/data-disk
+[Service]
+User=nginx
+Group=nginx
+WorkingDirectory=/mnt/data-disk/dw-global-ab-20261228/current
+ExecStart=/usr/bin/python3 -Bu split.py
+Restart=on-failure
+RestartSec=3
+UMask=0027
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/mnt/data-disk/dw-global-ab-20261228/state
+[Install]
+WantedBy=multi-user.target

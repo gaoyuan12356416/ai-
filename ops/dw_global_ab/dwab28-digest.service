@@ -1,0 +1,12 @@
+[Unit]
+Description=DramaWave matched exposure report, private delivery
+RequiresMountsFor=/mnt/data-disk
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/dw-global-ab-20261228/current
+EnvironmentFile=/root/codex_test/africa_fangpage_revenue_report.env
+EnvironmentFile=/mnt/data-disk/dw-global-ab-20261228/recipient.env
+ExecStart=/usr/bin/python3 -B report.py due
+TimeoutStartSec=900
+UMask=0077
+NoNewPrivileges=true

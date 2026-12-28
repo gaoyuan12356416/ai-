@@ -1,0 +1,7 @@
+[Unit]
+Description=Restore native public short-link locations after experiment
+RequiresMountsFor=/mnt/data-disk
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/dw-global-ab-20261228/current
+ExecStart=/usr/bin/python3 -B release.py retire
