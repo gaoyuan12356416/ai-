@@ -163,7 +163,8 @@ class Coordinator:
                         """SELECT t.*,b.actor,b.config FROM targets t
               JOIN batches b ON t.batch=b.id WHERE done=0 AND next_at<=?
               AND (?=0 OR (t.stage NOT LIKE 'AI 选段%' AND t.stage!='排队中'))
-              ORDER BY next_at,t.rowid""",
+              ORDER BY CASE WHEN t.stage='等待剧集导入队列' AND t.progress=0 THEN 1 ELSE 0 END,
+                       next_at,t.rowid""",
                         (time.time(), light),
                     )
                     if r["id"] not in self.busy

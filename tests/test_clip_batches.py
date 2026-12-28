@@ -172,6 +172,20 @@ class Batches(unittest.TestCase):
             self.call("/batches", self.req)
         self.assertFalse(self.call("/batches")["items"])
 
+    def test_started_drama_gets_the_next_free_import_before_another_first_page(self):
+        self.draft()
+        self.call("/batches", self.req)
+        with self.store.db(True) as db:
+            ids = [r["id"] for r in db.execute("SELECT id FROM targets ORDER BY rowid")]
+            db.execute("UPDATE targets SET stage='等待剧集导入队列',next_at=0")
+            db.execute("UPDATE targets SET progress=30,next_at=1 WHERE id=?", (ids[-1],))
+        with patch.object(self.co, "advance") as advance:
+            self.assertTrue(self.co.step(light=True))
+            self.assertEqual(ids[-1], advance.call_args.args[0]["id"])
+            self.co.busy.add(ids[-1])
+            self.assertTrue(self.co.step(light=True))
+            self.assertEqual(ids[0], advance.call_args.args[0]["id"])
+
     def test_batch_summary_aggregates_stages_without_replacing_target_progress(self):
         self.draft()
         path = "/batches/" + self.call("/batches", self.req)["id"]

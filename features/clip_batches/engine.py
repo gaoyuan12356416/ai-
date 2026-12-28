@@ -7,6 +7,8 @@ JSON state, and each render wave is recoverable from the editor DB itself.
 
 import hashlib
 import json
+import logging
+import sqlite3
 import time
 from itertools import groupby
 
@@ -25,6 +27,33 @@ from . import dw_highlight, dw_romance
 
 KIND = "clip-batch-render"
 FULL_SERIES = {dw_romance.STYLE: dw_romance, dw_highlight.STYLE: dw_highlight}
+LOG = logging.getLogger(__name__)
+
+
+def fill_import_slots(rt, actor, target, episodes):
+    """Use free places for a started full-series target, up to one page ahead.
+
+    Regular page submission is atomic. A full 12-episode page otherwise needs
+    12 places to open simultaneously, and can lose them to a fresh title.
+    Never reset a previous import, including a failed one.
+    """
+    who = runtime.owner(actor)
+    with rt.db(True) as db:
+        active = db.execute(
+            "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading')",
+            (who,),
+        ).fetchone()[0]
+        if active >= 20:
+            return
+        existing = {r[0] for r in db.execute(
+            "SELECT episode FROM catalog_imports WHERE owner=? AND product=? AND source_key=?",
+            (who, target["catalog"], target["key"]),
+        )}
+        missing = [n for n in episodes if n not in existing][:20 - active]
+        if missing:
+            catalog_imports.submit_rows(
+                db, actor, dict(product=target["catalog"], key=target["key"], episodes=missing)
+            )
 
 
 def _digest(value):
@@ -381,6 +410,11 @@ class Engine:
             self._carry(config, state, page, width)
             return ""
 
+        if strategy and (start or state["jobs"]) and state.get("planning") != ticket["operation_id"]:
+            try:
+                fill_import_slots(rt, actor, target, episodes[start:end + width])
+            except (runtime.Fault, sqlite3.Error) as exc:
+                LOG.warning("Lookahead skipped for %s (%s)", target["id"], type(exc).__name__)
         if not strategy or state.get("planning") != ticket["operation_id"]:
             try:
                 waiting = self._sources(actor, target, state, page)

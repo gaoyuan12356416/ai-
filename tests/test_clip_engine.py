@@ -119,7 +119,11 @@ class BatchEngineTest(unittest.TestCase):
 
     def advance(self, state=None, duration=20000, missing=None, signal=False):
         imported = self.step(state)
-        self.assertIn("导入", imported["stage"])
+        if "导入" not in imported["stage"]:
+            # The next full-series page may already be on disk.
+            self.assertIn(self.cfg["style"],engine.FULL_SERIES)
+            self.assertGreater(state["offset"],0)
+            self.assertIn("分析",imported["stage"])
         self.complete_imports(duration, missing)
         analyzed = self.step(imported["state"])
         self.assertIn("分析", analyzed["stage"])
@@ -140,6 +144,39 @@ class BatchEngineTest(unittest.TestCase):
         if ep in (5, 11, 23, 28, 36):
             hook = dict(start_ms=12000, end_ms=27500, score=5 if ep == 28 else 4, reason="拥吻被打断")
         return dict(body_ok=True, stamp=src["asset"]["sha256"], hook=hook)
+
+    def test_continue_importing_before_opening_another_full_series(self):
+        self.dw_config(1, 60, 600, 1800)
+        self.cfg["style"] = "dw_highlight"
+        first = self.step()
+        with self.rt.db(True) as db:
+            db.execute("UPDATE catalog_imports SET status='downloading',lease='live' WHERE episode=1")
+            db.execute("UPDATE catalog_imports SET status='failed' WHERE episode=2")
+        self.complete_imports(85000)
+        state = self.step(first["state"])["state"]
+        self.step(state)
+        self.step(state)
+        with self.rt.db() as db:
+            rows = list(db.execute("SELECT episode,status,lease FROM catalog_imports ORDER BY episode"))
+        self.assertEqual(list(range(1,25)), [r[0] for r in rows])
+        self.assertEqual(("downloading","live"),tuple(rows[0])[1:])
+        self.assertEqual("failed",rows[1][1])
+        self.assertFalse(state["items"])
+        self.assertEqual(0,state["offset"])
+
+    def test_follow_up_uses_only_spare_owner_slots_and_honours_frozen_range(self):
+        self.dw_config(1, 60, 600, 1800)
+        self.step()
+        target = dict(self.target, key=catalog.source_key(["dw2","app","US","en"]))
+        engine.fill_import_slots(self.rt, self.actor, target, list(range(17,41)))
+        engine.fill_import_slots(self.rt, self.actor, target, list(range(17,41)))
+        other = dict(self.actor, user_id="another")
+        engine.fill_import_slots(self.rt, other, target, [50,55])
+        with self.rt.db() as db:
+            rows = list(db.execute("SELECT owner,episode FROM catalog_imports WHERE source_key=? ORDER BY episode",
+                                   (target["key"],)))
+        self.assertEqual([i[1] for i in rows if i[0] == self.who],list(range(17,25)))
+        self.assertEqual([i[1] for i in rows if i[0] == rtm.owner(other)],[50,55])
 
     def test_highlight_searches_all_pages_and_replays_exact_outputs(self):
         self.dw_config(3, 32, 600, 1800)
