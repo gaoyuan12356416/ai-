@@ -21,7 +21,7 @@ PILOT = DATA / "feishu-private-pilot"
 CHAT = "飞书 · Codex 对话沟通群"
 ADS = "飞书 · Codex 投放业务群"
 DM = "飞书 · 私聊"
-NAMES = {"mobo": "Mobo AI 剪辑", "tt": "TT 文案", "youtube": "YouTube 封面"}
+NAMES = {"ad": "广告文案库", "mobo": "Mobo AI 剪辑", "tt": "TT 文案", "youtube": "YouTube 封面"}
 COPY = "FB / X AI 文案"
 IMAGES = "AI 生图 API"
 SHOTS = "AI 截图素材"
@@ -122,17 +122,31 @@ class Report:
         self.detail = defaultdict(Counter)
         self.since = {}
         self.issues = Counter()
+        self.models = defaultdict(Counter)
+        self.outcomes = defaultdict(Counter)
 
-    def add(self, name, total, cached=None, stage=None):
+    def add(self, name, total, cached=None, stage=None, *, inputs=None, outputs=None,
+            reasoning=None, model=None, outcome=None):
         row = self.rows[name]
+        if outcome:
+            self.outcomes[name][outcome] += 1
         if total is None:
             row["unknown"] += 1
             return
         row["records"] += 1
         row["tokens"] += total
-        if cached is not None:
-            row["cached_input"] += cached
-            row["with_cache_info"] += 1
+        if model:
+            self.models[name][model] += total
+        if inputs is not None and outputs is not None and inputs + outputs == total:
+            row["input"] += inputs
+            row["output"] += outputs
+            if reasoning is not None and 0 <= reasoning <= outputs:
+                row["reasoning"] += reasoning
+            if cached is not None and 0 <= cached <= inputs:
+                row["cache_input_base"] += inputs
+                row["cached_input"] += cached
+                row["with_cache_info"] += 1
+                row["covered_total"] += total
         if stage:
             self.detail[name][stage] += total
 
@@ -155,17 +169,62 @@ class Report:
             try:
                 counts = thread_delta(Path(filename), self.start, self.end)
                 if counts["total_tokens"]:
-                    self.add(name, counts["total_tokens"], counts.get("cached_input_tokens"), stage)
+                    self.add(name, counts["total_tokens"], counts.get("cached_input_tokens"), stage,
+                             inputs=counts.get("input_tokens"), outputs=counts.get("output_tokens"),
+                             reasoning=counts.get("reasoning_output_tokens"))
                 if counts["unknown"]:
                     self.rows[name]["unknown"] += counts["unknown"]
             except (OSError, ValueError, KeyError, TypeError):
                 self.issues["会话文件不可读"] += 1
 
     def story(self):
+        # Preserve the batch time and original totals. Detail is joined by a
+        # digest, including planning calls that finished before the time range.
         with readonly(DATA / "story-copy/captions.sqlite3") as db:
-            for total, in db.execute("SELECT input_tokens+output_tokens FROM batches "
-                                     "WHERE finished>=? AND finished<? AND calls>0", (self.start, self.end)):
-                self.add(COPY, total)
+            batches = db.execute("SELECT id,input_tokens,output_tokens,calls,finished FROM batches "
+                                 "WHERE finished>=? AND finished<? AND calls>0",
+                                 (self.start, self.end)).fetchall()
+        side, start = None, None
+        try:
+            side = sqlite3.connect(LEDGERS["story"].resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+            start = side.execute("SELECT installed FROM meter_start WHERE id=1").fetchone()[0]
+            self.since[COPY] = stamp(start)
+        except (sqlite3.Error, OSError, TypeError):
+            self.issues[COPY + "缓存明细不可读"] += 1
+            if side:
+                side.close()
+            side = None
+        try:
+            for batch, i, o, calls, finished in batches:
+                parts = []
+                if side and finished >= start:
+                    try:
+                        parts = side.execute(
+                            "SELECT input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,"
+                            "stage,model,outcome FROM usage_event WHERE ref_hash=?", (digest(batch),)).fetchall()
+                    except sqlite3.Error:
+                        self.issues[COPY + "缓存明细不可读"] += 1
+                        side.close()
+                        side = None
+                total = i + o if i is not None and o is not None else None
+                cache = reasoning = None
+                if (parts and len(parts) == calls and all(r[0] is not None and r[2] is not None for r in parts)
+                        and sum(r[0] for r in parts) == i and sum(r[2] for r in parts) == o):
+                    if all(r[1] is not None and 0 <= r[1] <= r[0] for r in parts):
+                        cache = sum(r[1] for r in parts)
+                    if all(r[3] is not None and 0 <= r[3] <= r[2] for r in parts):
+                        reasoning = sum(r[3] for r in parts)
+                    for inp, _, out, _, stage, model, outcome in parts:
+                        self.detail[COPY][stage] += inp + out
+                        if model:
+                            self.models[COPY][model] += inp + out
+                        self.outcomes[COPY][outcome] += 1
+                elif start is not None and finished >= start:
+                    self.rows[COPY]["unmatched"] += 1
+                self.add(COPY, total, cache, inputs=i, outputs=o, reasoning=reasoning)
+        finally:
+            if side:
+                side.close()
 
     def screenshots(self):
         # Stored timestamps in this table are UTC, including runs.recorded_at.
@@ -201,8 +260,8 @@ class Report:
                     if thread and thread in seen:
                         continue
                     seen.add(thread)
-                    _, cached, _, _, total = normalize(raw)
-                    self.add(IMAGES, total, cached)
+                    inputs, cached, outputs, reasoning, total = normalize(raw)
+                    self.add(IMAGES, total, cached, inputs=inputs, outputs=outputs, reasoning=reasoning)
                 except OSError:
                     self.issues["生图回执不可读"] += 1
 
@@ -243,20 +302,23 @@ class Report:
         try:
             with readonly(LEDGERS[key]) as db:
                 self.since[name] = stamp(db.execute("SELECT installed FROM meter_start WHERE id=1").fetchone()[0])
-                for at, stage, total, cached, ref in db.execute(
-                        "SELECT recorded,stage,total_tokens,cached_input_tokens,ref_hash FROM usage_event "
+                for at, stage, total, cached, ref, i, o, reasoning, model, outcome in db.execute(
+                        "SELECT recorded,stage,total_tokens,cached_input_tokens,ref_hash,input_tokens,"
+                        "output_tokens,reasoning_tokens,model,outcome FROM usage_event "
                         "WHERE recorded>=? AND recorded<?", (self.start-1800, self.end+1800)):
                     if ref:
                         refs.add(ref)
                     if self.start <= at < self.end:
-                        self.add(name, total, cached, stage)
+                        self.add(name, total, cached, stage, inputs=i, outputs=o, reasoning=reasoning,
+                                 model=model, outcome=outcome)
         except (sqlite3.Error, OSError, TypeError):
             self.issues[name + "用量账本不可读"] += 1
-        row["unmatched"] = len(set(self.business_refs(key)) - refs)
+        if key != "ad":
+            row["unmatched"] = len(set(self.business_refs(key)) - refs)
 
     def collect(self):
         for name, fn in [("会话", self.sessions), (COPY, self.story), (IMAGES, self.images),
-                         (SHOTS, self.screenshots)] + [(NAMES[k], lambda k=k: self.ledger(k)) for k in LEDGERS]:
+                         (SHOTS, self.screenshots)] + [(NAMES[k], lambda k=k: self.ledger(k)) for k in NAMES]:
             try:
                 fn()
             except Exception as error:
@@ -271,22 +333,40 @@ class Report:
             rows.append(dict(project=name, tokens=tokens, records=row["records"],
                              percent=round(tokens * 100 / total, 4) if tokens is not None and total else None,
                              cached_input=row.get("cached_input") if row["records"] == row["with_cache_info"] else None,
-                             unknown=row["unknown"], unmatched_receipts=row["unmatched"],
-                             stage_tokens=dict(self.detail[name])))
+                             input_tokens_known=row.get("input"), output_tokens_known=row.get("output"),
+                             reasoning_tokens_known=row.get("reasoning"),
+                             cached_input_known=row.get("cached_input"),
+                             input_with_cache_info=row.get("cache_input_base"),
+                             uncached_input_known=(row["cache_input_base"] - row["cached_input"]
+                                                   if row["with_cache_info"] else None),
+                             cache_rate_percent=(round(100 * row["cached_input"] / row["cache_input_base"], 4)
+                                                 if row["cache_input_base"] else None),
+                             cache_records=row["with_cache_info"],
+                             cache_missing_records=row["records"] - row["with_cache_info"],
+                             cache_covered_tokens=row.get("covered_total"),
+                             unknown=row["unknown"], unmatched_receipts=None if name == NAMES["ad"] else row["unmatched"],
+                             stage_tokens=dict(self.detail[name]), model_tokens=dict(self.models[name]),
+                             outcomes=dict(self.outcomes[name])))
         return dict(start=stamp(self.start), end=stamp(self.end), total_tokens=total,
                     projects=rows, installed=self.since, warnings=dict(self.issues))
 
 
 def render(data):
     print(f"{data['start']} 到 {data['end']}    有回执的 Token 合计 {data['total_tokens']:,}")
-    print("占比\tToken\t项目\t缺用量记录 / 未匹配业务回执")
+    print("占比\tToken\t项目\t已知缓存输入 / 已知未缓存输入\t缓存率\t缓存覆盖记录\t缺用量 / 未匹配")
     for item in data["projects"]:
         pct = f"{item['percent']:.2f}%" if item["percent"] is not None else "—"
         if item["tokens"] and item["percent"] < 0.01:
             pct = f"{item['percent']:.4f}%" if item["percent"] else "<0.0001%"
         tokens = f"{item['tokens']:,}" if item["tokens"] is not None else "—"
-        print(f"{pct}\t{tokens}\t{item['project']}\t{item['unknown']} / {item['unmatched_receipts']}")
+        cached, fresh = (f"{item[k]:,}" if item[k] is not None else "—"
+                         for k in ("cached_input_known", "uncached_input_known"))
+        rate = f"{item['cache_rate_percent']:.2f}%" if item["cache_rate_percent"] is not None else "—"
+        matched = item["unmatched_receipts"] if item["unmatched_receipts"] is not None else "—"
+        print(f"{pct}\t{tokens}\t{item['project']}\t{cached} / {fresh}\t{rate}\t"
+              f"{item['cache_records']}/{item['records']}\t{item['unknown']} / {matched}")
     print("按已记录的输入加输出统计。缓存与推理不重复相加。— 表示无可计量记录。")
+    print("缓存率仅按有明细的输入计算，覆盖记录只包含可计量项。广告文案库按请求计，不按生成条数计。")
     for name, since in data["installed"].items():
         if since > data["start"]:
             print(name, "开始采集于", since)

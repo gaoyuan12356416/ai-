@@ -11,6 +11,8 @@ from pathlib import Path
 
 DATA = Path("/mnt/data-disk")
 LEDGERS = {
+    "ad": DATA / "drama-ad-copy/state/codex-usage.sqlite3",
+    "story": DATA / "story-copy/codex-usage.sqlite3",
     "mobo": DATA / "mobo-ai-cut/codex-usage.sqlite3",
     "tt": DATA / "tt-promotion/codex-usage.sqlite3",
     "youtube": DATA / "pipeline-node-cpu/pipeline-dispatch/codex-usage.sqlite3",
@@ -23,6 +25,7 @@ CREATE TABLE IF NOT EXISTS usage_event (
   output_tokens INTEGER, reasoning_tokens INTEGER, total_tokens INTEGER, ref_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS usage_at ON usage_event(recorded);
+CREATE INDEX IF NOT EXISTS usage_ref ON usage_event(ref_hash);
 CREATE TABLE IF NOT EXISTS meter_start (id INTEGER PRIMARY KEY, installed REAL NOT NULL);
 """
 
@@ -84,6 +87,9 @@ def record(project, stage, model, outcome, *, stdout=None, usage=None, ref=None)
         thread = None
         if stdout is not None:
             thread, usage = cli_receipt(stdout)
+        elif isinstance(usage, dict):
+            # New app-server thread for each actual attempt, including retries.
+            thread = usage.get("_meter_thread")
         counts = normalize(usage)
         # New TT attempt, including a fallback, uses a fresh ID. CLI duplicates
         # with the same thread collapse, even across a replayed local receipt.
