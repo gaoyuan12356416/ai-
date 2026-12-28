@@ -218,9 +218,8 @@ def _plan(rt, actor, group, target, config, state):
             if strategy:
                 unit["composition"] = strategy.composition(spans, target["language"])
                 stamp = hashes[spans[0]["source_id"]]
-                if strategy is dw_highlight:
-                    stamp = strategy.opening_key(stamp, spans[0])
-                    ref["opening_ms"] = story_long.output_ms(spans[:1])
+                stamp = strategy.opening_key(stamp, spans[0])
+                ref["opening_ms"] = story_long.output_ms(spans[:1])
                 ref.update(
                     opening_hash=stamp,
                     body_frames=dw_romance.body_frames(spans[1:]),
@@ -352,8 +351,11 @@ class Engine:
         if planned and short:
             if config["style"] == dw_romance.STYLE:
                 screens = state.get("screens", {})
-                hooks = sum(bool(s["hook"]) for s in screens.values())
+                hooks = sum(len(dw_romance.hooks_for(s)) for s in screens.values())
+                failed_reviews = sum(s.get("review_failed", 0) for s in screens.values())
                 problems.append(f"通过筛选的亲密戏开场 {hooks} 个，满足时长且正文不同的剪法还缺 {short} 条")
+                if failed_reviews:
+                    problems.append(f"{failed_reviews} 段开场复核失败，未采用")
             elif config["style"] in (dw_highlight.STYLE, "dw_recut"):
                 hooks = sum(len(s["hooks"]) for s in state.get("screens", {}).values())
                 problems.append(f"找到 {hooks} 个高光开场，满足时长、剧情连续且正文不同的剪法还缺 {short} 条")

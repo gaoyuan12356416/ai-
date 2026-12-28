@@ -47,11 +47,11 @@ def infer(prompt, images=(), workdir=None):
         return model_json(prompt, images, workdir)
 
 
-def sheet_files(path, duration, step, count, tmp):
+def sheet_files(path, duration, step, count, tmp, *, start_ms=0):
     sheets = []
     for first in range(0, count, 16):
         size = min(16, count - first)
-        # Preserve original subtitle proportions. Sample at most 64 frames per episode.
+        # Preserve original subtitle proportions. Callers choose a full episode or a denser local window.
         chain = (
             f"fps=1000/{step}:start_time=0:round=up,trim=end_frame={size},"
             "scale=256:410:force_original_aspect_ratio=decrease,pad=258:412:(ow-iw)/2:(oh-ih)/2,"
@@ -60,7 +60,7 @@ def sheet_files(path, duration, step, count, tmp):
         jpg = command(
             [
                 "-ss",
-                f"{first * step / 1000:.3f}",
+                f"{(start_ms + first * step) / 1000:.3f}",
                 *local_input(path),
                 "-an",
                 "-vf",

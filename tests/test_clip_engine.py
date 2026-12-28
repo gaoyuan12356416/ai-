@@ -316,20 +316,23 @@ class BatchEngineTest(unittest.TestCase):
         self.dw_config(1, 1, 60, 120)
         state = self.advance(duration=80000)
         asset = self.rt.asset(state["jobs"]["1"]["asset_id"], self.actor)
-        row = dict(first=10, last=26, adults=True, mutual=True, covered=True,
-                   kind="near_kiss", score=4, reason="两人靠近被打断")
-        for invalid in [dict(adults=False), dict(mutual=None), dict(covered=1), dict(first=-1),
-                        dict(kind="conflict"), dict(last=99), dict(score=1)]:
+        row = dict(approved=True, first=10, peak=12, last=26, adults=True, consent_ok=True, covered=True,
+                   beat="interrupted", score=4, reason="双方拉近彼此被打断")
+        for invalid in [dict(adults=False), dict(consent_ok=None), dict(covered=1), dict(first=-1),
+                        dict(covered=False), dict(last=99), dict(score=3), dict(peak=30),
+                        dict(beat="sweet"), dict(approved=False), dict(peak=None)]:
             self.assertIsNone(engine.dw_romance.opening(self.rt, self.actor, asset, dict(row, **invalid), 80, 1000))
         with patch.object(story_scenes, "sheet_files", return_value=["frames"]), patch.object(
-            story_scenes, "infer", return_value=dict(body_ok=True, openings=[row])
+            story_scenes, "infer", side_effect=[dict(body_ok=True, openings=[row]), row]
         ) as infer, patch.object(engine.dw_romance.story_edges, "boundaries",
                 return_value=dict(cuts=[], captions=[], quiet=[], cues=[], signatures=[])):
             first = self.step(state)
             again = self.step(state)
-            self.assertEqual(1, infer.call_count)
+            self.assertEqual(2, infer.call_count)  # Full scan and one cached local review.
             self.assertEqual(first["state"]["screens"], again["state"]["screens"])
-            self.assertEqual(4, first["state"]["screens"]["1"]["hook"]["score"])
+            result = first["state"]["screens"]["1"]
+            self.assertEqual(4, result["hook"]["score"])
+            self.assertEqual([result["hook"]], result["hooks"])
 
     def test_render_replay_ranges_retry_and_owner(self):
         self.target.update(episodes=[2, 3, 4])
