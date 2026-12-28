@@ -1,6 +1,7 @@
 """Stream newline-delimited JSON from the CPU's active Codex account, preserving completed rows."""
 
 import json
+import logging
 import math
 from email.utils import parsedate_to_datetime
 import os
@@ -251,11 +252,23 @@ def run(rows, emit, usage, *, model=None):
     if "_angle_batch" not in rows[0]:
         return run_request(INSTRUCTIONS, prompt(rows), emit, usage, model=model)
 
-    def invoke(instructions, request, receive):
+    def invoke(instructions, request, receive, stage="draft"):
         details = {}
+        outcome = "error"
         try:
             run_request(instructions, request, receive, details, model=model)
+            outcome = "ok"
+        except provider_gate.Deferred:
+            outcome = "deferred"
+            raise
         finally:
+            if outcome != "deferred":
+                try:
+                    from features.codex_meter import record
+                    record("story", stage, details.get("model") or model, outcome,
+                           usage=details, ref=rows[0]["_angle_batch"])
+                except Exception as exc:
+                    logging.warning("Caption usage unavailable: %s", type(exc).__name__)
             for field in ("inputTokens", "outputTokens"):
                 if field in details:
                     usage[field] = usage.get(field, 0) + details[field]
@@ -263,7 +276,7 @@ def run(rows, emit, usage, *, model=None):
                 usage["model"] = details["model"]
 
     def extract(instructions, request, receive):
-        invoke(instructions, request, receive)
+        invoke(instructions, request, receive, "plan")
         usage["planning_calls"] = 1
 
     with store.connection() as db:
@@ -419,6 +432,7 @@ def _run_request(instructions, request, emit, usage, *, model=None, permit):
         if model and usage["model"] != model:
             raise RuntimeError("caption_model_not_confirmed")
         thread = result["thread"]["id"]
+        usage["_meter_thread"] = thread
         rpc(
             3,
             "turn/start",
@@ -451,9 +465,18 @@ def _run_request(instructions, request, emit, usage, *, model=None, permit):
                     stream.finish()
             elif method == "thread/tokenUsage/updated":
                 u = params.get("tokenUsage", {}).get("total", {})
+                # One ephemeral turn. Each notification replaces the cumulative
+                # counters. Missing optional fields are unknown, never zero.
                 for key in ("inputTokens", "outputTokens"):
                     if key in u:
                         usage[key] = int(u[key])
+                for key, parent in (("cachedInputTokens", "inputTokens"),
+                                    ("reasoningOutputTokens", "outputTokens")):
+                    value = u.get(key)
+                    if type(value) is int and 0 <= value <= usage.get(parent, -1) and parent in u:
+                        usage[key] = value
+                    else:
+                        usage.pop(key, None)
             elif method == "turn/completed":
                 stream.finish()
                 turn = params.get("turn", {})
