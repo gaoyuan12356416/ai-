@@ -95,13 +95,15 @@ def read(rt, actor, jid):
 
 
 def claim(rt):
+    from .batch_queue import first
     from .smart_api import transaction
     now = time.time()
     with transaction(rt) as db:
         if db.execute("SELECT count(*) FROM editor_source_jobs WHERE status='running' AND expires>?",(now,)).fetchone()[0] >= 2:
             return None
         db.execute("UPDATE editor_source_jobs SET status='failed',error='解析多次中断，请重试该素材',lease='',expires=0,updated=? WHERE status='running' AND expires<? AND attempts>=3",(now,now))
-        row = db.execute("SELECT * FROM editor_source_jobs WHERE status='queued' OR (status='running' AND expires<? AND attempts<3) ORDER BY created,id LIMIT 1",(now,)).fetchone()
+        row = first(rt, db, "editor_source_jobs",
+                    "status='queued' OR (status='running' AND expires<? AND attempts<3)", now, "created,id")
         if not row:
             return None
         token = uuid.uuid4().hex

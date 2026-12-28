@@ -296,10 +296,11 @@ class Runtime:
         return {'item':items[0]} if rid else {'items':items}
 
     def claim(self):
+        from .batch_queue import first
         now=time.time()
         with self.db(True) as db:
             db.execute("UPDATE tasks SET status='failed', error='制作节点多次中断，可重新制作' WHERE status='running' AND expires<? AND attempts>=4",(now,))
-            row=db.execute("SELECT * FROM tasks WHERE status='queued' OR (status='running' AND expires<?) ORDER BY created LIMIT 1",(now,)).fetchone()
+            row=first(self, db, "tasks", "status='queued' OR (status='running' AND expires<?)", now, "created")
             if not row:return None
             lease=uuid.uuid4().hex
             db.execute("UPDATE tasks SET status='running',lease=?,expires=?,attempts=attempts+1 WHERE id=?",(lease,now+180,row['id']))

@@ -140,16 +140,16 @@ def retry(rt, actor, jid):
 
 
 def claim(rt):
+    from .batch_queue import first
     now = time.time()
     with rt.db(True) as db:
         db.execute(
             "UPDATE catalog_imports SET status='failed',error='导入多次中断，请重试',updated=? WHERE status='downloading' AND expires<? AND attempts>=3",
             (now, now),
         )
-        row = db.execute(
-            "SELECT * FROM catalog_imports WHERE status='queued' OR (status='downloading' AND expires<? AND attempts<3) ORDER BY created,episode LIMIT 1",
-            (now,),
-        ).fetchone()
+        row = first(rt, db, "catalog_imports",
+                    "status='queued' OR (status='downloading' AND expires<? AND attempts<3)",
+                    now, "created,episode")
         if not row:
             return None
         lease = ident("lease")
