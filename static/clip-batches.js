@@ -668,8 +668,8 @@
     const dest = destinations.find(t=>t.id === $('cutDest').value);
     $('cutHint').textContent = !$('cutLane').value ? '不提交任何发布任务。' : !dest ?
       '选择一个发布模板。仅提交本批次已确认入库的成片。' :
-      [dest.minimum || dest.maximum ? '模板时长 '+(dest.minimum || 0)+' 至 '+(dest.maximum || '不限')+' 秒' : '',
-        ...(dest.limits || []), '按爆款素材发布单独触发，不改变原模板定时。账号、语言、去重和素材条件仍生效，未匹配时不发帖。'].filter(Boolean).join(' · ');
+      [dest.minimum || dest.maximum ? '模板时长 '+(dest.minimum || 0)+' 至 '+(dest.maximum || '不限')+' 秒，制作时自动取交集' : '',
+        ...(dest.limits || []), dest.limits?.length ? '新片没有历史业绩，可能无法达到以上条件。' : '', '按爆款素材发布单独触发，不改变原模板定时。账号、语言、去重和素材条件仍生效，未匹配时不发帖。'].filter(Boolean).join(' · ');
     $('cutSave').textContent = $('cutEnabled').checked ? ($('cutLane').value ? '保存并开启制作与发布' : '保存并开启制作') : '保存（定时关闭）';
   }
   async function loadDestinations(selected='') {

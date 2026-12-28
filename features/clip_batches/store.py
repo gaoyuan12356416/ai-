@@ -244,6 +244,12 @@ class Store:
             config = self._template(db, actor, data.get("template_id"), data.get("version"))
         check(config["style"] != recut_rank.STYLE or scheduled, "scheduled", "每日二剪按选材计划运行")
         self.sources.product(actor, config["product_id"])
+        if config["style"] == recut_rank.STYLE and config.get("destination"):
+            # Match the version selected on the schedule; leave the editable duration untouched.
+            dest = config["destination"]
+            config["min_seconds"] = max(config["min_seconds"], int(dest.get("minimum") or 0))
+            config["max_seconds"] = min(config["max_seconds"], int(dest.get("maximum") or 1800))
+            normalize(config)
         if config["style"] in ("dw_romance", "dw_highlight"):
             # Freeze this order's timing in the draft. Later edits on the page
             # cannot silently change a submitted timeline or the saved defaults.

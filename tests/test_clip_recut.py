@@ -30,7 +30,7 @@ class Recut(unittest.TestCase):
                          product_id=3214, free_only=False,intake='auto')
         self.when=datetime.now(TZ)+timedelta(days=1)
         self.when=self.when.replace(hour=11,minute=30)
-        for fn,value in [('actor_for',self.actor),('resolve',{'version':12,'name':'chosen'})]:
+        for fn,value in [('actor_for',self.actor),('resolve',{'version':12,'name':'chosen','maximum':1199})]:
             mock=patch.object(bridge,fn,return_value=value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -82,6 +82,8 @@ class Recut(unittest.TestCase):
             self.assertEqual(db.execute('select count(*) from recut_run').fetchone()[0],1)
             row=db.execute('''select r.*,b.config,b.owner,t.config as current from recut_run r
                 join batches b on r.bid=b.id join templates t on r.template=t.id''').fetchone()
+            self.assertEqual(json.loads(row['config'])['max_seconds'],1199)
+            self.assertEqual(cfg['max_seconds'],1200)
             target=db.execute('select id from targets').fetchone()[0]
             db.execute("update targets set done=1")
             db.execute("insert into outputs(id,target,output,intake) values('o',?,?,'sent')",

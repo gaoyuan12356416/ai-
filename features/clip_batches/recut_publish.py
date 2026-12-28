@@ -81,7 +81,9 @@ def templates(platform, who, lane):
             if rule.get(k) not in (None,'',0,'0'):
                 limits.append(name+' ≥ '+str(rule[k]))
         if rule.get('social_top_percent'):
-            limits.append('社媒排名前 '+str(rule['social_top_percent'])+'%')
+            top=rule['social_top_percent']
+            percent=top.get('percent') if isinstance(top, dict) else top
+            limits.append('社媒排名前 '+str(percent)+'%')
         r.update(id=str(r['id']), active=bool(r['active']), limits=limits,
                  minimum=rule.get('duration_min_seconds'),maximum=rule.get('duration_max_seconds'))
         result.append(r)
