@@ -97,7 +97,7 @@ def parquet(db,sql,path):
 
 def effect_page(sql,out,limit=0,seconds=22):
     raw=mysql(sql,seconds)
-    with connect() as db:
+    with connect('2500MB') as db:
         load_tab(db,raw,EFFECT_COLS)
         n,high=db.execute('select count(*),max(pk) from tab').fetchone()
         path=out(high if n==limit and n else None) if callable(out) else out

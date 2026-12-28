@@ -102,7 +102,7 @@ def collect(rotate=True):
     with connect() as db:
         for key,sql,cols in [
             ('users','SELECT id,name FROM admin_users',dict(uid='INTEGER',uname=T)),
-            ('apps','SELECT id,name,ads_app_id FROM ads_apps_setting',dict(appkey=I,appname=T,parent=I))
+            ('apps',"SELECT id,if(name like 'W2aPage[%]%' and json_valid(landing_app) and json_length(if(json_valid(landing_app),landing_app,'{}'))=1,concat('[w2a]',json_unquote(json_extract(json_extract(if(json_valid(landing_app),landing_app,'{}'),'$.*'),'$[0]'))),name),ads_app_id FROM ads_apps_setting",dict(appkey=I,appname=T,parent=I))
         ]:
             fetch(db,sql,cols)
             parquet(db,'select * from tab',CAT/(key+'.parquet'))
