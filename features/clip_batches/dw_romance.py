@@ -30,8 +30,8 @@ def inspect_episode(rt, actor, source, style, instructions, select):
     """Sample across the entire episode, including gaps between generic story candidates."""
     asset = source["asset"]
     duration = source["duration_ms"]
-    step = max(900, math.ceil(duration / 96 / 100) * 100)
-    count = math.ceil(duration / step)
+    from ai_video_editing import batch_frames
+    step, count = batch_frames.sampling(duration)
     evidence = [
         [c["start_ms"], c["end_ms"], (c.get("reason") or "")[:180], (c.get("transcript") or "")[:180]]
         for c in source["candidates"][:24]
@@ -41,18 +41,30 @@ def inspect_episode(rt, actor, source, style, instructions, select):
     saved = story_receipts.cached(rt, actor, style, key)
     if saved is not None:
         return saved
-    if asset.get("_cos"):
-        from ai_video_editing.cloud_media import materialize
-
-        materialize(rt, asset)
     with tempfile.TemporaryDirectory(prefix="dw-screen-", dir=rt.root) as tmp:
-        images = story_scenes.sheet_files(Path(asset["path"]), duration, step, count, Path(tmp))
+        if asset.get("_cos") and not Path(asset["path"]).is_file():
+            asset = dict(asset, path=str(Path(tmp) / "source.mp4"))
+        data = batch_frames.load(rt, asset)
+        if data and data["interval"] == step and len(data["screen"]) == math.ceil(count / 16):
+            images = batch_frames.images(tmp, data["screen"])
+        else:
+            if asset.get("_cos"):
+                from ai_video_editing.cloud_media import materialize
+                materialize(rt, asset)
+            images = story_scenes.sheet_files(Path(asset["path"]), duration, step, count, Path(tmp))
         raw = story_scenes.infer(prompt, images, tmp)
-    if type(raw.get("body_ok")) is not bool or not isinstance(raw.get("openings"), list):
-        raise SmartError("screen_invalid", "未能确认原片审核结果", 502)
-    rows = raw["openings"] if raw["body_ok"] else []
-    result = dict(body_ok=raw["body_ok"], stamp=asset["sha256"], **select(rt, actor, asset, rows, count, step))
+        if type(raw.get("body_ok")) is not bool or not isinstance(raw.get("openings"), list):
+            raise SmartError("screen_invalid", "未能确认原片审核结果", 502)
+        rows = raw["openings"] if raw["body_ok"] else []
+        result = dict(body_ok=raw["body_ok"], stamp=asset["sha256"], **select(rt, actor, asset, rows, count, step))
     story_receipts.remember(rt, actor, style, key, result)
+    if data:
+        if data.get('edges'):
+            story_receipts.remember(rt, actor, 'episode_edges', 'cards-1:' + asset['sha256'], data['edges'])
+        try:
+            batch_frames.cache_file(rt, asset['id']).unlink(missing_ok=True)
+        except OSError:
+            pass
     return result
 
 

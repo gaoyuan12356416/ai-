@@ -129,21 +129,26 @@ def receipt(runtime, actor, jid):
 
 def process_source(runtime, actor, snap, workdir):
     asset = runtime.asset(snap['source_id'], actor)
-    if asset.get('_cos'):
-        from .cloud_media import materialize
-        materialize(runtime, asset)
     current = snapshot(asset)
     require(current['_stamp'] == snap['_stamp'] and current['duration_ms'] == snap['duration_ms'],
             'smart_source_changed', '素材版本已变化，请重新分析', 409)
+    from .source_jobs import vision as shared_vision
+    vision = shared_vision if any(model_config()[:2]) else None
     path = Path(asset['path'])
+    if asset.get('_cos'):
+        from . import batch_frames, cloud_media
+        data = batch_frames.load(runtime, asset)
+        if data:
+            return batch_frames.analyze(data, workdir, vision)
+        if not path.is_file():
+            path = Path(workdir) / 'source.mp4'
+            cloud_media.download(runtime.cloud.location(asset), path)
     require(path.is_absolute() and path.is_file(), 'smart_source_not_ready', '素材本机文件尚未就绪', 409)
     digest = hashlib.sha256()
     with path.open('rb') as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
             digest.update(chunk)
     require(digest.hexdigest() == snap['_stamp'], 'smart_source_changed', '文件内容与素材指纹不符，请重新入库', 409)
-    from .source_jobs import vision as shared_vision
-    vision = shared_vision if any(model_config()[:2]) else None
     return analyze_file(path, snap['duration_ms'], asset['has_audio'], workdir, vision=vision)
 
 

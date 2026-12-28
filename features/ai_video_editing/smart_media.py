@@ -20,6 +20,16 @@ DEFAULT_FFMPEG = 'ffmpeg'
 
 
 def command(args, *, data=None, timeout=240):
+    if (os.getenv("CLIP_NVDEC") == "1" and '-an' in args and '-format_whitelist' in args
+            and '-i' in args and data is None):
+        try:
+            return _command(['-hwaccel', 'cuda', *args], data=data, timeout=timeout)
+        except SmartError:
+            LOG.warning("NVDEC unavailable for a sample, retrying with software decode")
+    return _command(args, data=data, timeout=timeout)
+
+
+def _command(args, *, data, timeout):
     try:
         result = subprocess.run([os.environ.get('AI_VIDEO_EDITING_FFMPEG') or DEFAULT_FFMPEG,
                                  '-hide_banner', '-loglevel', 'error', '-threads', '2', '-filter_threads', '1',
@@ -189,15 +199,20 @@ def analyze_file(path, duration_ms, has_audio, workdir, vision=None):
     frames, records, step = decode(path, duration_ms, has_audio)
     candidates = candidate_windows(records, duration_ms, step)
     preprocess_ms=round((time.monotonic()-began)*1000)
+    return analyze_candidates(candidates, step, len(records), preprocess_ms, vision,
+                              lambda: sheets(workdir, frames, step, candidates))
+
+
+def analyze_candidates(candidates, step, frame_count, preprocess_ms, vision, make_sheets):
     count = 0
     warning = '当前采用画音测量；未取得视觉语义判断。'
     if vision:
         try:
-            count = enrich(candidates, vision(sheets(workdir, frames, step, candidates)))
+            count = enrich(candidates, vision(make_sheets()))
         except Exception as exc:
             LOG.warning('smart visual analysis unavailable (%s)', type(exc).__name__)
     return {'engine': 'multimodal' if count else 'signal', 'candidates': candidates,'_timings':{'preprocess_ms':preprocess_ms},
             'emotion_samples': [{'time_ms': c['anchor_ms'], 'intensity': c['emotion_intensity'], 'reason': c['emotion_reason']}
                                 for c in candidates if 'emotion_intensity' in c],
-            'sample_step_ms': step, 'sampled_frames': len(records), 'visual_candidates': count,
+            'sample_step_ms': step, 'sampled_frames': frame_count, 'visual_candidates': count,
             'warnings': [] if count else [warning]}

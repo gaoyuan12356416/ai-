@@ -226,6 +226,23 @@ class BatchEngineTest(unittest.TestCase):
             for earlier in step["outputs"][:i]:
                 self.assertLess(engine.dw_romance.overlap(v["body_frames"], earlier["body_frames"]), 0.80)
 
+    def test_parallel_screen_keeps_checkpoints_and_all_episodes(self):
+        self.dw_config(1, 14, 600, 1800)
+        self.cfg["style"] = "dw_highlight"
+        state = self.advance(duration=80067)
+        def screen(rt, actor, src):
+            return dict(body_ok=True, stamp=src["asset"]["sha256"], hooks=[])
+        with patch.dict("os.environ", CLIP_SCREEN_WORKERS="4"), patch.object(
+                engine.dw_highlight, "screen", side_effect=screen) as scan:
+            for i in range(3):
+                step = self.step(state)
+                state = step["state"]
+                self.assertEqual((i + 1)*4, len(state["screens"]))
+                self.assertFalse(step["outputs"])
+                self.assertFalse(step["done"])
+            self.assertEqual(12, scan.call_count)
+            self.assertEqual(12, self.step(state)["state"]["offset"])
+
     def test_highlight_screen_rejects_weak_events_and_mid_sentence_cuts(self):
         self.dw_config(2, 1, 600, 600)
         self.cfg["style"] = "dw_highlight"

@@ -1,9 +1,14 @@
 import os
+from types import SimpleNamespace
+from unittest.mock import Mock
+import hashlib
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from ai_video_editing import catalog_imports, source_jobs, runtime
+from clip_batches import media_bridge
 
 
 class BatchCapacityTest(unittest.TestCase):
@@ -40,3 +45,52 @@ class BatchCapacityTest(unittest.TestCase):
         self.assertIsNone(source_jobs.claim(self.rt))
         self.assertEqual(['2','3'], [source_jobs.claim(self.rt,batches=True)['id'] for _ in range(2)])
         self.assertIsNone(source_jobs.claim(self.rt, batches=True))
+
+    def test_no_anonymous_worker(self):
+        path = self.rt.root/'keys'
+        path.write_text(json.dumps({'hk1': hashlib.sha256(b'test-token').hexdigest()}))
+        with patch.dict(os.environ, CLIP_MEDIA_KEYS=str(path)):
+            for headers in ({}, {'X-Clip-Node':'hk1','Authorization':'Bearer bad'},
+                            {'X-Clip-Node':'hk2','Authorization':'Bearer test-token'}):
+                with self.assertRaises(runtime.Fault):
+                    media_bridge.authenticate(headers)
+            self.assertEqual('hk1', media_bridge.authenticate(
+                {'X-Clip-Node':'hk1','Authorization':'Bearer test-token'}))
+
+    def test_node_lease_and_private_receipt(self):
+        with self.rt.db(True) as db:
+            for i, key in enumerate(('other','preferred')):
+                db.execute("""INSERT INTO catalog_imports
+                (id,owner,product,source_key,episode,status,created,updated)
+                VALUES (?,?,'dramawave',?,1,'queued',?,0)""", (str(i), self.batch,key,i))
+        cat = Mock()
+        cat.episodes.return_value = dict(items=[dict(number=1,name='drama',language='en',url='url')])
+        job = media_bridge.claim(self.rt, cat, 'hk1', self.batch, ['preferred'])
+        self.assertEqual(job['id'],'1')
+        coord = SimpleNamespace(rt=self.rt)
+        req = dict(action='finish', **job, sha256='f'*64, md5='1'*32, size=100,
+                   meta=dict(width=100,height=200,display_width=100,display_height=200,
+                             has_audio=True,duration_ms=20000),download_ms=400,validate_ms=100)
+        cloud = self.rt.cloud = Mock(bucket='test')
+        cloud.client.head_object.return_value = {'Content-Length':'100', 'ETag':'"'+('1'*32)+'"',
+                                                  'x-cos-meta-sha256':'f'*64}
+        cloud.client.get_object_acl.return_value = {'AccessControlList':{'Grant':[{'Grantee':{'URI':'all'}}]}}
+        with self.assertRaises(runtime.Fault):
+            media_bridge.dispatch(coord,'hk2',req)
+        with self.assertRaises(runtime.Fault):
+            media_bridge.dispatch(coord,'hk1',req)
+        cloud.client.get_object_acl.return_value = {'AccessControlList':{'Grant':[{'Grantee':{'ID':'private'}}]}}
+        with self.assertRaises(runtime.Fault):
+            media_bridge.dispatch(coord,'hk1',dict(req,size=101))
+        with patch.object(source_jobs, 'enqueue') as enqueue:
+            self.assertEqual(media_bridge.dispatch(coord,'hk1',req), {'ready':True})
+            enqueue.assert_called_once()
+        with self.assertRaises(runtime.Fault):
+            media_bridge.dispatch(coord,'hk1',req)
+        with self.rt.db() as db:
+            self.assertEqual(1,db.execute("SELECT COUNT(*) FROM assets").fetchone()[0])
+            receipt = db.execute("SELECT * FROM catalog_imports WHERE id='1'").fetchone()
+            asset = db.execute("SELECT * FROM assets WHERE id=?",(receipt['asset_id'],)).fetchone()
+            self.assertEqual('ready',receipt['status'])
+            self.assertEqual(100,json.loads(asset['meta'])['_cos']['size'])
+            self.assertEqual('f'*64,asset['sha256'])
