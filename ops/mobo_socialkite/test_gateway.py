@@ -1,4 +1,5 @@
 """All integration fixtures are local. These tests never contact a provider or write production data."""
+import datetime as dt
 import json
 import tempfile
 import threading
@@ -87,6 +88,42 @@ class Cases(unittest.TestCase):
         self.fake.reply = dict(code=200,data=[dict(epis_no=1,epis_url='example',secret='omit')])
         self.assertEqual(self.g.dispatch('getepislist',dict(story_id='1',lang_id=1))[1]['data'],
                          [dict(epis_no=1,epis_url='example')])
+
+    def test_recommend_page(self):
+        params = dict(project_type=2, query_date='2026-12-28', page_index=2, page_size=1)
+        row = dict(story_id='10123', story_name='Example', lang_id=1, recommend_time=None,
+                   recommend_grade='A', recommend_reason=None, recommend_remark=None,
+                   tags='drama', sort=2)
+        self.fake.reply = dict(code=200, data=dict(total=18, list=[dict(row, institution_user_id='omit')],
+                                                   other='omit'))
+        status, result = self.g.dispatch('recommend', params)
+        self.assertEqual((status, result['code']), (200, 200))
+        self.assertEqual(result['data'], dict(total=18, list=[row]))
+        self.assertEqual(self.fake.calls[0][:2], ('/api/story/recommend', params))
+        with self.ledger.db() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM operations').fetchone()[0], 0)
+
+    def test_recommend_default_day_and_empty(self):
+        tz = dt.timezone(dt.timedelta(hours=8))
+        before = dt.datetime.now(tz).date().isoformat()
+        self.fake.reply = dict(code=200, data=dict(total=0, list=[]))
+        self.assertEqual(self.g.dispatch('recommend', {})[1]['data'], dict(total=0, list=[]))
+        payload = self.fake.calls[0][1]
+        self.assertIn(payload['query_date'], (before, dt.datetime.now(tz).date().isoformat()))
+        self.assertEqual(payload, dict(project_type=2, page_index=1, page_size=10,
+                                       query_date=payload['query_date']))
+
+    def test_recommend_errors(self):
+        for bad in [{'project_type':1}, {'query_date':'2026-02-29'}, {'query_date':'20261228'},
+                    {'query_date':None}, {'page_index':0}, {'page_size':101}, {'page_index':True},
+                    {'date':'2026-12-28'}, {'url':'https://example.org'}]:
+            with self.subTest(body=bad), self.assertRaises(Invalid):
+                self.g.dispatch('recommend', bad)
+        self.assertFalse(self.fake.calls)
+        for reply in [dict(code=-1), dict(code=200, data=dict(total=1, list=None))]:
+            self.fake.reply = reply
+            with self.assertRaises(Upstream):
+                self.g.dispatch('recommend', dict(query_date='2026-12-27'))
 
     def test_success_reuse(self):
         status, original = self.create()
@@ -222,11 +259,12 @@ class Cases(unittest.TestCase):
                 s.trust_env=False
                 url='http://127.0.0.1:%s%s'%(srv.server_port,PREFIX)
                 self.assertEqual(s.post(url+'getlist',json={}).status_code,401)
+                self.assertEqual(s.post(url+'recommend',json={}).status_code,401)
                 s.headers.update(Authorization='Bearer '+token)
-                for name,expected in [('getlist',200),('getlist?a=1',404),('other',404),('getcodeinfo',400)]:
+                for name,expected in [('getlist',200),('recommend',200),('getlist?a=1',404),('other',404),('getcodeinfo',400)]:
                     self.assertEqual(s.post(url+name,json={}).status_code,expected)
                 self.assertEqual(s.post(url+'getlist',data='{}').status_code,415)
-                self.assertEqual(len(self.fake.calls),1)
+                self.assertEqual(len(self.fake.calls),2)
             finally:
                 srv.shutdown()
                 t.join(3)

@@ -15,6 +15,7 @@ from ledger import Ledger
 ACTIONS = {
     'getlist': ('status story_id story_name lang_id channel begin_time end_time page_index page_size '
                 'local_type audio_type holder_type').split(),
+    'recommend': ['query_date', 'page_index', 'page_size'],
     'getepislist': ['story_id', 'lang_id'],
     'addplatformaccount': ['nickname', 'platform_type', 'platform_link', 'star_user_id'],
     'getcodeinfo': ['story_id', 'star_user_id', 'star_name'],
@@ -24,6 +25,8 @@ ACTIONS = {
 CATALOG_FIELDS = ('story_id story_name c_name channel_text introduce img_src lang_id is_full_text baiduLink '
                   'baiduLinkCode publish_time is_show local_type local_type_text audio_type audio_type_text '
                   'holder_type holder_text payepisfrom').split()
+RECOMMEND_FIELDS = ('story_id story_name lang_id recommend_time recommend_reason recommend_remark '
+                    'recommend_grade tags sort').split()
 ORDER_FIELDS = ('ref_order_id status_text code story_id story_name amount project_type coo_order_status '
                 'create_time').split()
 AD_FIELDS = ('ad_time', 'project_type', 'code', 'amount')
@@ -97,13 +100,19 @@ def parse(action, raw):
             raise Invalid('查询时段须在 31 天内')
         if 'code' in body:
             text(body, 'code', 64)
-    elif action == 'getadlist':
-        text(body, 'date', 10)
+    elif action in ('recommend', 'getadlist'):
+        field = 'date'
+        if action == 'recommend':
+            field = 'query_date'
+            if field not in body:
+                # Use the same default calendar day as the Moboreels catalog tools.
+                body[field] = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+        text(body, field, 10)
         try:
-            if dt.date.fromisoformat(body['date']).isoformat() != body['date']:
+            if dt.date.fromisoformat(body[field]).isoformat() != body[field]:
                 raise ValueError
         except ValueError:
-            raise Invalid('date 需要 YYYY-MM-DD')
+            raise Invalid(field+' 需要 YYYY-MM-DD')
     return body
 
 
@@ -237,9 +246,10 @@ class Gateway:
         if action in ('getorder', 'getadlist'):
             return self.reports.query(action, body)
         data = self.read(action, body)
-        if action == 'getlist':
+        if action in ('getlist', 'recommend'):
             total, rows = page(data)
-            return success(dict(total=total, list=[pick(row, CATALOG_FIELDS) for row in rows]))
+            fields = RECOMMEND_FIELDS if action == 'recommend' else CATALOG_FIELDS
+            return success(dict(total=total, list=[pick(row, fields) for row in rows]))
         if not isinstance(data, list) or any(not isinstance(i, dict) for i in data):
             raise Upstream
         return success([pick(i, ('epis_no','epis_url')) for i in data])
