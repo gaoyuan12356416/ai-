@@ -29,6 +29,7 @@
   const prompts = {catalog:"剧名、短剧 ID、编号或业务 ID",links:"短剧、链接 ID、渠道、子账号或备注",orders:"订单号、链接 ID、剧目 ID 或活动",detail:"链接 ID",campaign:"链接 ID 或归因活动",effects:"剧目、链接、渠道、建链人或备注"};
   const dims={story:"剧目",day:"日期",link:"链接 ID",source:"子媒体",account:"子账号",actor:"建链人",channel:"渠道号"};
   const metrics={paid:"已支付订单",refunded:"已退款订单",paidUsd:"已支付金额",afterFeeUsd:"已支付税后",adUsd:"广告收益"};
+  $("metric").innerHTML=Object.entries(metrics).map(([key,title])=>`<option value="${key}">${title}${key.endsWith("Usd")?" (USD)":""}</option>`).join("");
   labels.effects=[];
   const dimensionOptions=Object.entries(dims).map(([k,v])=>`<option value="${k}">${v}</option>`).join("");
   $("dimensions").innerHTML=[1,2,3].map(i=>`<label>分组 ${i}<select>${i>1?'<option value="">不分组</option>':""}${dimensionOptions}</select></label>`).join("");
@@ -71,6 +72,7 @@
     return modalSeq;
   }
   function gate(msg) {
+    saving?.abort();
     active=false;
     ++listSeq; ++statusSeq;
     clearTimeout(timer); modal.close();
@@ -260,12 +262,40 @@
     }
     return `<tr data-index="${index}">${cells.map((x,i)=>`<td data-label="${labels[kind][i]}"><div>${x}</div></td>`).join("")}</tr>`;
   }
+  function plot(id,pairs){
+    let low=0,high=0;
+    for(const [,v] of pairs){
+      if(v!=null&&Number.isFinite(+v)){low=Math.min(low,+v);high=Math.max(high,+v);}
+    }
+    const span=high-low||1;
+    $(id).innerHTML=pairs.map(([label,value])=>{
+      const n=Number.isFinite(+value)?+value:0;
+      const left=100*(Math.min(0,n)-low)/span;
+      const width=100*Math.abs(n)/span;
+      return `<div class="plotRow"><span title="${esc(label)}">${esc(label)}</span><i aria-hidden="true"><b class="${n<0?"negative":""}" style="left:${left}%;width:${width}%"></b></i><strong>${val(value)}</strong></div>`;
+    }).join("")||note("所选指标暂无可排名的记录。");
+  }
+  function breakdown(data){
+    if(!data.total||!data.trend||!data.rankings)return;
+    const picker=$("metric");
+    const draw=()=>{
+      const field=picker.value;
+      plot("daily",data.trend.map(r=>[r.day,r[field]]));
+      plot("leaders",(data.rankings[field]||[]).map((r,i)=>[(i+1)+". "+r.labels.join(" / "),r.value]));
+    };
+    // Retain the chosen metric while paging. On first use prefer a known amount.
+    if(!picker.dataset.chosen)picker.value=["afterFeeUsd","paidUsd","adUsd","paid","refunded"].find(k=>data.rankings[k]?.length)||"paid";
+    picker.onchange=()=>{picker.dataset.chosen="yes";draw();};
+    set("rankDims",groups.map(k=>dims[k]).join(" / "));
+    draw();$("breakdown").hidden=false;
+  }
   async function list(){
     if(!active) return;
     const seq=++listSeq;
     const empty=message=>`<tr><td class="empty" colspan="${labels[kind].length}">${esc(message)}</td></tr>`;
     $("rows").innerHTML=empty("正在载入…");
-    $("totals").hidden=true; $("exportAll").disabled=true;
+    $("totals").hidden=$("breakdown").hidden=true; $("exportAll").disabled=true;
+    $("metric").onchange=null;
     $("prev").disabled=$("next").disabled=true;
     set("summary",""); set("page",""); $("problem").hidden=true;
     const size=Number($("size").value);
@@ -279,6 +309,7 @@
       $("copyIds").disabled=$("copyCodes").disabled=!data.total;
       set("bulkNote",kind==="catalog"?"复制与导出覆盖全部匹配记录。剧目编号由 NetShort 提供，多语言版本可共用。":"导出当前筛选的所有页");
       if(kind==="effects"&&data.summary){
+        breakdown(data);
         $("totals").hidden=false;
         $("totals").innerHTML=Object.entries(metrics).map(([k,title])=>`<div><span>${title}${k.endsWith("Usd")?" (USD)":""}</span><strong>${data.total?val(data.summary[k]):"—"}</strong></div>`).join("");
       }
@@ -317,12 +348,70 @@
       $("manualCopy").value=value;$("manualCopy").select();
     }
   }
-  function mediaPicker(items,episodes){
+  let saving=null;
+  function batchState(msg){
+    const box=$("saving");
+    box.hidden=false;
+    box.querySelector("span").textContent=msg;
+    const control=box.querySelector("button");
+    control.textContent=saving?"取消下载":"关闭提示";
+    control.onclick=()=>{if(saving)saving.abort();else box.hidden=true;};
+    if($("stopBatch")){
+      $("stopBatch").hidden=!saving;
+      $("stopBatch").onclick=()=>saving?.abort();
+    }
+    if($("batchState"))set("batchState",msg);
+    if($("savePick"))$("savePick").disabled=!!saving||!$("mediaList").querySelector("[data-pick]:checked");
+  }
+  async function savePicked(entries,storyId){
+    if(saving||!entries.length)return;
+    const ctrl=saving=new AbortController(), {signal}=ctrl;
+    let done=0,folder="",error="";
+    const failed=[];
+    batchState("请选择保存目录。浏览器会在其中新建独立的 NetShort 文件夹。");
+    try{
+      const parent=await window.showDirectoryPicker({mode:"readwrite"});
+      if(signal.aborted)return;
+      const name="NetShort-"+storyId+"-"+crypto.randomUUID().replaceAll("-","").slice(0,12);
+      const dir=await parent.getDirectoryHandle(name,{create:true});
+      folder=name;
+      const extensions={"video/mp4":"mp4","video/quicktime":"mov","video/webm":"webm","image/jpeg":"jpg","image/png":"png","image/webp":"webp"};
+      for(const item of entries){
+        if(signal.aborted)break;
+        batchState(`正在保存 ${item.label}，已完成 ${done} / ${entries.length}。下载期间请保持页面打开。`);
+        try{
+          if(!item.key)throw new Error("unsupported");
+          const res=await fetch("/api/netshort/download?key="+encodeURIComponent(item.key),
+            {signal,credentials:"same-origin",cache:"no-store",redirect:"error"});
+          const ext=extensions[res.headers.get("Content-Type")?.split(";")[0]];
+          if(!res.ok||!ext||!res.body)throw new Error("unavailable");
+          const file=await dir.getFileHandle(`${item.label}.${ext}`,{create:true});
+          if((await file.getFile()).size)throw new Error("exists");
+          await res.body.pipeTo(await file.createWritable(),{signal});
+          done++;
+        }catch(e){
+          if(signal.aborted)break;
+          failed.push(item.label);
+        }
+      }
+    }catch(e){
+      if(e.name==="AbortError")ctrl.abort();
+      else error="无法写入所选文件夹，可改用单项下载。";
+    }finally{
+      saving=null;
+      batchState((signal.aborted?"已取消。":"")+error+`已保存 ${done} / ${entries.length} 项${folder?"，目录 "+folder:""}。`+
+        (failed.length?"未保存 "+failed.join("、")+"。请刷新素材后重试或打开原地址。":""));
+    }
+  }
+  function mediaPicker(items,episodes,storyId){
     const names={video:"视频",poster:"海报",cover:"封面"};
     const entries=items.map((r,i)=>({label:episodes?"第 "+r.order+" 集":(names[r.materialType]||"素材")+" "+(i+1),
       href:url(episodes?r.url:r.materialUrl),video:episodes||r.materialType==="video",key:episodes?"":r.downloadKey}));
     if(!entries.length){$("resources").innerHTML=note(episodes?"暂无可播放的免费分集。":"暂无该语种的官方素材。");return;}
-    $("resources").innerHTML=`<div class="row" id="pickTools"><button id="checkAll">全选可用项</button><button id="clearPick">取消选择</button><button id="copyPick">复制所选地址</button><span id="picked" class="muted"></span></div>
+    const batch=!episodes&&typeof window.showDirectoryPicker==="function"&&entries.some(e=>e.key);
+    $("resources").innerHTML=`<div class="row" id="pickTools"><button id="checkAll">全选可用项</button><button id="clearPick">取消选择</button><button id="onlyPick" aria-pressed="false">只看已选</button><button id="copyPick">复制所选地址</button>
+      ${batch?'<button class="primary" id="savePick">保存所选到本地</button>':""}<span id="picked" class="muted"></span></div>
+      ${batch?'<div class="row"><p id="batchState" role="status"></p><button id="stopBatch" hidden>取消下载</button></div>':""}
       <div id="preview" hidden></div>
       <div id="mediaList" class="stack">${entries.map(({label,href,key},i)=>!href?asset(label,""):`<div class="asset"><label class="row"><input type="checkbox" data-pick="${i}">${esc(label)}</label>
       <button data-preview="${i}">预览</button>
@@ -331,7 +420,28 @@
       <button type="button" data-address="${i}">复制地址</button></div>`).join("")}</div>`;
     const boxes=Array.from($("mediaList").querySelectorAll("[data-pick]"));
     const chosen=()=>boxes.filter(el=>el.checked).map(el=>entries[el.dataset.pick].href);
-    const paint=()=>{const n=chosen().length;set("picked",`已选 ${n} / ${boxes.length}${episodes?"":" · 地址可能过期，请及时使用"}`);$("copyPick").disabled=!n;};
+    const paint=()=>{
+      const n=chosen().length;
+      const prior=$("onlyPick").getAttribute("aria-pressed")==="true";
+      if(prior&&$("closePreview"))$("closePreview").click();
+      set("picked",`已选 ${n} / ${boxes.length}${episodes?"":" · 地址可能过期，请及时使用"}`);
+      $("copyPick").disabled=!n;
+      if(batch)$("savePick").disabled=!!saving||!n;
+      const only=n&&prior;
+      $("onlyPick").disabled=!n;
+      $("onlyPick").setAttribute("aria-pressed",String(!!only));
+      set("onlyPick",only?"查看全部":"只看已选");
+      for(const el of $("mediaList").children)el.hidden=!!only&&!el.querySelector("input:checked");
+    };
+    $("onlyPick").onclick=()=>{
+      if($("closePreview"))$("closePreview").click();
+      $("onlyPick").setAttribute("aria-pressed",String($("onlyPick").getAttribute("aria-pressed")!=="true"));
+      paint();
+    };
+    if(batch){
+      $("savePick").onclick=()=>savePicked(boxes.filter(b=>b.checked).map(b=>entries[b.dataset.pick]),storyId);
+      if(saving)batchState($("saving").querySelector("span").textContent);
+    }
     const toggle=value=>{boxes.forEach(box=>box.checked=value);paint();};
     $("checkAll").onclick=()=>toggle(true);$("clearPick").onclick=()=>toggle(false);
     $("copyPick").onclick=()=>copyText(chosen().join("\n"),"已复制 "+chosen().length+" 条地址。");
@@ -339,16 +449,29 @@
     $("mediaList").onclick=e=>{
       const b=e.target.closest("button");if(!b)return;
       if(b.dataset.address!=null)return copyText(entries[b.dataset.address].href,"地址已复制。");
-      const m=entries[b.dataset.preview],view=$("preview");
+      preview(Number(b.dataset.preview));
+    };
+    function preview(index){
+      const m=entries[index],view=$("preview");
       if(!m||!m.href)return;
+      const visible=boxes.filter(el=>!el.closest(".asset").hidden).map(el=>Number(el.dataset.pick));
+      const position=visible.indexOf(index);
       view.hidden=false;
-      view.innerHTML=`<div class="bar"><strong>${esc(m.label)}</strong><button>关闭预览</button></div>`+
+      view.innerHTML=`<div class="bar"><strong>${esc(m.label)}</strong><div class="row">
+        <button id="backPreview" ${position<=0?"disabled":""}>上一条</button>
+        <button id="nextPreview" ${position>=visible.length-1?"disabled":""}>下一条</button>
+        <button id="closePreview">关闭预览</button></div></div>`+
         (m.video?`<video controls playsinline preload="metadata" src="${esc(m.href)}"></video>`:
           `<img referrerpolicy="no-referrer" alt="${esc(m.label)}" src="${esc(m.href)}">`);
-      view.querySelector("button").onclick=()=>{view.replaceChildren();view.hidden=true;};
-      view.querySelector("img,video").onerror=()=>{view.innerHTML=note("无法预览，请尝试打开原地址或刷新素材。");};
+      $("backPreview").onclick=()=>preview(visible[position-1]);
+      $("nextPreview").onclick=()=>preview(visible[position+1]);
+      $("closePreview").onclick=()=>{view.replaceChildren();view.hidden=true;};
+      view.querySelector("img,video").onerror=e=>{
+        const p=document.createElement("p");p.textContent="无法预览，请尝试打开原地址或刷新素材。";
+        e.currentTarget.replaceWith(p);
+      };
       view.scrollIntoView({block:"nearest"});
-    };
+    }
   }
   async function story(item,mode,language=item.language||"all"){
     const seq=show(item.shortPlayName||"短剧资料",`
@@ -375,7 +498,7 @@
       set("load","");
       if(mode==="info") $("resources").innerHTML=describe({...item,...data});
       else {
-        mediaPicker(data.list,mode==="episodes");
+        mediaPicker(data.list,mode==="episodes",item.shortPlayId);
       }
     } catch(e) {
       if(seq===modalSeq && modal.open){set("load",""); problem(e.message);}

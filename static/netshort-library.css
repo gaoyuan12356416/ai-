@@ -62,6 +62,20 @@ input::placeholder {color:#8392a9}
 #totals>div {padding:12px 14px;background:#f5f8fe;border:1px solid var(--line);border-radius:10px}
 #totals span {font-size:12px;color:var(--soft)}
 #totals strong {display:block;font-size:20px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#breakdown {display:grid;gap:12px}
+.plotGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:12px}
+.plotGrid section {min-width:0;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.plotGrid h3 {margin:0 0 10px}
+.plotGrid small {font-weight:400;color:var(--soft);margin-left:6px}
+.plotGrid section>div {max-height:270px;overflow:auto;scrollbar-width:thin}
+.plotRow {display:grid;align-items:center;grid-template-columns:minmax(84px,39%) minmax(36px,1fr) minmax(46px,auto);gap:9px;padding:4px 2px;font-size:12px;font-variant-numeric:tabular-nums}
+.plotRow span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plotRow strong {text-align:right;overflow-wrap:anywhere}
+.plotRow i {display:block;height:9px;border-radius:3px;background:#edf2f9;position:relative}
+.plotRow b {display:block;height:100%;border-radius:3px;position:absolute;background:#3268db}
+#leaders b {background:#178678}
+.plotRow b.negative,#leaders b.negative {background:#bd4e3c}
+#saving span,#batchState {overflow-wrap:anywhere}
 #bulk button,#pickTools button,#datePresets button {min-height:31px;padding:4px 10px}
 #sameCode {background:#eff5ff;color:var(--blue)}
 #manualCopy {width:100%}
@@ -71,7 +85,7 @@ input::placeholder {color:#8392a9}
 #preview {background:#f4f7fc;padding:12px;border-radius:10px}
 #preview img,#preview video {display:block;max-width:100%;width:auto;max-height:45vh;margin:auto;border-radius:8px;background:#111}
 #mediaList label {display:flex;flex:1 1 115px;cursor:pointer}
-#mediaList input[type=checkbox] {flex:none;width:16px;min-height:16px;accent-color:var(--blue)}
+#mediaList input[type=checkbox] {flex:none;order:0;width:16px;min-height:16px;accent-color:var(--blue)}
 #mediaList .asset {display:flex;flex-wrap:wrap;gap:7px}
 #mediaList button,#mediaList a {padding-inline:10px}
 #rows .wrap button {min-height:20px;font-size:12px;white-space:normal;text-align:left;padding:0}

@@ -1,6 +1,7 @@
 """Local NetShort reports. Join only unambiguous link receipts, never multiply facts."""
 import csv
 import hashlib
+from heapq import nlargest
 import io
 import json
 from decimal import Decimal, InvalidOperation, localcontext
@@ -43,7 +44,7 @@ def _pack(acc):
 def aggregate(store, owner, *, current, name, dims, start, end, q, page, size, export=False):
     if not 1 <= len(dims) <= 3 or len(set(dims)) != len(dims) or not set(dims) <= set(DIMENSIONS):
         raise ValueError("请选择一至三个不同的分组维度")
-    groups, total, titles = {}, {}, {}
+    groups, total, titles, daily = {}, {}, {}, {}
     terms = q.strip().casefold()
     with store._connect() as db, localcontext() as ctx:
         db.execute("BEGIN")
@@ -84,7 +85,8 @@ def aggregate(store, owner, *, current, name, dims, start, end, q, page, size, e
                     continue
                 key = tuple(actor if k == "actor" else values[k] for k in dims)
                 labels, acc = groups.setdefault(key, ({k: values[k] for k in dims}, {}))
-                for bucket in (acc, total):
+                buckets = (acc,) if export else (acc, total, daily.setdefault(r["day"], {}))
+                for bucket in buckets:
                     if kind == "detail":
                         bucket["adRecords"] = bucket.get("adRecords", 0) + 1
                         _add(bucket, "adUsd", data.get("ad_revenue_dollars"))
@@ -98,7 +100,17 @@ def aggregate(store, owner, *, current, name, dims, start, end, q, page, size, e
     rows.sort(key=lambda row: tuple(row[k] for k in dims), reverse=dims[0] == "day")
     if export:
         return csv_download("effects", {**{k: DIMENSIONS[k] for k in dims}, **METRICS}, rows)
-    return dict(total=len(rows), summary=_pack(total), list=rows[(page-1)*size:page*size])
+    # Rank the same permission-scoped snapshot as the table, before pagination.
+    # Missing amounts cannot compete with observed zeros. No date is synthesized.
+    rankings = {}
+    for field in METRICS:
+        eligible = (row for row in rows if row[field] is not None and
+                    (field in MONEY or row[field] > 0))
+        leaders = nlargest(10, eligible, key=lambda r: Decimal(r[field]))
+        rankings[field] = [dict(labels=[r[d] for d in dims], value=r[field]) for r in leaders]
+    trend = [dict(day=d, **_pack(daily[d])) for d in sorted(daily)]
+    return dict(total=len(rows), summary=_pack(total), trend=trend, rankings=rankings,
+                list=rows[(page-1)*size:page*size])
 
 
 COLUMNS = {

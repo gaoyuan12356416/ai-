@@ -100,6 +100,27 @@ class ParityTest(unittest.TestCase):
         self.assertEqual(self.call(USER,"effects",q)["total"],0)
         self.assertEqual(self.call(ADMIN,"effects",q)["summary"]["adUsd"],"1.0456")
 
+    def test_rankings_and_daily_values_use_full_visible_set(self):
+        self.call(USER, "links", {}, BODY)
+        end = "2026-12-12"
+        self.db.replace_report("orders", DAY, end, [
+            dict(orderId=str(n), orderStatus=2, linkId=LINK, createTime="2026-12-%02d" % n,
+                 orderAmount=str(n) + ".01", afterFeeAmount="0" if n == 1 else None)
+            for n in range(1, 13)
+        ] + [dict(orderId="99", orderStatus=2, linkId="other", createTime=end, orderAmount="999")])
+        q = dict(start=DAY, end=end, dims="day,source", page=2, size=1)
+        r = self.call(USER, "effects", q)
+        self.assertEqual((len(r["list"]), len(r["trend"]), len(r["rankings"]["paidUsd"])), (1, 12, 10))
+        self.assertEqual(r["trend"][0]["day"], DAY)
+        self.assertEqual(r["trend"][-1]["paidUsd"], "12.01")
+        self.assertEqual(r["rankings"]["paidUsd"][0], dict(labels=[end, "fb"], value="12.01"))
+        self.assertEqual(r["rankings"]["afterFeeUsd"], [dict(labels=[DAY, "fb"], value="0")])
+        self.assertFalse(r["rankings"]["refunded"])
+        self.assertFalse(r["rankings"]["adUsd"])
+        self.assertFalse(self.call(OTHER, "effects", q)["trend"])
+        self.assertFalse(self.call(OTHER, "effects", q)["rankings"]["paidUsd"])
+        self.assertFalse(self.call(USER, "effects", dict(q, q="missing"))["trend"])
+
     def test_official_material_handles(self):
         self.up.materials.return_value=[dict(materialType="video",materialUrl="https://video.netshort.com/m.mp4"),
                                         dict(materialType="cover",materialUrl="https://other.invalid/img.jpg")]

@@ -21,6 +21,17 @@ async function run(browser) {
   await page.clock.setFixedTime(new Date("2026-12-31T16:30:00Z"));
   page.setDefaultTimeout(4500);
   const errors=[], calls=[], links=[];
+  await page.addInitScript(()=>{
+    window.saved=[];
+    window.showDirectoryPicker=async()=>({
+      getDirectoryHandle:async name=>({
+        getFileHandle:async file=>({
+          getFile:async()=>({size:0}),
+          createWritable:async()=>new WritableStream({write(bytes){window.saved.push([name,file,bytes.length]);}})
+        })
+      })
+    });
+  });
   page.on("pageerror",e=>errors.push(e));
   let status=mockStatus, isLogged=true;
   await page.route("**/*", async route=>{
@@ -38,11 +49,22 @@ async function run(browser) {
       if(name==="catalog") return reply({list:[links.length?{...fixture,myLinks:1}:fixture,{...fixture,shortPlayName:"<img src=x onerror=alert()>",status:0}],total:23});
       if(name==="effects"){
         const stats={paid:2,refunded:1,paidUsd:"65.50",afterFeeUsd:null,adUsd:"1.125"};
-        return reply({list:[{story:"夜色之后",source:"fb",...stats}],total:1,summary:stats});
+        return reply({list:[{story:"夜色之后",source:"fb",...stats}],total:1,summary:stats,
+          trend:[{day:"2026-12-31",...stats}],rankings:{
+            paidUsd:[{labels:["夜色之后","fb"],value:"65.50"}],
+            adUsd:[{labels:["<img src=x onerror=alert()>","fb"],value:"1.125"}]
+          }});
       }
       if(name==="info") return reply({shortPlayId:ID,shotIntroduce:"山谷中的故事"});
       if(name==="episodes") return reply({list:[{order:1,url:"https://cdn.test/1.mp4"},{order:2,url:"javascript:alert(1)"}]});
-      if(name==="materials") return reply({list:[{materialType:"video",materialUrl:"https://cdn.test/v"}]});
+      if(name==="materials")return reply({list:[
+        {materialType:"video",materialUrl:"https://cdn.test/v",downloadKey:"v"},
+        {materialType:"poster",materialUrl:"https://cdn.test/missing",downloadKey:"expired"},
+        {materialType:"cover",materialUrl:"https://cdn.test/image",downloadKey:"i"}]});
+      if(name==="download"){
+        const key=url.searchParams.get("key");
+        return key==="expired"?route.fulfill({status:400}):route.fulfill({contentType:key==="v"?"video/mp4":"image/jpeg",body:"abc"});
+      }
       if(name==="links" && payload){
         links.push(payload);
         if(payload.linkType===2) return route.abort();
@@ -82,10 +104,27 @@ async function run(browser) {
   assert.equal(await page.locator("#resources a").count(),1);
   await click("#checkAll");assert.equal(await page.locator("[data-pick]:checked").count(),1);
   await click("[data-preview]");assert.equal(await page.locator("#preview video").count(),1);
+  assert.equal(await page.locator("#savePick").count(),0);
   await click("[data-story=materials]"); await see("视频 1");
+  await click("[data-preview='0']");await click("#nextPreview");
+  assert.equal(await text("#preview strong"),"海报 2");
+  await click("#backPreview");assert.equal(await text("#preview strong"),"视频 1");
+  await click("#closePreview");
+  await click("[data-pick='2']");await click("#onlyPick");
+  assert.equal(await page.locator("#mediaList .asset:visible").count(),1);
+  await click("#onlyPick");await click("#checkAll");await click("#savePick");
+  await page.locator("#batchState").filter({hasText:"已保存 2 / 3"}).waitFor();
+  assert.match(await text("#batchState"),/未保存 海报 2/);
+  const files=await page.evaluate(()=>window.saved);
+  assert.deepEqual(files.map(f=>f.slice(1)),[["视频 1.mp4",3],["封面 3.jpg",3]]);
+  assert(files[0][0].startsWith("NetShort-"+ID+"-")&&files[0][0]===files[1][0]);
   await Promise.all([page.waitForRequest(r=>r.url().includes("language=all")),page.selectOption("#sourceLang","all")]);
   await see("视频 1");
   assert.equal(calls.at(-1).query.language,"all");
+  await page.evaluate(()=>{window.showDirectoryPicker=async()=>{throw new DOMException("cancel","AbortError")};});
+  await click("#checkAll");await click("#savePick");
+  await page.locator("#batchState").filter({hasText:"已取消"}).waitFor();
+  assert.equal(await page.evaluate(()=>window.saved.length),2);
   await click("dialog [data-do=create]");
   await page.fill("[name=customExt]","bad value");await click("#submitLink");
   assert.equal(links.length,0);
@@ -94,6 +133,7 @@ async function run(browser) {
   await close();await see("我的链接 (1)");await click("#rows [data-do=create]");await see("查看回执");
   assert.equal(calls.at(-1).query.mine,"1");assert.equal(links.length,1);
   await close(); await click("[data-view=links]"); await see("新建推广链接");
+  await click("#saving button");assert(await page.locator("#saving").isHidden());
   await click("#action");await page.selectOption("#type","2");await click("#submitLink");await see("查询建链结果");
   await click("#lookup");await see("推广链接 · 待核对");
   assert.equal(links.length,2);assert(!("shortPlayId" in links[1]));assert(links[1].requestId!==links[0].requestId);
@@ -120,12 +160,21 @@ async function run(browser) {
   await click("[data-kind=summary]");await see("1.22");
   await click("[data-view=effects]");await see("65.50");
   assert.equal(await text("#totals div:nth-child(4) strong"),"—");
+  assert.match(await text("#daily"),/2026-12-31/);
+  assert.equal(await text("#leaders strong"),"65.50");
+  await page.selectOption("#metric","adUsd");
+  assert.equal(await text("#leaders strong"),"1.125");
+  assert.equal(await page.locator("#leaders img").count(),0);
+  await page.selectOption("#metric","afterFeeUsd");
+  assert.match(await text("#leaders"),/暂无/);
+  await page.selectOption("#metric","paidUsd");
   await page.locator("#dimensions select").nth(1).selectOption("source");await click("[data-days='0']");await see("fb");
   assert.equal(calls.at(-1).query.dims,"story,source");
   assert.equal(calls.at(-1).query.start,"2026-12-31");
   await shots("effects");
   await click("#coverage");assert.equal(await page.locator(".help code").count(),9);await close();
   await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   status={...mockStatus,configured:false,environment:"unconfigured",channels:[]};
   await page.goto(home);await see("待配置");await see("ID "+ID);
   assert(await page.locator("#action").isDisabled());
