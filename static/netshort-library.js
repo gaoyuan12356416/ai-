@@ -26,7 +26,13 @@
     campaign:["收益日期","链接 ID","归因活动","广告收益（USD）"],
     summary:["收益日期","广告收益（USD）"]
   };
-  const prompts = {catalog:"剧名、中文名或短剧 ID",links:"短剧、链接 ID、渠道、子账号或备注",orders:"订单号、链接 ID、剧目 ID 或活动",detail:"链接 ID",campaign:"链接 ID 或归因活动"};
+  const prompts = {catalog:"剧名、短剧 ID、编号或业务 ID",links:"短剧、链接 ID、渠道、子账号或备注",orders:"订单号、链接 ID、剧目 ID 或活动",detail:"链接 ID",campaign:"链接 ID 或归因活动",effects:"剧目、链接、渠道、建链人或备注"};
+  const dims={story:"剧目",day:"日期",link:"链接 ID",source:"子媒体",account:"子账号",actor:"建链人",channel:"渠道号"};
+  const metrics={paid:"已支付订单",refunded:"已退款订单",paidUsd:"已支付金额",afterFeeUsd:"已支付税后",adUsd:"广告收益"};
+  labels.effects=[];
+  const dimensionOptions=Object.entries(dims).map(([k,v])=>`<option value="${k}">${v}</option>`).join("");
+  $("dimensions").innerHTML=[1,2,3].map(i=>`<label>分组 ${i}<select>${i>1?'<option value="">不分组</option>':""}${dimensionOptions}</select></label>`).join("");
+  let codeFilter="", groups=[];
   const help = [
     ["oauth2/token","应用鉴权，服务端按需换取令牌。"],
     ["shortPlay/list","同步多语种短剧目录及上下架状态。"],
@@ -86,10 +92,10 @@
     }
     return data;
   }
-  function recentUtcWeek(){
+  function recentUtcWeek(days=7){
     const now=Date.now();
     const day=ms=>new Date(ms).toISOString().slice(0,10);
-    return {start:day(now-6*86400000),end:day(now)};
+    return {start:day(now-(days?days-1:1)*86400000),end:day(now-(days?0:86400000))};
   }
   const localTime = value => value && /Z$/.test(value) && Number.isFinite(Date.parse(value))
     ? new Date(value).toLocaleString("zh-CN",{hour12:false}) : value;
@@ -114,6 +120,14 @@
   }
   function linkEnabled(){return !!(status.canLink && status.configured && status.channels?.length);}
   function syncUI(){
+    if(kind==="effects"){
+      $("action").hidden=true;
+      const summary=["orders","detail"].map(k=>{
+        const j=status.sync?.[k], label=k==="orders"?"订单":"链接广告";
+        return label+" · "+(!j?"未同步":j.state==="running"?"同步中":j.state==="failed"?"最近同步失败，显示历史记录":`最近同步 ${j.start} 至 ${j.end}`);
+      });
+      set("syncState",summary.join("　")); return;
+    }
     const isLink=kind==="links", run=status.sync?.[kind];
     const b=$("action");
     b.hidden=isLink?!status.canLink:!status.canManage;
@@ -140,7 +154,8 @@
         modal.close(); chooseHash();
       } else {
         syncUI();
-        if(prev.sync?.[kind]?.state==="running" && next.sync?.[kind]?.state!=="running") list();
+        const sources=kind==="effects"?["orders","detail"]:[kind];
+        if(sources.some(k=>prev.sync?.[k]?.state==="running" && next.sync?.[k]?.state!=="running")) list();
       }
       if(Object.values(next.sync||{}).some(x=>x?.state==="running")) timer=setTimeout(refreshStatus,3000);
     } catch(e) {
@@ -153,7 +168,17 @@
     if(!active) return;
     kind=k;
     const tab=labels[k] && ["detail","campaign","summary"].includes(k)?"ads":k;
-    const report=tab==="orders" || tab==="ads";
+    const report=tab==="orders" || tab==="ads" || tab==="effects";
+    codeFilter="";
+    $("datePresets").hidden=!report;
+    $("dimensions").hidden=kind!=="effects";
+    $("totals").hidden=true;
+    $("tagField").hidden=$("recentField").hidden=kind!=="catalog";
+    $("mineField").hidden=kind!=="links"||!status.allReports;
+    $("refundField").hidden=kind!=="orders";
+    $("copyIds").hidden=$("copyCodes").hidden=kind!=="catalog";
+    $("status").disabled=false;
+    set("bulkNote",kind==="catalog"?"复制与导出覆盖全部匹配记录。剧目编号由 NetShort 提供，多语言版本可共用。":"导出当前筛选的所有页");
     QuickNav.setActive("#quickNav",report?"netshortReport":"netshortLibrary");
     document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view===tab));
     document.querySelectorAll("[data-kind]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.kind===k));
@@ -166,7 +191,9 @@
     $("startField").hidden=$("endField").hidden=!report;
     set("note",k==="orders"?"按 UTC+0 统计。列表按创建日筛选，清空日期可查全部。同步按支付日，税后金额不代表佣金，空金额用 — 表示。"
       :tab==="ads"?"按 UTC+0 收益日统计，分成以结算单为准。日汇总、链接和活动是同一笔收益的不同维度，请勿相加。"
-      :k==="links"?"可用请求编号查询建链结果。若状态待核对，请保留编号，避免重复创建。":"");
+      :k==="effects"?"按 UTC+0 统计订单创建日和广告收益日。仅汇总已支付订单，退款单独计数，广告只取按链接明细。空金额或缺少记录显示 —，实际分成以结算单为准。"
+      :k==="links"?"同一人、同一推广目标和参数复用既有链接。待核对的请求请查原记录，避免重复创建。"
+      :"最新上架的剧目排在前面。上新筛选按来源上架时间计算，使用北京时间。点击剧目编号可查看同编号的语言版本。");
     $("columns").innerHTML="<tr>"+labels[k].map(s=>"<th scope='col'>"+s+"</th>").join("")+"</tr>";
     syncUI();
     $("filters").reset();
@@ -180,14 +207,24 @@
   function chooseHash(){
     if(!active) return;
     const key=location.hash;
-    if(status.canReport && (!status.canLibrary || key==="#reports" || key==="#ads")) selectView(key==="#ads"?"detail":"orders");
+    if(status.canReport && (!status.canLibrary || ["#reports","#ads","#effects"].includes(key))) selectView(key==="#ads"?"detail":key==="#effects"?"effects":"orders");
     else if(status.canLink && key==="#links") selectView("links");
     else selectView("catalog");
   }
   function search(){
     if(!$("startField").hidden && $("start").value && $("end").value && $("start").value>$("end").value) return problem("结束日期不能早于开始日期。");
+    const selected=Array.from($("dimensions").querySelectorAll("select"),el=>el.value).filter(Boolean);
+    if(kind==="effects"&&new Set(selected).size!==selected.length) return problem("请使用不同的分组维度。");
+    if(kind==="effects"&&(!$("start").value||!$("end").value)) return problem("请选择分析起止日期。");
     args={};
-    for (const id of ["q","language","status","start","end"]) {
+    $("sameCode").hidden=!codeFilter;
+    if(codeFilter){args.code=codeFilter;set("sameCode","编号 "+codeFilter+" ×");}
+    if(kind==="effects"){
+      groups=selected;args.dims=groups.join(",");
+      labels.effects=[...groups.map(k=>dims[k]),...Object.values(metrics)];
+      $("columns").innerHTML="<tr>"+labels.effects.map(s=>"<th scope='col'>"+s+"</th>").join("")+"</tr>";
+    }
+    for (const id of ["q","language","status","start","end","recent","tag","mine","refund"]) {
       if(!$(id).parentElement.hidden && $(id).value.trim()) args[id]=$(id).value.trim();
     }
     page=1; list();
@@ -202,11 +239,13 @@
       const cover=url(item.shortPlayCover);
       const live=String(item.status)==="1";
       cells=[
-        `<div class="row">${cover?`<img loading="lazy" referrerpolicy="no-referrer" class="cover" src="${esc(cover)}" alt="">`:""}<div class="wrap"><strong>${val(item.shortPlayName)}</strong>${item.name_cn!==item.shortPlayName?note(item.name_cn):""}<p>ID ${id}</p></div></div>`,
+        `<div class="row">${cover?`<img loading="lazy" referrerpolicy="no-referrer" class="cover" src="${esc(cover)}" alt="">`:""}<div class="wrap"><strong>${val(item.shortPlayName)}</strong>${item.name_cn!==item.shortPlayName?note(item.name_cn):""}<p>ID ${id}</p>${item.shortPlayLibraryRemark?button("versions","编号 "+item.shortPlayLibraryRemark):""}</div></div>`,
         val(item.language),val(item.free_chapter_count)+" / "+val(item.totalEpisode),val(item.publiced_at||item.publishTime),
         live?pill("已上架","good"):pill("已下架"),
         '<div class="row">'+button("info","详情")+button("episodes","分集",false,!status.configured||!live)+button("materials","素材",false,!status.configured||!live)
-          +(status.canLink?button("create","推广",true,!linkEnabled()||!live):"")+"</div>"];
+          +(status.canLink?button("create",item.myLinks?"我的链接 ("+item.myLinks+")":"推广",true,!item.myLinks&&(!linkEnabled()||!live)):"")+"</div>"];
+    } else if(kind==="effects"){
+      cells=[...groups.map(k=>`<div class="wrap">${val(item[k])}</div>`),...Object.keys(metrics).map(k=>val(item[k]))];
     } else if(kind==="links"){
       cells=[link,item.linkType==2?"App":"短剧 "+id,val(item.channelNo)+note(item.subChannel),`<div class="wrap">${val(item.subId)}${note(item.customExt)}</div>`,val(localTime(item.createdAt)),
         pill(linkNames[item.state]||"待核对",item.state==="succeeded"?"good":"warn"),button("viewLink","查看链接")];
@@ -226,6 +265,7 @@
     const seq=++listSeq;
     const empty=message=>`<tr><td class="empty" colspan="${labels[kind].length}">${esc(message)}</td></tr>`;
     $("rows").innerHTML=empty("正在载入…");
+    $("totals").hidden=true; $("exportAll").disabled=true;
     $("prev").disabled=$("next").disabled=true;
     set("summary",""); set("page",""); $("problem").hidden=true;
     const size=Number($("size").value);
@@ -235,7 +275,14 @@
       const last=Math.max(1,Math.ceil(data.total/size));
       if(page>last){page=last; return list();}
       rows=data.list;
-      $("rows").innerHTML=rows.length?rows.map(row).join(""):empty(!status.configured?"暂无匹配的本地数据":"暂无符合条件的记录");
+      $("exportAll").disabled=!data.total;
+      $("copyIds").disabled=$("copyCodes").disabled=!data.total;
+      set("bulkNote",kind==="catalog"?"复制与导出覆盖全部匹配记录。剧目编号由 NetShort 提供，多语言版本可共用。":"导出当前筛选的所有页");
+      if(kind==="effects"&&data.summary){
+        $("totals").hidden=false;
+        $("totals").innerHTML=Object.entries(metrics).map(([k,title])=>`<div><span>${title}${k.endsWith("Usd")?" (USD)":""}</span><strong>${data.total?val(data.summary[k]):"—"}</strong></div>`).join("");
+      }
+      $("rows").innerHTML=rows.length?rows.map(row).join(""):empty(!status.configured?"暂无匹配的本地数据":kind==="effects"?"所选范围暂无可归属的订单或广告记录。":"暂无符合条件的记录");
       $("prev").disabled=page<=1; $("next").disabled=page>=last;
       set("summary",`共 ${data.total} 条`); set("page",`${page} / ${last}`);
     }catch(e){
@@ -262,17 +309,58 @@
     ];
     return fields(metadata)+note(item.shotIntroduce)+(chapters.length?`<details><summary>分集封面（${chapters.length}）</summary><div class="stack">${chapters.map(c=>asset("第 "+c.chapterNumber+" 集",c.chapterCover)).join("")}</div></details>`:"");
   }
+  async function copyText(value,success){
+    if(!value)return toast("暂无匹配的记录。");
+    try{await navigator.clipboard.writeText(value);toast(success);}
+    catch{
+      show("手动复制",'<textarea id="manualCopy" rows="10" readonly aria-label="复制内容"></textarea>'+note("浏览器未允许自动复制。内容已选中，可直接复制。"));
+      $("manualCopy").value=value;$("manualCopy").select();
+    }
+  }
+  function mediaPicker(items,episodes){
+    const names={video:"视频",poster:"海报",cover:"封面"};
+    const entries=items.map((r,i)=>({label:episodes?"第 "+r.order+" 集":(names[r.materialType]||"素材")+" "+(i+1),
+      href:url(episodes?r.url:r.materialUrl),video:episodes||r.materialType==="video",key:episodes?"":r.downloadKey}));
+    if(!entries.length){$("resources").innerHTML=note(episodes?"暂无可播放的免费分集。":"暂无该语种的官方素材。");return;}
+    $("resources").innerHTML=`<div class="row" id="pickTools"><button id="checkAll">全选可用项</button><button id="clearPick">取消选择</button><button id="copyPick">复制所选地址</button><span id="picked" class="muted"></span></div>
+      <div id="preview" hidden></div>
+      <div id="mediaList" class="stack">${entries.map(({label,href,key},i)=>!href?asset(label,""):`<div class="asset"><label class="row"><input type="checkbox" data-pick="${i}">${esc(label)}</label>
+      <button data-preview="${i}">预览</button>
+      ${key?`<a class="open" href="/api/netshort/download?key=${encodeURIComponent(key)}" download>下载</a>`:""}
+      <a class="open" href="${esc(href)}" target="_blank" rel="noopener noreferrer">打开</a>
+      <button type="button" data-address="${i}">复制地址</button></div>`).join("")}</div>`;
+    const boxes=Array.from($("mediaList").querySelectorAll("[data-pick]"));
+    const chosen=()=>boxes.filter(el=>el.checked).map(el=>entries[el.dataset.pick].href);
+    const paint=()=>{const n=chosen().length;set("picked",`已选 ${n} / ${boxes.length}${episodes?"":" · 地址可能过期，请及时使用"}`);$("copyPick").disabled=!n;};
+    const toggle=value=>{boxes.forEach(box=>box.checked=value);paint();};
+    $("checkAll").onclick=()=>toggle(true);$("clearPick").onclick=()=>toggle(false);
+    $("copyPick").onclick=()=>copyText(chosen().join("\n"),"已复制 "+chosen().length+" 条地址。");
+    $("mediaList").onchange=paint;paint();
+    $("mediaList").onclick=e=>{
+      const b=e.target.closest("button");if(!b)return;
+      if(b.dataset.address!=null)return copyText(entries[b.dataset.address].href,"地址已复制。");
+      const m=entries[b.dataset.preview],view=$("preview");
+      if(!m||!m.href)return;
+      view.hidden=false;
+      view.innerHTML=`<div class="bar"><strong>${esc(m.label)}</strong><button>关闭预览</button></div>`+
+        (m.video?`<video controls playsinline preload="metadata" src="${esc(m.href)}"></video>`:
+          `<img referrerpolicy="no-referrer" alt="${esc(m.label)}" src="${esc(m.href)}">`);
+      view.querySelector("button").onclick=()=>{view.replaceChildren();view.hidden=true;};
+      view.querySelector("img,video").onerror=()=>{view.innerHTML=note("无法预览，请尝试打开原地址或刷新素材。");};
+      view.scrollIntoView({block:"nearest"});
+    };
+  }
   async function story(item,mode,language=item.language||"all"){
     const seq=show(item.shortPlayName||"短剧资料",`
       <div class="row segments">${[["info","详情"],["episodes","免费分集"],["materials","官方素材"]].map(([k,title])=>
         `<button data-story="${k}" aria-pressed="${mode===k}" ${k!=="info"&&(!status.configured||item.status!=1)?"disabled":""}>${title}</button>`).join("")}
-        ${status.canLink?button("create","创建推广链接",true,!linkEnabled()||item.status!=1):""}
+        ${status.canLink?button("create",item.myLinks?"我的推广链接":"创建推广链接",true,!item.myLinks&&(!linkEnabled()||item.status!=1)):""}
       </div>
       ${mode==="materials"?`<label>素材语言<select id="sourceLang"><option value="all">全部语言</option>${options([...new Set([item.language,...(status.catalog?.languages||[])].filter(Boolean))])}</select></label>`:""}
       <div class="stack" id="resources">${mode==="info"?describe(item):""}</div><p id="load"></p>`);
     $("content").querySelectorAll("[data-story]").forEach(b=>b.onclick=()=>story(item,b.dataset.story));
     const create=$("content").querySelector("[data-do=create]");
-    if(create) create.onclick=()=>buildLink(item);
+    if(create) create.onclick=()=>promote(item);
     if(!status.configured) return;
     const params=new URLSearchParams({shortPlayId:item.shortPlayId});
     if(mode==="materials"){
@@ -287,9 +375,7 @@
       set("load","");
       if(mode==="info") $("resources").innerHTML=describe({...item,...data});
       else {
-        const types={video:"视频",poster:"海报",cover:"封面"};
-        const items=data.list.map((r,i)=>mode==="episodes"?asset("第 "+r.order+" 集",r.url):asset((types[r.materialType]||"素材")+" "+(i+1),r.materialUrl));
-        $("resources").innerHTML=items.join("")||note(mode==="episodes"?"暂无可播放的免费分集。":"暂无该语种的官方素材。");
+        mediaPicker(data.list,mode==="episodes");
       }
     } catch(e) {
       if(seq===modalSeq && modal.open){set("load",""); problem(e.message);}
@@ -303,17 +389,34 @@
       ["首次归因活动",item.campaign],["点击 ID",item.clickId],["渠道推广码",item.promotionCode]
     ])+note("金额留空可能与权限有关，退款金额与分成需按结算账单核对。"));
   }
+  async function promote(item){
+    if(!item.myLinks)return buildLink(item);
+    const seq=show("我的推广链接",note("正在查询本人原始回执…"));
+    try{
+      const data=await api("links?"+new URLSearchParams({storyId:item.shortPlayId,mine:"1",size:"100"}));
+      if(seq!==modalSeq||!modal.open)return;
+      const history=data.list.filter(x=>x.state!=="rejected");
+      $("content").innerHTML=note(item.shortPlayName+" · "+item.language+" · 仅显示本人记录")
+        +history.map((r,i)=>`<div class="receipt"><div class="bar"><strong>${val(r.channelNo)} · ${esc(linkNames[r.state]||"待核对")}</strong><button data-receipt="${i}">查看回执</button></div>${note([r.subChannel,r.subId,r.customExt,localTime(r.createdAt)].filter(Boolean).join(" · "))}
+        ${r.state==="succeeded"?asset(r.shortLinkUrl?"推广短链":"推广长链",r.shortLinkUrl||r.linkUrl,true):note("保留原请求，核实前请勿重复提交。")}</div>`).join("")
+        +(data.total>100?note("这里只显示最近 100 条，请到推广链接页查看其余记录。"):"")
+        +(item.status==1&&linkEnabled()?'<button id="variant">按其他参数建链</button>':"");
+      for(const b of $("content").querySelectorAll("[data-receipt]"))b.onclick=()=>viewLink(history[b.dataset.receipt]);
+      if($("variant"))$("variant").onclick=()=>buildLink(item);
+    }catch(e){if(seq===modalSeq&&modal.open)problem(e.message);}
+  }
   function viewLink(item){
     const complete=item.state==="succeeded";
     const verify=!complete && item.state!=="rejected";
     const links=[["推广长链","linkUrl"],["推广短链","shortLinkUrl"],["曝光链接","expandLinkUrl"]];
     const seq=show("推广链接 · "+(linkNames[item.state]||"待核对"),
-      (complete?links.filter(([,key])=>item[key]).map(([name,key])=>asset(name,item[key],true)).join(""):"")
+      (item.reused?note("已找到相同参数的原请求，直接显示原回执，未重复建链。"):"")
+      +(complete?links.filter(([,key])=>item[key]).map(([name,key])=>asset(name,item[key],true)).join(""):"")
       +(verify?'<p class="notice">建链结果待核对。请保留请求编号，通过原记录查询，不要重复提交。</p>':"")
       +(item.error?`<p class="error">${esc(item.error)}</p>`:"")
       +fields([["链接 ID",item.linkId],["推广目标",item.linkType==2?"App":item.shortPlayId],["渠道号",item.channelNo],
         ["子媒体",item.subChannel],["子账号",item.subId],["备注",item.customExt],["请求编号",item.requestId],
-        ["创建时间",item.createdAt],["追踪 ID",item.traceId]])
+        ["创建时间",item.createdAt],["建链人",item.createdBy],["追踪 ID",item.traceId]])
       +(verify?'<button type="button" id="lookup">查询建链结果</button>':""));
     if(verify) $("lookup").onclick=async e=>{
       const b=e.currentTarget; b.disabled=true;
@@ -366,7 +469,7 @@
         if(seq===modalSeq && modal.open) viewLink({...payload,state:[400,403,404].includes(err.status)?"rejected":"unknown",error:err.message});
       } finally {
         posting=false;
-        if(kind==="links" && active) list();
+        if(["links","catalog"].includes(kind) && active) list();
       }
     };
   }
@@ -408,7 +511,7 @@
   }
   function renderAuth(){
     UiTopbar.render({auth,userCard:"#userCard",authButton:"#authButton",refreshButton:"#refresh"});
-    QuickNav.render({container:"#quickNav",auth,activeKey:location.hash==="#reports"||location.hash==="#ads"?"netshortReport":"netshortLibrary"}).catch(()=>{});
+    QuickNav.render({container:"#quickNav",auth,activeKey:["#effects","#reports","#ads"].includes(location.hash)?"netshortReport":"netshortLibrary"}).catch(()=>{});
   }
   function drawer(open){
     $("sidebar").classList.toggle("open",open);
@@ -421,6 +524,34 @@
   window.addEventListener("keydown",e=>{ if(e.key==="Escape") drawer(false); });
   $("authButton").onclick=()=>UiTopbar.handleAuthAction({auth});
   $("filters").onsubmit=e=>{e.preventDefault();search();};
+  $("filters").oninput=()=>{
+    $("copyIds").disabled=$("copyCodes").disabled=$("exportAll").disabled=true;
+    set("bulkNote","筛选条件已更改，请先查询。");
+  };
+  $("refund").onchange=()=>{
+    $("status").disabled=!!$("refund").value;$("status").value=$("refund").value?"3":"";
+    set("note",$("refund").value?"按 UTC+0 退款完成日筛选本地已退款记录，缺失退款时间无法匹配日期。较早支付的订单需按原支付日补拉。":"按 UTC+0 创建日筛选，按支付日同步。税后金额不代表佣金。");
+    search();
+  };
+  $("datePresets").onclick=e=>{
+    const b=e.target.closest("[data-days]");if(!b)return;
+    const {start,end}=recentUtcWeek(Number(b.dataset.days));$("start").value=start;$("end").value=end;search();
+  };
+  $("sameCode").onclick=()=>{codeFilter="";search();};
+  async function copyCatalog(output,b){
+    const seq=listSeq;b.disabled=true;
+    try{
+      const result=await api("catalog?"+new URLSearchParams({...args,output}));
+      if(active&&seq===listSeq)await copyText(result.ids.join("\n"),"已复制 "+result.ids.length+" 个"+(output==="ids"?"短剧 ID":"不重复的剧目编号")+"。");
+    }catch(e){if(seq===listSeq)problem(e.message);}finally{b.disabled=false;}
+  }
+  $("copyIds").onclick=e=>copyCatalog("ids",e.currentTarget);
+  $("copyCodes").onclick=e=>copyCatalog("codes",e.currentTarget);
+  $("exportAll").onclick=()=>{
+    const a=document.createElement("a");
+    a.href="/api/netshort/"+kind+"?"+new URLSearchParams({...args,output:"csv"});
+    a.download="netshort-"+kind+".csv";a.click();
+  };
   $("clear").onclick=()=>selectView(kind);
   $("size").onchange=()=>{page=1; list();};
   $("prev").onclick=()=>{if(page>1){page--; list();}};
@@ -432,7 +563,7 @@
   $("tabs").onclick=e=>{
     const b=e.target.closest("[data-view]");
     if(!b || b.hidden) return;
-    const hash={catalog:"#catalog",links:"#links",orders:"#reports",ads:"#ads"}[b.dataset.view];
+    const hash={catalog:"#catalog",links:"#links",orders:"#reports",ads:"#ads",effects:"#effects"}[b.dataset.view];
     if(location.hash!==hash) location.hash=hash; else chooseHash();
   };
   $("adTabs").onclick=e=>{
@@ -445,12 +576,15 @@
     if(!b || b.disabled) return;
     const item=rows[Number(b.closest("tr").dataset.index)];
     const action=b.dataset.do;
-    if(action==="create") buildLink(item);
+    if(action==="versions"){
+      codeFilter=item.shortPlayLibraryRemark;$("filters").reset();$("status").value="1";search();
+    }
+    else if(action==="create") promote(item);
     else if(action==="viewLink") viewLink(item);
     else if(action==="order") order(item);
     else story(item,action);
   };
-  modal.addEventListener("close",()=>{++modalSeq;});
+  modal.addEventListener("close",()=>{if(!modal.open){++modalSeq;$("content").replaceChildren();}});
   modal.onclick=async e=>{
     if(e.target.closest("[data-close]")) return modal.close();
     const b=e.target.closest("[data-copy]");

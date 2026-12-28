@@ -160,7 +160,8 @@ class NetShortServiceTests(unittest.TestCase):
             KeyboardInterrupt(),  # Process exits between the durable claim and acknowledgment.
         ]
         for request, expected in (("unknown", "unknown"), ("denied", "rejected"), ("bug", "unknown")):
-            payload = dict(APP, requestId=request)
+            # Distinct promotion parameters exercise independent downstream outcomes.
+            payload = dict(APP, requestId=request, customExt=request)
             row = self.service.handle(BOTH, "links", {}, payload)
             self.assertEqual(row["state"], expected)
             self.assertNotIn("private failure", str(row))

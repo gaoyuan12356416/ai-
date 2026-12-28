@@ -6,10 +6,10 @@
   <meta name="referrer" content="same-origin">
   <title>NetShort 短剧库 · AI 自动后台</title>
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-  <link rel="stylesheet" href="/netshort-library.css?v=20261224a">
+  <link rel="stylesheet" href="/netshort-library.css?v=20261228a">
   <script defer src="/ui-topbar.js?v=128bb66e533b"></script>
-  <script defer src="/quick-nav.js?v=92100f741404"></script>
-  <script defer src="/netshort-library.js?v=20261225a"></script>
+  <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
+  <script defer src="/netshort-library.js?v=20261228a"></script>
 </head>
 <body>
   <div class="layout">
@@ -48,6 +48,7 @@
               <button data-view="links">推广链接</button>
               <button data-view="orders">订单明细</button>
               <button data-view="ads">广告收益</button>
+              <button data-view="effects">效果分析</button>
             </nav>
             <button class="primary" id="action" hidden></button>
           </div>
@@ -58,14 +59,32 @@
               <button data-kind="summary">日汇总</button>
             </div>
             <p id="note"></p>
+            <div id="datePresets" class="row segments" hidden>
+              <button data-days="1">今天</button><button data-days="0">昨天</button>
+              <button data-days="7">近 7 天</button><button data-days="30">近 30 天</button>
+              <span class="muted">UTC+0</span>
+            </div>
             <form id="filters" class="row">
               <label id="queryField">关键词<input type="search" id="q" maxlength="200" autocomplete="off"></label>
               <label id="langField">语言<select id="language"></select></label>
+              <label id="tagField">题材标签<input id="tag" type="search" placeholder="如 Modern Romance" maxlength="80"></label>
+              <label id="recentField">来源上架时间<select id="recent"><option value="">全部时间</option><option value="24">近 24 小时</option><option value="168">近 7 天</option></select></label>
+              <label id="mineField" hidden>链接归属<select id="mine"><option value="">全部记录</option><option value="1">仅本人</option></select></label>
+              <label id="refundField" hidden>日期口径<select id="refund"><option value="">按订单创建日</option><option value="1">按退款完成日</option></select></label>
               <label id="statusField">上架状态<select id="status"><option value="1">已上架</option><option value="0">已下架</option><option value="">全部状态</option></select></label>
               <label id="startField">开始日期<input type="date" id="start"></label>
               <label id="endField">结束日期<input type="date" id="end"></label>
+              <div id="dimensions" class="row" hidden></div>
               <button class="primary">查询</button><button id="clear" type="button">重置</button>
             </form>
+            <div class="row" id="bulk">
+              <button type="button" id="sameCode" hidden></button>
+              <button type="button" id="copyIds">复制短剧 ID</button>
+              <button type="button" id="copyCodes">复制剧目编号</button>
+              <button type="button" id="exportAll">导出筛选结果 CSV</button>
+              <span class="muted" id="bulkNote"></span>
+            </div>
+            <div id="totals" hidden></div>
             <p id="syncState" role="status"></p>
             <p id="problem" class="error" role="alert" hidden></p>
           </div>

@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .service import Service, Problem, ProviderError, require
+from .insights import Download
 
 ORIGIN = "https://ai.yingliangads.com"
 PREFIX = "/api/netshort/"
@@ -69,6 +70,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             print("NetShort request failed", type(exc).__name__, flush=True)
             status, result = 500, {"error": "服务处理异常，请查看原请求记录"}
+        if isinstance(result, Download):
+            return self.send_download(result)
         data = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
         try:
             self.send_response(status)
@@ -82,6 +85,24 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except OSError:
             pass
+
+    def send_download(self, result):
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", result.content_type)
+            self.send_header("Content-Disposition", 'attachment; filename="' + result.filename + '"')
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if result.size is not None:
+                self.send_header("Content-Length", str(result.size))
+            self.end_headers()
+            for chunk in result.chunks:
+                self.wfile.write(chunk)
+        except OSError:
+            self.close_connection = True
+        finally:
+            if result.close:
+                result.close()
 
     def do_GET(self):
         self.serve(False)

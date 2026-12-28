@@ -8,7 +8,7 @@ const home = "https://ai.test/netshort-library.html";
 const ID = "2151234567891234567";
 const fixture = {
   shortPlayId: ID, shortPlayName:"夜色之后", name_cn:"夜色之后", language:"en_US",
-  totalEpisode:68,free_chapter_count:8,status:1,publiced_at:"2026-11-30", shortPlayCover:"javascript:alert(1)"
+  totalEpisode:68,free_chapter_count:8,status:1,publiced_at:"2026-11-30", shortPlayCover:"javascript:alert(1)",shortPlayLibraryRemark:"N003"
 };
 const mockStatus = {
   canLibrary:true,canReport:true,allReports:true,canLink:true,canManage:true,
@@ -34,7 +34,12 @@ async function run(browser) {
       const payload=req.postDataJSON();
       calls.push({name,payload,query:Object.fromEntries(url.searchParams)});
       if(name==="status") return reply(status);
-      if(name==="catalog") return reply({list:[fixture,{...fixture,shortPlayName:"<img src=x onerror=alert()>",status:0}],total:23});
+      if(name==="catalog" && url.searchParams.get("output")==="ids")return reply({ids:[ID],total:1});
+      if(name==="catalog") return reply({list:[links.length?{...fixture,myLinks:1}:fixture,{...fixture,shortPlayName:"<img src=x onerror=alert()>",status:0}],total:23});
+      if(name==="effects"){
+        const stats={paid:2,refunded:1,paidUsd:"65.50",afterFeeUsd:null,adUsd:"1.125"};
+        return reply({list:[{story:"夜色之后",source:"fb",...stats}],total:1,summary:stats});
+      }
       if(name==="info") return reply({shortPlayId:ID,shotIntroduce:"山谷中的故事"});
       if(name==="episodes") return reply({list:[{order:1,url:"https://cdn.test/1.mp4"},{order:2,url:"javascript:alert(1)"}]});
       if(name==="materials") return reply({list:[{materialType:"video",materialUrl:"https://cdn.test/v"}]});
@@ -44,7 +49,7 @@ async function run(browser) {
         return reply({...payload,linkId:ID,state:"succeeded",linkUrl:"https://ref.test/t"});
       }
       if(name==="link") return reply({...links.at(-1),state:"unknown"});
-      if(name==="links") return reply({list:links,total:links.length});
+      if(name==="links") return reply({list:links.map(l=>({...l,linkId:ID,state:"succeeded",linkUrl:"https://ref.test/t"})),total:links.length});
       if(name==="orders") return reply({list:[{orderStatus:2,orderId:ID,orderAmount:null,afterFeeAmount:"0.00",clickId:"abc"}],total:1});
       if(name==="sync") return reply({accepted:true});
       if(["campaign","detail","summary"].includes(name)) return reply({list:[{date:"2026-11-30",linkId:ID,campaign:"<ads>",ad_revenue_dollars:"1.22"}],total:1});
@@ -60,6 +65,13 @@ async function run(browser) {
   assert.equal(await page.locator("#rows img").count(),0);
   assert.equal(await page.locator("#rows tr:nth-child(2) [data-do=create]").isDisabled(),true);
   await shots("library");
+  await click("[data-do=versions]");await see("编号 N003 ×");await see("1 / 2");
+  assert.equal(calls.at(-1).query.code,"N003");
+  await click("#sameCode");await see("1 / 2");
+  await page.selectOption("#recent","24");await page.fill("#tag","Romance");
+  await click("#filters .primary");await see("1 / 2");
+  assert.equal(calls.at(-1).query.recent,"24");assert.equal(calls.at(-1).query.tag,"Romance");
+  await click("#clear");await see("1 / 2");
   await click("#next"); await see("2 / 2");
   assert.equal(calls.at(-1).query.page,"2");
   await page.fill("#q","夜色"); await click("#filters .primary"); await see("1 / 2");
@@ -68,6 +80,8 @@ async function run(browser) {
   assert(!calls.some(x=>x.name==="episodes"));
   await click("[data-story=episodes]"); await page.getByText("地址不可用").waitFor();
   assert.equal(await page.locator("#resources a").count(),1);
+  await click("#checkAll");assert.equal(await page.locator("[data-pick]:checked").count(),1);
+  await click("[data-preview]");assert.equal(await page.locator("#preview video").count(),1);
   await click("[data-story=materials]"); await see("视频 1");
   await Promise.all([page.waitForRequest(r=>r.url().includes("language=all")),page.selectOption("#sourceLang","all")]);
   await see("视频 1");
@@ -77,6 +91,8 @@ async function run(browser) {
   assert.equal(links.length,0);
   await page.fill("[name=customExt]","test");await click("#submitLink");await see("推广长链");
   assert.equal(links.length,1);assert.equal(links[0].shortPlayId,ID);
+  await close();await see("我的链接 (1)");await click("#rows [data-do=create]");await see("查看回执");
+  assert.equal(calls.at(-1).query.mine,"1");assert.equal(links.length,1);
   await close(); await click("[data-view=links]"); await see("新建推广链接");
   await click("#action");await page.selectOption("#type","2");await click("#submitLink");await see("查询建链结果");
   await click("#lookup");await see("推广链接 · 待核对");
@@ -102,6 +118,12 @@ async function run(browser) {
   await click("[data-kind=campaign]");await see("<ads>");
   assert.equal(await page.inputValue("#end"),"2027-01-01");
   await click("[data-kind=summary]");await see("1.22");
+  await click("[data-view=effects]");await see("65.50");
+  assert.equal(await text("#totals div:nth-child(4) strong"),"—");
+  await page.locator("#dimensions select").nth(1).selectOption("source");await click("[data-days='0']");await see("fb");
+  assert.equal(calls.at(-1).query.dims,"story,source");
+  assert.equal(calls.at(-1).query.start,"2026-12-31");
+  await shots("effects");
   await click("#coverage");assert.equal(await page.locator(".help code").count(),9);await close();
   await page.setViewportSize({width:390,height:844});
   status={...mockStatus,configured:false,environment:"unconfigured",channels:[]};

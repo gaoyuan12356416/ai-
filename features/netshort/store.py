@@ -1,6 +1,7 @@
 """NetShort snapshots and durable per-actor link creation receipts."""
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from .insights import COLUMNS, csv_download
 import json
 from pathlib import Path
 import sqlite3
@@ -70,12 +71,17 @@ class Store:
                     story_id TEXT NOT NULL, language TEXT NOT NULL, status INTEGER NOT NULL,
                     search TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(story_id, language)
                 );
+                CREATE INDEX IF NOT EXISTS ns_catalog_published ON catalog(
+                    status DESC, coalesce(json_extract(data,'$.publiced_at'),json_extract(data,'$.publishTime'),'') DESC,
+                    story_id DESC, language);
+                CREATE INDEX IF NOT EXISTS ns_catalog_code ON catalog(json_extract(data,'$.shortPlayLibraryRemark'));
                 CREATE TABLE IF NOT EXISTS links (
                     owner TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,
                     day TEXT NOT NULL, status TEXT NOT NULL, link_id TEXT,
                     search TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner, request_id)
                 );
                 CREATE INDEX IF NOT EXISTS links_by_id ON links(link_id, owner);
+                CREATE INDEX IF NOT EXISTS ns_owner_story ON links(owner,json_extract(data,'$.shortPlayId'));
                 CREATE TABLE IF NOT EXISTS link_reconciliations (
                     owner TEXT NOT NULL, request_id TEXT NOT NULL, evidence TEXT NOT NULL,
                     resolved_at TEXT NOT NULL, previous_data TEXT NOT NULL,
@@ -192,7 +198,7 @@ class Store:
                              (_required(owner), _required(request_id))).fetchone()
         return json.loads(row[0]) if row else None
 
-    def begin_link(self, owner, request_id, payload):
+    def begin_link(self, owner, request_id, payload, *, reuse=False, actor=''):
         key = (_required(owner), _required(request_id))
         if set(payload).difference(_PAYLOAD):
             raise ValueError("不支持的建链参数")
@@ -203,8 +209,17 @@ class Store:
                 if old["payload"] != _json(payload):
                     raise ValueError("同一请求标识不能更改建链参数")
                 return False, json.loads(old["data"])
+            if reuse:
+                prior = db.execute("""SELECT data FROM links WHERE owner=? AND payload=?
+                                      AND status IN ('pending','unknown','succeeded')
+                                      ORDER BY status='succeeded',rowid DESC LIMIT 1""",
+                                   (owner, _json(payload))).fetchone()
+                if prior:
+                    return False, dict(json.loads(prior[0]), reused=True)
             stamp = _now()
             row = dict(payload, requestId=request_id, createdAt=stamp, state="pending", error="", traceId="")
+            if actor:
+                row["createdBy"] = actor
             db.execute("""
                 INSERT INTO links(owner,request_id,payload,day,status,search,data)
                 VALUES(?,?,?,?,'pending',?,?)
@@ -263,7 +278,8 @@ class Store:
             return self._save_receipt(db, key, row, "succeeded", result, "", row["traceId"])
 
     def list_rows(self, kind, owner=None, *, page=1, size=30, start="", end="", q="",
-                  language="", status="", link_id=""):
+                  language="", status="", link_id="", recent="", tag="", code="", story="", actor=None,
+                  output="", refund=False):
         if kind not in ("catalog", "links", "orders", *_ADS):
             raise ValueError("未知列表")
         if page < 1 or size < 1:
@@ -297,18 +313,57 @@ class Store:
             add("language=?", language)
         if status not in (None, "") and table != "ads":
             add("status=?", str(status))
+        published = "coalesce(json_extract(data,'$.publiced_at'),json_extract(data,'$.publishTime'),'')"
+        if kind == "catalog":
+            if recent:
+                # Source catalogue timestamps are unzoned wall times, aligned with the Beijing catalogue.
+                now = datetime.now(timezone(timedelta(hours=8)))
+                add(published + " BETWEEN ? AND ?", (now - timedelta(hours=int(recent))).strftime("%Y-%m-%d %H:%M:%S"),
+                    now.strftime("%Y-%m-%d %H:%M:%S"))
+            if tag:
+                add("instr(lower(json_extract(data,'$.tags')),lower(?))>0", tag)
+            if code:
+                add("json_extract(data,'$.shortPlayLibraryRemark')=?", code)
+        elif kind == "links" and story:
+            add("json_extract(data,'$.shortPlayId')=?", story)
+        day = "day"
+        if kind == "orders" and refund:
+            day = "substr(json_extract(data,'$.refundTime'),1,10)"
+            add("status='3'")
         if kind != "catalog":
             if link_id not in (None, ""):
                 add("link_id=?", str(link_id))
             if start:
-                add("day>=?", _date(start))
+                add(day+">=?", _date(start))
             if end:
-                add("day<>'' AND day<=?", _date(end))
+                add(day+"<>'' AND "+day+"<=?", _date(end))
         clause = " WHERE " + " AND ".join(where) if where else ""
-        order = {"catalog": "status DESC,rowid", "links": "rowid DESC"}.get(kind, "day DESC,rowid")
+        order = {"catalog": "status DESC," + published + " DESC,story_id DESC,language",
+                 "links": "rowid DESC"}.get(kind, day+" DESC,rowid")
+        tail = " FROM " + table + clause + " ORDER BY " + order
+        if output == "csv":
+            def export_rows():
+                with self._connect() as db:
+                    for entry in db.execute("SELECT data" + tail, args):
+                        yield json.loads(entry[0])
+            return csv_download(kind, COLUMNS[kind], export_rows())
+        if kind == "catalog" and output in ("ids", "codes"):
+            col = "story_id" if output == "ids" else "json_extract(data,'$.shortPlayLibraryRemark')"
+            with self._connect() as db:
+                ids = list(dict.fromkeys(str(r[0]) for r in db.execute("SELECT " + col + tail, args) if r[0]))
+            return {"ids": ids, "total": len(ids)}
         with self._connect() as db:
             db.execute("BEGIN")  # Count and page must use the same snapshot.
             total = db.execute("SELECT COUNT(*) FROM " + table + clause, args).fetchone()[0]
-            rows = db.execute("SELECT data FROM " + table + clause + " ORDER BY " + order +
-                              " LIMIT ? OFFSET ?", (*args, size, (page - 1) * size)).fetchall()
-        return {"list": [json.loads(row[0]) for row in rows], "total": total}
+            rows = [json.loads(r[0]) for r in db.execute("SELECT data" + tail +
+                    " LIMIT ? OFFSET ?", (*args, size, (page - 1) * size))]
+            if kind == "catalog" and rows and actor:
+                ids = [r["shortPlayId"] for r in rows]
+                sql = """SELECT json_extract(data,'$.shortPlayId'),count(*) FROM links WHERE owner=?
+                         AND status IN ('succeeded','pending','unknown')
+                         AND json_extract(data,'$.shortPlayId') IN (""" + ",".join("?" for _ in ids) + ") GROUP BY 1"
+                counts = dict(db.execute(sql, (actor, *ids)))
+                for row in rows:
+                    if row["shortPlayId"] in counts:
+                        row["myLinks"] = counts[row["shortPlayId"]]
+        return {"list": rows, "total": total}

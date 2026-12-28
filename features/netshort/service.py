@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 from .provider import Provider, ProviderError, normalize_link
 from .store import Store
+from .assets import Materials
+from .insights import aggregate
 
 REPORTS = ("orders", "summary", "detail", "campaign")
 SYNC = ("catalog", *REPORTS)
@@ -92,6 +94,7 @@ class Service:
             if job.get("state") == "running":
                 job.update(state="failed", error="同步中断，请重新同步", finishedAt=now())
         self.stop = threading.Event()
+        self.assets = Materials()
 
     def _record(self, kind, job):
         # Called with lock held. Only synchronization metadata goes here.
@@ -189,7 +192,7 @@ class Service:
                 self.stop.wait(1)
             self.stop.wait(3595)
 
-    def _create(self, owner, body):
+    def _create(self, owner, body, actor):
         req = body.get("requestId")
         require(isinstance(req, str) and re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", req),
                 "请提供有效的建链请求标识")
@@ -202,7 +205,7 @@ class Service:
                 row = self.store.get_story(payload["shortPlayId"])
                 require(row and row["status"] == 1, "请先同步并选择已上架短剧", 409)
         try:
-            fresh, receipt = self.store.begin_link(owner, req, payload)
+            fresh, receipt = self.store.begin_link(owner, req, payload, actor=actor, reuse=True)
         except ValueError:
             raise Problem(409, "该请求已提交，不能更改原参数") from None
         if not fresh:
@@ -219,23 +222,27 @@ class Service:
     def handle(self, user, route, query, body=None):
         access = permissions(user)
         owner = identity(user)
+        actor = str(user.get("name") or user.get("display_name") or "").strip()[:96]
         if body is not None:
             if route == "sync":
                 require(access["canManage"], "仅管理员可同步全局数据", 403)
                 return self.sync(body.get("kind"), body.get("start", ""), body.get("end", ""))
             if route == "links":
                 require(access["canLink"], "未开通建链权限", 403)
-                return self._create(owner, body)
+                return self._create(owner, body, actor)
             raise Problem(404, "未找到接口")
         if route == "status":
             return self.status(access)
-        if route in REPORTS:
+        if route in (*REPORTS, "effects"):
             require(access["canReport"] and (route != "summary" or access["allReports"]),
                     "无权查看该报表", 403)
-        elif route in ("info", "episodes", "materials", "catalog", "link", "links"):
+        elif route in ("info", "episodes", "materials", "catalog", "link", "links", "download"):
             require(access["canLibrary"], "未开通剧库权限", 403)
         else:
             raise Problem(404, "未找到接口")
+        if route == "download":
+            self._ready()
+            return self.assets.open(owner, query.get("key", ""), self.store)
         if route in ("info", "episodes", "materials"):
             self._ready()
             story = query.get("shortPlayId")
@@ -247,7 +254,8 @@ class Service:
             require(row["status"] == 1, "该剧已下架", 409)
             if route == "episodes":
                 return {"list": self.provider.episodes(story)}
-            return {"list": self.provider.materials(story, query.get("language") or "all")}
+            items = self.provider.materials(story, query.get("language") or "all")
+            return {"list": self.assets.expose(owner, story, items)}
         if route == "link":
             req = query.get("requestId")
             require(req, "缺少请求标识")
@@ -262,7 +270,22 @@ class Service:
         require(1 <= size <= 100 and 1 <= page <= 10**9, "分页参数无效")
         start, end = query.get("start", ""), query.get("end", "")
         check_dates(start, end)
-        return self.store.list_rows(route, None if access["allReports"] else owner,
+        output = query.get("output", "")
+        require(output in ("", "csv") or route == "catalog" and output in ("ids", "codes"), "不支持的导出格式")
+        recent = query.get("recent", "")
+        require(recent in ("", "24", "168"), "请选择近 24 小时或近 7 天")
+        scope = None if access["allReports"] else owner
+        if route == "effects":
+            require(start and end, "请选择统计起止日期")
+            return aggregate(self.store, scope, current=owner, name=actor,
+                             dims=query.get("dims", "story").split(","), start=start, end=end,
+                             q=query.get("q", ""), page=page, size=size, export=output == "csv")
+        if route == "links" and query.get("mine") == "1":
+            scope = owner
+        return self.store.list_rows(route, scope,
+                                    output=output, actor=owner, recent=recent, tag=query.get("tag", ""),
+                                    code=query.get("code", ""), story=query.get("storyId", ""),
+                                    refund=query.get("refund") == "1",
                                     page=page, size=size, start=start, end=end,
                                     q=query.get("q", ""), language=query.get("language", ""),
                                     status=query.get("status", ""), link_id=query.get("linkId", ""))
