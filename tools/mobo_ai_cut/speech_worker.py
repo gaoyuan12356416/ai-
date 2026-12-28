@@ -49,7 +49,9 @@ def infer(hdr, pcm):
         ["/usr/bin/nvidia-smi", "--query-gpu=memory.free,utilization.gpu",
          "--format=csv,noheader,nounits", "-i", "0"], timeout=5)
     free, util = [int(i) for i in stats.split(b",")]
-    if free < (5800 if engine is None else 3000) or util >= 99:
+    # Other GPU users no longer displace an editing request to CPU. Keep the
+    # separate loading and resident-model memory floors and single decoder.
+    if free < (5800 if engine is None else 3000):
         if free < 3000:
             engine = None
             gc.collect()
