@@ -57,7 +57,7 @@ def normalize(data):
     for k, options in [
         ("catalog", ("dramawave", "moboreels")),
         ("distribution", ("total", "each")),
-        ("style", ("hook", "long", "dw_romance")),
+        ("style", ("hook", "long", "dw_romance", "dw_highlight")),
         ("mode", ("independent", "variant", "mixed")),
         ("intake", ("auto", "review")),
     ]:
@@ -82,21 +82,28 @@ def normalize(data):
         "每套剪法支持 1 到 5 个版本",
     )
     low, high = (600, 1200) if config["style"] == "long" else (10, 600)
-    if config["style"] == "dw_romance":
+    if config["style"] in ("dw_romance", "dw_highlight"):
+        highlight = config["style"] == "dw_highlight"
+        name = "剧情高光前置" if highlight else "亲密戏前置"
         check(
             config["catalog"] == "dramawave" and config["product_id"] == 3214,
-            "product", "亲密戏前置仅支持 DramaWave 社媒产品",
+            "product", f"{name}仅支持 DramaWave 社媒产品",
         )
         check(
             config["mode"] == "independent" and config["intake"] == "review",
-            "config", "亲密戏前置使用独立剪辑，成片需人工审核",
+            "config", f"{name}使用独立剪辑，成片需人工审核",
         )
+        if highlight:
+            check(
+                not config["free_only"] and config["distribution"] == "total",
+                "config", "剧情高光前置从全部可用集选段，按每部剧的总条数制作",
+            )
         config["default_count"] = data.get("default_count", 5)
         check(
             type(config["default_count"]) is int and config["default_count"] > 0,
             "count", "默认制作条数须为正整数",
         )
-        low, high = 60, 1800
+        low, high = (600 if highlight else 60), 1800
     a, b = config["min_seconds"], config["max_seconds"]
     check(
         type(a) is int and type(b) is int and low <= a <= b <= high,
@@ -209,14 +216,15 @@ class Store:
         with self.db() as db:
             config = self._template(db, actor, data.get("template_id"), data.get("version"))
         self.sources.product(actor, config["product_id"])
-        if config["style"] == "dw_romance":
+        if config["style"] in ("dw_romance", "dw_highlight"):
             # Freeze this order's timing in the draft. Later edits on the page
             # cannot silently change a submitted timeline or the saved defaults.
             for field in ("min_seconds", "max_seconds"):
                 if field in data:
                     config[field] = data[field]
             normalize(config)
-        items = self.sources.preview(config, data.get("kind"), data.get("rows"))
+        kwargs = {"actor": actor} if config["style"] == "dw_highlight" else {}
+        items = self.sources.preview(config, data.get("kind"), data.get("rows"), **kwargs)
         token = ident("pre_")
         with self.db(True) as db:
             db.execute("DELETE FROM drafts WHERE expires<?", (time.time(),))

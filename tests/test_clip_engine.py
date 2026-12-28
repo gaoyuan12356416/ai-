@@ -141,6 +141,78 @@ class BatchEngineTest(unittest.TestCase):
             hook = dict(start_ms=12000, end_ms=27500, score=5 if ep == 28 else 4, reason="拥吻被打断")
         return dict(body_ok=True, stamp=src["asset"]["sha256"], hook=hook)
 
+    def test_highlight_searches_all_pages_and_replays_exact_outputs(self):
+        self.dw_config(3, 32, 600, 1800)
+        self.cfg["style"] = "dw_highlight"
+        state = None
+
+        def screen(rt, actor, src):
+            ep = src["episode"]
+            hooks = []
+            if ep in (4, 8, 15, 18, 26, 30):
+                hooks.append(dict(start_ms=45000, end_ms=49000, score=100 if ep == 30 else 82, reason="证据曝光"))
+            return dict(body_ok=ep != 15, stamp=src["asset"]["sha256"], hooks=hooks)
+
+        with patch.object(engine.dw_highlight, "screen", side_effect=screen) as scan:
+            for size in (12, 12, 8):
+                state = self.advance(state, duration=80067)
+                for _ in range(size):
+                    step = self.step(state)
+                    state = step["state"]
+                    self.assertEqual([], step["outputs"])
+                    self.assertIn("剧情高光", step["stage"])
+                before = state
+                step = self.step(state)
+                state = step["state"]
+                if state["offset"] < 32:
+                    self.assertEqual([], step["outputs"])
+            self.assertEqual(32, scan.call_count)
+            self.assertEqual(step["outputs"], self.step(before)["outputs"])
+        self.assertEqual(3, len(step["outputs"]))
+        self.assertEqual(3, len({v["opening_hash"] for v in step["outputs"]}))
+        with self.rt.db() as db:
+            units = [json.loads(r[0]) for r in db.execute("SELECT unit_data FROM tasks")]
+            self.assertEqual(3, len(units))
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM ai_editor_material_intake").fetchone()[0])
+        self.assertEqual(f"aa_{30:032x}", units[0]["clips"][0]["source_id"])
+        for u in units:
+            first, *body = u["clips"]
+            self.assertEqual(4000, engine.story_long.output_ms([first]))
+            self.assertEqual(4000, u["composition"]["cues"][0]["start"])
+            self.assertTrue(600000 <= engine.story_long.output_ms(u["clips"]) <= 1800000)
+            self.assertTrue(any(c["source_id"] == first["source_id"] and c["start_ms"] <= first["start_ms"]
+                                and c["end_ms"] >= first["end_ms"] for c in body))
+            eps = [int(c["source_id"][3:], 16) for c in body]
+            self.assertNotIn(15, eps)
+            self.assertEqual(list(range(eps[0], eps[-1] + 1)), eps)
+        for i, v in enumerate(step["outputs"]):
+            for earlier in step["outputs"][:i]:
+                self.assertLess(engine.dw_romance.overlap(v["body_frames"], earlier["body_frames"]), 0.80)
+
+    def test_highlight_screen_rejects_weak_events_and_mid_sentence_cuts(self):
+        self.dw_config(2, 1, 600, 600)
+        self.cfg["style"] = "dw_highlight"
+        state = self.advance(duration=631033)
+        asset = self.rt.asset(state["jobs"]["1"]["asset_id"], self.actor)
+        row = dict(first=55, last=55, score=98, reason="当场揭穿")
+        invalid = [dict(row, score=79), dict(row, first=0), dict(row, last=111)]
+        self.assertEqual([], engine.dw_highlight.highlights(self.rt, self.actor, asset, invalid, 96, 6600)["hooks"])
+        edges = dict(cuts=[], captions=[], quiet=[], cues=[dict(start=350000, end=372000)])
+        with patch.object(engine.dw_highlight.story_edges, "boundaries", return_value=edges):
+            self.assertEqual([], engine.dw_highlight.highlights(self.rt, self.actor, asset, [row], 96, 6600)["hooks"])
+        edges.update(cues=[], cuts=[356700, 359700])
+        with patch.object(story_scenes, "sheet_files", return_value=["frames"]), patch.object(
+            story_scenes, "infer", return_value=dict(body_ok=True, openings=[row])
+        ) as infer, patch.object(engine.dw_highlight.story_edges, "boundaries", return_value=edges):
+            step = self.step(state)
+            self.step(state)
+            self.assertEqual(1, infer.call_count)
+            result = self.step(step["state"])
+        self.assertEqual(1, len(result["outputs"]))
+        self.assertEqual(600000, result["outputs"][0]["duration_ms"])
+        self.assertTrue(3000 <= result["outputs"][0]["opening_ms"] <= 5000)
+        self.assertIn("缺 1 条", result["error"])
+
     def test_dw_waits_for_paid_episodes_and_cuts_five_distinct_stories(self):
         self.dw_config(5, 46, 600, 1800)
         state = None

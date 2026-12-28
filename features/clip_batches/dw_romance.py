@@ -23,6 +23,10 @@ kind 只能是 kiss、near_kiss、flirt。没有符合要求的片段则 opening
 
 
 def screen(rt, actor, source):
+    return inspect_episode(rt, actor, source, STYLE, PROMPT, romance_hooks)
+
+
+def inspect_episode(rt, actor, source, style, instructions, select):
     """Sample across the entire episode, including gaps between generic story candidates."""
     asset = source["asset"]
     duration = source["duration_ms"]
@@ -32,9 +36,9 @@ def screen(rt, actor, source):
         [c["start_ms"], c["end_ms"], (c.get("reason") or "")[:180], (c.get("transcript") or "")[:180]]
         for c in source["candidates"][:24]
     ]
-    prompt = PROMPT + runtime.packed(dict(cells=count, frame_interval_ms=step, evidence=evidence))
+    prompt = instructions + runtime.packed(dict(cells=count, frame_interval_ms=step, evidence=evidence))
     key = story_scenes.digest(prompt, story_scenes.model_config(), asset["sha256"], duration)
-    saved = story_receipts.cached(rt, actor, STYLE, key)
+    saved = story_receipts.cached(rt, actor, style, key)
     if saved is not None:
         return saved
     if asset.get("_cos"):
@@ -46,15 +50,18 @@ def screen(rt, actor, source):
         raw = story_scenes.infer(prompt, images, tmp)
     if type(raw.get("body_ok")) is not bool or not isinstance(raw.get("openings"), list):
         raise SmartError("screen_invalid", "未能确认原片审核结果", 502)
-    result = dict(body_ok=raw["body_ok"], stamp=asset["sha256"], hook=None)
-    if result["body_ok"]:
-        for row in raw["openings"]:
-            hook = opening(rt, actor, asset, row, count, step)
-            if hook:
-                result["hook"] = hook
-                break
-    story_receipts.remember(rt, actor, STYLE, key, result)
+    rows = raw["openings"] if raw["body_ok"] else []
+    result = dict(body_ok=raw["body_ok"], stamp=asset["sha256"], **select(rt, actor, asset, rows, count, step))
+    story_receipts.remember(rt, actor, style, key, result)
     return result
+
+
+def romance_hooks(rt, actor, asset, rows, count, step):
+    for row in rows:
+        hook = opening(rt, actor, asset, row, count, step)
+        if hook:
+            return dict(hook=hook)
+    return dict(hook=None)
 
 
 def opening(rt, actor, asset, row, count, step):

@@ -219,10 +219,39 @@ class Sources:
             )
         return sorted(versions, key=lambda v: (v["language"], v["content_id"]))
 
-    def preview(self, config, kind, rows):
-        auto = kind == "auto" and config.get("style") == "dw_romance"
+    def _dw_materials(self, actor, ids, languages):
+        """Official video material ID -> original DramaWave series, never the edited upload."""
+        result = defaultdict(list)
+        numeric = [i for i in ids if re.fullmatch("[1-9][0-9]{0,18}", i)]
+        if not numeric:
+            return result
+        check(actor, "actor", "请登录后匹配素材", 403)
+        names = [literal(p["name"]) for p in self.products(actor) if p["catalog"] == "dramawave"]
+        if not names:
+            return result
+        # In translated cuts from source 102 the data_source_id belongs to
+        # the translation job. Only the tag contains the original content ID.
+        rows = self.cat.query(
+            "SELECT HEX(JSON_OBJECT('id',CAST(id AS CHAR),'language',language,"
+            "'cid',CASE WHEN data_source=102 THEN tag_name ELSE data_source_id END)) "
+            f"FROM {self.db.database}.ads_custom_source WHERE id IN ({','.join(numeric)}) "
+            f"AND product IN ({','.join(names)}) AND type=2 AND is_delete=0 AND data_source IN (6,102)"
+        )
+        cids = {r["cid"] for r in rows if re.fullmatch("[A-Za-z0-9_-]{1,128}", r["cid"] or "")}
+        if cids:
+            originals = self._lookup("dramawave", "drama", sorted(cids), languages)
+            for r in rows:
+                for version in originals.get(r["cid"], []):
+                    if not r["language"] or code(r["language"]) == code(version["language"]):
+                        result[r["id"]].append(version)
+        return result
+
+    def preview(self, config, kind, rows, *, actor=None):
+        highlight = config.get("style") == "dw_highlight"
+        auto = kind == "auto" and (highlight or config.get("style") == "dw_romance")
+        material = kind == "material" and highlight
         check(
-            (auto or kind in ("resource", "drama")) and isinstance(rows, list) and rows,
+            (auto or material or kind in ("resource", "drama")) and isinstance(rows, list) and rows,
             "input",
             "请提供剧 ID 或资源 ID 和数量",
         )
@@ -242,26 +271,41 @@ class Sources:
 
         def resolve(ids):
             try:
-                groups = self._lookup(config["catalog"], "drama" if auto else kind, ids, config["languages"])
-                if auto:
+                groups = {} if material else self._lookup(
+                    config["catalog"], "drama" if auto else kind, ids, config["languages"]
+                )
+                if auto and not highlight:
                     resources = self._lookup("dramawave", "resource", ids, config["languages"])
             except Fault as exc:
                 for i in ids:
                     out.append(dict(id=i, error=exc.message, count=0))
                 return
+            materials, problem = {}, ""
+            if highlight and (auto or material):
+                try:
+                    materials = self._dw_materials(actor, ids, config["languages"])
+                except Fault as exc:
+                    problem = exc.message
             for i in ids:
                 versions = self._versions(config, groups.get(i, []))
                 is_drama = kind == "drama" or (auto and bool(versions))
-                if auto:
-                    linked = self._versions(config, resources.get(i, []))
+                if highlight and problem and i.isdigit():
+                    out.append(dict(id=i, error=problem, count=0))
+                    continue
+                if auto or material:
+                    linked = self._versions(config, (materials if highlight else resources).get(i, []))
                     if versions and linked and (
                         {v["source_key"] for v in versions} != {v["source_key"] for v in linked}
                     ):
-                        out.append(dict(id=i, error="该 ID 同时匹配不同的剧和资源，请指定 ID 类型", count=0))
+                        label = "素材" if highlight else "资源"
+                        out.append(dict(id=i, error=f"该 ID 同时匹配不同的剧和{label}，请指定 ID 类型", count=0))
                         continue
                     versions = versions or linked
                 if not versions:
-                    out.append(dict(id=i, error="未匹配所选剧库和语言的可用剧目", count=0))
+                    msg = "未匹配所选剧库和语言的可用剧目"
+                    if material or (highlight and auto and i.isdigit()):
+                        msg = "未找到可用原剧，请核对素材 ID、产品权限和语言，或改填剧 ID"
+                    out.append(dict(id=i, error=msg, count=0))
                     continue
                 by_lang = defaultdict(list)
                 for v in versions:
@@ -279,6 +323,20 @@ class Sources:
         ids = list(entries)
         for start in range(0, len(ids), 50):
             resolve(ids[start : start + 50])
+        if highlight:
+            # A pasted material and a drama can point to the very same cut.
+            # Plan once with a visible combined quantity, preserving other IDs.
+            seen = {}
+            for v in out:
+                if v["error"]:
+                    continue
+                key = v["content_id"], v["language"]
+                if key in seen:
+                    first = seen[key]
+                    first["count"] += v["count"]
+                    v.update(error=f"同一剧目版本，条数已合并到 {first['id']}", count=0)
+                else:
+                    seen[key] = v
         return out
 
     def verify_range(self, config, target):

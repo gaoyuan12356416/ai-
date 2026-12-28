@@ -106,6 +106,45 @@ class Batches(unittest.TestCase):
         with self.assertRaises(Fault):
             self.call("/preview", request, self.other)
 
+    def test_highlight_resolves_materials_and_freezes_per_drama_totals(self):
+        self.src.products = lambda actor: [dict(id=3214, name="DW", catalog="dramawave")]
+        spec = dict(self.cfg, product_id=3214, free_only=False, style="dw_highlight",
+                    languages=["en", "ja", "ko"], min_seconds=600, max_seconds=1800)
+        template = self.call("/templates", spec)
+        self.assertTrue(template["enabled"])
+        self.assertEqual(5, template["default_count"])
+        for invalid in (dict(min_seconds=599), dict(max_seconds=1801), dict(free_only=True),
+                        dict(distribution="each"), dict(mode="mixed"), dict(intake="auto")):
+            with self.assertRaises(Fault):
+                self.call("/templates", dict(spec, **invalid))
+        self.src.cat.query = Mock(return_value=[
+            dict(id="12", cid="B", language="ko"), dict(id="13", cid="B", language="ko"),
+            dict(id="14", cid="C", language=""), dict(id="15", cid="B", language="ja"),
+        ])
+        languages = {"A": "en", "B": "ko", "C": "ja", "14": "ja"}
+        self.src._lookup = lambda catalog, kind, ids, langs=(): {
+            i: [dict(cid=i, title="Series " + i, app="app", country="US", language=languages[i],
+                     free=1, episodes="1,2,3,4,5")] for i in ids if i in languages}
+        req = dict(template_id=template["id"], version=1, kind="auto",
+                   rows=[dict(id=i, count=n) for i, n in [("A", 3), ("12", 2), ("13", 5), ("14", 9), ("15", 1)]])
+        draft = self.call("/preview", req)
+        a, b, dup, conflict, invalid = draft["items"]
+        self.assertEqual(("A", 3, 5), (a["content_id"], a["count"], a["episodes"]))
+        self.assertEqual(("B", 7, 5), (b["content_id"], b["count"], b["episodes"]))
+        self.assertIn("合并", dup["error"])
+        self.assertIn("指定 ID 类型", conflict["error"])
+        self.assertTrue(invalid["error"])
+        self.assertTrue(all("source_key" not in item for item in draft["items"]))
+        with self.assertRaises(Fault):
+            self.call("/preview", dict(req, min_seconds=599))
+        detail = self.call("/preview", dict(req, kind="material", rows=[dict(id="14", count=3)]))
+        self.assertEqual("C", detail["items"][0]["content_id"])
+        body = dict(token=draft["token"], operation_id="op_highlight",
+                    items=[dict(key=v["key"], count=v["count"]) for v in (a, b)])
+        bid = self.call("/batches", body)["id"]
+        self.assertEqual(bid, self.call("/batches", body)["id"])
+        self.assertEqual(10, self.call("/batches/" + bid)["total"])
+
     def test_distribution_versions_and_replay(self):
         self.assertEqual([v["count"] for v in self.draft()], [5, 5, 10, 10])
         with self.assertRaises(Fault):
