@@ -235,7 +235,9 @@ def assess(before, after, quality_b, quality_a, preview=False):
     )
     add(
         "03　飞书 P0 · 不含分类调用",
+        fe("启动轮次", "started"),
         fe("完成轮次", "complete"),
+        "中断轮次　" + pair(*[x.get("aborted", 0) if x.get("started") else None for x in (fb, fa)]),
         "完成事件占比　"
         + pair(fb.get("completed_per_100_seen_starts"), fa.get("completed_per_100_seen_starts"), pct),
         fe("完成耗时 P95 秒", "duration_p95_s"),
@@ -244,8 +246,8 @@ def assess(before, after, quality_b, quality_a, preview=False):
         fe("每百轮工具执行次数", "exec_per_100_turns"),
         "同任务短间隔重复等待　"
         + pair(
-            fb.get("short_repeat", 0) if fb.get("observed") else None,
-            fa.get("short_repeat", 0) if fa.get("observed") else None,
+            fb.get("short_repeat", 0) if fb.get("started") else None,
+            fa.get("short_repeat", 0) if fa.get("started") else None,
         )
         + " 次",
         fe("每百轮可合并读取候选对", "consecutive_reads_per_100", lambda z: num(z, 2)),
@@ -258,8 +260,30 @@ def assess(before, after, quality_b, quality_a, preview=False):
         + pair(fb.get("uncached"), fa.get("uncached"), millions)
         + "　输出　"
         + pair(fb.get("output"), fa.get("output"), millions),
-        "完成指模型轮次结束。连续读取是筛选信号，部分查询存在真实依赖。",
+        "工具指标按可见启动轮次计算。完成指模型轮次结束。部分查询有真实依赖。",
     )
+    breakdown = []
+    for group, label in [("chat", "沟通群"), ("dm", "私聊"), ("ads", "投放群")]:
+        group_rows = [x["feishu"][group] for x in (b, a)]
+
+        def group_pair(k, fmt=num):
+            return pair(*[x.get(k) for x in group_rows], fmt)
+
+        breakdown.append(
+            label
+            + "　启动 "
+            + group_pair("started")
+            + "　完成率 "
+            + group_pair("completed_per_100_seen_starts", pct)
+            + "　P95 秒 "
+            + group_pair("duration_p95_s")
+            + "\n每百轮连续读取 "
+            + group_pair("consecutive_reads_per_100", lambda z: num(z, 2))
+            + "　重复等待 "
+            + group_pair("short_repeat_per_100_turns", lambda z: num(z, 2))
+        )
+    add("飞书 · 按会话来源拆分", *breakdown)
+
     trial = ma.get("editor-no-apps-v1", {})
     control = ma.get("editor-default-v1", {})
     n, mean_c, mean_t = matched(ma)
@@ -275,8 +299,10 @@ def assess(before, after, quality_b, quality_a, preview=False):
     add(
         "04　Mobo P0 · 粗剪与精剪",
         cohort("优化前", mb.get("all")),
+        cohort("历史同一试验分桶", mb.get("prior-hash-sample")),
         cohort("优化后全部", ma.get("all")),
         cohort("其中旧进程", ma.get("previous")),
+        cohort("未关联剪辑回执", ma.get("unmatched")) if ma.get("unmatched") else "",
         "粗剪零命中率　" + pair(mb.get("cut", {}).get("zero_pct"), ma.get("cut", {}).get("zero_pct"), pct),
         "精剪零命中率　"
         + pair(mb.get("refine", {}).get("zero_pct"), ma.get("refine", {}).get("zero_pct"), pct),

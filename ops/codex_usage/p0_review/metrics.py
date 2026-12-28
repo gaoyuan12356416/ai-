@@ -107,6 +107,10 @@ def summarize(d):
                         cpu["unknown_end"] += 1
                     if err:
                         cpu["with_errors"] += 1
+                # A context record or an already active turn at the left boundary is
+                # not a new task. Keep its billed tokens, exclude it from tool rates.
+                if not started:
+                    continue
                 logs = sorted(tools[uid, turn])
                 if logs and not any(v[1] == "wait" for v in logs):
                     i = 0
@@ -149,9 +153,9 @@ def summarize(d):
             completed_per_100_seen_starts=pct(q, cpu["started"]),
             completed_tokens_per_100=pct(finished["raw"], q),
             completed_uncached_per_100=pct(finished["uncached"], q),
-            consecutive_reads_per_100=pct(cpu["consecutive_read_candidates"], cpu["observed"]),
-            exec_per_100_turns=pct(cpu["exec"], cpu["observed"]),
-            short_repeat_per_100_turns=pct(cpu["short_repeat"], cpu["observed"]),
+            consecutive_reads_per_100=pct(cpu["consecutive_read_candidates"], cpu["started"]),
+            exec_per_100_turns=pct(cpu["exec"], cpu["started"]),
+            short_repeat_per_100_turns=pct(cpu["short_repeat"], cpu["started"]),
             duration_p95_s=sorted(ds)[math.ceil(0.95 * len(ds)) - 1] if ds else None,
         )
     out["feishu"] = result

@@ -102,6 +102,31 @@ class ReviewTest(unittest.TestCase):
         self.assertTrue(vals[1][2][2])
         self.assertEqual(vals[2][2][3][1], 1000)
 
+    def test_context_is_not_a_start(self):
+        context = dict(
+            timestamp="2026-12-28T12:34:00+08:00", type="turn_context", payload=dict(model="model-a")
+        )
+        p = self.dir / "context"
+        p.write_text(json.dumps(context))
+        self.assertEqual(list(events(p, *review.POST, True, Counter()))[0][2]["model"], "model-a")
+        t, e = review.POST
+        turns = [
+            [t * 1000, "x", "dm", 1, False, None, None, 0, 0, 0, None],
+            [t * 1000 + 2, "x", "dm", 2, True, "task_complete", None, 0, 0, 0, None],
+        ]
+        tools = [["x", t * 1000 + i, "exec", 0, None, None] for i in (1, 3)]
+        d = dict(
+            start=t,
+            end=e,
+            report=dict(projects=[]),
+            routes=[],
+            ledger=[],
+            tools=tools,
+            polls=[],
+            session=dict(dups=0, negative=0, diff=0, issues={}, rates=[], watch=[], events=[], turns=turns),
+        )
+        self.assertEqual(summarize(d)["feishu"]["all"]["exec_per_100_turns"], 100)
+
     def test_rate_separation_and_missing_data(self):
         t, e = review.POST
         rates = [

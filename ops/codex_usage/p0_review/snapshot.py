@@ -65,6 +65,9 @@ def events(path, start, end, private, issues):
                 continue
             p = row.get("payload") or {}
             tp = p.get("type") if isinstance(p, dict) else None
+            # Codex stores turn_context at the top level, unlike task lifecycle events.
+            if row.get("type") == "turn_context":
+                tp = "turn_context"
             if ms < start * 1000:
                 if tp == "token_count" and (p.get("info") or {}).get("total_token_usage"):
                     yield ms, "baseline", numbers(p["info"]["total_token_usage"])
@@ -222,6 +225,7 @@ def sessions(start, end, d):
                 if tp == "turn_context":
                     model = p.get("model") or model
                     eff = p.get("effort") or eff
+                    state[11:13] = [model, eff]
                 elif tp == "token_count":
                     cur, last, limits = p
                     if limits.get("limit_id") in (None, "codex"):
