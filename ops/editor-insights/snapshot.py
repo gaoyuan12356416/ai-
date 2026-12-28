@@ -125,7 +125,8 @@ def build(db,folder,meta):
        from raw_violations v left join lookup d on d.mid=v.direct
        left join lookup o on o.mid=v.orig left join lookup b on b.mid=v.via
        left join apps a on v.appkey=a.appkey""")
-    parquet(db,"select vid,dt,mid,app from vmatch where mid is not null order by dt",folder/'events.parquet')
+    parquet(db,"""select v.*,m.uid,m.initiator,m.category,m.made,n.matname
+       from vmatch v join lookup m using(mid) join raw_material n using(mid) order by dt""",folder/'events.parquet')
     db.execute('drop table vmatch')
     (folder/'materials').mkdir()
     for year, in db.execute('select distinct coalesce(year(made),0) from lookup order by 1').fetchall():
@@ -143,6 +144,28 @@ def build(db,folder,meta):
           order by m.made,m.mid""",folder/'materials'/f'{year}.parquet')
         log('catalogue year',year)
     db.execute(f"create view materials as from '{folder}/materials/*.parquet'")
+    # The common query avoids both the 5M-row material join and the much larger ad-grain scan.
+    # Roll up within each day before joining searchable names. Fall back to full partitions for
+    # placement filters or earlier dates. Group corrections remain live in both paths.
+    db.execute("drop table lifetime")
+    db.execute("drop table labels")
+    db.execute("drop table shows")
+    db.execute("drop table fallback")
+    quick=folder/'quick'
+    quick.mkdir()
+    cutoff=latest-timedelta(days=95)
+    db.execute("""create temp table keys_for_day as select mid,category,made,matname
+       from materials where mid in (select mid from effects where dt>=? and mid>0)""",[cutoff])
+    months=sorted(set(p.stem[:7] for p in (folder/'days').glob('*.parquet') if p.stem>=str(cutoff)))
+    for month in months:
+        # Include the partial first month from the cutoff onwards only.
+        day=max(date.fromisoformat(month+'-01'),cutoff)
+        parquet(db,f"""select p.*,m.category,m.made,m.matname from
+             (select dt,mid,uid,initiator,sum(spent)::decimal(20,2) spent,
+                     sum(income)::decimal(24,2) income,bool_or(spent>0) has_spend
+              from effects where dt>=date '{day}' and dt<date '{month}-01'+interval 1 month group by all) p
+             left join keys_for_day m on m.mid=p.mid order by p.dt,p.uid,p.mid""",quick/(month+'.parquet'))
+    db.execute('drop table keys_for_day')
     db.execute(f"create view people as from '{CAT}/users.parquet'")
     total,first_made,last_made=db.execute("select count(*),min(made),max(made) from materials").fetchone()
     if not total or total!=db.execute('select count(*) from lookup').fetchone()[0]:
@@ -153,7 +176,7 @@ def build(db,folder,meta):
     users['0']='未归因'
     editors=[str(i) for i, in db.execute('select distinct uid from materials union select distinct uid from effects order by 1').fetchall()]
     data=dict(version=folder.name,updated=datetime.now().isoformat(timespec='seconds'),earliest=meta['earliest'],
-              latest=str(latest),firstMade=str(first_made),lastMade=str(last_made),total=total,
+              latest=str(latest),quickFrom=str(cutoff),firstMade=str(first_made),lastMade=str(last_made),total=total,
               products=options('product','materials'),languages=options('lang','materials'),
               apps=options('app','effects'),events=options('event','effects'),optimizers=options('optimizer','effects'),
               users=users,editors=editors,platforms=PLATFORMS,types=list(TYPES.values()))

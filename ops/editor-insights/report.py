@@ -100,7 +100,14 @@ def view_days(db,folder,f):
 
 def run_sql(db,meta,rev,f):
     folder=DATA/meta['version']
-    view_days(db,folder,f)
+    quick=(f['from']>=meta.get('quickFrom','9999-12-31') and f.get('dataType','0')=='0'
+           and not any(k in f for k in ('products','languages','series','content','statuses','rounds','op',
+                                        'owner','title','tag','apps','optimizers','adtypes','events'))
+           and set(f.get('platforms',PLATFORMS))==set(PLATFORMS))
+    if quick:
+        db.execute(f"create view effects as from '{folder.as_posix()}/quick/*.parquet'")
+    else:
+        view_days(db,folder,f)
     db.execute(f"create view materials as from '{folder.as_posix()}/materials/*.parquet'")
     db.execute(f"create view issues as from '{folder.as_posix()}/events.parquet'")
     teams.periods(db,rev)
@@ -156,7 +163,17 @@ def run_sql(db,meta,rev,f):
             0,false,false,p.spent>0,p.spent,p.income,0
             from effects p left join materials m on p.mid=m.mid
             where p.dt between $start and $finish and {combine(paid_filters)}"""
-    if fb:
+    if quick:
+        paid=f"""select p.dt,coalesce(p.uid,0),{who('p')},p.mid,coalesce(p.category,'其他'),{keyword.replace('m.matname','p.matname')},
+            0,false,false,p.has_spend,p.spent,p.income,0
+            from effects p where p.dt between $start and $finish and {within('p.uid','editors',True)}"""
+        if 'madeFrom' in f:
+            paid+=' and p.made between $born and $bornend'
+        params.pop('platforms',None)
+    if fb and quick:
+        paid+=f""" union all select m.dt,m.uid,{who('m')},m.mid,m.category,{keyword},0,false,false,false,0,0,1
+           from issues m where m.dt between $start and $finish and {filters('m')}"""
+    elif fb:
         # The event source only has ad ID, date, app and material. Restrict paid-only
         # attributes to observed placements of that material on the same day and app.
         others=[within('x.optimizer','optimizers'),within('x.event','events'),within('x.adtype','adtypes',True)]
