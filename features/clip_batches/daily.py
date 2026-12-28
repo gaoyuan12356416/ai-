@@ -157,8 +157,14 @@ def _output(day, n, cut, intake, material="", url=""):
     )
 
 
+def _revision(path):
+    # Atomic replacements can share a filesystem clock tick and byte length.
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
 @lru_cache(maxsize=400)
-def _slot(path, modified_ns):
+def _slot(path, revision):
     # Slot files are atomically replaced. Cache just the public projection,
     # never the raw request, poster, private paths, editor prompts or revenues.
     slot = _load(path)
@@ -191,7 +197,7 @@ def _slot(path, modified_ns):
 
 
 @lru_cache(maxsize=8)
-def _queue(path, modified_ns):
+def _queue(path, revision):
     return {str(r["sid"]): dict(sid=r["sid"], name=r["name"], lang=r["lang"]) for r in _load(path)}
 
 
@@ -328,7 +334,7 @@ def _read(d, now, full):
                 n = int(path.stem[5:])
                 if not 1 <= n <= goal:
                     raise ValueError("slot number")
-                target = _slot(path, path.stat().st_mtime_ns)
+                target = _slot(path, _revision(path))
                 mid = target["outputs"][0]["material_id"]
                 if mid and mid in seen:
                     raise ValueError("duplicate material")
@@ -347,7 +353,7 @@ def _read(d, now, full):
         if prior or (active and len(items) < goal and (full or board)):
             q = d / "queue.json"
             try:
-                queue = _queue(q, q.stat().st_mtime_ns) if q.is_file() else {}
+                queue = _queue(q, _revision(q)) if q.is_file() else {}
             except READ_ERRORS:
                 queue = {}
             if prior:

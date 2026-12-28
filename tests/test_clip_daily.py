@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -132,6 +133,16 @@ class DailyTest(unittest.TestCase):
         self.assertEqual(daily.batches()[0]["status"], "running")
         save(self.day / "slot-08.json", slot(8, "accepted"))
         self.assertEqual(daily.batches()[0]["status"], "pending")
+
+    def test_receipt_replacement_in_same_filesystem_tick(self):
+        self.board({"A": 1})
+        path = self.day / "slot-01.json"
+        save(path, slot(1, "accepted"))
+        modified = path.stat().st_mtime_ns
+        self.assertEqual(daily.batches()[0]["status"], "pending")
+        save(path, slot(1, "verified"))
+        os.utime(path, ns=(modified, modified))
+        self.assertEqual(daily.detail(KEY)["status"], "ready")
 
     def test_board_waits_for_ranking_and_receipts(self):
         self.board({})
