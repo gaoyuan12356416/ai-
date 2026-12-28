@@ -35,6 +35,17 @@ def identity():
     return (HERE / "role.md").read_text("utf8")
 
 
+def compact_prefix(stage, request_digest):
+    """Stable canary across retries. Never partition on user or account data."""
+    if stage not in ("cut", "refine") or int(request_digest[:8], 16) % 20:
+        return False
+    # A live rollback takes effect even in workers imported by a long-running owner.
+    try:
+        return (Path("/opt/mobo-ai-cut/current").resolve(strict=True) == HERE)
+    except (OSError, RuntimeError):
+        return False
+
+
 def call(prompt, images=(), *, stage, unit=""):
     require(stage in ("selection", "cut", "refine", "review", "seams", "recap"), "unknown editor role")
     require(len(images) <= 12 and len(prompt) <= 100000, "editor evidence bounds")
@@ -74,6 +85,9 @@ def call(prompt, images=(), *, stage, unit=""):
     directory.mkdir(exist_ok=True, parents=True)
     model = MODEL
     rec.update(model=model, effort=EFFORT)
+    compact = compact_prefix(stage, rec["request"])
+    if stage in ("cut", "refine"):
+        rec["input_profile"] = "editor-no-apps-v1" if compact else "editor-default-v1"
     for attempt in range(2):
         with tempfile.TemporaryDirectory(prefix=stage + "-", dir=WORK) as td:
             dest = Path(td) / "result.json"
@@ -95,6 +109,9 @@ def call(prompt, images=(), *, stage, unit=""):
                 "features.multi_agent=false",
                 "-c",
                 f'model_reasoning_effort="{EFFORT}"',
+                # The editor role forbids tools. Drop tenant app discovery only;
+                # leave AGENTS, role, request bytes, images and isolated turns intact.
+                *(["-c", "features.apps=false"] if compact else []),
                 "-m",
                 model,
                 "-o",
