@@ -26,7 +26,11 @@ def load():
         key=latest.isoformat()
         if checkpoint.get('end')==key:
             day=date.fromisoformat(checkpoint['start'])-timedelta(days=1)
+        limit=int(os.environ.get('EDITOR_ARCHIVE_DAYS','0'))
+        completed=0
         while day>=earliest:
+            if limit and completed>=limit:
+                return
             # A single gated reader. No queries on the source are made by the web handler.
             for mode in (1,2):
                 folder=root/str(mode)
@@ -39,6 +43,7 @@ def load():
                 log('archived',day,mode,n)
             atomic_json(root/'range.json',dict(start=str(day),end=key))
             day-=timedelta(days=1)
+            completed+=1
         log('archive complete',earliest,latest)
 
 

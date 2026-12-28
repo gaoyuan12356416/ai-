@@ -61,7 +61,14 @@ def mirror(db,key,spec,rotate):
     top=scalar(f"SELECT max(id) from {table}")
     folder=CAT/key
     folder.mkdir(exist_ok=True)
-    done=sorted(folder.glob('*.parquet'))
+    checkpoints={}
+    for path in sorted(folder.glob('*.parquet')):
+        lo,hi=map(int,path.stem.split('-'))
+        if lo in checkpoints:
+            # A crash after publishing an extended tail may leave its shorter predecessor.
+            checkpoints[lo].unlink()
+        checkpoints[lo]=path
+    done=list(checkpoints.values())
     # Closed ranges are immutable checkpoints. Refresh the tip and rotate a closed range
     # every hour to incorporate corrections without bulk downloads or UPDATE cursors.
     def read(lo,hi,tail=False):
@@ -85,9 +92,17 @@ def mirror(db,key,spec,rotate):
             if len(done)>1:
                 other=done[int(time.time()//3600)%(len(done)-1)]
                 read(*map(int,other.stem.split('-')))
-            # Re-read the most recent chunk and extend it in place if possible.
-            # Replacing its contents separately also handles interrupted restarts.
-            read(lo,last)
+            if last-lo<size or last==top:
+                # Extend small hourly tails before opening another file.
+                end=read(lo,top,True)
+                if end>last:
+                    done[-1].unlink()
+                    last=end
+                elif end<last:
+                    (folder/f'{lo:012}-{end:012}.parquet').unlink()
+                    read(lo,last)
+            else:
+                read(lo,last)
     ix=0
     while last<top:
         last=read(last,top,True)

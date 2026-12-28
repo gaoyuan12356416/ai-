@@ -8,7 +8,7 @@ import tempfile
 import time
 
 from source import (connect, log, ROOT, WORK, HISTORY, atomic_json, parquet, effect_page,
-                    EFFECT_SELECT,EFFECT_WHERE)
+                    EFFECT_SELECT,EFFECT_WHERE,mysql,scalar)
 import catalog
 import teams
 
@@ -52,10 +52,19 @@ def prepare(db):
 
 def refresh_days(db,meta):
     start=datetime.fromisoformat(meta['started']).date()
-    last=date.fromisoformat(read(DAYS/'refresh.json',{'day':str(start)})['day'])
+    cursor=read(DAYS/'refresh.json',{'day':str(start),'ceiling':meta['ceiling']})
+    last=date.fromisoformat(cursor['day'])
     end=date.today()
     first=date.fromisoformat(meta['earliest'])
     pending=set(end-timedelta(days=i) for i in range(max(3,(end-last).days+3)))
+    # Include backdated inserts as well as the regular rolling window.
+    high=scalar('SELECT max(id) from ads_custom_source_insight')
+    if high<cursor['ceiling']:
+        raise RuntimeError('delivery watermark moved backwards')
+    for lo in range(cursor['ceiling'],high,42000000):
+        hi=min(high,lo+42000000)
+        raw=mysql(f"SELECT distinct dt FROM ads_custom_source_insight FORCE INDEX(PRIMARY) WHERE id>{lo} and id<={hi} and data_source=6",seconds=55)
+        pending.update(date.fromisoformat(s) for s in raw.decode().splitlines())
     # Revisit older corrections in a rolling window, keeping the last verified file on failure.
     if (end-first).days>4:
         pending.add(first+timedelta(days=int(time.time()//3600)%((end-first).days-2)))
@@ -68,7 +77,7 @@ def refresh_days(db,meta):
             raise RuntimeError('source date unexpectedly empty '+str(day))
         temp.replace(out)
         log('refreshed day',day,rows)
-    atomic_json(DAYS/'refresh.json',dict(day=str(end)))
+    atomic_json(DAYS/'refresh.json',dict(day=str(end),ceiling=high))
 
 
 def update_mapping(db):
