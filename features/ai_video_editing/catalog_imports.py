@@ -192,7 +192,36 @@ def progress(rt, job, count, total, title=""):
         check(changed, "catalog_lease_lost", "导入任务已转交", 409)
 
 
-def download(url, path, callback):
+def resumable_chunks(http, first, url, total, started):
+    """Resume a bounded read only when the origin proves byte and version continuity."""
+    tag = first.headers.get("ETag", "")
+    strong = (len(tag)>2 and tag.startswith('"') and tag.endswith('"')
+              and first.headers.get("Content-Encoding", "identity").lower() == "identity")
+    count = 0
+    response = first
+    for attempt in range(3):
+        try:
+            with response:
+                for block in response.iter_content(1024*256):
+                    count += len(block)
+                    yield block
+                if not total or count == total:
+                    return
+                raise requests.exceptions.ChunkedEncodingError("incomplete source read")
+        except requests.RequestException:
+            if not (strong and 0 < count < total and attempt < 2 and time.monotonic()-started < 560):
+                raise
+        LOG.info("Resuming original after %d/%d bytes", count, total)
+        response = http.get(safe_url(url), headers={"Range": f"bytes={count}-", "If-Range": tag,
+                            "Accept-Encoding":"identity"}, stream=True, timeout=(10,30), allow_redirects=False)
+        if not (response.status_code == 206 and response.headers.get("ETag") == tag
+                and response.headers.get("Content-Range") == f"bytes {count}-{total-1}/{total}"
+                and response.headers.get("Content-Encoding","identity").lower() == "identity"):
+            response.close()
+            raise Fault("source_range_changed", "原片版本或续传区间不一致，重新获取原片", 409)
+
+
+def download(url, path, callback, *, resume=False):
     digest, count, started, updated = hashlib.sha256(), 0, time.monotonic(), 0
     with requests.Session() as http:
         http.trust_env = False
@@ -220,7 +249,9 @@ def download(url, path, callback):
                 413,
             )
             with path.open("wb") as f:
-                for chunk in response.iter_content(1024 * 256):
+                chunks = (resumable_chunks(http,response,url,total,started)
+                          if resume else response.iter_content(1024 * 256))
+                for chunk in chunks:
                     count += len(chunk)
                     check(
                         count <= MAX_BYTES and time.monotonic() - started < 600,
