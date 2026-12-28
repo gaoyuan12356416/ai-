@@ -1,0 +1,20 @@
+[Unit]
+Description=Feishu private reminders for manual clip review
+After=network-online.target clip-batches.service
+RequiresMountsFor=/mnt/data-disk/clip-batches
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/clip-review-notice/current
+EnvironmentFile=/root/drama_material_service/.env
+EnvironmentFile=-/etc/ai-video-editing/runtime.env
+Environment=PYTHONPATH=/opt/clip-batches/current:/root/drama_material_service
+ExecStart=/usr/bin/python3 -B -u review_notice.py
+Restart=on-failure
+RestartSec=15
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
