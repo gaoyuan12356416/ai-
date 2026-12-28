@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+from .card_filter import CardFilter
 from .runtime import readonly_runner
 from .source import DEFAULT_HOSTS, MaterialSource
 from .templates import WorkflowError
@@ -70,9 +71,12 @@ def make_handler(source, auth=authorize):
                     raise WorkflowError('not_found', '页面不存在', 404)
                 auth(self.headers)
                 query = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=8)
+                options = {}
+                if 'picker' in query or any(key in query for key in ('content_ids', 'resource_ids', 'material_ids')):
+                    options['picker'] = CardFilter.parse(query)
                 result = source.list(query.get('search', [''])[0][:200],
                                      uploader_id=query.get('uploader_id', [''])[0],
-                                     refresh=query.get('refresh', ['0'])[0] == '1', compact=True)
+                                     refresh=query.get('refresh', ['0'])[0] == '1', compact=True, **options)
                 self.respond(200, dict(result, ok=True))
             except WorkflowError as exc:
                 self.respond(exc.status, dict(ok=False, error=exc.code, message=exc.message))

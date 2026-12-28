@@ -1,7 +1,40 @@
 """Run against youtube_pool_browser_fixture.py on localhost only."""
 from playwright.sync_api import sync_playwright
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 import sys
+
+
+def check_picker(page):
+    """A full page of missing posters must not clip the labels or checkboxes."""
+    endpoint = '**/api/youtube-auto-publish/material-cards?*'
+    def cards(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        rows = [dict(id=str(n),name='Drama '+str(n),content_id='Ab'+str(n),resource_id=str(100+n))
+                for n in range(56,0,-1)]
+        for key, field in [('content_ids','content_id'), ('resource_ids','resource_id')]:
+            if key in params:
+                rows = [r for r in rows if r[field] in params[key][0].split(',')]
+        route.fulfill(json=dict(items=rows,uploaders=[]))
+    page.route(endpoint,cards)
+    page.locator('#yg-choose').click()
+    page.wait_for_function("document.querySelectorAll('[data-pick]').length===56")
+    assert page.locator('#yp-library').evaluate("""el=>el.scrollHeight>el.clientHeight &&
+        [...el.querySelectorAll('input,label')].every(node=>node.getBoundingClientRect().bottom <=
+        node.closest('article').getBoundingClientRect().bottom)""")
+    page.locator('#yp-library label').last.click()
+    page.locator('[data-filter="content_ids"]').click()
+    page.locator('#yp-search').fill('Ab1，Ab2 Ab3, Ab2')
+    page.wait_for_function("document.querySelectorAll('[data-pick]').length===3")
+    assert page.locator('[data-pick="1"]').is_checked()
+    page.locator('[data-filter="resource_ids"]').click()
+    page.locator('#yp-search').fill('102, 104')
+    page.wait_for_function("document.querySelectorAll('[data-pick]').length===2")
+    page.locator('#yp-select-page').click()
+    assert '已选 3 条' in page.locator('#yp-selected').inner_text()
+    page.locator('[data-filter="search"]').click()
+    page.locator('#yp-back').click()
+    page.unroute(endpoint,cards)
 
 
 def test(page, directory):
@@ -75,6 +108,7 @@ def test(page, directory):
     page.wait_for_function("document.querySelector('#yg-save').disabled && document.querySelector('.yg-plan-row')")
     page.locator('#yg-plans').locator('..').locator('summary').click()
     saved=el('plans').inner_text()
+    check_picker(page)
     el('choose').click()
     page.wait_for_function("document.querySelectorAll('[data-pick]').length===8")
     page.locator('#yp-select-page').click()

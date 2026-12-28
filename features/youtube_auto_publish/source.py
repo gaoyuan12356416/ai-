@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .templates import WorkflowError, has_link_source, long_url
 from .cache import ReadCache
-from .direct_media import is_tianmai_video
+from .direct_media import TIANMAI_HOST, is_tianmai_video
 
 
 def fill_direct_languages(items, query_runner):
@@ -76,9 +76,14 @@ class MaterialSource:
             return '', {'configured':False,'message':'素材筛选规则待配置，请等待管理员提供最终 SQL。'}
         return validate_sql(text), {'configured':True,'message':''}
 
-    def _read(self, sql, material_id='', search='', uploader_id='', moboreels=False, compact=False, ids=()):
+    def _read(self, sql, material_id='', **options):
+        return self._page(sql, material_id, **options)['items']
+
+    def _page(self, sql, material_id='', search='', uploader_id='', moboreels=False, compact=False, ids=(), picker=None):
         projection = ','.join("'%s',COALESCE(CAST(pool.`%s` AS CHAR),'')" % (key,key) for key in COLUMNS)
         condition = "1=1"
+        if picker:
+            condition += picker.condition()
         if ids:
             if len(ids) > 100 or not all(re.fullmatch(r'[1-9][0-9]{0,18}', mid) for mid in ids):
                 raise WorkflowError('invalid_material_id', '素材标识无效')
@@ -97,30 +102,51 @@ class MaterialSource:
             # Casting this column scans the catalog for sparse uploaders.
             condition += (" AND (pool.uploader_id=0 OR pool.uploader_id IS NULL)" if uploader_id == '0'
                           else " AND pool.uploader_id=%s" % uploader_id)
-        query = "SELECT HEX(JSON_OBJECT(%s)) FROM (%s) AS pool WHERE %s ORDER BY pool.id DESC LIMIT 100"
+        def read_rows(statement, direct=False, extra=''):
+            if picker:
+                # Originals are served only by the direct SELECT. Do not let a
+                # batch of retired copies occupy the entire formal page.
+                if not direct:
+                    extra += f" AND pool.url NOT LIKE 'https://{TIANMAI_HOST}/materialcopy/%'"
+                table = picker.table(statement, direct)
+                # Bound resource metadata lookups to this page, even for a
+                # series with many localized versions and thousands of clips.
+                matches = f"SELECT pool.* FROM {table} WHERE {condition}{extra} ORDER BY pool.id DESC LIMIT 101"
+                query = f"SELECT HEX(JSON_OBJECT({projection}{picker.projection()})) FROM ({matches}) AS pool"
+            else:
+                query = f"SELECT HEX(JSON_OBJECT({projection})) FROM ({statement}) AS pool WHERE {condition}{extra} ORDER BY pool.id DESC LIMIT 100"
+            return [(direct, json.loads(bytes.fromhex(row[0]).decode('utf-8'))) for row in self.query_runner(query)]
+
         try:
-            rows = [(False, row) for row in self.query_runner(query % (projection, sql, condition))]
+            rows = read_rows(sql)
             direct_path = Path(self.sql_file).with_suffix('.direct.sql') if self.sql_file else None
             if direct_path and direct_path.is_file():
                 direct_sql = validate_sql(direct_path.read_text(encoding='utf-8-sig'))
                 visibility = "(pool.intake_deleted=0 AND pool.receipt='')"
-                if material_id or ids or re.fullmatch(r'[1-9][0-9]{0,18}', search):
+                if material_id or ids or (picker and picker.field == 'material_ids') or re.fullmatch(r'[1-9][0-9]{0,18}', search):
                     # An already selected original ID stays valid after the external importer
                     # retires it, only when its receipt proves the exact live successor.
                     visibility = "(" + visibility + " OR (pool.intake_deleted=1 AND pool.receipt_id IS NOT NULL))"
-                direct_query = query % (projection, direct_sql, condition + " AND " + visibility)
-                rows.extend((True, row) for row in self.query_runner(direct_query))
+                rows.extend(read_rows(direct_sql, True, " AND " + visibility))
+            rows = [(direct, item) for direct, item in rows if isinstance(item, dict)
+                    and re.fullmatch(r'[1-9][0-9]{0,18}', str(item.get('id', '')))]
+            page = {}
+            if picker:
+                # Merge both sources by material ID before paging. An original
+                # can also occur in the formal SELECT with an ineligible URL.
+                keys = sorted({int(item['id']) for _, item in rows}, reverse=True)
+                if len(keys) > 100:
+                    page['next_before'] = str(keys[99])
+                    rows = [(direct, item) for direct, item in rows if int(item['id']) >= keys[99]]
+            columns = COLUMNS + ('resource_id',) if picker else COLUMNS
             items = []
-            for direct, row in rows:
-                item = json.loads(bytes.fromhex(row[0]).decode('utf-8'))
-                if not isinstance(item,dict) or re.fullmatch(r'[1-9][0-9]{0,18}',str(item.get('id',''))) is None:
-                    continue
+            for direct, item in rows:
                 url = item.get('url')
                 if direct and not is_tianmai_video(url):
                     continue
                 if not direct and (not safe_url(url, self.allowed_hosts) or is_tianmai_video(url)):
                     continue
-                item = {key:str(item.get(key) or '') for key in COLUMNS}
+                item = {key:str(item.get(key) or '') for key in columns}
                 if not safe_url(item['thumbnail_url'],self.allowed_hosts): item['thumbnail_url']=''
                 item['macro_name'] = item['macro_name'] or item['name']
                 item['macro_url'] = ''
@@ -137,7 +163,7 @@ class MaterialSource:
                 for item in items:
                     item.update(metadata_pending=True, macro_name='', macro_desc='',
                                 long_url='', link_ready=False)
-                return items
+                return dict(page, items=items)
             mobo_items = [item for item in items if moboreels or is_mobo_product("", item.get("app_id"))]
             if mobo_items:
                 from features.moboreels_library.macro_client import lookup_story, MoboreelsLinkError
@@ -160,7 +186,7 @@ class MaterialSource:
             for item in items:
                 item['long_url'] = long_url(item)
                 item['link_ready'] = has_link_source(item)
-            return items
+            return dict(page, items=items)
         except WorkflowError:
             raise
         except Exception:
@@ -194,20 +220,19 @@ class MaterialSource:
         except Exception:
             raise WorkflowError('material_query_failed','上传人查询失败，请稍后刷新',503) from None
 
-    def _list_snapshot(self, sql, search, uploader_id, compact):
-        return {'items': self._read(sql, search=search, uploader_id=uploader_id, compact=compact)}
-
-    def list(self, search='', *, refresh=False, uploader_id='', compact=False):
+    def list(self, search='', *, refresh=False, uploader_id='', compact=False, picker=None):
         uploader_id = str(uploader_id or '').strip()
         if uploader_id and re.fullmatch(r'0|[1-9][0-9]{0,18}', uploader_id) is None:
             raise WorkflowError('invalid_uploader_id','上传人筛选条件无效')
         sql, state = self.configuration()
         if not sql: return dict(state,items=[],uploaders=[])
         search=str(search or '').strip().casefold()[:200]
-        cache_key=(sql,search,uploader_id,compact)
+        cache_key=(sql,search,uploader_id,compact,picker)
+        def load_page():
+            return self._page(sql,search=search,uploader_id=uploader_id,compact=compact,picker=picker)
         if self.read_cache is not None:
             uploaders, uploader_meta = self.uploader_cache.read(sql, lambda: self._read_uploaders(sql), refresh=refresh)
-            snapshot, metadata = self.read_cache.read(cache_key, lambda: self._list_snapshot(sql,search,uploader_id,compact), refresh=refresh)
+            snapshot, metadata = self.read_cache.read(cache_key, load_page, refresh=refresh)
             metadata['refreshing'] = metadata['refreshing'] or uploader_meta['refreshing']
             metadata['error'] = metadata['error'] or uploader_meta['error']
             return dict(state,uploaders=uploaders,cache=metadata,**(snapshot or {'items': []}))
@@ -216,9 +241,9 @@ class MaterialSource:
                 self.uploader_snapshot=(sql,time.monotonic(),self._read_uploaders(sql))
             uploaders=[dict(row) for row in self.uploader_snapshot[2]]
             if refresh or not self.cache or self.cache[0]!=cache_key or time.monotonic()-self.cache[1]>20:
-                self.cache=(cache_key,time.monotonic(),self._read(sql,search=search,uploader_id=uploader_id,compact=compact))
-            rows=[dict(row) for row in self.cache[2]]
-        return dict(state,items=rows,uploaders=uploaders)
+                self.cache=(cache_key,time.monotonic(),load_page())
+            snapshot = dict(self.cache[2], items=[dict(row) for row in self.cache[2]['items']])
+        return dict(state,uploaders=uploaders,**snapshot)
 
     def pool_cards(self, ids):
         """Exact bounded reads of both library sources, independent of list pagination."""

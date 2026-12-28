@@ -52,13 +52,27 @@
       </dialog>
       <dialog class="yp-dialog yp-sub" id="yp-picker" aria-labelledby="yp-picker-title">
         <header class="yp-bar"><h2 id="yp-picker-title">从素材库选择</h2>${button('back','返回')}</header>
-        <div class="yp-row yp-filters"><input id="yp-search" class="input" placeholder="搜索素材名称或 ID" aria-label="搜索素材">
+        <div class="yp-filters">
+          <div id="yp-filter" role="group" aria-label="筛选类型">
+            <button type="button" data-filter="search" aria-pressed="true">素材名称 / ID</button>
+            <button type="button" data-filter="content_ids" aria-pressed="false">剧 ID</button>
+            <button type="button" data-filter="resource_ids" aria-pressed="false">资源 ID</button>
+          </div>
+          <input id="yp-search" type="search" class="input" placeholder="搜索素材名称或 ID" aria-label="搜索素材" autocomplete="off" spellcheck="false">
           <select id="yp-user" class="select" aria-label="上传人"><option value="">全部上传人</option></select>
           ${button('reload','刷新素材')}</div>
-        <div id="yp-picker-note" role="status"></div>
+        <div class="yp-picker-meta">
+          <span id="yp-picker-note" role="status"></span>
+          <div id="yp-pages" hidden>${button('earlier','上一页')}<span id="yp-number"></span>${button('later','下一页')}</div>
+        </div>
         <div id="yp-library"></div>
         <footer class="yp-row"><span id="yp-selected"></span><span class="yp-spacer"></span>
           ${button('select-page','全选当前页') + button('clear','清空选择') + button('use','校验并预览',true)}</footer>
+      </dialog>
+      <dialog class="yp-dialog" id="yp-watch" aria-labelledby="yp-watch-title">
+        <header class="yp-bar"><h2 id="yp-watch-title">视频预览</h2>${button('stop','关闭')}</header>
+        <video id="yp-player" controls playsinline></video>
+        <p id="yp-play-error" role="status" hidden>该素材暂时无法预览，仍可勾选。</p>
       </dialog>
       <dialog class="yp-dialog yp-sub" id="yp-confirm" aria-labelledby="yp-confirm-title">
         <header class="yp-bar"><h2 id="yp-confirm-title">确认入池顺序</h2>${button('cancel','返回')}</header>
@@ -224,7 +238,7 @@
           ${r.warning ? `<span class="yp-warn">${esc(r.warning)}</span>` : ''}</li>`).join('')}</ol>`;
         $('commit').textContent = '确认入池 ' + result.items.length + ' 条';
         $('import-error').textContent = '';
-        if (picker) $('picker-note').textContent = '';
+        if (picker) $('picker-note').textContent = pageNote;
         $('confirm').showModal();
       } catch (err) { warn(err.message); }
       finally { lock(false); }
@@ -261,22 +275,62 @@
       try { const u = new URL(url); return u.protocol==='https:' && !u.username && !u.password ? esc(u.href) : ''; }
       catch { return ''; }
     };
+    let filter = 'search', cursors = [''], nextBefore = '', pageNote = '';
     function selection() {
       const ids = context.selected;
       $('selected').textContent = '已选 ' + ids.size + (context.global ? ' 条' : ' / 200') + ' · 按勾选顺序入池';
       $('use').disabled = busy || !ids.size;
+      $('clear').disabled = !ids.size;
+      $('select-page').disabled = !$('library').querySelector('[data-pick]');
       $('library').querySelectorAll('[data-pick]').forEach(el => {
         el.checked = ids.has(el.dataset.pick);
         el.closest('article').classList.toggle('yp-chosen',el.checked);
       });
     }
+    function card(m) {
+      const url = safe(m.url), poster = safe(m.thumbnail_url), name = esc(m.name || '未命名素材');
+      const id = esc(m.id), cid = m.content_id && m.content_id !== '0' ? esc(m.content_id) : '—';
+      return `<article>
+        <input type="checkbox" id="yp-pick-${id}" data-pick="${id}">
+        <button type="button" class="yp-thumb" data-play="${url}" aria-label="预览 ${name}" ${url?'':'disabled'}>
+          ${poster ? `<img loading="lazy" alt="" src="${poster}">` : ''}
+          ${url ? '<span class="yp-play" aria-hidden="true"></span>' : '暂无预览'}
+        </button>
+        <label for="yp-pick-${id}">
+          <span class="yp-info"><strong dir="auto">${name}</strong>
+            <small>${[`素材 ID ${id}`,esc(m.language || '未设语种'),esc(m.duration),esc(m.uploader_name || '未知上传人')].filter(Boolean).join(' · ')}</small>
+          </span>
+          <span class="yp-identifiers"><span>剧 ID <bdi>${cid}</bdi></span><span>资源 ID <bdi>${esc(m.resource_id || '—')}</bdi></span></span>
+        </label>
+      </article>`;
+    }
+    function resetResults() {
+      $('library').replaceChildren();
+      $('library').scrollTop = 0;
+      $('select-page').disabled = true;
+      $('earlier').disabled = cursors.length === 1;
+      $('later').disabled = true;
+      $('pages').hidden = cursors.length === 1;
+      $('number').textContent = '第 ' + cursors.length + ' 页';
+      nextBefore = '';
+      pageNote = '';
+    }
     async function library(force=false, attempt=0) {
       const gen = ++serial;
       clearTimeout(pickerTimer);
-      const q = new URLSearchParams({search:$('search').value.trim(),uploader_id:$('user').value});
+      const value = $('search').value.trim();
+      const q = new URLSearchParams({picker:'1',uploader_id:$('user').value});
+      const ids = [...new Set(value.split(/[,，\s]+/).filter(Boolean))];
+      if (filter === 'search') {
+        if (ids.length && value !== ids[0] && ids.every(id=>/^\d+$/.test(id))) q.set('material_ids',ids.join(','));
+        else q.set('search',value);
+      } else if (value) q.set(filter,ids.join(','));
+      if (cursors.length > 1) q.set('before',cursors[cursors.length-1]);
       if (force) q.set('refresh','1');
-      $('picker-note').textContent = '正在查询素材…';
-      if (!attempt) $('library').replaceChildren();
+      if (!attempt) {
+        resetResults();
+        $('picker-note').textContent = '正在查询素材…';
+      }
       try {
         const d = await api('/material-cards?' + q);
         if (gen!==serial || !$('picker').open) return;
@@ -285,19 +339,32 @@
         $('user').innerHTML = '<option value="">全部上传人</option>'+users.map(u=>`<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('');
         $('user').value = current;
         const waiting = d.cache?.refreshing && attempt<36;
-        $('picker-note').textContent = d.message || d.cache?.error || (waiting?'正在更新素材…':'显示 ' + d.items.length + ' 条，可按名称或 ID 搜索。');
+        const count = d.items.length;
+        pageNote = d.message || d.cache?.error || (d.cache?.refreshing ?
+          (waiting ? '正在更新素材…' : '素材仍在更新，请稍后刷新。') :
+          (count ? `本页 ${count} 条素材` : d.next_before ? '本页无可显示素材，请翻到下一页。' : '未找到匹配的素材，请调整筛选条件。'));
+        if (!busy) $('picker-note').textContent = pageNote;
         if (!attempt || !$('library').childElementCount || !waiting) {
-          $('library').innerHTML = d.items.map(m=>`<article>
-            <video controls preload="none" playsinline src="${safe(m.url)}" ${safe(m.thumbnail_url)?`poster="${safe(m.thumbnail_url)}"`:''}></video>
-            <label><input type="checkbox" data-pick="${esc(m.id)}"><span><strong>${esc(m.name)}</strong>
-            <small>ID ${esc(m.id)} · ${esc(m.language || '未设语种')} · ${esc(m.uploader_name || '未知上传人')}</small></span></label>
-          </article>`).join('');
+          nextBefore = d.next_before || '';
+          $('later').disabled = !nextBefore;
+          $('pages').hidden = !nextBefore && cursors.length === 1;
+          $('library').innerHTML = d.items.map(card).join('');
           selection();
         }
         if (waiting) pickerTimer = setTimeout(()=>library(false,attempt+1),d.items.length ? 2500 : 1100);
       } catch (err) { if (gen===serial) $('picker-note').textContent=err.message; }
     }
-    $('choose').onclick = () => { $('picker').showModal();selection();void library(); };
+    function firstPage() {
+      cursors = [''];
+      void library();
+    }
+    function openPicker() {
+      $('picker').showModal();
+      $('search').focus();
+      selection();
+      firstPage();
+    }
+    $('choose').onclick = openPicker;
     $('back').onclick = () => $('picker').close();
     $('picker').onclose = () => { ++serial;clearTimeout(pickerTimer);$('library').replaceChildren(); };
     $('library').onchange = e => {
@@ -308,11 +375,52 @@
       else $('picker-note').textContent='一次最多选择 200 条素材。';
       selection();
     };
-    $('library').addEventListener('play', e => {
-      for (const v of $('library').querySelectorAll('video')) if(v!==e.target) v.pause();
-    },true);
-    $('search').oninput = () => { ++serial;clearTimeout(pickerTimer);pickerTimer = setTimeout(()=>library(),340); };
-    $('user').onchange = () => library();
+    $('library').addEventListener('error', e => { if (e.target.matches('img')) e.target.remove(); },true);
+    $('library').onclick = e => {
+      const play = e.target.closest('[data-play]');
+      if (!play) {
+        if (e.target.matches('article')) e.target.querySelector('[data-pick]').click();
+        return;
+      }
+      $('watch-title').textContent = play.closest('article').querySelector('strong').textContent;
+      $('play-error').hidden = true;
+      $('player').src = play.dataset.play;
+      $('watch').showModal();
+      $('player').play().catch(()=>{ /* Native controls remain available. */ });
+    };
+    $('player').onerror = () => { $('play-error').hidden = false; };
+    $('stop').onclick = () => $('watch').close();
+    $('watch').onclose = () => { $('player').removeAttribute('src'); $('player').load(); };
+    $('filter').onclick = e => {
+      const mode = e.target.dataset.filter;
+      if (!mode || mode === filter) return;
+      filter = mode;
+      for (const button of $('filter').children) button.setAttribute('aria-pressed',button.dataset.filter===mode);
+      $('search').value = '';
+      $('search').placeholder = mode === 'search' ? '搜索素材名称或 ID' : `输入${e.target.textContent}，多个用逗号或空格分隔`;
+      $('search').setAttribute('aria-label',mode === 'search' ? '搜索素材' : e.target.textContent);
+      $('search').focus();
+      firstPage();
+    };
+    $('search').oninput = () => {
+      ++serial;
+      clearTimeout(pickerTimer);
+      cursors = [''];
+      resetResults();
+      $('picker-note').textContent = '正在查询素材…';
+      pickerTimer = setTimeout(firstPage,340);
+    };
+    $('search').onpaste = e => {
+      const text = e.clipboardData?.getData('text');
+      if (!text || !/[\r\n]/.test(text)) return;
+      e.preventDefault();
+      $('search').setRangeText(text.replace(/[\r\n]+/g,' '),$('search').selectionStart,$('search').selectionEnd,'end');
+      $('search').oninput();
+    };
+    $('search').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) firstPage(); };
+    $('user').onchange = firstPage;
+    $('earlier').onclick = () => { if (cursors.length>1) { cursors.pop(); void library(); } };
+    $('later').onclick = () => { if (nextBefore) { cursors.push(nextBefore); void library(); } };
     $('reload').onclick = () => library(true);
     $('select-page').onclick = () => {
       for (const el of $('library').querySelectorAll('[data-pick]')) {
@@ -344,7 +452,7 @@
       if (busy || $('picker').open || $('confirm').open) return;
       context = {...options,global:true,url:'/global-pool',selected:new Set()};
       if (ids) return preview(ids);
-      $('picker').showModal(); selection(); void library();
+      openPicker();
     }
     return {open,summary,globalImport};
   };
