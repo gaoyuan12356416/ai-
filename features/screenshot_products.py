@@ -9,6 +9,10 @@ PRODUCTS = (
      "app_package": "com.changdu.mobovideo", "cover_only": True},
     {"app_id": "2373", "app": "moboshort", "country": "", "language": "",
      "app_package": "com.changdu.moboshort", "cover_only": True},
+    {"app_id": "3434", "app": "Popkon-Dramas", "country": "", "language": "",
+     "app_package": "com.white.light.popkon", "cover_only": True, "cover_type": 1},
+    {"app_id": "3613", "app": "Wowio", "country": "", "language": "",
+     "app_package": "wowio.popnado.top", "cover_only": True, "cover_type": 1},
 )
 
 # Mobo selects up to five new, cover-eligible dramas AFTER all-status deduplication.
@@ -47,17 +51,18 @@ def sql_identifier(value):
 
 
 def resolve_cover_resource(app_id, content_id, query, database, table, normalize_url):
-    """Mobo covers are metadata rows; they need no playable episode resources."""
+    """Look up the native cover row without requiring playable episodes."""
     product = get_product(app_id)
     if not product or not product["cover_only"]:
         raise ValueError("product does not use metadata-only screenshot covers")
     sql = """SELECT CAST(app_id AS CHAR), name, cover, app, country, language
         FROM {db}.{table}
-        WHERE app_id={app_id} AND content_id={content_id} AND type=2
+        WHERE app_id={app_id} AND content_id={content_id} AND type={cover_type}
           AND TRIM(COALESCE(cover, '')) <> ''
         ORDER BY updated_at DESC, id DESC LIMIT 1""".format(
             db=sql_identifier(database), table=sql_identifier(table),
-            app_id=sql_literal(product["app_id"]), content_id=sql_literal(content_id))
+            app_id=sql_literal(product["app_id"]), content_id=sql_literal(content_id),
+            cover_type=int(product.get("cover_type", 2)))
     rows = query(" ".join(sql.split()))
     if not rows:
         raise ValueError("app_id=%s content_id=%s 未找到可用原封面" % (app_id, content_id))

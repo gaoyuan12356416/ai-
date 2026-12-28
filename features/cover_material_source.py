@@ -21,7 +21,8 @@ from urllib.parse import urlparse
 ENDPOINT = "https://aa.yingliangads.com/api/material/source"
 ROOT = "/mnt/data-disk/ai-cover-material-source"
 SOURCE_DB = "/root/drama_material_service/data/drama_material_jobs.sqlite3"
-PRODUCTS = {1479: "Dramawave", 979: "FreeReels", 3360: "moboreels", 2373: "MoboShort"}
+PRODUCTS = {1479: "Dramawave", 979: "FreeReels", 3360: "moboreels", 2373: "MoboShort",
+            3434: "Popkon-Dramas", 3613: "Wowio"}
 LANGUAGE_COUNTRY = dict(en="US", es="ES", pt="PT", fr="FR", de="DE", it="IT",
                         pl="PL", ru="RU", tr="TR", ar="SA", ja="JP", ko="KR",
                         id="ID", th="TH", vi="VN", cs="CZ", el="GR", ro="RO", hi="IN", ms="MY",
