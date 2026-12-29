@@ -670,6 +670,7 @@
     return `<strong>${preview?'试算':'计划'}匹配 ${a.matched} / ${a.channels.length} 个频道 · 每个 1 条 · 计划制作 ${a.picks.length} 条</strong>
       ${a.materials!=null?`<small>扫描 ${a.materials} 条 · 达到投放门槛 ${a.paid_count} 条${a.catalog_count!=null?' · 剧目与语言可用 '+a.catalog_count+' 条 · 匹配至少一个频道 '+a.matched_materials+' 条':''}</small>`:''}
       <small>${esc(a.start)} 至 ${esc(a.end)}（北京时间） · 投放收入按 D0 汇总 · 消耗及 ROAS 按模板近 ${a.metric_days} 天核对</small>
+      ${a.rejected?.length?`<small>内容检查未通过 ${a.rejected.length} 条，已按同一份投放排名顺延。母片 ${a.rejected.map(v=>esc(v.mid)).join('、')}</small>`:''}
       ${reasons?`<small>${reasons}</small>`:''}
       ${a.profile_stale?'<small>画像同步有延迟，使用最近一次可用画像。</small>':''}
       ${a.view_error?'<small>X 播放数据暂不可用，同收入按素材 ID 排序。</small>':''}

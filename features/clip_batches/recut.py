@@ -26,7 +26,8 @@ def history(store,who,cfg,day,exclude=None):
                  day.isoformat())):
             if r['bid']==exclude:continue
             age=(day-datetime.fromisoformat(r['day']).date()).days
-            for v in json.loads(r['info'])['picks']:
+            history_info=json.loads(r['info'])
+            for v in history_info['picks']+history_info.get('rejected',[]):
                 lang=v.get('language') or r['lang']
                 if cfg['languages'] and lang not in cfg['languages']:continue
                 if age<p['resource_days']:
@@ -278,6 +279,9 @@ def run(store,stop):
                     join batches b on b.id=r.bid join templates t on r.template=t.id
                     where r.stage not in ('入库完成','停止交接')
                     and (r.stage in ('制作中','制作入库中','交接待重试') or exists (
+                      select 1 from targets g where g.batch=r.bid and g.done=1
+                      and g.error='母片内容需要人工核实，未交接发布'
+                      and json_extract(r.info,'$.reserves') is not null) or exists (
                       select 1 from targets g join outputs o on g.id=o.target join ai_youtube_final_material m on m.task_id=o.id
                       where g.batch=r.bid and m.state='ready' and not exists
                       (select 1 from recut_delivery d,json_each(d.pairs) j where d.bid=r.bid and json_extract(j.value,'$[0]')=cast(m.material_id as text))))""").fetchall()
@@ -287,6 +291,10 @@ def run(store,stop):
                 if stop.is_set():return
                 try:handoff(store,row)
                 except Exception as exc:stage(store,row['bid'],'交接待重试',reason(exc))
+                try:
+                    from .parent_reserve import refill
+                    refill(store,row)
+                except Exception as exc:LOG.warning('Parent replacement %s: %s',row['bid'],type(exc).__name__)
             for row in follow:
                 if stop.is_set():return
                 try:reconcile(store,row)

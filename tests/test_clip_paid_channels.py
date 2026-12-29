@@ -157,6 +157,41 @@ class ChannelPlan(unittest.TestCase):
             recut.handoff(self.store,row)
             submit.assert_called_once()
 
+    def test_parent_replacement_keeps_intents_and_remaining_capacity(self):
+        from clip_batches import parent_reserve as reserve
+        raw=dict(channels=[target(a,'11','12','13','14') for a in 'abcd'],
+                 candidates=[item(str(i),100-i) for i in range(11,15)],capacity=2)
+        cfg=self.store.save(self.actor,self.cfg)
+        day=datetime.now(TZ).date()
+        def preview(cfg,kind,rows,**kwargs):
+            return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='en',
+                         episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',error='') for r in rows]
+        self.store.sources.preview.side_effect=preview
+        with patch.object(ch,'inputs',return_value=raw):
+            bid=recut.start(self.store,owner(self.actor),cfg,day,manual=True)['id']
+        def get(db):
+            return db.execute("""select r.*,b.config,b.owner,t.config as current from recut_run r
+                join batches b on r.bid=b.id join templates t on r.template=t.id""").fetchone()
+        with self.store.db(True) as db:
+            row=get(db)
+            info=json.loads(row['info'])
+            keep,drop=info['picks']
+            pair=[['999',keep['cid'],ch.commission(keep)]]
+            db.execute("insert into recut_delivery(op,bid,pairs,state,result,updated) values('op',?,?,'核对中','{}',1)",
+                       (bid,packed(pair)))
+            db.execute("update targets set done=1,error=? where json_extract(target,'$.input_id')=?",
+                       (reserve.REJECTED,drop['mid']))
+        self.assertTrue(reserve.refill(self.store,row))
+        self.assertFalse(reserve.refill(self.store,row))
+        with self.store.db() as db:
+            current=json.loads(get(db)['info'])
+            self.assertEqual(current['picks'][0],keep)
+            self.assertEqual(current['picks'][1]['mid'],'13')
+            self.assertEqual(set(current['picks'][1]['accounts']),set(drop['accounts']))
+            self.assertEqual(current['matched'],4)
+            self.assertEqual(db.execute('select count(*) from targets').fetchone()[0],3)
+            self.assertEqual(json.loads(db.execute('select pairs from recut_delivery').fetchone()[0]),pair)
+
     def test_product_restriction_cannot_escape_one_channel(self):
         from clip_batches.dw_clip_pool import PRODUCT
         entry=dict(material_id='90',content_id='c',language='ja')

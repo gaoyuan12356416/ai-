@@ -1,0 +1,116 @@
+"""Replace rejected parent videos without reassigning any submitted channel."""
+from collections import Counter
+import json
+import time
+
+from ai_video_editing.runtime import check, packed, owner
+from . import recut_channels as channels, recut_publish as pub
+from .store import ident
+
+REJECTED = "母片内容需要人工核实，未交接发布"
+
+
+def freeze(data, cooling, generated, omitted):
+    """Retain the matching graph from the same metrics and portrait snapshot."""
+    pool = [v for v in data['candidates'] if v['mid'] not in generated and v['mid'] not in omitted
+            and v['mid'] not in cooling['mid'] and (v['language'], v['rid']) not in cooling['rid']]
+    return dict(candidates=pool, channels=data['channels'], capacity=data['capacity'])
+
+
+def replacements(info, failed, sealed, unavailable):
+    pool = info['reserves']
+    active = {p['mid']:p for p in info['picks']}
+    missing = {a for m in failed for a in active[m]['accounts']}
+    available = {p['mid']:0 for p in info.get('rejected',[])}
+    for mid, item in active.items():
+        available[mid] = (0 if mid in failed or mid in sealed else pool['capacity']-len(item['accounts']))
+    targets = []
+    for a in pool['channels']:
+        if a['id'] not in missing:
+            continue
+        # A planned video may fill a spare slot only if its existing time
+        # limit also works for the additional channel.
+        targets.append(dict(a,options=[mid for mid in a['options']
+                            if mid not in active or active[mid]['maximum'] <= a['maximum']]))
+    data = dict(pool,channels=targets,available=available)
+    return channels.allocate(data,dict(mid=set(),rid=set()),set(),unavailable)
+
+
+def refill(store, row):
+    cfg = json.loads(row['config'])
+    if cfg.get('edit_mode') != 'parent_v1':
+        return False
+    bid = row['bid']
+    with store.db() as db:
+        blocked = db.execute("""SELECT id,target FROM targets t WHERE t.batch=? AND t.done=1 AND t.error=?
+            AND NOT EXISTS (SELECT 1 FROM outputs o WHERE o.target=t.id)""",(bid,REJECTED)).fetchall()
+        if not blocked:
+            return False
+        prior = [q for r in db.execute("SELECT pairs FROM recut_delivery WHERE bid=?",(bid,)) for q in json.loads(r[0])]
+    info = json.loads(row['info'])
+    current = json.loads(row['current'])
+    if (not info.get('reserves') or current['version']!=cfg['version'] or
+            not (current['enabled'] or cfg.get('recut_once'))):
+        return False
+    live = {p['mid']:p for p in info['picks']}
+    failed = {json.loads(t['target'])['input_id']:t for t in blocked}
+    sealed = {item['mid'] for _,_,item in prior}
+    taken = {a for _,_,item in prior for a in item['accounts']}
+    check(failed.keys() <= live.keys() and not sealed.intersection(failed),
+          'parent','母片与交接记录不符，请核对',409)
+    actor = pub.public_actor(pub.actor_for(store.sources.cat.platform,row['owner'],'x'))
+    check(owner(actor)==row['owner'], 'owner', '批次归属不符',403)
+    store.sources.product(actor,cfg['product_id'])
+    unavailable = set(info['skipped'])
+    while True:
+        nxt = replacements(info, failed, sealed, unavailable)
+        additions = [p for p in nxt['picks'] if p['mid'] not in live]
+        valid = {}
+        if additions:
+            preview = store.sources.preview(cfg,'material',[dict(id=p['mid'],count=1) for p in additions],actor=actor)
+            valid = {(v['id'],v['content_id'],v['language']):v for v in preview
+                     if not v.get('error') and v.get('count')==1}
+            omitted = {p['mid'] for p in additions if (p['mid'],p['cid'],p['language']) not in valid}
+            if omitted:
+                unavailable.update(omitted)
+                continue
+        break
+    for mid in failed:
+        info.setdefault('rejected',[]).append(dict(live.pop(mid),reason=REJECTED))
+    for item in nxt['picks']:
+        if item['mid'] in live:
+            live[item['mid']]['accounts'].extend(item['accounts'])
+        else:
+            item['edit_mode']='parent_v1'
+            live[item['mid']]=item
+    assignments = [a for item in live.values() for a in item['accounts']]
+    remap = {a['id']:a for a in nxt['channels']}
+    check(len(set(assignments))==len(assignments) and not taken.intersection(remap)
+          and all(len(p['accounts'])<=info['capacity'] for p in live.values()),
+          'parent','顺延后频道重复或超过成片上限',409)
+    info['channels'] = [remap.get(a['id'],a) for a in info['channels']]
+    info.update(picks=sorted(live.values(),key=channels.order),matched=len(assignments),
+                skipped=sorted(unavailable),reasons=dict(Counter(a['reason'] for a in info['channels'] if a['reason'])))
+    with store.db(True) as db:
+        fresh = db.execute("""SELECT r.info,t.config,r.stage FROM recut_run r JOIN templates t ON t.id=r.template
+                               WHERE r.bid=?""",(bid,)).fetchone()
+        if (not fresh or fresh['info']!=row['info'] or fresh['stage']=='停止交接'
+            or json.loads(fresh['config'])['version']!=cfg['version']
+            or any(a in remap or item['mid'] in {p['mid'] for p in nxt['picks']}
+                   for r in db.execute("SELECT pairs FROM recut_delivery WHERE bid=?",(bid,))
+                   for _,_,item in json.loads(r[0]) for a in item['accounts'])):
+            return False
+        for t in blocked:
+            target=dict(json.loads(t['target']),count=0,excluded=REJECTED)
+            changed=db.execute("""UPDATE targets SET target=?,stage='原片未通过检查 · 已顺延选材',
+                failures=0,error='' WHERE id=? AND done=1 AND error=? AND NOT EXISTS
+                (SELECT 1 FROM outputs WHERE target=targets.id)""",(packed(target),t['id'],REJECTED))
+            check(changed.rowcount,'parent','原片状态已变更，需重新核对',409)
+        for item in additions:
+            v=valid[item['mid'],item['cid'],item['language']]
+            target=dict(v,id=ident('t_'),input_id=item['mid'],key=v['source_key'],
+                        count=1,channel_max_seconds=item['maximum'])
+            db.execute('INSERT INTO targets(id,batch,target) VALUES(?,?,?)',(target['id'],bid,packed(target)))
+        db.execute("UPDATE recut_run SET info=?,stage='制作中',updated=? WHERE bid=?",
+                   (packed(info),time.time(),bid))
+    return True

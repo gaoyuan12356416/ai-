@@ -97,7 +97,7 @@ def allocate(data, cooling, generated, unavailable=()):
         return False
     for mid in rows:
         edges[mid].sort(key=lambda aid:len(choices[aid]))
-        for _ in range(min(data['capacity'],len(edges[mid]))):
+        for _ in range(min(data.get('available',{}).get(mid,data['capacity']),len(edges[mid]))):
             if not augment(mid):
                 break
     for aid,a in channels.items():
@@ -154,6 +154,9 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
                 omitted.update(other['mid'] for other in data['candidates']
                                if other['cid']==v['cid'] and other['language']==v['language'])
         if len(items)==len(info['picks']):
+            if info.get('edit_mode')=='parent_v1':
+                from .parent_reserve import freeze
+                info['reserves']=freeze(data,cooling,generated,omitted)
             op=('recut-parent:' if supersedes else 'recut:')+cfg['id']+':'+info['day']
             return store.create(actor,dict(operation_id=op,
                                 token=draft['token'],items=items),recut=info)

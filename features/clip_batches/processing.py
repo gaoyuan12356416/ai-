@@ -189,6 +189,7 @@ def batch_dto(db, batch, detail=True):
             if detail:
                 automation['selection'] = json.loads(run['info'])
                 automation['selection'].pop('superseded_run', None)
+                automation['selection'].pop('reserves', None)
     return dict(
         automation=automation,
         id=bid,
