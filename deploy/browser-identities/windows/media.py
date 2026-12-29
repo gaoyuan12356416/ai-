@@ -14,7 +14,7 @@ ET.fromstring(answer)
 with tempfile.TemporaryDirectory() as path:
     path = Path(path)
     (path/"Autounattend.xml").write_text(answer, newline="\r\n")
-    for file in ("R01SET.CMD","R01START.CMD","SETDONE.CMD","READY.HTM"):
+    for file in ("R01SET.CMD","R01START.CMD","SETDONE.CMD","R01EVAL.CMD","READY.HTM"):
         (path/file).write_text((base/file).read_text(), newline="\r\n")
     (out/"local-accounts.json").write_text(json.dumps(accounts))
     subprocess.run(["xorriso","-as","mkisofs","-quiet","-J","-r","-iso-level","3",
