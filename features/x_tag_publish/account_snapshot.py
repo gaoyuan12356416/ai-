@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
+import logging
 
 FIELDS = ('id', 'x_user_id', 'username', 'display_name', 'profile_image_url',
           'scopes_json', 'status', 'access_expires_at', 'deleted_at', 'publish_approved',
@@ -52,12 +54,19 @@ def install_reader(runtime):
 
     def scoped(account_id, actor, scope='mine'):
         actor, scope = runtime.normalize_account_scope(actor, scope)
-        try:
-            result = rpc('http://127.0.0.1:8898', '/internal/x-tag/account-snapshot',
-                         runtime.INTERNAL_TOKEN, payload={'account_id': int(account_id),
-                         'actor': actor, 'scope': scope}, timeout=15)
-        except Error as exc:
-            raise runtime.ServiceError(exc.code, str(exc), exc.status) from None
+        # Read-only metadata only. Never retry token refresh, an upload or a Post.
+        for attempt in range(2):
+            try:
+                result = rpc('http://127.0.0.1:8898', '/internal/x-tag/account-snapshot',
+                             runtime.INTERNAL_TOKEN, payload={'account_id': int(account_id),
+                             'actor': actor, 'scope': scope}, timeout=15)
+                break
+            except Error as exc:
+                if attempt or exc.status not in (502, 503, 504) or exc.code not in (
+                        'x_accounts_unavailable', 'service_unavailable'):
+                    raise runtime.ServiceError(exc.code, str(exc), exc.status) from None
+                logging.getLogger(__name__).warning('retry account metadata read code=%s', exc.code)
+                time.sleep(0.35)
         row = result.get('record')
         if not isinstance(row, dict) or row.get('id') != int(account_id) or not set(FIELDS).issubset(row):
             raise runtime.ServiceError('x_tag_account_snapshot_invalid', '账号读取结果与发布任务不一致', 503)

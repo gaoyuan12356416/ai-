@@ -3,6 +3,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 import json
 import sqlite3
+import logging
+import time
 
 
 TARGET_POLICY = 'target_midnight_v1'
@@ -76,7 +78,18 @@ def install_origin_broker(token):
 
 def assert_due(auto_db, post_store, queue_id, now=None):
     from features.x_posts.service import XPostError
-    queue = post_store.get_queue(int(queue_id))
+    # This is a pure SELECT before the native operation permit is recorded.
+    # get_queue opens a fresh connection. Never retry the caller's operation.
+    try:
+        queue = post_store.get_queue(int(queue_id))
+    except sqlite3.OperationalError as exc:
+        if not any(reason in str(exc).lower() for reason in
+                   ('locked', 'busy', 'disk i/o error', 'unable to open database file')):
+            raise
+        logging.getLogger(__name__).warning('retry queue read id=%s error=%s', int(queue_id),
+                                            getattr(exc, 'sqlite_errorname', 'OperationalError'))
+        time.sleep(0.25)
+        queue = post_store.get_queue(int(queue_id))
     if not queue.get('manual_run_id'):
         return
     # Use the immutable external-task key too: queue creation precedes the
