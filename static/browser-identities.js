@@ -193,7 +193,7 @@ async function edit(id, reapply = false) {
       <div class="wide info amber" id="placeNote" role="status" hidden></div>
       <label class="field wide" id="proxyBox">同国出口<select id="proxy"></select><small id="proxyHint"></small></label>
       ${field("UA 字符串", p
-        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">${p.windows_pilot ? "此值保留给原 Linux 资料。Windows 测试使用本机 Chrome 默认 UA。" : "已固定，每次打开都使用此 UA。"}</small>`
+        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">${p.windows_pilot ? "此值保留给原 Linux 资料。Windows 测试使用 Firefox 默认 UA。" : "已固定，每次打开都使用此 UA。"}</small>`
         : `<input id="ua" readonly value="创建时随机分配" aria-describedby="uaHelp"><small id="uaHelp">每个身份的 UA 都不同，保存后固定。</small>`, Boolean(p))}
       ${field("运行策略",`<select id="policy">${choices({always:"默认常驻",idle:"空闲后关闭"},p?.idle_minutes ? "idle" : "always")}</select>`)}
       ${field("空闲时长（分钟）",`<input id="minutes" type="number" min="1" max="43200" step="1" value="${esc(p?.idle_minutes || 30)}"><small>最后一个操作页断开后开始计时</small>`)}
@@ -504,7 +504,7 @@ function updateControl(s, status) {
   const other = status.controller;
   const label = control ? "你正在操作" + (status.viewers ? ` · ${status.viewers} 路旁观` : "") :
     other ? `只读查看 · ${other} 正在操作` : "只读查看 · 当前无人控制";
-  const text = control ? label + (s.windows ? " · Windows 启动需要几分钟，粘贴仅支持单行英文、数字和常用符号" : " · 点选远程输入框后按 " + pasteShortcut + " 粘贴") : label;
+  const text = control ? label + (s.windows ? " · Windows 冷启动较慢，请等待 Firefox 自动打开，粘贴仅支持单行英文、数字和常用符号" : " · 点选远程输入框后按 " + pasteShortcut + " 粘贴") : label;
   if ($("controlText").textContent === text) return;
   $("controlText").textContent = text;
   $("controlState").className = `between info ${control?"good":"amber"}`;
@@ -533,7 +533,7 @@ async function connect(action, prior) {
   $("controls").replaceChildren();
   $("controlText").textContent = "正在连接远程画面…";
   $("controlState").className = "between info";
-  $("screen").textContent = "正在连接 Chrome";
+  $("screen").textContent = s.windows ? "正在连接 Windows 桌面" : "正在连接 Chrome";
   s.timer = setTimeout(()=>streamFailure(s,"远程组件加载超时，请重新连接。"),45000);
   try {
     const {default:RFB} = await import("/browser-client/core/rfb.js");
@@ -607,7 +607,7 @@ async function openRunning(token,item,action) {
     p = (await api(profilePath(p.id)+"/start","POST")).profile;
   }
   while (token===page && p.state==="starting" && Date.now()<until) {
-    $("controlText").textContent = "Chrome 正在启动，请稍候…";
+    $("controlText").textContent = item.windows_pilot ? "Windows 正在启动，请稍候…" : "Chrome 正在启动，请稍候…";
     await new Promise(done=>setTimeout(done,1200));
     if (token!==page) return;
     p = (await api(profilePath(p.id))).profile;
@@ -644,11 +644,11 @@ async function showViewer(id,action) {
       x===activeId?"selected":"",x===activeId)).join("")}</div>
       <select id="switchProfile" aria-label="切换身份">${available.map(p=>opt(p.id,p.name+" · "+country(p.country),activeId)).join("")}</select></div>`}
     <div class="between">${identity(item)}<div class="grow">${esc(item.exit_ip||"待核实")} · ${esc(item.proxy_name||"未分配")}
-      ${small(item.windows_pilot ? "Windows Server 2022 评估版 · 原生 Chrome · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
-      ${row(standalone?"":link(item),button("全屏","fullscreen"),button("断开画面","detach"),button("停止 Chrome","stop",item.id,"danger"))}
+      ${small(item.windows_pilot ? "Windows Server 2022 评估版 · Firefox ESR · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
+      ${row(standalone?"":link(item),button("全屏","fullscreen"),button("断开画面","detach"),button(item.windows_pilot?"关闭 Windows":"停止 Chrome","stop",item.id,"danger"))}
     </div>
     <div class="between info" id="controlState"><b id="controlText" role="status">正在读取实例…</b><div id="controls"></div></div>
-    <div id="screen" aria-label="Chrome 远程画面"></div></section>`;
+    <div id="screen" aria-label="${item.windows_pilot?"Windows 桌面":"Chrome 远程画面"}"></div></section>`;
   $("screen").addEventListener("keydown",pasteShortcutDown,true);
   $("screen").addEventListener("paste",pasteFromDevice,true);
   openRunning(token,item,action).catch(error=>{
@@ -746,7 +746,7 @@ async function act(action,id) {
     case "open": return showViewer(id);
     case "stop": {
       const p = find(data.profiles,id);
-      if (!confirm(`停止「${p?.name || "当前身份"}」的 Chrome？所有操作页将断开，未提交的内容可能丢失。`)) return;
+      if (!confirm(`停止「${p?.name || "当前身份"}」的 ${p?.windows_pilot?"Windows 桌面":"Chrome"}？所有操作页将断开，未提交的内容可能丢失。`)) return;
       await api(profilePath(id)+"/stop","POST");
       if (standalone) return detach();
       await go("profiles");

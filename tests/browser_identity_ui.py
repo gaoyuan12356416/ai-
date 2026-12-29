@@ -306,6 +306,8 @@ def exercise(page, fixture):
     visit(ADMIN, suffix="?open=" + profile["id"])
     expect(page.locator("#screen")).to_have_text("测试旁观")
     expect(page.locator("#content")).to_contain_text("Windows Server 2022")
+    expect(page.locator("#content")).to_contain_text("Firefox ESR")
+    expect(page.locator("#content")).to_contain_text("关闭 Windows")
     expect(page.locator("#content")).not_to_contain_text(profile["ua"])
     act("takeover")
     expect(page.locator("#screen")).to_have_text("测试控制")

@@ -272,8 +272,10 @@ class _Desktop:
         image = self.windows.read_text().strip()
         folder = self.home.parent / "windows"
         disk = folder / "system.qcow2"
+        media = folder / "firefox.iso"
         if (not re.fullmatch("sha256:[0-9a-f]{64}", image) or self.windows.is_symlink()
                 or folder.is_symlink() or disk.is_symlink() or not disk.is_file()
+                or media.is_symlink() or not media.is_file()
                 or not (WINDOWS_RUNTIME / "desktop.py").is_file()):
             raise RuntimeError("Windows 测试节点配置不完整，保留现有资料")
         return image, folder

@@ -134,6 +134,8 @@ def main(action):
     if not reverse:
         disk = work / "windows/system.qcow2"
         require(disk.resolve() == disk and disk.is_file() and disk.stat().st_uid == 10001, "Missing disk")
+        media = disk.with_name("firefox.iso")
+        require(media.is_file() and not media.is_symlink() and media.stat().st_uid == 0, "Missing Firefox")
         require(run("docker", "image", "inspect", "--format", "{{.Id}}", image.decode().strip()) ==
                 image.decode().strip(), "Image changed")
     if action == "check":

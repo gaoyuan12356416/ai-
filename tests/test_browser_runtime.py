@@ -102,6 +102,9 @@ class RuntimeTests(unittest.TestCase):
                 disk = desktop.home.parent / "windows" / "system.qcow2"
                 disk.parent.mkdir()
                 disk.touch()
+                with self.assertRaises(RuntimeError):
+                    desktop.create("old", {}, "")
+                disk.with_name("firefox.iso").touch()
                 desktop.create("old", {"password": "sensitive"}, "prior-UA")
                 relay, guest = [" ".join(c.args) for c in cli.call_args_list]
                 self.assertIn("old python3 /opt/browser/relay.py", relay)

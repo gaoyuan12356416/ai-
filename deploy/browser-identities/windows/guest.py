@@ -16,7 +16,7 @@ def args(install=False, display="none", bridge=False):
         network += ",guestfwd=tcp:10.0.2.100:8118-cmd:socat STDIO UNIX-CONNECT:/egress/proxy.sock"
     cmd = ["qemu-system-x86_64", "-name", "Windows-Evaluation",
            "-machine", "q35,usb=on", "-accel", "tcg,thread=multi,tb-size=384",
-           "-cpu", "max", "-smp", "2,sockets=1,cores=2,threads=1", "-m", "4096",
+           "-cpu", "max" if install else "Westmere", "-smp", "2,sockets=1,cores=2,threads=1", "-m", "4096",
            "-vga", "std", "-display", display, "-device", "usb-tablet",
            "-rtc", "base=utc,clock=host", "-monitor", "none", "-parallel", "none",
            "-qmp", f"unix:{QMP},server=on,wait=off",
@@ -28,6 +28,8 @@ def args(install=False, display="none", bridge=False):
                 "-drive", "if=ide,index=3,media=cdrom,file=/vm/firstboot.iso,readonly=on,format=raw"]
     else:
         cmd += ["-boot", "order=c"]
+        if Path("/vm/firefox.iso").is_file():
+            cmd += ["-drive", "if=ide,index=2,media=cdrom,file=/vm/firefox.iso,readonly=on,format=raw"]
     return cmd
 
 
