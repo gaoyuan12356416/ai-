@@ -1,4 +1,4 @@
-"""Avoid source scans that cannot pass the frozen paid-material rules.
+"""Avoid source scans that cannot pass the frozen paid or X income rules.
 
 This adapter is installed only in the independent tag selection process. It
 uses the selector's already-validated metric snapshot, never a separate cache
@@ -8,6 +8,53 @@ remain owned by the existing selector.
 import copy
 import json
 import time
+
+
+INCOME_SKIP = 'drama_without_eligible_x_material_revenue'
+
+
+def _income_candidates(source, request, candidates, counts):
+    """Resolve passing material IDs against today's catalog, never a post's old drama ID."""
+    from features.x_auto_posts.repositories import _text, canonical_material_id
+    from features.x_material_effects.selection import ACTIVE, matches
+
+    snapshot = ACTIVE.get()
+    if (not snapshot or not snapshot.get('legacy')
+            or snapshot.get('channels', {}).get('material') != 'x'):
+        return candidates
+    bounds = request.rules.material.x_effect['revenue']
+    started = time.monotonic()
+    try:
+        # Same (namespace, ID) and partial-income semantics as facts() + apply().
+        # A positive minimum cannot pass on a material absent from this snapshot.
+        ids = [canonical_material_id(mid)
+               for (namespace, mid), row in snapshot['material'].items()
+               if namespace == 'ads_custom_source' and matches(row, 'revenue', bounds)]
+        stories = set()
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
+            sql = ("SELECT CAST(s.id AS CHAR) AS material_id, s.data_source_id AS content_id "
+                   "FROM `%s`.ads_custom_source s WHERE s.id IN (%s)"
+                   % (source.schema, ','.join(['%s'] * len(batch))))
+            remaining = set(batch)
+            for row in source._stream_select(sql, tuple(int(mid) for mid in batch)):
+                remaining.remove(canonical_material_id(row['material_id']))
+                stories.add(_text(row['content_id'], 'content_id', limit=128))
+            if remaining:
+                raise ValueError('incomplete_material_lookup')
+    except Exception as exc:
+        # A failed optional lookup must not turn into "no candidate".
+        print(json.dumps({'selection_income_prefilter': {
+            'task_id': request.task_id, 'fallback': type(exc).__name__}}), flush=True)
+        return candidates
+    kept = [d for d in candidates if d.content_id in stories]
+    if len(candidates) > len(kept):
+        counts[INCOME_SKIP] = len(candidates) - len(kept)
+    print(json.dumps({'selection_income_prefilter': {
+        'task_id': request.task_id, 'material_ids': len(ids), 'before': len(candidates),
+        'after': len(kept), 'elapsed_seconds': round(time.monotonic() - started, 3),
+    }}), flush=True)
+    return kept
 
 
 class CandidateSource:
@@ -69,9 +116,27 @@ def install(service):
                 kept = [d for d in candidates if d.content_id in self.source.allowed_content_ids]
                 self.source.ranking_skipped += len(candidates) - len(kept)
                 candidates = kept
+            rule = getattr(request.rules, 'material', None)
+            revenue = getattr(rule, 'x_effect', {}).get('revenue')
+            if (revenue and revenue.minimum is not None and revenue.minimum > 0
+                    and rule.effect_channel == 'x'
+                    and tuple(p.casefold() for p in request.rules.material_products) == ('dramawave',)
+                    and not rules_enabled(request.rules)
+                    and not request.release_anchor and not request.candidate_pool
+                    and context and not context.get('hit') and context.get('decision') is not None
+                    and not hasattr(context['decision'], 'prepare')):
+                candidates = _income_candidates(self.source, request, candidates, rejection_counts)
             return super()._rank_for_publication(request, candidates, rejection_counts)
 
         def _select_with_effects(self, request, *, reserve):
+            try:
+                return self._with_paid_metrics(request, reserve=reserve)
+            except NoEligibleMaterial as exc:
+                if INCOME_SKIP in exc.rejection_counts:
+                    exc.args = (str(exc).replace(INCOME_SKIP, '无符合 X 收入条件素材的剧目'),)
+                raise
+
+        def _with_paid_metrics(self, request, *, reserve):
             rule = request.rules.material
             empty = MetricTotals()
             # Without a positive paid-metric requirement, a material absent
