@@ -13,7 +13,11 @@ def args(install=False, display="none", bridge=False):
         raise ValueError("Setup must run offline")
     network = "user,id=private,ipv6=off,restrict=on"
     if bridge:
-        network += ",guestfwd=tcp:10.0.2.100:8118-cmd:socat STDIO UNIX-CONNECT:/egress/proxy.sock"
+        # The guest router is the isolated container's loopback. It has
+        # only the per-desktop proxy listener and no host or external NIC.
+        if set(os.listdir("/sys/class/net")) != {"lo"}:
+            raise RuntimeError("Expected a loopback-only desktop namespace")
+        network = "user,id=private,ipv6=off,host=10.0.2.100"
     cmd = ["qemu-system-x86_64", "-name", "Windows-Evaluation",
            "-machine", "q35,usb=on", "-accel", "tcg,thread=multi,tb-size=384",
            "-cpu", "max" if install else "Westmere", "-smp", "2,sockets=1,cores=2,threads=1", "-m", "4096",

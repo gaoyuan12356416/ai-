@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import time
 
@@ -43,6 +44,7 @@ def main():
                     "-rfbunixmode", "0600", "-SecurityTypes", "VncAuth", "-rfbauth", "/tmp/vnc-auth",
                     "-AlwaysShared", "-SendCutText=0", "-MaxDisconnectionTime=0")
     vm = None
+    proxy = None
     try:
         for _ in range(120):
             if stopping:
@@ -56,10 +58,25 @@ def main():
         else:
             raise RuntimeError("Display startup timed out")
         command = args(display="sdl,gl=off,window-close=off", bridge=True)
+        # Use the same bounded listener as Linux desktops. Libslirp's
+        # per-connection command cannot close its inherited descriptors on
+        # some workers. Keep Docker's security policy unchanged.
+        proxy = start("socat", "TCP4-LISTEN:8118,bind=127.0.0.1,reuseaddr,fork",
+                      "UNIX-CONNECT:/egress/proxy.sock")
+        for _ in range(60):
+            if proxy.poll() is not None:
+                raise RuntimeError("Local proxy unavailable")
+            try:
+                with socket.create_connection(("127.0.0.1", 8118), timeout=.3):
+                    break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise RuntimeError("Local proxy startup timed out")
         vm = start(*command, "-full-screen")
         pending = False
         while vm.poll() is None:
-            if display.poll() is not None:
+            if display.poll() is not None or proxy.poll() is not None:
                 READY.unlink(missing_ok=True)
                 terminate()
             if stopping and not pending:
@@ -81,6 +98,9 @@ def main():
         if vm and vm.poll() is None:
             monitor("shutdown")
             vm.wait()
+        if proxy and proxy.poll() is None:
+            proxy.terminate()
+            proxy.wait()
         if display.poll() is None:
             display.terminate()
             display.wait()
