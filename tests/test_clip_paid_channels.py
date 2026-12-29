@@ -13,7 +13,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'features'))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops/clip-batches/dw-channel'))
 from ai_video_editing.runtime import Fault, owner, packed
 from ai_video_editing import youtube_material
-from clip_batches import recut, recut_channels as ch, recut_paid, recut_publish as pub
+from clip_batches import dw_clip_pool, recut, recut_channels as ch, recut_paid, recut_publish as pub
 from clip_batches.store import Store, TZ, normalize
 import recut_target
 
@@ -142,6 +142,17 @@ class ChannelPlan(unittest.TestCase):
                 self.assertFalse(accepts(PRODUCT,'Dramawave','90','c','ja'))
         self.assertFalse(accepts(PRODUCT,'Dramawave','90','c','ja'))
         self.assertTrue(accepts('Dramawave','Dramawave','90','c','ja'))
+
+    def test_only_missing_profiles_allow_language_fallback(self):
+        missing = dw_clip_pool.no_profile
+        for reason in ('no_revenue_history', 'no_positive_revenue', 'no_valid_audience_profile'):
+            self.assertTrue(missing(NS(reason=reason)))
+        for reason in ('portrait_unavailable', 'portrait_incomplete', 'portrait_mapping_outdated'):
+            self.assertFalse(missing(NS(reason=reason)))
+        decision=NS(reason='',weights={'audience':1},node_weights={})
+        self.assertTrue(missing(decision))
+        decision.node_weights[('audience',)]={'romance':1}
+        self.assertFalse(missing(decision))
 
     def test_3_completed_days_and_views(self):
         self.assertEqual(recut_paid.window(date(2027,1,2),3),['2026-12-30','2026-12-31','2027-01-01'])

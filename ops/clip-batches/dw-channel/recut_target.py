@@ -50,7 +50,7 @@ def assignments(pairs, config):
 def restrict(request, pool):
     """Recheck historical filters using the approved mother, never the new ID's empty spend."""
     from features.x_auto_posts.repositories import MetricTotals, canonical_language
-    from features.x_auto_posts.selector import NoEligibleMaterial, DecimalRange
+    from features.x_auto_posts.selector import NoEligibleMaterial, DecimalRange, SortRule
     from features.dw_clip_pool import PRODUCT
     rules = replace(request.rules,material_products=(PRODUCT,))
     if 'clip_targets' in pool:
@@ -60,9 +60,15 @@ def restrict(request, pool):
         amounts = MetricTotals(Decimal(item['spend']),Decimal(item['d0']))
         if not rules.material.spend.contains(amounts.spend) or not rules.material.d0_roas.contains(amounts.d0_roas):
             raise NoEligibleMaterial({'clip_parent_metrics':1})
-        # These two constraints were applied above. Keep native duration, material,
-        # blacklist, cooldown, reuse, account and media validation on the actual cut.
-        rules = replace(rules,material=replace(rules.material,spend=DecimalRange(),d0_roas=DecimalRange()))
+        income = rules.material.x_effect.get('revenue')
+        if income is not None and not income.contains(Decimal(item['revenue'])):
+            raise NoEligibleMaterial({'clip_parent_income':1})
+        # Only this verified commission carries the parent's performance. A new
+        # 3214 cut has no historical observations. Retain all media and reuse gates.
+        rules = replace(rules,
+            drama=replace(rules.drama,sort=SortRule(),x_effect={},social_top_percent=None),
+            material=replace(rules.material,spend=DecimalRange(),d0_roas=DecimalRange(),
+                             sort=SortRule(),x_effect={},social_top_percent=None))
     return replace(request,rules=rules)
 
 

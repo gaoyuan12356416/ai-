@@ -8,6 +8,13 @@ PRODUCT = 'Drama-社媒专用素材'
 ROOT = Path('/mnt/data-disk/clip-batches/deliveries')
 
 
+def no_profile(decision):
+    """Only an empty audience/theme profile allows language-only selection."""
+    if decision.reason:
+        return decision.reason in ('no_revenue_history','no_positive_revenue','no_valid_audience_profile')
+    return not any(decision.node_weights.get((audience,)) for audience in decision.weights)
+
+
 def fingerprint(lane, tid, uid, version, pairs):
     raw = json.dumps([lane, int(tid), str(uid), int(version), pairs], separators=(',',':'))
     return hashlib.sha256(raw.encode()).hexdigest()

@@ -19,24 +19,28 @@
 +                snapshot['clip_parent'] = context['clip_parent']
 @@ -95,0 +99 @@
 +            rows = recut_target.narrow(pool,request,rows,'content_id')
-@@ -144,0 +149,10 @@
+@@ -144,0 +149,14 @@
 +        commission = ((request.candidate_pool or {}).get('clip_targets') or {}).get(str(request.account_id))
 +        if commission:
 +            from .policy import catalog_labels
++            from features.dw_clip_pool import no_profile
++            context['clip_parent'] = commission
++            if no_profile(decision):
++                context['fallback'] = decision.reason or 'no_valid_theme_profile'
++                return candidates
 +            context['catalog'] = catalog_labels(self.source, candidates)
 +            kept = [d for d in candidates if not match_reason(decision,
 +                    context['catalog'].get((d.content_id,language(d.language))))]
 +            if not kept:
 +                rejection_counts['clip_profile_mismatch'] = 1
-+            context['clip_parent'] = commission
 +            return kept
-@@ -166,0 +181 @@
+@@ -166,0 +185 @@
 +            rows = recut_target.narrow(pool,request,rows,'material_id')
-@@ -209,2 +224 @@
+@@ -209,2 +228 @@
 -                    from features.dw_clip_pool import PRODUCT
 -                    request = replace(request, rules=replace(request.rules, material_products=(PRODUCT,)))
 +                    request = recut_target.restrict(request,frozen['candidate_pool'])
-@@ -245 +259 @@
+@@ -245 +263 @@
 -                with future_scope(hit.get('release_times', {})):
 +                with future_scope(hit.get('release_times', {})), recut_target.commissioned(frozen,request.account_id):
 --- a/features/x_posts/selector.py

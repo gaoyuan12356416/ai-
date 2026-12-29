@@ -1,6 +1,7 @@
 """Read-only X template inputs. Run in the X runtime so profile and filter code is shared."""
 from collections import defaultdict
 from contextlib import closing
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -47,10 +48,17 @@ def metrics(db, day, rules):
                 cost = Decimal(spend)
                 shows[cid] = shows.get(cid, MetricTotals()).plus(cost, value)
                 amounts[key] = amounts.get(key, MetricTotals()).plus(cost, value)
+    drama_income = defaultdict(Decimal)
+    for (cid, _), amount in ranks.items():
+        drama_income[cid] += amount
+    def meets_income(rule, amount):
+        threshold = rule.x_effect.get('revenue')
+        return threshold is None or threshold.contains(amount)
     def passes(rule, total):
         return rule.spend.contains(total.spend) and rule.d0_roas.contains(total.d0_roas)
     valid = {key: (total, amounts.get(key, MetricTotals())) for key, total in ranks.items()
-             if passes(rules.material, amounts.get(key, MetricTotals()))
+             if meets_income(rules.material, total) and meets_income(rules.drama, drama_income[key[0]])
+             and passes(rules.material, amounts.get(key, MetricTotals()))
              and passes(rules.drama, shows.get(key[0], MetricTotals()))}
     return valid, len(ranks), periods
 
@@ -146,6 +154,11 @@ def catalog(source, metrics_by_key, languages, rules, now):
                                    revenue=str(income),spend=str(gate.spend),d0=str(gate.af_revenue0)))
     # Non-default templates may additionally constrain organic data. Apply their
     # native predicates to the measured parent, never fabricate metrics for a new ID.
+    from features.x_auto_posts.selector import SortRule
+    def paid_order(rule):
+        # Revenue bounds were applied to the three-day paid totals in metrics().
+        return replace(rule,sort=SortRule(),x_effect={k:v for k,v in rule.x_effect.items() if k!='revenue'})
+    rules = replace(rules,drama=paid_order(rules.drama),material=paid_order(rules.material))
     if effects.enabled(rules):
         for lang, rows in data.items():
             request = SimpleNamespace(rules=rules,language=lang,now=now)
@@ -171,6 +184,10 @@ def get_inputs(request):
     from features.x_auto_posts.x_sidecar import XPostAutoBridgeClient
     from features.x_tag_publish.policy import Decision, language
     from features.x_tag_publish.hit_drama import match_reason
+    if __package__:
+        from .dw_clip_pool import no_profile
+    else:
+        from dw_clip_pool import no_profile
     day = date.fromisoformat(request['day'])
     now = datetime.now(timezone.utc)
     env = os.environ
@@ -231,14 +248,16 @@ def get_inputs(request):
             target['reason'] = '频道时长不足'
             continue
         decision = Decision(acct,['dw-paid',request['template'],request['day']],snapshot)
-        if decision.reason:
-            target['reason'] = '无可用画像'
+        fallback = target['fallback'] = no_profile(decision)
+        if decision.reason and not fallback:
+            target['reason'] = '画像数据异常'
             continue
         allowed = {cid for cid in {v['cid'] for v in rows[lang]}
-                   if (aid,cid) not in blocked and not match_reason(decision,labels.get((cid,language(lang))))}
+                   if (aid,cid) not in blocked and (fallback or
+                       not match_reason(decision,labels.get((cid,language(lang)))))}
         target['options'] = [v['mid'] for v in rows[lang] if v['cid'] in allowed]
         if not target['options']:
-            target['reason'] = '无同语种合格素材' if not rows[lang] else '画像不匹配或同剧冷却'
+            target['reason'] = '无同语种合格素材' if not rows[lang] else ('同剧冷却' if fallback else '画像不匹配或同剧冷却')
     return dict(channels=channels, candidates=[v for group in rows.values() for v in group],
                 profile_stale=bool(snapshot[1].get('stale')),profile_at=snapshot[1].get('generated_at'),
                 capacity=int(cfg.get('batch_material_account_limit',1)),

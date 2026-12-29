@@ -640,7 +640,7 @@
       <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(paid?'跟随频道语言':language(t.languages[0]))}</div>
       <dl><dt>自动制作</dt><dd>每天 ${esc(p.time)}（北京）· ${paid?'每频道 1 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
       <dt>选材条件</dt><dd>${paid?'近 3 天投放 D0 总收入 TOP · 同收入看 X 播放量':(p.source === 'facebook' ? 'FB' : 'X')+' 近 '+p.window+' 天 · 至少 '+p.paid+' 个有收入账号 · 主选覆盖 ≥ '+p.pages+' 个账号'}</dd>
-      <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name) : '仅制作入库，未选发布模板'}</dd>
+      <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name+(paid?' · '+t.destination.accounts+' 个频道':'')) : '仅制作入库，未选发布模板'}</dd>
       ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${note(last.error)}</dd>` : ''}
       </dl><small>${esc(t.owner)} · 版本 ${t.version} · ${esc(t.updated_at)}</small>
       <footer>${t.can_edit ? button('edit','编辑计划','primary') : ''}${button('copy','复制')}
@@ -662,9 +662,9 @@
     const reasons = Object.entries(a.reasons).map(([key,n])=>esc(key)+' '+n+' 个').join(' · ');
     const details = a.channels.map(ch=>{
       const item = picked.get(ch.mid);
-      const text = item ? '素材 '+esc(ch.mid)+' · '+esc(item.title)+' · 投放 $'+esc(item.revenue)
+      const text = item ? (ch.rank?'第 '+ch.rank+' 名 · ':'')+'素材 '+esc(ch.mid)+' · '+esc(item.title)+' · 投放 $'+esc(item.revenue)
           +' · X 播放 '+esc(item.views??'无数据') : esc(ch.reason);
-      return `<div class="output-info">${badge(item?'入选':'跳过',item?'blue':'')} @${esc(ch.name)} · ${esc(language(ch.language))} · ${text}</div>`;
+      return `<div class="output-info">${badge(item?'入选':'跳过',item?'blue':'')} @${esc(ch.name)} · ${esc(language(ch.language))} · ${ch.fallback?'无画像，按语言等条件筛选 · ':''}${text}</div>`;
     }).join('');
     return `<strong>${preview?'试算':'计划'}匹配 ${a.matched} / ${a.channels.length} 个频道 · 每个 1 条 · 制作 ${a.picks.length} 条</strong>
       <small>${esc(a.start)} 至 ${esc(a.end)}（北京时间） · 投放收入按 D0 汇总 · 消耗及 ROAS 按模板近 ${a.metric_days} 天核对</small>
@@ -704,7 +704,7 @@
         ...(dest.limits || []), dest.limits?.length ? '新片没有历史业绩，可能无法达到以上条件。' : '', '按爆款素材发布单独触发，不改变原模板定时。账号、语言、去重和素材条件仍生效，未匹配时不发帖。'].filter(Boolean).join(' · ');
     if (paidCut() && dest) {
       $('cutHint').textContent = [dest.accounts+' 个目标频道','每条成片最多发给 '+dest.capacity+' 个频道',
-        '母素材按模板近 '+dest.metric_days+' 天核对投放门槛',...(dest.limits || []),
+        '母素材按近 3 天投放收入筛选',...(dest.limits || []).map(t=>t.replace(/^收入 /,'投放 D0 收入 ')),
         '时长与模板和频道限制取交集，原发布模板定时不变。'].join(' · ');
     }
     $('cutSave').textContent = $('cutEnabled').checked ? ($('cutLane').value ? '保存并开启制作与发布' : '保存并开启制作') : '保存（定时关闭）';
@@ -723,7 +723,7 @@
       if (gen !== cutFetch) return;
       destinations = result.items;
       target.innerHTML = choices([['',destinations.length ? '选择一个模板' : '无可用模板'],
-        ...destinations.map(t=>[t.id, t.name+' · #'+t.id+(t.active?'':'（原定时关闭）')])]);
+        ...destinations.map(t=>[t.id, t.name+' · #'+t.id+(lane==='x'?' · '+t.accounts+' 个频道':'')+(t.active?'':'（原定时关闭）')])]);
       target.value = selected;
       if (selected && !target.value) message('recutError','原模板已不可用，请重新选择。');
       cutHint();
