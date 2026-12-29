@@ -63,6 +63,11 @@ def restrict(request, pool):
         income = rules.material.x_effect.get('revenue')
         if income is not None and not income.contains(Decimal(item['revenue'])):
             raise NoEligibleMaterial({'clip_parent_income':1})
+        # Parent-length edits carry their own duration policy in the signed-off
+        # order. Ordinary posts and older commissions retain the template minimum.
+        if pool.get('dw_recut') and item.get('edit_mode') == 'parent_v1':
+            duration = replace(rules.material.duration_seconds, minimum=None)
+            rules = replace(rules, material=replace(rules.material, duration_seconds=duration))
         # Only this verified commission carries the parent's performance. A new
         # 3214 cut has no historical observations. Retain all media and reuse gates.
         rules = replace(rules,
