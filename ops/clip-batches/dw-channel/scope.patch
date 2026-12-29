@@ -36,3 +36,18 @@
 -                    from features.dw_clip_pool import PRODUCT
 -                    request = replace(request, rules=replace(request.rules, material_products=(PRODUCT,)))
 +                    request = recut_target.restrict(request,frozen['candidate_pool'])
+@@ -245 +259 @@
+-                with future_scope(hit.get('release_times', {})):
++                with future_scope(hit.get('release_times', {})), recut_target.commissioned(frozen,request.account_id):
+--- a/features/x_posts/selector.py
++++ b/features/x_posts/selector.py
+@@ -585 +585,2 @@
+-        if require_dramawave_product and product != DEFAULT_PRODUCT:
++        from features.x_tag_publish.recut_target import accepts_product
++        if require_dramawave_product and not accepts_product(product,DEFAULT_PRODUCT,material_id,content_id,material_language):
+--- a/features/x_auto_posts/publisher.py
++++ b/features/x_auto_posts/publisher.py
+@@ -541 +541,2 @@
+-        with future_scope(release_times):
++        from features.x_tag_publish.recut_target import commissioned
++        with future_scope(release_times), commissioned(frozen_run, task.account_id):

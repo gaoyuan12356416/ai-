@@ -1,6 +1,32 @@
 """X side of the scoped clip contract. Input is the verified, server-owned order only."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from decimal import Decimal
+
+
+_scoped = ContextVar('verified_clip', default=None)
+
+
+@contextmanager
+def commissioned(snapshot,account_id):
+    pool = snapshot.get('candidate_pool') or {}
+    targets = pool.get('clip_targets') if pool.get('dw_recut') else None
+    token = _scoped.set(targets.get(str(account_id)) if targets else None)
+    try:
+        yield
+    finally:
+        _scoped.reset(token)
+
+
+def accepts_product(product,default,mid,cid,lang):
+    target = _scoped.get()
+    if not target:
+        return product == default
+    from features.dw_clip_pool import PRODUCT
+    from features.x_auto_posts.repositories import canonical_language
+    return (product == PRODUCT and str(mid) == target['material_id']
+            and cid == target['content_id'] and canonical_language(lang) == target['language'])
 
 
 def assignments(pairs, config):

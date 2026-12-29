@@ -126,6 +126,23 @@ class ChannelPlan(unittest.TestCase):
         cooling,generated=recut.history(self.store,owner(self.actor),cfg,when.date())
         self.assertIn(('ja','resource13'),cooling['rid'])
         self.assertEqual(generated,{'910','912','913'})
+    def test_product_restriction_cannot_escape_one_channel(self):
+        from clip_batches.dw_clip_pool import PRODUCT
+        entry=dict(material_id='90',content_id='c',language='ja')
+        snapshot={'candidate_pool':dict(dw_recut=True,clip_targets={'9':entry})}
+        accepts=recut_target.accepts_product
+        self.assertFalse(accepts(PRODUCT,'Dramawave','90','c','ja'))
+        with patch.dict(sys.modules,{'features.dw_clip_pool':NS(PRODUCT=PRODUCT),
+             'features.x_auto_posts.repositories':NS(canonical_language=lambda v:v)}):
+            with recut_target.commissioned(snapshot,'9'):
+                self.assertTrue(accepts(PRODUCT,'Dramawave','90','c','ja'))
+                for mid,cid,lang in [('91','c','ja'),('90','a','ja'),('90','c','en')]:
+                    self.assertFalse(accepts(PRODUCT,'Dramawave',mid,cid,lang))
+            with recut_target.commissioned(snapshot,'8'):
+                self.assertFalse(accepts(PRODUCT,'Dramawave','90','c','ja'))
+        self.assertFalse(accepts(PRODUCT,'Dramawave','90','c','ja'))
+        self.assertTrue(accepts('Dramawave','Dramawave','90','c','ja'))
+
     def test_3_completed_days_and_views(self):
         self.assertEqual(recut_paid.window(date(2027,1,2),3),['2026-12-30','2026-12-31','2027-01-01'])
         path=self.root/'views'
