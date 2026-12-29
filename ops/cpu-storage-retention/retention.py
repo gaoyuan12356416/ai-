@@ -128,6 +128,7 @@ class Job:
         self.protected = collections.Counter()
         self.errors = []
         self.keep = {}
+        self.preview = []
         self.audit = None
         self.area = 'setup'
         self.freed = 0
@@ -178,6 +179,7 @@ class Job:
         self.record('plan', target, reason=reason, count=len(selected), bytes=amount)
         if not self.apply:
             self.stats[self.area].update(candidates=1, files=len(selected), bytes=amount)
+            self.preview.append(dict(path=target.relative_to(self.root).as_posix(), reason=reason))
             return
         count = total = 0
         try:
@@ -262,7 +264,7 @@ class Job:
                 self.issue(self.root, ex)
         return dict(start=self.start, end=int(time.time()), cutoff=int(self.cut),
                     mode='apply' if self.apply else 'preview', groups=self.stats, keep=self.keep,
-                    protected=self.protected, errors=self.errors, removed_bytes=self.freed,
+                    protected=self.protected, errors=self.errors, removed_bytes=self.freed, preview=self.preview,
                     free_before=start_free, free_after=disk(self.root))
 
 
@@ -556,10 +558,23 @@ def config_paths():
     return '\n'.join(parts)
 
 
+SKIP_TREES = {'storage-maintenance','root-storage-20260915','ai-public-links',
+              'fb-auto-post-public','codex-image-api/jobs','youtube-auto-publish/generation',
+              'tt-resource-discovery/snapshots','fb-page-current-20261123/history',
+              'codex-workers','codex/tasks','codex/workspaces','drama-nightly-publisher/evidence',
+              'pipeline-node-cpu/pipeline-dispatch', MR+'/sync-runs', *REPORTS}
+
+
+def backup_tree(rel):
+    # All historical release layouts put the first backup marker at or above
+    # directory four, or use a before/prior filename in a shallower directory.
+    if rel.name in {'__pycache__','node_modules','venv','.venv','overlay2','.codex'} or rel.name.endswith('.git'):
+        return False
+    path = rel.as_posix()
+    return path not in SKIP_TREES and (len(rel.parts)<=3 or bool(BACKUP.search(path)))
+
+
 def scan(job):
-    ignore = {'.git','__pycache__','node_modules','venv','.venv','overlay2'}
-    omit = {job.root/d for d in ('storage-maintenance','root-storage-20260915','ai-public-links',
-                                 'fb-auto-post-public', MR+'/sync-runs', *REPORTS)}
     dirs, found, links = [job.root], [], set()
     while dirs:
         parent = dirs.pop()
@@ -573,7 +588,7 @@ def scan(job):
                             except (RuntimeError, OSError):
                                 continue
                     elif e.is_dir(follow_symlinks=False):
-                        if (e.name not in ignore and Path(e.path) not in omit and
+                        if (backup_tree(Path(e.path).relative_to(job.root)) and
                                 (e.stat().st_dev if os.name=='posix' else Path(e.path).stat().st_dev) == job.device):
                             dirs.append(Path(e.path))
                     elif EXT.search(e.name) and e.is_file(follow_symlinks=False):
@@ -627,6 +642,10 @@ def databases(job):
                 continue
             key, cols, sample = inspect_db(p)
             if not sample:
+                # An already verified but empty sample table is never proof
+                # of common ownership. Preserve that copy unconditionally.
+                if proofs.get(rel) == list(s):
+                    job.keep.setdefault('db/'+key,rel)
                 job.skip(p,'empty-lineage')
                 continue
             groups[key].append((s[1],p,s,cols,sample))

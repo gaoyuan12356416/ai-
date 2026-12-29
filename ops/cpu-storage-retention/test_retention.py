@@ -189,6 +189,13 @@ class Cases(unittest.TestCase):
                 r.reports(self.job)
         self.assertTrue(all((p/'123.status.json').is_file() for p in folders))
 
+    def test_release_layouts(self):
+        for name in ('publish/fb/release/backup','publish/backups/revision/worker',
+                     'project/maintenance/20261103/backup','project/release/x'):
+            self.assertTrue(r.backup_tree(Path(name)))
+        for name in ('project/app/build/temp','codex-image-api/jobs','project/source.git'):
+            self.assertFalse(r.backup_tree(Path(name)))
+
     def test_newer_file_is_not_deleted(self):
         p=self.db('fresh')
         j=r.Job(self.root,self.state,True,time.time())
