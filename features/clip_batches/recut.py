@@ -65,16 +65,24 @@ def deliveries(db,bid):
             for r in db.execute("select * from recut_delivery where bid=? order by rowid",(bid,))]
 
 
-def start(store,who,cfg,day):
+def start(store,who,cfg,day,*,manual=False):
     platform=store.sources.cat.platform
     p=cfg['recut']
+    if manual:
+        check(p['source']==recut_rank.PAID and cfg['style']==recut_rank.STYLE,
+              'manual','单次执行仅支持按频道投放收入选材')
+        with store.db() as db:
+            prior=db.execute('select bid,stage from recut_run where template=? and day=?',
+                             (cfg['id'],day.isoformat())).fetchone()
+            if prior:
+                return dict(id=prior['bid'],stage=prior['stage'],existing=True)
     a=pub.actor_for(platform,who,p['channel'])
     actor=pub.public_actor(a)
     if p['channel']:
         check(pub.resolve(platform,who,cfg)['version']==cfg['destination']['version'],
               'changed','目标模板版本已变更，请编辑后保存',409)
     if p['source']==recut_rank.PAID:
-        return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day))
+        return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day),manual=manual)
     info=recut_rank.rank(cfg,day,*history(store,who,cfg,day))
     info['day']=day.isoformat()
     picks=info['picks']+info.pop('reserves')
@@ -196,7 +204,9 @@ def handoff(store,row):
         if pending and not sent: stage(store,bid,'制作入库中')
         elif not sent: stage(store,bid,'未取得有效入库回执')
         return
-    if not current['enabled'] or current['version']!=cfg['version']:
+    # A manual run is authorized only for its own immutable batch and version.
+    once=paid and cfg.get('recut_once') is True
+    if (not current['enabled'] and not once) or current['version']!=cfg['version']:
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
@@ -207,7 +217,7 @@ def handoff(store,row):
     key='dwcut_'+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
     with store.db(True) as db:
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
-        if not live['enabled'] or live['version']!=cfg['version']:return
+        if (not live['enabled'] and not once) or live['version']!=cfg['version']:return
         if paid:
             # Recheck in the same transaction even when the ready subset has changed.
             prior=[q for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])]

@@ -227,21 +227,26 @@ class Store:
             )
         return config
 
-    def _template(self, db, actor, tid, version):
+    def _template(self, db, actor, tid, version, *, manual_recut=False):
         config = json.loads(
             access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())["config"]
         )
         check(
-            config["enabled"] and config["version"] == version,
+            config["version"] == version and (config["enabled"] or (
+                manual_recut and config["style"] == recut_rank.STYLE
+                and config["recut"]["source"] == recut_rank.PAID
+                and owner(actor) == db.execute("SELECT owner FROM templates WHERE id=?", (tid,)).fetchone()[0]
+            )),
             "template_changed",
             "模板已停用或变更，请重新预览",
             409,
         )
         return config
 
-    def preview(self, actor, data, *, scheduled=False):
+    def preview(self, actor, data, *, scheduled=False, manual_recut=False):
         with self.db() as db:
-            config = self._template(db, actor, data.get("template_id"), data.get("version"))
+            config = self._template(db, actor, data.get("template_id"), data.get("version"),
+                                    manual_recut=scheduled and manual_recut)
         check(config["style"] != recut_rank.STYLE or scheduled, "scheduled", "每日二剪按选材计划运行")
         self.sources.product(actor, config["product_id"])
         if config["style"] == recut_rank.STYLE and config.get("destination"):
@@ -300,7 +305,10 @@ class Store:
             draft = db.execute("SELECT * FROM drafts WHERE token=? AND owner=?", (token, who)).fetchone()
             check(draft and draft["expires"] > time.time(), "expired", "请重新预览剧集范围和数量", 409)
             config = json.loads(draft["template"])
-            self._template(db, actor, config["id"], config["version"])
+            once = bool(recut and recut.get('manual') is True)
+            self._template(db, actor, config["id"], config["version"], manual_recut=once)
+            if once:
+                config['recut_once'] = True
             check((config['style']==recut_rank.STYLE) == bool(recut), "scheduled", "批次来源不匹配")
             if recut:
                 check(owner(actor)==db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0],

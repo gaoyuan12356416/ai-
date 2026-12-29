@@ -274,7 +274,7 @@ def get_inputs(request):
     return dict(channels=channels, candidates=[v for group in rows.values() for v in group],
                 profile_stale=bool(snapshot[1].get('stale')),profile_at=snapshot[1].get('generated_at'),
                 capacity=int(cfg.get('batch_material_account_limit',1)),
-                materials=total, start=window(day,3)[0], end=window(day,3)[-1],
+                materials=total, paid_count=len(paid), start=window(day,3)[0], end=window(day,3)[-1],
                 version=periods, metric_days=rules.metric_window_days, view_error=view_error)
 
 

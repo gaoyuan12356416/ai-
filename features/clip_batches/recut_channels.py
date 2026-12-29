@@ -118,8 +118,12 @@ def plan(cfg,who,day,cooling,generated):
     return allocate(inputs(cfg,who,day),cooling,generated)
 
 
-def start(store,actor,who,cfg,day,cooling,generated):
+def start(store,actor,who,cfg,day,cooling,generated,*,manual=False):
     data = inputs(cfg,who,day)
+    data['catalog_count'] = len({r['mid'] for r in data['candidates']})
+    data['matched_materials'] = len({m for a in data['channels'] for m in a['options']})
+    if manual:
+        data['manual'] = True
     omitted = set()
     while True:
         info = allocate(data,cooling,generated,omitted)
@@ -131,7 +135,7 @@ def start(store,actor,who,cfg,day,cooling,generated):
                     '、'.join(f'{k} {n}' for k,n in info['reasons'].items()),time.time()))
             return
         draft = store.preview(actor,dict(template_id=cfg['id'],version=cfg['version'],kind='material',
-                                rows=[dict(id=v['mid'],count=1) for v in info['picks']]),scheduled=True)
+                                rows=[dict(id=v['mid'],count=1) for v in info['picks']]),scheduled=True,manual_recut=manual)
         valid = {(str(t['id']),t['content_id'],t['language']):t['key'] for t in draft['items']
                  if not t.get('error') and t.get('count')==1}
         items = []

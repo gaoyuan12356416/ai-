@@ -126,6 +126,37 @@ class ChannelPlan(unittest.TestCase):
         cooling,generated=recut.history(self.store,owner(self.actor),cfg,when.date())
         self.assertIn(('ja','resource13'),cooling['rid'])
         self.assertEqual(generated,{'910','912','913'})
+    def test_manual_once_leaves_schedule_off_and_honors_later_edits(self):
+        def preview(cfg,kind,rows,**kwargs):
+            return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='ja' if r['id']=='13' else 'en',
+                         episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',error='') for r in rows]
+        self.store.sources.preview.side_effect=preview
+        cfg=self.store.save(self.actor,self.cfg)
+        day=datetime.now(TZ).date()
+        with self.assertRaises(Fault):
+            self.store.preview(self.actor,dict(template_id=cfg['id'],version=cfg['version'],manual_recut=True),scheduled=True)
+        result=recut.start(self.store,owner(self.actor),cfg,day,manual=True)
+        repeated=recut.start(self.store,owner(self.actor),cfg,day,manual=True)
+        self.assertEqual(result['id'],repeated['id'])
+        self.assertTrue(repeated['existing'])
+        recut.due(self.store,datetime.now(TZ)+timedelta(days=1))
+        with self.store.db() as db:
+            self.assertEqual(db.execute('select count(*) from batches').fetchone()[0],1)
+            row=dict(db.execute('''select r.*,b.config,b.owner,t.config as current from recut_run r
+              join batches b on r.bid=b.id join templates t on r.template=t.id''').fetchone())
+        self.assertEqual(cfg,json.loads(row['current']))
+        self.assertFalse(cfg['enabled'])
+        self.assertTrue(json.loads(row['config'])['recut_once'])
+        info=json.loads(row['info'])
+        self.assertEqual((info['catalog_count'],info['matched_materials']),(4,4))
+        ready=[['999','show13',ch.commission(info['picks'][0])]]
+        with patch.object(recut,'eligible',return_value=(ready,0,0)),patch.object(pub,'submit',return_value={}) as submit:
+            recut.handoff(self.store,dict(row,current=packed(dict(cfg,version=2))))
+            submit.assert_not_called()
+            recut.handoff(self.store,row)
+            recut.handoff(self.store,row)
+            submit.assert_called_once()
+
     def test_product_restriction_cannot_escape_one_channel(self):
         from clip_batches.dw_clip_pool import PRODUCT
         entry=dict(material_id='90',content_id='c',language='ja')
