@@ -1,0 +1,142 @@
+"""Daily per-channel selection, idempotency and verified destination tests."""
+from datetime import datetime, timedelta, date
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'features'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops/clip-batches/dw-channel'))
+from ai_video_editing.runtime import Fault, owner, packed
+from ai_video_editing import youtube_material
+from clip_batches import recut, recut_channels as ch, recut_paid, recut_publish as pub
+from clip_batches.store import Store, TZ, normalize
+import recut_target
+
+def item(mid,income,views=None,lang='en'):
+    return dict(mid=mid,cid='show'+mid,rid='resource'+mid,revenue=str(income),views=views,
+                language=lang,title=mid,spend='480',d0='51')
+
+def target(aid,*options,lang='en'):
+    return dict(id=aid,name=aid,language=lang,maximum=1199,reason='',options=list(options))
+
+def options():
+    return dict(candidates=[item('12',2,999),item('11',10,2),item('10',10,10),item('13',12,0,'ja')],
+                channels=[target('a','11','10','12'),target('b','10'),target('c','13',lang='ja'),
+                          dict(target('d'),reason='无可用画像')],capacity=1,metric_days=1)
+
+class ChannelPlan(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        self.actor=dict(user_id='a',tenant_key='t',admin=False,name='QA')
+        self.store=Store(self.root/'db',Mock())
+        self.store.sources.product.return_value=dict(name='social')
+        youtube_material.setup(self.store)
+        self.cfg=dict(name='top',style='dw_recut',enabled=False,mode='independent',catalog='dramawave',
+                      languages=['en'],min_seconds=600,max_seconds=1200,distribution='total',product_id=3214,
+                      free_only=False,intake='auto',recut=dict(channel='x',template='2',source='paid_top',
+                      window=7,daily=1,trials=0),destination_version=4)
+        self.dest=dict(id='2',name='X',version=4,maximum=1199)
+        self.cooling={'mid':set(),'rid':set()}
+        for module,key,value in [(pub,'actor_for',self.actor),(pub,'resolve',self.dest),(ch,'inputs',options())]:
+            mock=patch.object(module,key,return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+    def test_rank_filters_capacity_and_language(self):
+        r=ch.allocate(options(),self.cooling,set())
+        self.assertEqual(r['matched'],3)
+        self.assertEqual([(p['mid'],p['accounts']) for p in r['picks']],[('13',['c']),('10',['b']),('11',['a'])])
+        self.assertEqual(r['reasons'],{'无可用画像':1})
+        data=dict(options(),capacity=2)
+        self.assertEqual(ch.allocate(data,self.cooling,set())['picks'][1]['accounts'],['a','b'])
+        self.cooling['rid']={('en','resource11'),('en','resource13')}
+        self.assertEqual({v['mid'] for v in ch.allocate(data,self.cooling,{'10'})['picks']},{'12','13'})
+        self.assertEqual(ch.allocate(data,self.cooling,{'10'},['13'])['matched'],1)
+    def test_augment_and_ties(self):
+        data=dict(options(),channels=[target('a','10','11'),target('b','10','12'),target('c','12')])
+        r=ch.allocate(data,self.cooling,set())
+        self.assertEqual([v.get('mid') for v in r['channels']],['11','10','12'])
+        self.assertEqual([v['mid'] for v in sorted([item('9','10'),item('6','10',0),item('5','10',0),
+                            item('8','10.000001')],key=ch.order)],['8','5','6','9'])
+    def test_scope_and_read_only(self):
+        cfg=normalize(self.cfg)
+        self.assertEqual((cfg['languages'],cfg['recut']['window']),([],3))
+        with self.assertRaises(Fault):
+            normalize(dict(self.cfg,recut=dict(self.cfg['recut'],channel='fb')))
+        with self.assertRaises(Fault):
+            recut.preview(self.store,self.actor,dict(self.cfg,destination_version=3))
+        r=recut.preview(self.store,self.actor,self.cfg)
+        self.assertEqual(r['matched'],3)
+        with self.store.db() as db:
+            for table in ('batches','recut_run','drafts','recut_delivery'):
+                self.assertEqual(db.execute('select count(*) from '+table).fetchone()[0],0)
+    def test_binding_and_late_completion(self):
+        def preview(cfg,kind,rows,**kwargs):
+            return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='ja' if r['id']=='13' else 'en',
+                    episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',
+                    error='missing' if r['id']=='11' else '') for r in rows]
+        self.store.sources.preview.side_effect=preview
+        when=(datetime.now(TZ)+timedelta(days=1)).replace(hour=12)
+        cfg=self.store.save(self.actor,dict(self.cfg,enabled=True))
+        recut.due(self.store,when)
+        recut.due(self.store,when)
+        with self.store.db(True) as db:
+            row=db.execute("""select r.*,b.config,b.owner,t.config as current from recut_run r
+              join batches b on r.bid=b.id join templates t on r.template=t.id""").fetchone()
+            self.assertEqual(db.execute('select count(*) from batches').fetchone()[0],1)
+            self.assertEqual(json.loads(row['info'])['skipped'],['11'])
+            for t in db.execute('select id,target from targets').fetchall():
+                v=json.loads(t['target'])
+                mid=v['input_id']
+                self.assertEqual(v['channel_max_seconds'],1199)
+                db.execute("insert into outputs(id,target,output,intake) values(?,?,?,'sent')",
+                    (mid,t['id'],packed(dict(status='ready'))))
+                db.execute('update targets set done=1 where id=?',(t['id'],))
+                snap=dict(drama=dict(product='dramawave',content_id=v['content_id'],language=v['language'],product_id=3214),
+                          request=dict(app_id=3214,content_id=v['content_id']))
+                db.execute("""insert into ai_youtube_final_material(task_id,owner,version,sha256,snapshot,state,
+                  material_id,receipt_id,created) values(?,'a',1,'sha',?,?,?,'r',0)""",
+                  (mid,packed(snap),'ready' if mid=='10' else 'queued','9'+mid))
+        with patch.object(pub,'submit',side_effect=TimeoutError()) as submit:
+            recut.handoff(self.store,row)
+            recut.handoff(self.store,row)
+            self.assertEqual(submit.call_count,1)
+            with self.store.db(True) as db:
+                db.execute("update ai_youtube_final_material set state='ready'")
+            recut.handoff(self.store,row)
+            recut.handoff(self.store,row)
+            self.assertEqual(submit.call_count,2)
+            delivered=[p for call in submit.call_args_list for p in call.args[-1]]
+            self.assertEqual({p[0]:p[2]['accounts'] for p in delivered},{'910':['b'],'912':['a'],'913':['c']})
+            self.assertEqual(ch.unclaimed([['989','other',delivered[0][2]]],delivered),[])
+            frozen=recut_target.assignments(delivered,{'account_ids':['a','b','c']})
+            self.assertEqual(frozen['b']['material_id'],'910')
+            with self.assertRaises(ValueError):
+                recut_target.assignments(delivered,{'account_ids':['a','b']})
+            with self.assertRaises(ValueError):
+                recut_target.assignments(delivered+delivered,{'account_ids':['a','b','c']})
+            self.assertEqual(recut_target.narrow({'clip_targets':frozen},NS(account_id='a'),
+                [NS(material_id=m) for m in ['910','912']],'material_id'),[NS(material_id='912')])
+        cooling,generated=recut.history(self.store,owner(self.actor),cfg,when.date())
+        self.assertIn(('ja','resource13'),cooling['rid'])
+        self.assertEqual(generated,{'910','912','913'})
+    def test_3_completed_days_and_views(self):
+        self.assertEqual(recut_paid.window(date(2027,1,2),3),['2026-12-30','2026-12-31','2027-01-01'])
+        path=self.root/'views'
+        db=sqlite3.connect(path)
+        db.executescript("""
+          create table posts(post_id,product,catalog,namespace,content_id,material_id,published_at);
+          create table counter_day(post_id,metric,day,value);
+          insert into posts values(1,'Dramawave','dramawave','ads_custom_source','c','1','2026-12-25'),
+           (2,'Dramawave','dramawave','ads_custom_source','c','2','2026-12-29 16:00:00'),
+           (3,'Dramawave','dramawave','ads_custom_source','c','3','2026-12-26');
+          insert into counter_day values(1,'views','2026-12-29',12),(1,'views','2027-01-01',25),
+              (2,'views','2027-01-01',14),(3,'views','2027-01-01',1000);""")
+        db.close()
+        self.assertEqual(recut_paid.views(date(2027,1,2),path),{('c','1'):13,('c','2'):14})

@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta
 
 from ai_video_editing.runtime import check,owner,packed
-from . import recut_publish as pub, recut_rank
+from . import recut_publish as pub, recut_rank, recut_channels
 from .store import TZ, normalize
 
 LOG=logging.getLogger('dw-clip-daily')
@@ -20,13 +20,16 @@ def history(store,who,cfg,day):
     p=cfg['recut']
     cooling={'mid':set(),'rid':set()}
     with store.db() as db:
-        for r in db.execute("""select r.day,r.info from recut_run r join batches b on b.id=r.bid
-                where b.owner=? and r.day>=? and r.day<=? and json_extract(b.config,'$.languages[0]')=?""",
+        for r in db.execute("""select r.day,r.info,json_extract(b.config,'$.languages[0]') lang from recut_run r join batches b on b.id=r.bid
+                where b.owner=? and r.day>=? and r.day<=?""",
                 (who,(day-timedelta(days=max(p['resource_days'],p['parent_days']))).isoformat(),
-                 day.isoformat(),cfg['languages'][0])):
+                 day.isoformat())):
             age=(day-datetime.fromisoformat(r['day']).date()).days
             for v in json.loads(r['info'])['picks']:
-                if age<p['resource_days']:cooling['rid'].add(v['rid'])
+                lang=v.get('language') or r['lang']
+                if cfg['languages'] and lang not in cfg['languages']:continue
+                if age<p['resource_days']:
+                    cooling['rid'].add(v['rid'] if cfg['languages'] else (lang,v['rid']))
                 if age<p['parent_days']:cooling['mid'].add(v['mid'])
         generated={r[0] for r in db.execute("""select m.material_id from ai_youtube_final_material m
             join outputs o on m.task_id=o.id join targets t on t.id=o.target join recut_run r on t.batch=r.bid
@@ -39,6 +42,11 @@ def preview(store,actor,data):
     check(config['style']==recut_rank.STYLE,'style','请选择每日二剪')
     store.sources.product(actor,3214)
     now=datetime.now(TZ).date()
+    if config['recut']['source']==recut_rank.PAID:
+        dest=pub.resolve(store.sources.cat.platform,owner(actor),config)
+        check(data.get('destination_version')==dest['version'],'changed','目标模板版本已变更，请刷新后重试',409)
+        config['destination']=dest
+        return recut_channels.plan(config,owner(actor),now,*history(store,owner(actor),config,now))
     result=recut_rank.rank(config,now,*history(store,owner(actor),config,now))
     result.pop('reserves',None)
     return result
@@ -65,6 +73,8 @@ def start(store,who,cfg,day):
     if p['channel']:
         check(pub.resolve(platform,who,cfg)['version']==cfg['destination']['version'],
               'changed','目标模板版本已变更，请编辑后保存',409)
+    if p['source']==recut_rank.PAID:
+        return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day))
     info=recut_rank.rank(cfg,day,*history(store,who,cfg,day))
     info['day']=day.isoformat()
     picks=info['picks']+info.pop('reserves')
@@ -115,7 +125,7 @@ def due(store,now):
                 values(?,?,?,'{}','选材待重试',?,?)""",(cfg['id'],today.isoformat(),cfg['version'],reason(exc),time.time()))
 
 
-def eligible(store,bid):
+def eligible(store,bid,assignments=None):
     with store.db() as db:
         rows=db.execute("""select t.target,t.done,t.error,o.id,o.output,o.intake,m.state,m.snapshot,
                m.material_id,m.receipt_id,m.sha256,m.version from targets t left join outputs o on o.target=t.id
@@ -134,7 +144,14 @@ def eligible(store,bid):
                     drama['content_id']==target['content_id']==snap['request']['content_id'] and
                     drama['language']==target['language'] and mid.isdigit() and int(mid)>0
                     and mid!=target['input_id'] and json.loads(r['output'])['status']=='ready'):
-                if [mid,drama['content_id']] not in pairs:pairs.append([mid,drama['content_id']])
+                pair=[mid,drama['content_id']]
+                if assignments is not None:
+                    item=assignments.get(target['input_id'])
+                    if not item or item['cid']!=pair[1] or item['language']!=target['language']:
+                        bad+=1
+                        continue
+                    pair.append(recut_channels.commission(item))
+                if pair not in pairs:pairs.append(pair)
             else:bad+=1
         elif not r['done'] or r['intake']=='pending' or (r['intake']=='sent' and r['state'] not in ('failed','unknown')):
             pending+=1
@@ -162,14 +179,19 @@ def handoff(store,row):
     p=cfg['recut']
     platform=store.sources.cat.platform
     lane,tid=p['channel'],p['template']
-    pairs,pending,bad=eligible(store,bid)
+    paid=p['source']==recut_rank.PAID
+    assignments={v['mid']:v for v in json.loads(row['info'])['picks']} if paid else None
+    pairs,pending,bad=eligible(store,bid,assignments)
     if not lane:
         stage(store,bid,'制作中' if pending else ('入库完成' if not bad else '部分未入库'))
         return
     with store.db() as db:
         orders=db.execute('select * from recut_delivery where bid=?',(bid,)).fetchall()
-    sent={m for r in orders for m,c in json.loads(r['pairs'])}
+    prior=[q for r in orders for q in json.loads(r['pairs'])]
+    sent={q[0] for q in prior}
     ready=[q for q in pairs if q[0] not in sent]
+    if paid:
+        ready=recut_channels.unclaimed(ready,prior)[:200]
     if not ready:
         if pending and not sent: stage(store,bid,'制作入库中')
         elif not sent: stage(store,bid,'未取得有效入库回执')
@@ -178,7 +200,7 @@ def handoff(store,row):
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
-    if pending and time.time()-row['updated']<3600:return
+    if not paid and pending and time.time()-row['updated']<3600:return
     a=pub.actor_for(platform,who,lane)
     version=cfg['destination']['version']
     check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
@@ -186,6 +208,10 @@ def handoff(store,row):
     with store.db(True) as db:
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
         if not live['enabled'] or live['version']!=cfg['version']:return
+        if paid:
+            # Recheck in the same transaction even when the ready subset has changed.
+            prior=[q for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])]
+            if recut_channels.unclaimed(ready,prior)!=ready:return
         # Persist the exact intent before any network call. No time-based unlock, including after a crash.
         if not db.execute("""insert or ignore into recut_delivery(op,bid,pairs,state,result,updated)
                 values(?,?,?,'核对中','{}',?)""",(key,bid,packed(ready),time.time())).rowcount:return
@@ -212,7 +238,7 @@ def reconcile(store,row):
     elif not final:
         label='发布处理中'
     elif rec['published']:
-        label='已发布'
+        label='部分发布' if rec['published']<rec.get('targets',0) else '已发布'
     elif state in ('failed','rejected','canceled','cancelled'):
         label='发布失败'
     else:

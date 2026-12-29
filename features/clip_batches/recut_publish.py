@@ -86,6 +86,10 @@ def templates(platform, who, lane):
             limits.append('社媒排名前 '+str(percent)+'%')
         r.update(id=str(r['id']), active=bool(r['active']), limits=limits,
                  minimum=rule.get('duration_min_seconds'),maximum=rule.get('duration_max_seconds'))
+        if lane=='x':
+            r.update(accounts=len(set(map(str,cfg['account_ids']))),
+                     capacity=int(cfg.get('batch_material_account_limit',1)),
+                     metric_days=int(cfg.get('metric_window_days',7)))
         result.append(r)
     return result
 
@@ -186,8 +190,23 @@ def receipt(lane, tid, key, pairs, who):
     run=row['run_id']
     result=dict(plan=row['id'],run=run or '',state=row['state'],published=0,unknown=0,matched=0,
                 error=row.get('error_code') or '')
+    bindings={}
+    if lane=='x' and len(pairs[0])==3:
+        bindings={aid:(mid,cid) for mid,cid,details in pairs for aid in details['accounts']}
+        result['targets']=len(bindings)
     if not run:
         return result
+    if bindings:
+        tasks_by_account=read(DB['x'],"""select account_id,material_id,content_id,status,unknown_outcome
+                   from x_auto_task where run_id=? and template_id=?""",(run,tid))
+        seen=set()
+        for task in tasks_by_account:
+            aid=str(task['account_id'])
+            if (aid in seen or aid not in bindings or (task['material_id'] and
+                    (str(task['material_id']),task['content_id'])!=bindings[aid])):
+                return dict(result,unknown=1,state='attention_required',error='频道与指定成片不一致，需核对原任务')
+            seen.add(aid)
+        result['skipped']=sum(t['status'] in ('skipped','no_candidate','failed','canceled','cancelled') for t in tasks_by_account)
     k=lane
     table=k+'_auto_task'
     post='graph_post_id' if k=='fb' else 'publish_id'
@@ -202,21 +221,23 @@ def receipt(lane, tid, key, pairs, who):
         from {table} t where t.run_id=? and t.template_id=? and t.material_id in ({','.join('?' for i in expected)})""",
         [run,tid]+expected)[0]
     if k=='x' and counts['published']:
-        tasks=read(DB[k],f"""select t.execution_queue_id q,t.execution_log_id l,t.publish_id p,t.material_id m
+        tasks=read(DB[k],f"""select t.execution_queue_id q,t.execution_log_id l,t.publish_id p,t.material_id m,t.account_id a
              from x_auto_task t where t.run_id=? and t.template_id=? and {cond}
              and t.material_id in ({','.join('?' for i in expected)})""",[run,tid]+expected)
         proof=set()
         for i in range(0,len(tasks),400):
             ids=[r['l'] for r in tasks[i:i+400]]
-            ledger=read(ROOT/'x-tag-publisher/posts.sqlite3',f"""select l.queue_id q,l.id l,l.x_post_id p,q.material_id m
+            ledger=read(ROOT/'x-tag-publisher/posts.sqlite3',f"""select l.queue_id q,l.id l,l.x_post_id p,q.material_id m,q.account_id a
                 from x_post_publish_log l join x_post_queue q on l.queue_id=q.id where l.status='published'
-                and l.unknown_outcome=0 and l.id in ({','.join('?' for n in ids)})""",ids)
-            proof.update(tuple(str(v[k]) for k in 'qlpm') for v in ledger)
-        counts['published']=len({r['p'] for r in tasks if tuple(str(r[k]) for k in 'qlpm') in proof})
+                and l.unknown_outcome=0 and l.account_id=q.account_id and l.id in ({','.join('?' for n in ids)})""",ids)
+            proof.update(tuple(str(v[k]) for k in 'qlpma') for v in ledger)
+        counts['published']=len({r['p'] for r in tasks if tuple(str(r[k]) for k in 'qlpma') in proof})
     progress=read(DB[k],f"select status from {k}_auto_run where id=? and template_id=?",(run,tid))
     if progress:result['state']=progress[0]['status']
     claimed=read(DB[k],f"""select count(distinct t.{post}) n from {table} t where t.run_id=? and t.template_id=?
           and t.status='published' and t.unknown_outcome=0 and t.material_id in ({','.join('?' for i in expected)})""",
           [run,tid]+expected)[0]['n']
+    if bindings:
+        counts['unknown'] = max(counts['unknown'],sum(bool(t['unknown_outcome']) or t['status']=='unknown' for t in tasks_by_account))
     counts['unknown']+=max(0,claimed-counts['published'])
     return dict(result,**counts)

@@ -11,6 +11,7 @@ from ai_video_editing.runtime import check
 
 ROOT = Path('/mnt/data-disk/social-material-effects')
 STYLE = "dw_recut"
+PAID = "paid_top"
 DEFAULT = dict(time='11:30', source='facebook', window=7, mature=2, paid=3, pages=10, posts=3,
                floor=0, multiple=1, revenue=0, daily=3, trials=1, resource_days=14, parent_days=30,
                overlap=80, hook_score=80, channel='', template='')
@@ -24,19 +25,26 @@ def normalize(data, config):
     incoming = data.get('recut')
     check(isinstance(incoming, dict), 'recut_params', '请填写每日二剪参数')
     p = {k: incoming.get(k, v) for k, v in DEFAULT.items()}
+    paid = p['source'] == PAID
+    if paid:
+        check(p['channel']=='x', 'recut_channel', '按频道选投放 TOP 需要绑定 X 画像模板')
+        for key in ('daily','trials','posts','paid','pages','floor','multiple','revenue','mature'):
+            p[key] = DEFAULT[key]
+        p['window'] = 3
+        config['languages'] = []
     for k, (low, high) in LIMITS.items():
         types = (int, float) if k in ('floor', 'multiple', 'revenue') else (int,)
         check(type(p[k]) in types and low <= p[k] <= high, 'recut_params', f'{k} 范围为 {low}–{high}')
     check(isinstance(p['time'], str) and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', p['time']),
           'recut_time', '请设置北京时间 HH:MM')
-    check(p['source'] in ('facebook','x') and p['trials'] <= p['daily'],
+    check(p['source'] in ('facebook','x',PAID) and p['trials'] <= p['daily'],
           'recut_range', '请选择效果来源，探索数不得大于每日条数')
     check(p['channel'] in ('', 'fb','x','tt') and isinstance(p['template'], str) and
           ((p['channel'] and re.fullmatch('[1-9][0-9]{0,17}', p['template'])) or
            (not p['channel'] and not p['template'])), 'recut_channel', '请选择一个发布平台及其模板，或仅制作')
     check(config['mode']=='independent' and config['distribution']=='total' and
-          config['catalog']=='dramawave' and len(config['languages'])==1 and
-          config['intake']=='auto' and config['free_only'] is False, 'recut_mode', '每日二剪仅限单语种 DramaWave 独立剪辑及自动入库')
+          config['catalog']=='dramawave' and (paid or len(config['languages'])==1) and
+          config['intake']=='auto' and config['free_only'] is False, 'recut_mode', '请使用 DramaWave 独立剪辑和自动入库，普通模式需选择一个语种')
     check(config['product_id']==3214, 'recut_product',
           '每日二剪仅入 3214 社媒专用素材库')
     config.update(recut=p, default_count=1)

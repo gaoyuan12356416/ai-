@@ -331,6 +331,9 @@ class Store:
                 target = dict(
                     row, input_id=row["id"], key=row["source_key"], id=ident("t_"), count=v["count"]
                 )
+                if recut and config['recut']['source']==recut_rank.PAID:
+                    pick=next(v for v in recut['picks'] if v['mid']==row['id'])
+                    target['channel_max_seconds']=pick['maximum']
                 db.execute(
                     "INSERT INTO targets(id,batch,target) VALUES(?,?,?)",
                     (target["id"], bid, packed(target)),

@@ -312,6 +312,8 @@ class Engine:
         runtime.check(actor.get("user_id"), "login_required", "缺少剪辑任务发起人", 401)
         actor = dict(actor, tenant_key=str(actor.get("tenant_key") or ""), user_id=str(actor["user_id"]))
         episodes = sorted(set(target["episodes"]))
+        if config["style"] == "dw_recut" and target.get("channel_max_seconds"):
+            config = dict(config, max_seconds=min(config["max_seconds"], target["channel_max_seconds"]))
         count = target["count"]
         identity = _digest(
             [runtime.owner(actor), target["id"], target["catalog"], target["key"], episodes, count, config]

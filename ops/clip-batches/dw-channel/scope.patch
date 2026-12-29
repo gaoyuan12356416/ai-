@@ -1,0 +1,38 @@
+--- a/features/x_tag_publish/candidate_pool.py
++++ b/features/x_tag_publish/candidate_pool.py
+@@ -74 +74,5 @@
+-                    if set(pools.allowed_content(frozen)) - {c for m,c in pairs}:
++                    from .recut_target import assignments
++                    targets = assignments(pairs,template.config)
++                    if targets:
++                        frozen['clip_targets'] = targets
++                    if set(pools.allowed_content(frozen)) - {v[1] for v in pairs}:
+@@ -79,0 +84,2 @@
++            if frozen.get('clip_targets'):
++                frozen['account_ids'] = list(frozen['clip_targets'])
+--- a/features/x_tag_publish/selection.py
++++ b/features/x_tag_publish/selection.py
+@@ -8,0 +9 @@
++from . import recut_target
+@@ -52,0 +54,2 @@
++            if context.get('clip_parent'):
++                snapshot['clip_parent'] = context['clip_parent']
+@@ -95,0 +99 @@
++            rows = recut_target.narrow(pool,request,rows,'content_id')
+@@ -144,0 +149,10 @@
++        commission = ((request.candidate_pool or {}).get('clip_targets') or {}).get(str(request.account_id))
++        if commission:
++            from .policy import catalog_labels
++            context['catalog'] = catalog_labels(self.source, candidates)
++            kept = [d for d in candidates if not match_reason(decision,
++                    context['catalog'].get((d.content_id,language(d.language))))]
++            if not kept:
++                rejection_counts['clip_profile_mismatch'] = 1
++            context['clip_parent'] = commission
++            return kept
+@@ -166,0 +181 @@
++            rows = recut_target.narrow(pool,request,rows,'material_id')
+@@ -209,2 +224 @@
+-                    from features.dw_clip_pool import PRODUCT
+-                    request = replace(request, rules=replace(request.rules, material_products=(PRODUCT,)))
++                    request = recut_target.restrict(request,frozen['candidate_pool'])

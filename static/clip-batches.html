@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261228-daily3"></script>
+  <script defer src="/clip-batches.js?v=20261229-channel1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -102,12 +102,19 @@
         <fieldset class="grid"><legend>每日计划</legend>
           <label class="field">制作时间（北京时间）<input id="cutTime" type="time" required></label>
           <label class="check"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
-          <label class="field">效果数据<select id="cutSource"><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
-          <label class="field">素材语言<select id="cutLang" required></select></label>
+          <label class="field">选材方式<select id="cutSource"><option value="paid_top">投放收入 TOP · 每频道 1 条</option><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
+          <label class="field" id="cutLangField">素材语言<select id="cutLang" required></select></label>
+          <div class="field" id="cutAutoLang" hidden>素材语言<strong>跟随各频道设置</strong></div>
           <div class="meta full" id="cutNext"></div>
         </fieldset>
         <fieldset class="grid" id="cutRules"></fieldset>
-        <div class="meta">按 UTC 发帖日及随后 N 个自然日统计收入。剔除最高收入账号后，剩余每帖均收须达到下限并超过所设倍数的全样本均收。设为 0 可取消该项限制。覆盖不足的合格素材仅占探索名额，探索不足时由主选补齐。</div>
+        <div class="meta" id="cutLegacy">按 UTC 发帖日及随后 N 个自然日统计收入。剔除最高收入账号后，剩余每帖均收须达到下限并超过所设倍数的全样本均收。设为 0 可取消该项限制。覆盖不足的合格素材仅占探索名额，探索不足时由主选补齐。</div>
+        <fieldset class="grid" id="cutPaid" hidden>
+          <legend>每频道选 1 条</legend>
+          <div class="field">统计范围<strong>近 3 个完整自然日（北京）</strong></div>
+          <div class="field">排名依据<strong>投放 D0 总收入从高到低</strong></div>
+          <div class="meta full">先匹配语言、受众、题材及模板条件。收入相同优先近 3 天 X 播放量高的素材。同一成片达到频道上限后顺延，缺画像或无合格素材时跳过该频道。</div>
+        </fieldset>
         <fieldset class="grid" id="cutControl"></fieldset>
         <fieldset class="grid"><legend>成片与发布</legend>
           <label class="field">最短时长（分钟）<input id="cutMin" type="number" min="10" max="30" required></label>
@@ -116,7 +123,7 @@
           <label class="field">爆款素材发布<select id="cutLane">
             <option value="">仅制作入库</option><option value="fb">Facebook（FB）</option>
             <option value="tt">TikTok（TT）</option><option value="x">X</option></select></label>
-          <label class="field">自动发布模板<select id="cutDest"></select></label>
+          <label class="field">目标发布模板<select id="cutDest"></select></label>
           <div class="meta full" id="cutHint"></div>
         </fieldset>
         <div id="cutEstimate" aria-live="polite" class="stack"></div>
