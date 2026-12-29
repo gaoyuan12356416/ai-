@@ -2,6 +2,8 @@
   "use strict";
 
   const ui = window.XAutoPublish;
+  const HOUR_MS = 60 * 60 * 1000;
+  const DAY_MS = 24 * HOUR_MS;
   const templateId = ui.pageIdFromQuery("id");
   document.title = `${templateId ? "编辑" : "创建"} X 标签画像自动发布模板 - AI自动后台`;
   ui.setText(ui.byId("pageTitle"), `${templateId ? "编辑" : "创建"} X 标签画像自动发布模板`, "");
@@ -35,6 +37,7 @@
   const state = {
     accounts: [],
     accountMetrics: new Map(),
+    authTimeNotice: "正在读取授权时间…",
     accountsLoaded: false,
     accountsLoading: false,
     accountLoadError: "",
@@ -140,6 +143,23 @@
       ?? item.followers_count ?? item.public_metrics?.followers_count);
   }
 
+  function authorizationAgeMs(item, now) {
+    const account = state.accountMetrics.get(accountId(item)) ?? item;
+    if (account.app_authorization_status === "pending") return null;
+    const first = Date.parse(account.first_authorized_at);
+    return first <= now ? now - first : null;
+  }
+
+  function authorizationAgeText(age) {
+    if (age === null) return "授权时长 —";
+    if (age < HOUR_MS) return "已授权不足 1 小时";
+    const days = Math.floor(age / DAY_MS);
+    const hours = Math.floor(age % DAY_MS / HOUR_MS);
+    if (!days) return `已授权 ${hours} 小时`;
+    if (hours) return `已授权 ${days} 天 ${hours} 小时`;
+    return age % DAY_MS ? `已授权超过 ${days} 天` : `已授权 ${days} 天`;
+  }
+
   function metricRange(prefix) {
     return ["Min", "Max"].map(suffix => optionalNumber(ui.byId(prefix + suffix).value));
   }
@@ -156,13 +176,15 @@
     try {
       const payload = await ui.api("/api/admin/x-accounts", { signal: controller.signal });
       state.accountMetrics = new Map(ui.readItems(payload, ["items", "accounts"]).map(item => [accountId(item), item]));
+      state.authTimeNotice = "";
       const meta = ui.objectValue(payload.operating_stats_meta);
       const stamp = meta.generated_at_utc ? ` · 更新于 ${ui.formatTime(meta.generated_at_utc)}` : "";
       const availability = meta.status === "stale" ? " · 收入缓存已过期，当前按上次数据筛选" : meta.status === "missing" ? " · 收入数据待刷新" : "";
-      ui.setText(ui.byId("accountMetricsStatus"), `沿用 X 账号列表的累计收入（美元）及粉丝量${stamp}${availability}。范围含边界，留空不限；无数据账号不参与对应区间筛选。`, "");
+      ui.setText(ui.byId("accountMetricsStatus"), `授权时长仅统计当前已授权账号，从首次授权起算，按 24 小时计一天。收入和粉丝量范围含边界${stamp}${availability}。留空不限，缺少对应数据的账号不参与该项筛选。`, "");
     } catch (_) {
       state.accountMetrics.clear();
-      ui.setText(ui.byId("accountMetricsStatus"), "收入和粉丝数据暂不可用，可继续选择账号；刷新页面后重试。无数据不按 0 处理。", "");
+      state.authTimeNotice = "授权时间暂不可用，请清空天数或刷新页面重试。";
+      ui.setText(ui.byId("accountMetricsStatus"), "收入、粉丝量和授权时间暂不可用，仍可手动选择账号。请刷新页面重试。", "");
     } finally {
       clearTimeout(timeout);
       renderAccounts();
@@ -194,10 +216,20 @@
     const membershipFilter = ui.byId("accountMembershipFilter").value;
     const revenueRange = metricRange("accountRevenue");
     const followersRange = metricRange("accountFollowers");
+    const daysInput = ui.byId("accountAuthDays");
+    const authDays = optionalNumber(daysInput.value);
+    const now = Date.now();
     const invalidRange = [revenueRange, followersRange].some(([min, max]) => min !== null && max !== null && min > max);
+    const filterNotice = !daysInput.validity.valid ? "授权天数请输入 0 或正整数。"
+      : invalidRange ? "最低值不能大于最高值，请调整筛选范围。"
+      : authDays !== null ? state.authTimeNotice : "";
     const visible = state.accounts.filter(item => {
-      if (invalidRange || !withinRange(accountMetric(item, "revenue"), revenueRange)
+      if (filterNotice || !withinRange(accountMetric(item, "revenue"), revenueRange)
         || !withinRange(accountMetric(item, "followers"), followersRange)) return false;
+      if (authDays !== null) {
+        const age = authorizationAgeMs(item, now);
+        if (age === null || age <= authDays * DAY_MS) return false;
+      }
       const subscription = accountSubscription(item);
       const membership = ["basic", "premium", "premium_plus"].includes(subscription)
         ? "member" : (subscription === "none" ? "non_member" : "unknown");
@@ -213,10 +245,10 @@
       return (left - right) * (sortDirection === "asc" ? 1 : -1);
     });
     const visibleSelected = visible.filter(item => state.selectedAccountIds.has(accountId(item))).length;
-    ui.setText(ui.byId("accountResultCount"), invalidRange ? "最低值不能大于最高值，请调整筛选范围。"
-      : `显示 ${visible.length} / ${state.accounts.length} 个账号，当前结果已选 ${visibleSelected} 个；共已选 ${selectedListedIds().length} 个（含筛选外账号）。`, "");
+    ui.setText(ui.byId("accountResultCount"), filterNotice ||
+      `显示 ${visible.length} / ${state.accounts.length} 个账号，当前结果已选 ${visibleSelected} 个；共已选 ${selectedListedIds().length} 个（含筛选外账号）。`, "");
     if (!visible.length) {
-      list.appendChild(ui.element("div", { className: "empty", text: invalidRange ? "请调整筛选范围。" : "没有匹配的账号。" }));
+      list.appendChild(ui.element("div", { className: "empty", text: filterNotice ? "已选账号会保留。" : "没有匹配的账号。" }));
       updateSummary();
       updateAccountRefreshButton();
       return;
@@ -243,6 +275,7 @@
       const revenue = accountMetric(item, "revenue"), followers = accountMetric(item, "followers");
       metrics.appendChild(ui.element("span", { text: `累计收入 ${revenue === null ? "—" : "$" + revenue.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` }));
       metrics.appendChild(ui.element("span", { text: `粉丝 ${followers === null ? "—" : followers.toLocaleString("zh-CN")}` }));
+      metrics.appendChild(ui.element("span", { text: authorizationAgeText(authorizationAgeMs(item, now)) }));
       details.appendChild(metrics);
       const meta = ui.element("div");
       meta.appendChild(ui.element("span", {
@@ -779,14 +812,17 @@
     document.addEventListener("keydown", event => {
       if (event.key === "Escape") setResourceTypeMenuOpen(false);
     });
-    ui.byId("accountSearch").addEventListener("input", renderAccounts);
     ui.byId("accountMembershipFilter").addEventListener("change", renderAccounts);
-    ["accountRevenueMin", "accountRevenueMax", "accountFollowersMin", "accountFollowersMax"].forEach(id => {
+    const accountFilterInputs = ["accountSearch", "accountRevenueMin", "accountRevenueMax", "accountFollowersMin", "accountFollowersMax", "accountAuthDays"];
+    accountFilterInputs.forEach(id => {
       ui.byId(id).addEventListener("input", renderAccounts);
+    });
+    ui.byId("accountAuthDays").addEventListener("keydown", event => {
+      if (event.key === "Enter") event.preventDefault();
     });
     ui.byId("accountMetricSort").addEventListener("change", renderAccounts);
     ui.byId("resetAccountFilters").addEventListener("click", () => {
-      ["accountSearch", "accountRevenueMin", "accountRevenueMax", "accountFollowersMin", "accountFollowersMax"].forEach(id => { ui.byId(id).value = ""; });
+      accountFilterInputs.forEach(id => { ui.byId(id).value = ""; });
       ui.byId("accountMembershipFilter").value = "all";
       ui.byId("accountMetricSort").value = "default";
       renderAccounts();

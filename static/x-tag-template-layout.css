@@ -44,13 +44,16 @@
 .template-actions summary::after { content: "⌄"; }
 .template-actions details[open] summary::after { content: "⌃"; }
 .template-action-options { display: grid; grid-template-columns: repeat(2, max-content); gap: 6px; margin-top: 8px; padding: 10px 0 2px; border-top: 1px solid var(--x-auto-line); }
-.account-metric-filters { display: grid; grid-template-columns: repeat(2, minmax(170px, 1fr)) minmax(130px, .7fr) auto; gap: 10px; align-items: end; margin: 12px 0; }
-.account-range { display: flex; align-items: center; gap: 7px; }
+.account-metric-filters { display: grid; grid-template-columns: repeat(2, minmax(170px, 1fr)) minmax(138px, .75fr) minmax(222px, 1.2fr); gap: 10px; align-items: start; margin: 12px 0; }
+.account-sort-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.account-sort-controls .field { flex: 1 1 130px; }
+.account-sort-controls .button { min-height: 40px; }
+.account-range { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
 .account-range input { min-width: 0; }
 .account-metric-values { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 5px; font-size: 12px; color: var(--x-auto-muted); font-variant-numeric: tabular-nums; }
 .account-metric-values span { display: inline; }
 #accountMetricsStatus, #accountResultCount { margin: 8px 0; }
-@media (max-width: 1400px) {
+@media (max-width: 1500px) {
   .account-metric-filters { grid-template-columns: repeat(2, minmax(160px, 1fr)); }
 }
 @media (max-width: 620px) {

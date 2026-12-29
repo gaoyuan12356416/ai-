@@ -6,10 +6,10 @@
   <meta http-equiv="Cache-Control" content="no-store, max-age=0" />
   <meta http-equiv="Pragma" content="no-cache" />
   <title>X 标签画像自动发布模板 - AI自动后台</title>
-  <link rel="stylesheet" href="/ui-topbar.css?v=9567884674b8" />
+  <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b" />
   <link rel="stylesheet" href="/x-tag-auto-publish.css?v=20261105membership1" />
   <link rel="stylesheet" href="/x-tag-publish-ui.css?v=1" />
-  <link rel="stylesheet" href="/x-tag-template-layout.css?v=20261215-upload" />
+  <link rel="stylesheet" href="/x-tag-template-layout.css?v=20261229-auth-days" />
 </head>
 <body>
   <div class="app">
@@ -158,10 +158,20 @@
                     <label for="accountFollowersMin">粉丝量</label>
                     <div class="account-range"><input id="accountFollowersMin" type="number" min="0" step="1" placeholder="最少" aria-label="最少粉丝量" /><span>至</span><input id="accountFollowersMax" type="number" min="0" step="1" placeholder="最多" aria-label="最多粉丝量" /></div>
                   </div>
-                  <div class="field"><label for="accountMetricSort">账号排序</label><select id="accountMetricSort"><option value="default">默认排序</option><option value="revenue_desc">收入从高到低</option><option value="revenue_asc">收入从低到高</option><option value="followers_desc">粉丝从多到少</option><option value="followers_asc">粉丝从少到多</option></select></div>
-                  <button id="resetAccountFilters" class="button small" type="button">重置筛选</button>
+                  <div class="field">
+                    <label for="accountAuthDays">授权时长</label>
+                    <div class="account-range">
+                      <span>超过</span>
+                      <input id="accountAuthDays" type="number" min="0" step="1" inputmode="numeric" placeholder="不限" aria-label="授权时长超过（天）" aria-describedby="accountMetricsStatus" />
+                      <span>天</span>
+                    </div>
+                  </div>
+                  <div class="account-sort-controls">
+                    <div class="field"><label for="accountMetricSort">账号排序</label><select id="accountMetricSort"><option value="default">默认排序</option><option value="revenue_desc">收入从高到低</option><option value="revenue_asc">收入从低到高</option><option value="followers_desc">粉丝从多到少</option><option value="followers_asc">粉丝从少到多</option></select></div>
+                    <button id="resetAccountFilters" class="button small" type="button">重置筛选</button>
+                  </div>
                 </div>
-                <p id="accountMetricsStatus" class="helper" role="status">正在读取账号收入和粉丝数据…</p>
+                <p id="accountMetricsStatus" class="helper" role="status">正在读取账号收入、粉丝量和授权时间…</p>
                 <p id="accountResultCount" class="helper" aria-live="polite"></p>
                 <div id="accountList" class="account-list" role="group" aria-label="选择 X 账号">
                   <div class="empty">正在加载账号…</div>
@@ -357,11 +367,11 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/ui-topbar.js"></script>
-  <script src="/quick-nav.js?v=3e6e44f6a699"></script>
+  <script src="/quick-nav.js?v=7cd662bd4333"></script>
   <script src="/x-tag-auto-publish-common.js?v=20261119-fast1"></script>
   <script src="/drama-launch-window.js?v=20261117-range1"></script>
   <script src="/material-product-picker.js?v=20261215-mobo"></script>
   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
-  <script src="/x-tag-auto-publish-template.js?v=20261215-upload"></script>
+  <script src="/x-tag-auto-publish-template.js?v=20261229-auth-days"></script>
 </body>
 </html>
