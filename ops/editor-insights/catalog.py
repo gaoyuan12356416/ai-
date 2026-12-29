@@ -1,6 +1,5 @@
 """Incremental, restartable catalogue mirror. Only the collector talks to Kunlun."""
-from datetime import datetime
-import json
+import re
 import time
 
 from source import WORK, connect, mysql, load_tab, parquet, log, scalar
@@ -56,9 +55,84 @@ def fetch(db,sql,cols):
             time.sleep(3+i)
 
 
-def mirror(db,key,spec,rotate):
+def product_ranges():
+    # pu(product, updated_at) is the available time index. Enumerate its leading
+    # keys, including products that are absent from the last local snapshot.
+    keys=mysql("SELECT HEX(product) FROM (SELECT DISTINCT product FROM ads_custom_source FORCE INDEX(pu)) p")
+    values=[]
+    for raw in keys.decode('ascii').splitlines():
+        if raw=='NULL':
+            continue
+        if not re.fullmatch(r'(?:[A-Fa-f0-9]{2})*',raw):
+            raise ValueError('invalid encoded product')
+        values.append("_utf8mb4 X'"+raw+"'")
+    if not keys:
+        raise RuntimeError('empty material product index')
+    if not values:
+        return 'product IS NULL'
+    return '(product IN ('+','.join(values)+') OR product IS NULL)'
+
+
+def sync_categories(db,folder,since,until,top,read_range,page_size=50000):
+    """Patch the private mirror only. The published pointer owns the time cursor."""
+    if until<since:
+        raise RuntimeError('material source clock moved backwards')
+    # Repeat one hour for replica lag, transactions in flight, and second precision.
+    start=max(0,since-3600)
+    second,after=start,0
+    products=product_ranges()
+    db.execute('create or replace temp table revisions(mid bigint primary key,cat varchar)')
+    while True:
+        sql=f"""SELECT id,UNIX_TIMESTAMP(updated_at),HEX(category)
+              FROM ads_custom_source FORCE INDEX(pu)
+              WHERE {products} AND data_source=6 AND id<={top}
+                AND updated_at>=FROM_UNIXTIME({second}) AND updated_at<FROM_UNIXTIME({until})
+                AND (updated_at>FROM_UNIXTIME({second}) OR id>{after})
+              ORDER BY updated_at,id LIMIT {page_size}"""
+        fetch(db,sql,dict(mid=I,modified=I,encoded=T))
+        db.execute("insert or replace into revisions select mid,decode(unhex(encoded)) from tab")
+        if db.execute('select count(*) from tab').fetchone()[0]<page_size:
+            break
+        # read_csv is not required to preserve source order.
+        second,after=db.execute('select modified,mid from tab order by modified desc,mid desc limit 1').fetchone()
+
+    db.execute(f"""create or replace temp table corrections as
+        select r.mid,r.cat,m.mid is null as missing from revisions r
+        left join '{folder.as_posix()}/*.parquet' m on m.mid=r.mid
+        where m.mid is null or m.cat is distinct from r.cat""")
+    scanned=db.execute('select count(*) from revisions').fetchone()[0]
+    changed,missing=db.execute('select count(*),count(*) filter(where missing) from corrections').fetchone()
+    patched=0
+    for path in sorted(folder.glob('*.parquet')):
+        if patched==changed:
+            break
+        lo,hi=map(int,path.stem.split('-'))
+        n,refill=db.execute('select count(*),bool_or(missing) from corrections where mid>? and mid<=?',
+                            [lo,hi]).fetchone()
+        if not n:
+            continue
+        if refill:
+            # A late insert below the high ID needs its full metadata.
+            read_range(lo,hi)
+        else:
+            # Never overwrite an open Parquet file. NULL and empty are real edits.
+            parquet(db,f"""select m.* replace (
+                case when c.mid is null then m.cat else c.cat end as cat)
+                from '{path.as_posix()}' m left join corrections c on m.mid=c.mid""",path)
+        patched+=n
+    if patched!=changed:
+        raise RuntimeError('material changes outside checkpoint ranges')
+    log('material categories',start,until,'scanned',scanned,'patched',patched,'late',missing)
+    return dict(start=start,until=until,scanned=scanned,patched=patched,late=missing)
+
+
+def mirror(db,key,spec,rotate,category_since=None):
     table,fields,cols,condition,size,convert=spec
-    top=scalar(f"SELECT max(id) from {table}")
+    incremental=key=='material' and category_since is not None
+    if incremental:
+        top,until=map(int,mysql('SELECT MAX(id),UNIX_TIMESTAMP() FROM ads_custom_source').split())
+    else:
+        top=scalar(f"SELECT max(id) from {table}")
     folder=CAT/key
     folder.mkdir(exist_ok=True)
     checkpoints={}
@@ -69,8 +143,7 @@ def mirror(db,key,spec,rotate):
             checkpoints[lo].unlink()
         checkpoints[lo]=path
     done=list(checkpoints.values())
-    # Closed ranges are immutable checkpoints. Refresh the tip and rotate a closed range
-    # every hour to incorporate corrections without bulk downloads or UPDATE cursors.
+    # Retain the rotating repair for other fields and writes that bypass updated_at.
     def read(lo,hi,tail=False):
         if key=='violations':
             hi=min(hi,lo+size)
@@ -110,9 +183,11 @@ def mirror(db,key,spec,rotate):
         if ix%10==0:
             log(key,ix,last,top)
     log('catalogue',key,top)
+    if incremental:
+        return sync_categories(db,folder,category_since,until,top,read)
 
 
-def collect(rotate=True):
+def collect(rotate=True,category_since=None):
     CAT.mkdir(parents=True,exist_ok=True)
     with connect() as db:
         for key,sql,cols in [
@@ -122,15 +197,19 @@ def collect(rotate=True):
             fetch(db,sql,cols)
             parquet(db,'select * from tab',CAT/(key+'.parquet'))
         failures=[]
+        changes=None
         for key,spec in [('material',MATERIAL),('drama',DRAMA),('violations',VIOLATIONS),('tags',TAGS)]:
             try:
-                mirror(db,key,spec,rotate)
+                result=mirror(db,key,spec,rotate,category_since)
+                if key=='material':
+                    changes=result
             except Exception as e:
                 log('failed',key,type(e).__name__,str(e)[:95])
                 failures.append(key)
         if failures:
             raise RuntimeError('unfinished '+','.join(failures))
     log('catalogue complete')
+    return changes
 
 
 if __name__=='__main__':

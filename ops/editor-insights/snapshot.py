@@ -1,5 +1,5 @@
 """Hourly refresh. Publish a complete read-only set with one atomic pointer switch."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import json
 import os
@@ -72,7 +72,15 @@ def refresh_days(db,meta):
         out=DAYS/f'{day}.parquet'
         temp=WORK/f'{day}.candidate'
         q=EFFECT_SELECT+f" FORCE INDEX(stats_date) WHERE dt='{day}' AND "+EFFECT_WHERE
-        rows,_=effect_page(q,temp,seconds=85)
+        try:
+            rows,_=effect_page(q,temp,seconds=85)
+        except RuntimeError as exc:
+            if str(exc)!='mysql ERROR 3024':
+                raise
+            # One timed-out date previously delayed a whole edition. Retry just
+            # that read through the SQL queue, without weakening the timeout.
+            log('retry timed-out delivery date',day)
+            rows,_=effect_page(q,temp,seconds=85)
         if not rows and out.exists() and db.execute(f"select 1 from '{out}' limit 1").fetchone():
             raise RuntimeError('source date unexpectedly empty '+str(day))
         temp.replace(out)
@@ -197,13 +205,28 @@ def build(db,folder,meta):
     return data
 
 
-def publish(db,meta):
+def category_since(meta):
+    current=read(DATA/'current.json',{})
+    if 'categorySync' in current:
+        return int(current['categorySync']['until'])
+    # On upgrade, cover edits all the way back to the initial import, not just
+    # the last successful run of the old ID-only collector.
+    start=datetime.fromisoformat(meta['started'])
+    if start.tzinfo is None:
+        start=start.replace(tzinfo=timezone(timedelta(hours=8)))
+    return int(start.timestamp())
+
+
+def publish(db,meta,category_sync=None):
     version=datetime.now().strftime('%Y%m%d%H%M%S')
     folder=DATA/version
     folder.mkdir()
     try:
         data=build(db,folder,meta)
-        atomic_json(DATA/'current.json',dict(version=version))
+        pointer=dict(version=version)
+        if category_sync is not None:
+            pointer['categorySync']=category_sync
+        atomic_json(DATA/'current.json',pointer)
     except BaseException:
         shutil.rmtree(folder)
         raise
@@ -223,10 +246,10 @@ def run():
         db.execute(f"set temp_directory='{WORK}/spill'")
         try:
             meta=prepare(db)
-            catalog.collect()
+            changes=catalog.collect(category_since=category_since(meta))
             update_mapping(db)
             refresh_days(db,meta)
-            publish(db,meta)
+            publish(db,meta,changes)
             atomic_json(DATA/'status.json',dict(ok=True,at=datetime.now().isoformat(timespec='seconds')))
         except Exception as exc:
             atomic_json(DATA/'status.json',dict(ok=False,at=datetime.now().isoformat(timespec='seconds')))
