@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261229-channel2"></script>
+  <script defer src="/clip-batches.js?v=20261229-parent1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -119,7 +119,9 @@
         <fieldset class="grid"><legend>成片与发布</legend>
           <label class="field">最短时长（分钟）<input id="cutMin" type="number" min="10" max="30" required></label>
           <label class="field">最长时长（分钟）<input id="cutMax" type="number" min="10" max="30" required></label>
-          <div class="meta full">按母素材定位原剧，AI 重新选择 3–5 秒高光开场及连续正文。每剧一版，仅自动入库 3214「Drama-社媒专用素材」。</div>
+          <div class="field" id="cutParentLength" hidden>成片时长<strong>跟随母片，不补长</strong></div>
+          <div class="meta full" id="cutParentNote" hidden>直接重剪入选的投放视频。保留原开头、原声和叙事顺序，精简重复镜头和停顿。每条母片制作一版，自动入库 3214「Drama-社媒专用素材」。</div>
+          <div class="meta full" id="cutHighlightNote">按母素材定位原剧，AI 重新选择 3–5 秒高光开场及连续正文。每剧一版，仅自动入库 3214「Drama-社媒专用素材」。</div>
           <label class="field">爆款素材发布<select id="cutLane">
             <option value="">仅制作入库</option><option value="fb">Facebook（FB）</option>
             <option value="tt">TikTok（TT）</option><option value="x">X</option></select></label>

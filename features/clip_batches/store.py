@@ -108,6 +108,10 @@ def normalize(data):
     if config["style"] == recut_rank.STYLE:
         recut_rank.normalize(data, config)
         low, high = 600, 1800
+        if config.get("edit_mode") == "parent_v1":
+            low, high = 0, 1200
+            check(type(config["max_seconds"]) is int and config["max_seconds"] > 0,
+                  "duration", "请设置不超过 20 分钟的时长上限")
     a, b = config["min_seconds"], config["max_seconds"]
     check(
         type(a) is int and type(b) is int and low <= a <= b <= high,
@@ -252,7 +256,8 @@ class Store:
         if config["style"] == recut_rank.STYLE and config.get("destination"):
             # Match the version selected on the schedule; leave the editable duration untouched.
             dest = config["destination"]
-            config["min_seconds"] = max(config["min_seconds"], int(dest.get("minimum") or 0))
+            if config.get("edit_mode") != "parent_v1":
+                config["min_seconds"] = max(config["min_seconds"], int(dest.get("minimum") or 0))
             config["max_seconds"] = min(config["max_seconds"], int(dest.get("maximum") or 1800))
             normalize(config)
         if config["style"] in ("dw_romance", "dw_highlight"):
@@ -348,9 +353,25 @@ class Store:
                 )
             check(seen, "empty", "请至少选择一条可制作的剧目")
             if recut:
-                db.execute("""INSERT INTO recut_run(template,day,version,bid,info,stage,updated)
+                if recut.get('supersedes'):
+                    # One daily slot, one active commission. Keep both batches and the original
+                    # frozen run. Any output or dispatch intent rules out replacement.
+                    prior = db.execute("""SELECT r.* FROM recut_run r JOIN batches b ON b.id=r.bid
+                        WHERE r.template=? AND r.day=? AND r.bid=? AND b.owner=? AND r.stage='停止交接'
+                        AND json_extract(b.config,'$.recut_once')=1 AND json_extract(b.config,'$.edit_mode') IS NULL
+                        AND NOT EXISTS(SELECT 1 FROM targets t LEFT JOIN outputs o ON t.id=o.target
+                            WHERE t.batch=r.bid AND (NOT t.done OR o.id IS NOT NULL))
+                        AND NOT EXISTS(SELECT 1 FROM recut_delivery d WHERE d.bid=r.bid)""",
+                        (config['id'],recut['day'],recut['supersedes'],who)).fetchone()
+                    check(once and prior and config.get('edit_mode')=='parent_v1',
+                          'conflict', '原批次已有制作或交接记录，不能替换',409)
+                    recut['superseded_run']=dict(prior)
+                    db.execute("""UPDATE recut_run SET version=?,bid=?,info=?,stage='制作中',error='',updated=?
+                                  WHERE bid=?""",(config['version'],bid,packed(recut),time.time(),prior['bid']))
+                else:
+                    db.execute("""INSERT INTO recut_run(template,day,version,bid,info,stage,updated)
                     VALUES(?,?,?,?,?,'制作中',?)""",
-                    (config['id'],recut['day'],config['version'],bid,packed(recut),time.time()))
+                        (config['id'],recut['day'],config['version'],bid,packed(recut),time.time()))
             db.execute("DELETE FROM drafts WHERE token=?", (token,))
             return dict(id=bid)
 

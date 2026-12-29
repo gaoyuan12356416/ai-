@@ -32,6 +32,9 @@ def normalize(data, config):
             p[key] = DEFAULT[key]
         p['window'] = 3
         config['languages'] = []
+        # A paid parent is already an edited video. Its actual length sets the
+        # timeline, including clips shorter than a regular template's minimum.
+        config.update(edit_mode='parent_v1', min_seconds=0)
     for k, (low, high) in LIMITS.items():
         types = (int, float) if k in ('floor', 'multiple', 'revenue') else (int,)
         check(type(p[k]) in types and low <= p[k] <= high, 'recut_params', f'{k} 范围为 {low}–{high}')

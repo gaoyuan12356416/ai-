@@ -29,7 +29,8 @@ def inputs(cfg, who, day):
             env[key] = value
     dest = cfg['destination']
     args = dict(day=day.isoformat(),tenant=json.loads(who)[0],template=cfg['recut']['template'],
-                version=dest['version'],min_seconds=max(cfg['min_seconds'],int(dest.get('minimum') or 0)),
+                version=dest['version'],min_seconds=(0 if cfg.get('edit_mode')=='parent_v1' else
+                    max(cfg['min_seconds'],int(dest.get('minimum') or 0))),
                 counters='/mnt/data-disk/social-material-effects/x.sqlite3')
     try:
         job = subprocess.run([sys.executable,'-B',str(Path(__file__).with_name('recut_paid.py'))],
@@ -59,7 +60,7 @@ def allocate(data, cooling, generated, unavailable=()):
         if (mid in generated or mid in cooling['mid'] or (lang,v['rid']) in cooling['rid']
                 or mid in unavailable):
             continue
-        # The editor cuts the original series, once per language and resource.
+        # Keep one selected parent per language and resource.
         if (lang,v['rid']) in resources or (lang,v['cid']) in dramas:
             continue
         rows[mid] = dict(v,accounts=[])
@@ -118,7 +119,7 @@ def plan(cfg,who,day,cooling,generated):
     return allocate(inputs(cfg,who,day),cooling,generated)
 
 
-def start(store,actor,who,cfg,day,cooling,generated,*,manual=False):
+def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=None):
     data = inputs(cfg,who,day)
     data['catalog_count'] = len({r['mid'] for r in data['candidates']})
     data['matched_materials'] = len({m for a in data['channels'] for m in a['options']})
@@ -128,6 +129,12 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False):
     while True:
         info = allocate(data,cooling,generated,omitted)
         info.update(day=day.isoformat(),skipped=sorted(omitted))
+        if cfg.get('edit_mode')=='parent_v1':
+            info['edit_mode']='parent_v1'
+            for pick in info['picks']:
+                pick['edit_mode']='parent_v1'
+        if supersedes:
+            info['supersedes']=supersedes
         if not info['picks']:
             with store.db(True) as db:
                 db.execute("""INSERT OR IGNORE INTO recut_run(template,day,version,info,stage,error,updated)
@@ -147,7 +154,8 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False):
                 omitted.update(other['mid'] for other in data['candidates']
                                if other['cid']==v['cid'] and other['language']==v['language'])
         if len(items)==len(info['picks']):
-            return store.create(actor,dict(operation_id='recut:'+cfg['id']+':'+info['day'],
+            op=('recut-parent:' if supersedes else 'recut:')+cfg['id']+':'+info['day']
+            return store.create(actor,dict(operation_id=op,
                                 token=draft['token'],items=items),recut=info)
         # Only failed source lookups are excluded. Reassign available alternatives
         # from this same read-only snapshot, without reserving any X account.
@@ -156,7 +164,10 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False):
 
 
 def commission(item):
-    return {k:item[k] for k in ('mid','language','accounts','spend','d0','revenue','views')}
+    data={k:item[k] for k in ('mid','language','accounts','spend','d0','revenue','views')}
+    if item.get('edit_mode')=='parent_v1':
+        data['edit_mode']='parent_v1'
+    return data
 
 
 def unclaimed(ready, prior):

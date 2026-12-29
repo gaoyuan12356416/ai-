@@ -16,14 +16,15 @@ def reason(exc):
     return str(getattr(exc,'message',None) or '处理异常 · '+type(exc).__name__)[:180]
 
 
-def history(store,who,cfg,day):
+def history(store,who,cfg,day,exclude=None):
     p=cfg['recut']
     cooling={'mid':set(),'rid':set()}
     with store.db() as db:
-        for r in db.execute("""select r.day,r.info,json_extract(b.config,'$.languages[0]') lang from recut_run r join batches b on b.id=r.bid
+        for r in db.execute("""select r.bid,r.day,r.info,json_extract(b.config,'$.languages[0]') lang from recut_run r join batches b on b.id=r.bid
                 where b.owner=? and r.day>=? and r.day<=?""",
                 (who,(day-timedelta(days=max(p['resource_days'],p['parent_days']))).isoformat(),
                  day.isoformat())):
+            if r['bid']==exclude:continue
             age=(day-datetime.fromisoformat(r['day']).date()).days
             for v in json.loads(r['info'])['picks']:
                 lang=v.get('language') or r['lang']
@@ -65,16 +66,18 @@ def deliveries(db,bid):
             for r in db.execute("select * from recut_delivery where bid=? order by rowid",(bid,))]
 
 
-def start(store,who,cfg,day,*,manual=False):
+def start(store,who,cfg,day,*,manual=False,supersedes=None):
     platform=store.sources.cat.platform
     p=cfg['recut']
+    if supersedes:
+        check(manual and cfg.get('edit_mode')=='parent_v1','manual','只能更正未交接的原片二剪任务')
     if manual:
         check(p['source']==recut_rank.PAID and cfg['style']==recut_rank.STYLE,
               'manual','单次执行仅支持按频道投放收入选材')
         with store.db() as db:
             prior=db.execute('select bid,stage from recut_run where template=? and day=?',
                              (cfg['id'],day.isoformat())).fetchone()
-            if prior:
+            if prior and prior['bid']!=supersedes:
                 return dict(id=prior['bid'],stage=prior['stage'],existing=True)
     a=pub.actor_for(platform,who,p['channel'])
     actor=pub.public_actor(a)
@@ -82,7 +85,8 @@ def start(store,who,cfg,day,*,manual=False):
         check(pub.resolve(platform,who,cfg)['version']==cfg['destination']['version'],
               'changed','目标模板版本已变更，请编辑后保存',409)
     if p['source']==recut_rank.PAID:
-        return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day),manual=manual)
+        return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day,supersedes),
+                                    manual=manual,supersedes=supersedes)
     info=recut_rank.rank(cfg,day,*history(store,who,cfg,day))
     info['day']=day.isoformat()
     picks=info['picks']+info.pop('reserves')

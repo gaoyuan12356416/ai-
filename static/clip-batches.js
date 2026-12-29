@@ -13,7 +13,7 @@
   const urlFor = id => '/batches/' + encodeURIComponent(id);
   const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels'};
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
-  const styleNames = {dw_recut: '每日高光二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
+  const styleNames = {dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
   const isHighlight = t => t?.style === 'dw_highlight';
   const social = t => t?.style === 'dw_romance' || isHighlight(t);
   const statuses = {
@@ -72,6 +72,7 @@
     return state.options?.languages.find(l => l.id === code)?.name || code || '语言未知';
   }
   function timeRange(t) {
+    if (t?.edit_mode === 'parent_v1') return '原片顺剪 · 跟随母片，最长 '+Math.floor(t.max_seconds/60)+' 分'+(t.max_seconds%60 ? (t.max_seconds%60)+' 秒':'钟');
     if ((social(t) || t?.style === "dw_recut") && t.min_seconds % 60 === 0 && t.max_seconds % 60 === 0) {
       return (t.min_seconds === t.max_seconds ? t.min_seconds / 60 : `${t.min_seconds/60}–${t.max_seconds/60}`) + ' 分钟';
     }
@@ -666,13 +667,14 @@
           +' · X 播放 '+esc(item.views??'无数据') : esc(ch.reason);
       return `<div class="output-info">${badge(item?'入选':'跳过',item?'blue':'')} @${esc(ch.name)} · ${esc(language(ch.language))} · ${ch.fallback?'无画像，按语言等条件筛选 · ':''}${text}</div>`;
     }).join('');
-    return `<strong>${preview?'试算':'计划'}匹配 ${a.matched} / ${a.channels.length} 个频道 · 每个 1 条 · 制作 ${a.picks.length} 条</strong>
+    return `<strong>${preview?'试算':'计划'}匹配 ${a.matched} / ${a.channels.length} 个频道 · 每个 1 条 · 计划制作 ${a.picks.length} 条</strong>
+      ${a.materials!=null?`<small>扫描 ${a.materials} 条 · 达到投放门槛 ${a.paid_count} 条${a.catalog_count!=null?' · 剧目与语言可用 '+a.catalog_count+' 条 · 匹配至少一个频道 '+a.matched_materials+' 条':''}</small>`:''}
       <small>${esc(a.start)} 至 ${esc(a.end)}（北京时间） · 投放收入按 D0 汇总 · 消耗及 ROAS 按模板近 ${a.metric_days} 天核对</small>
       ${reasons?`<small>${reasons}</small>`:''}
       ${a.profile_stale?'<small>画像同步有延迟，使用最近一次可用画像。</small>':''}
       ${a.view_error?'<small>X 播放数据暂不可用，同收入按素材 ID 排序。</small>':''}
       <details><summary>查看频道明细（${a.channels.length}）</summary><div class="stack">${details}</div></details>
-      ${preview?'<small>试算不会制作或发帖。正式制作时复核可用原剧，发布前再核对画像、账号资格及入库回执。</small>':''}`;
+      ${preview?'<small>试算不会制作或发帖。正式制作时复核母片归属，发布前再核对画像、账号资格及入库回执。</small>':''}`;
   }
   function paidCut() { return $('cutSource').value === 'paid_top'; }
   function refreshCutMode() {
@@ -681,11 +683,16 @@
     $('cutRules').disabled = $('cutLang').disabled = paid;
     $('cutPaid').hidden = $('cutAutoLang').hidden = !paid;
     $('cutLane').disabled = paid;
-    for (const key of ['daily','trials']) {
+    $('cutMin').disabled = $('cutMin').parentElement.hidden = $('cutHighlightNote').hidden = paid;
+    $('cutParentLength').hidden = $('cutParentNote').hidden = !paid;
+    $('cutMax').max = paid ? '20' : '30';
+    $('cutMax').min = paid ? '1' : '10';
+    if (paid && Number($('cutMax').value)>20) $('cutMax').value = 20;
+    for (const key of ['daily','trials','hook_score','overlap']) {
       $('cut_'+key).disabled = paid;
       $('cut_'+key).parentElement.hidden = paid;
     }
-    $('cutControl').querySelector('legend').textContent = paid ? '防重复与剪辑质量' : '数量与防重复';
+    $('cutControl').querySelector('legend').textContent = paid ? '防重复' : '数量与防重复';
     cutHint();
   }
 
@@ -705,7 +712,7 @@
     if (paidCut() && dest) {
       $('cutHint').textContent = [dest.accounts+' 个目标频道','每条成片最多发给 '+dest.capacity+' 个频道',
         '母素材按近 3 天投放收入筛选',...(dest.limits || []).map(t=>t.replace(/^收入 /,'投放 D0 收入 ')),
-        '时长与模板和频道限制取交集，原发布模板定时不变。'].join(' · ');
+        '原片顺剪不设时长下限，上限同时受频道和模板限制'+(dest.maximum?'（模板最长 '+dest.maximum+' 秒）':'')+'。普通发布的时长及定时不变。'].join(' · ');
     }
     $('cutSave').textContent = $('cutEnabled').checked ? ($('cutLane').value ? '保存并开启制作与发布' : '保存并开启制作') : '保存（定时关闭）';
   }
@@ -770,7 +777,7 @@
     return {id:editingCut?.id,version:editingCut?.version,name:$('cutName').value,style:'dw_recut',
       product_id:3214,catalog:'dramawave',mode:'independent',intake:'auto',variants:1,
       free_only:false,distribution:'total',languages:paid?[]:[$('cutLang').value],recut,
-      min_seconds:Number($('cutMin').value)*60,max_seconds:Number($('cutMax').value)*60,
+      min_seconds:paid?0:Number($('cutMin').value)*60,max_seconds:Number($('cutMax').value)*60,
       enabled:$('cutEnabled').checked,destination_version:destinations.find(t=>t.id===recut.template)?.version};
   }
   function bindCuts() {

@@ -188,6 +188,7 @@ def batch_dto(db, batch, detail=True):
             automation = dict(stage=run['stage'], error=run['error'], deliveries=recut.deliveries(db,bid))
             if detail:
                 automation['selection'] = json.loads(run['info'])
+                automation['selection'].pop('superseded_run', None)
     return dict(
         automation=automation,
         id=bid,
@@ -256,7 +257,7 @@ class Coordinator:
         message = getattr(exc, "message", None) or "剪辑步骤异常，可重试该剧"
         with self.store.db(True) as db:
             db.execute(
-                "UPDATE targets SET failures=?,next_at=?,error=?,done=?,stage=? WHERE id=?",
+                "UPDATE targets SET failures=?,next_at=?,error=?,done=?,stage=? WHERE id=? AND done=0",
                 (
                     attempts,
                     time.time() + 15 * attempts,
@@ -269,14 +270,20 @@ class Coordinator:
 
     def advance(self, row):
         target, config, state, actor = [json.loads(row[k]) for k in ("target", "config", "state", "actor")]
+        parent = config.get("edit_mode") == "parent_v1"
         if not target.get("verified"):
-            numbers = self.store.sources.verify_range(config, target)
-            target.update(episodes=numbers, verified=True)
+            if parent:
+                from . import parent_video
+                ref = parent_video.get_source(self.rt, self.store.sources, actor, editor_actor(actor), target)
+                target.update(parent=ref, episodes=[], verified=True)
+            else:
+                numbers = self.store.sources.verify_range(config, target)
+                target.update(episodes=numbers, verified=True)
             with self.store.db(True) as db:
                 db.execute(
                     "UPDATE targets SET target=?,stage='准备剧集' WHERE id=?", (packed(target), row["id"])
                 )
-        if config.get("style") == "dw_recut" and not state:
+        if not parent and config.get("style") == "dw_recut" and not state:
             with self.store.db() as db:
                 rows = db.execute("""SELECT t.state FROM targets t JOIN batches b ON b.id=t.batch
                     WHERE b.owner=(SELECT owner FROM batches WHERE id=?) AND t.id<>?
@@ -289,9 +296,9 @@ class Coordinator:
                                  if v.get("opening_hash") and v.get("body_frames")]
         result = self.engine.step(editor_actor(actor), config, target, state, retry=bool(row["retry"]))
         with self.store.db(True) as db:
-            db.execute(
+            changed = db.execute(
                 """UPDATE targets SET state=?,stage=?,progress=?,error=?,done=?,retry=0,
-                          next_at=?,failures=0 WHERE id=?""",
+                          next_at=?,failures=0 WHERE id=? AND done=0""",
                 (
                     packed(result["state"]),
                     result["stage"],
@@ -302,6 +309,8 @@ class Coordinator:
                     row["id"],
                 ),
             )
+            if not changed.rowcount:
+                return
             for val in result["outputs"]:
                 intake = (
                     ("review" if config["intake"] == "review" else "pending")
@@ -383,7 +392,13 @@ class Coordinator:
     def enroll(self, tid, actor, config, target):
         private = editor_actor(actor)
         item, unit = delivery.frozen_task(self.rt, private, tid)
-        known = delivery.association(self.rt, private, unit)
+        if config.get("edit_mode") == "parent_v1":
+            from . import parent_video
+            known = parent_video.association(self.rt, self.store.sources, actor, private, target, unit)
+            check(item["duration_ms"] <= 1000 * min(config["max_seconds"], target["channel_max_seconds"]),
+                  "duration", "成片时长超过本批上限", 409)
+        else:
+            known = delivery.association(self.rt, private, unit)
         check(
             known and (known["product"], known["source_key"]) == (target["catalog"], target["key"]),
             "source_mismatch",

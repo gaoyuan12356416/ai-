@@ -311,7 +311,9 @@ class Engine:
         rt = self.rt
         runtime.check(actor.get("user_id"), "login_required", "缺少剪辑任务发起人", 401)
         actor = dict(actor, tenant_key=str(actor.get("tenant_key") or ""), user_id=str(actor["user_id"]))
-        episodes = sorted(set(target["episodes"]))
+        parent = config.get("edit_mode") == "parent_v1"
+        # For an original-length cut the sole source is the selected ad asset.
+        episodes = [target["parent"]["id"]] if parent else sorted(set(target["episodes"]))
         if config["style"] == "dw_recut" and target.get("channel_max_seconds"):
             config = dict(config, max_seconds=min(config["max_seconds"], target["channel_max_seconds"]))
         count = target["count"]
@@ -417,6 +419,19 @@ class Engine:
             state["skipped"].update(saved["skipped"])
             state["offset"] = end
             self._carry(config, state, page, width)
+            return ""
+
+        if config.get("edit_mode") == "parent_v1":
+            from . import parent_edit
+            if state.get("planning") != ticket["operation_id"]:
+                state["planning"] = ticket["operation_id"]
+                return "AI 选段 · 原片顺剪"
+            asset = rt.local_asset(target["parent"]["id"], actor)
+            runtime.check(asset["sha256"] == target["parent"]["sha256"], "parent", "母片已变更", 409)
+            unit, ref = parent_edit.plan(rt, target, asset, config["max_seconds"])
+            ref["script"] = _fingerprint(unit["clips"], {asset["id"]: asset["sha256"]})
+            receipt = _render(rt, actor, ticket, [(unit, ref)], [], state)
+            state.update(items=receipt["items"], offset=end)
             return ""
 
         lookahead = max(1, min(6, int(os.getenv("CLIP_LOOKAHEAD_PAGES", "1"))))

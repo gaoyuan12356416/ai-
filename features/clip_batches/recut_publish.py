@@ -98,7 +98,7 @@ def resolve(platform, who, cfg):
     p=cfg['recut']
     t=next((t for t in templates(platform,who,p['channel']) if t['id']==p['template']),None)
     check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
-    check((not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and
+    check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and
           (not t['maximum'] or int(t['maximum'])>=cfg['min_seconds']),
           'duration','制作时长与发布模板没有交集，请调整时长或目标模板',409)
     return t
