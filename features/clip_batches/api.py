@@ -1,10 +1,11 @@
 """HTTP-independent endpoints. The caller provides the verified Feishu actor."""
 
+from datetime import datetime
 from ai_video_editing.runtime import Fault, check, owner
-from . import daily, recut, recut_publish, recut_rank
+from . import daily, recut, recut_publish, recut_rank, recut_schedule
 from .processing import batch_dto
 from .sources import LANGUAGE_NAMES
-from .store import access
+from .store import access, TZ
 
 
 def api(store, actor, verb, path, body):
@@ -23,6 +24,8 @@ def api(store, actor, verb, path, body):
             with store.db() as db:
                 for t in values:
                     if t['style'] == recut_rank.STYLE:
+                        if t['enabled'] and t['recut'].get('schedule_mode')=='random':
+                            t['schedule_today']=recut_schedule.overview(db,t,datetime.now(TZ).date())
                         t.update(latest=recut.latest(db, t['id']), can_edit=owner(actor)==db.execute(
                             'SELECT owner FROM templates WHERE id=?',(t['id'],)).fetchone()[0])
             if admin:

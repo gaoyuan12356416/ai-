@@ -66,6 +66,9 @@ def association(rt, sources, actor, private, target, unit):
           and asset["sha256"] == ref["sha256"] and ref["location"] == hashlib.sha256(url.encode()).hexdigest()
           and all(c["source_id"] == ref["id"] and not c["mute"] for c in clips)
           and len(clips) > 1 and clips[0]["start_ms"] == 0
-          and all(a["end_ms"] < b["start_ms"] for a,b in zip(clips, clips[1:])),
+          # Shot-specific framing splits a continuous span into adjacent
+          # pieces. Still require a real internal trim and forbid any replay.
+          and all(a["end_ms"] <= b["start_ms"] for a,b in zip(clips, clips[1:]))
+          and any(a["end_ms"] < b["start_ms"] for a,b in zip(clips, clips[1:])),
           "parent", "母片归属或重剪顺序与提交时不符", 409)
     return dict(product="dramawave", source_key=ref["source_key"])

@@ -41,6 +41,67 @@ class Recut(unittest.TestCase):
         self.rank=mock.start()
         self.addCleanup(mock.stop)
 
+    def test_recut_ledger_upgrade_preserves_existing_work(self):
+        import sqlite3
+        from contextlib import closing
+        path=self.root/'old'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE recut_run(template TEXT,day TEXT,version INTEGER,bid TEXT UNIQUE,
+                        info TEXT,stage TEXT,error TEXT,updated REAL,PRIMARY KEY(template,day))""")
+            db.execute("INSERT INTO recut_run VALUES('t','2026-12-28',2,'b','{}','已发布','',12)")
+        for _ in range(2):
+            upgraded=Store(path,Mock())
+            with upgraded.db() as db:
+                self.assertEqual([tuple(r) for r in db.execute('SELECT * FROM recut_run')],
+                    [('t','2026-12-28',2,'b','{}','已发布','',12,1)])
+
+    def test_random_schedule_and_daily_budget_on_edit(self):
+        from clip_batches import recut_schedule as sch
+        params=dict(self.config,enabled=True,recut=dict(schedule_mode='random',runs_per_day=4))
+        for n in (0,1.5,-1,'3',None,True,1441):
+            with self.assertRaises(Fault):
+                normalize(dict(params,recut=dict(params['recut'],runs_per_day=n)))
+        with self.assertRaises(Fault):
+            normalize(dict(params,recut=dict(schedule_mode='other')))
+        with patch('clip_batches.store.now',return_value='2026-12-01 15:20:00'):
+            cfg=self.store.save(self.actor,params)
+        day=datetime.fromisoformat('2026-12-01').date()
+        first=sch.times(cfg,day)
+        self.assertEqual(len(first),4)
+        self.assertTrue(all(t>'15:20' for _,t in first))
+        following=sch.times(cfg,day+timedelta(days=1))
+        self.assertTrue(all(int(t[:2])//6==i-1 for i,t in following))
+        self.assertEqual(following,sch.times(cfg,day+timedelta(days=1)))
+        self.assertNotEqual(following,sch.times(cfg,day+timedelta(days=2)))
+        with self.store.db(True) as db:
+            db.execute("""INSERT INTO recut_run(template,day,slot,version,info,stage,updated)
+                    VALUES(?,'2026-12-01',1,1,'{}','无合格素材',1)""",(cfg['id'],))
+        with patch('clip_batches.store.now',return_value='2026-12-01 21:00:00'):
+            edited=self.store.save(self.actor,dict(cfg,recut=dict(cfg['recut'],runs_per_day=3)))
+        self.assertEqual([s for s,_ in sch.times(edited,day)],[2,3])
+        self.assertTrue(all(t>'21:00' for _,t in sch.times(edited,day)))
+        self.assertEqual(len(sch.times(edited,day+timedelta(days=1))),3)
+        self.assertEqual(sch.times(dict(edited,enabled=False),day),[])
+        self.assertEqual(sch.times(dict(edited,updated_at='2026-12-01 23:59:40'),day),[])
+        self.assertEqual(len(set(t for _,t in sch.times(dict(edited,recut=dict(
+            edited['recut'],runs_per_day=1440)),day+timedelta(days=1)))),1440)
+
+    def test_random_error_and_empty_selection_are_independent_slots(self):
+        from clip_batches import recut_schedule as sch
+        cfg=self.store.save(self.actor,dict(self.config,enabled=True,
+                            recut=dict(schedule_mode='random',runs_per_day=3)))
+        self.rank.side_effect=[RuntimeError('offline'),dict(picks=[],reserves=[]),dict(self.selection)]
+        for i,at in sch.times(cfg,self.when.date()):
+            h,m=map(int,at.split(':'))
+            when=self.when.replace(hour=h,minute=m)
+            recut.due(self.store,when)
+            recut.due(self.store,when)
+        with self.store.db() as db:
+            self.assertEqual([tuple(r) for r in db.execute('SELECT slot,stage FROM recut_run ORDER BY slot')],
+                             [(1,'选材待重试'),(2,'无合格素材'),(3,'制作中')])
+            self.assertEqual(db.execute('SELECT count(*) FROM batches').fetchone()[0],1)
+            self.assertEqual(len(sch.pending(db,cfg,self.when.date())),0)
+
     def test_limits_and_isolation(self):
         for updates in [dict(product_id=1479),dict(recut={'channel':'x'}),dict(recut={'time':'24:00'}),
                         dict(recut={'channel':'tt','template':3}),dict(recut={'trials':4}),dict(recut={'paid':-1}),

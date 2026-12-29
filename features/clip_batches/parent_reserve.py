@@ -1,5 +1,6 @@
 """Replace failed parents without changing already submitted assignments."""
 from collections import Counter
+from datetime import date
 import json
 import time
 
@@ -64,6 +65,13 @@ def refill(store, row):
     check(owner(actor)==row['owner'], 'owner', '批次归属不符',403)
     store.sources.product(actor,cfg['product_id'])
     unavailable = set(info['skipped'])
+    # A later round can select one of this round's frozen alternates while
+    # the first cut is in review. Keep its rank, but honor current cooldowns.
+    from .recut import history
+    cooling, generated = history(store,row['owner'],cfg,date.fromisoformat(info['day']),exclude=bid)
+    unavailable.update(v['mid'] for v in info['reserves']['candidates'] if v['mid'] not in live
+                       and (v['mid'] in generated or v['mid'] in cooling['mid']
+                            or (v['language'],v['rid']) in cooling['rid']))
     while True:
         nxt = replacements(info, failed, sealed, unavailable)
         additions = [p for p in nxt['picks'] if p['mid'] not in live]

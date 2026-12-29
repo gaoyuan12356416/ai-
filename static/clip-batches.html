@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261229-quantity1"></script>
+  <script defer src="/clip-batches.js?v=20261229-random1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -100,8 +100,11 @@
       <div class="dialog-body">
         <div class="field"><label for="cutName">模板名称</label><input id="cutName" maxlength="100" required></div>
         <fieldset class="grid"><legend>每日计划</legend>
+          <label class="field">执行方式<select id="cutScheduleMode"><option value="fixed">每天固定时间</option><option value="random">每天随机时间</option></select></label>
           <label class="field">制作时间（北京时间）<input id="cutTime" type="time" required></label>
-          <label class="check"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
+          <label class="field" hidden>每天执行次数<input id="cutRuns" type="number" required disabled min="1" max="1440" step="1" value="1" inputmode="numeric"></label>
+          <div class="meta full" id="cutRandomHint" hidden>按北京时间均分全天，每段随机执行一次。今天只在剩余时间安排未执行的次数，每分钟最多一次。保存开启后可在模板卡片查看时间。</div>
+          <label class="check full"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
           <label class="field">选材方式<select id="cutSource"><option value="paid_top">投放收入 TOP · 按频道选材</option><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
           <label class="field" id="cutLangField">素材语言<select id="cutLang" required></select></label>
           <div class="field" id="cutAutoLang" hidden>素材语言<strong>跟随各频道设置</strong></div>
@@ -111,7 +114,7 @@
         <div class="meta" id="cutLegacy">按 UTC 发帖日及随后 N 个自然日统计收入。剔除最高收入账号后，剩余每帖均收须达到下限并超过所设倍数的全样本均收。设为 0 可取消该项限制。覆盖不足的合格素材仅占探索名额，探索不足时由主选补齐。</div>
         <fieldset class="grid" id="cutPaid" hidden>
           <legend>按频道选材</legend>
-          <label class="field">每频道发布条数<input id="cutPerChannel" type="number" required min="1" step="1" value="1" inputmode="numeric"></label>
+          <label class="field">每次每频道发布条数<input id="cutPerChannel" type="number" required min="1" step="1" value="1" inputmode="numeric"></label>
           <div class="field">每日目标<strong id="cutPostGoal" aria-live="polite"></strong></div>
           <div class="field">统计范围<strong>近 3 个完整自然日（北京）</strong></div>
           <div class="field">排名依据<strong>投放 D0 总收入从高到低</strong></div>
@@ -122,7 +125,7 @@
           <label class="field">最短时长（分钟）<input id="cutMin" type="number" min="10" max="30" required></label>
           <label class="field">最长时长（分钟）<input id="cutMax" type="number" min="10" max="30" required></label>
           <div class="field" id="cutParentLength" hidden>成片时长<strong>跟随母片，不补长</strong></div>
-          <div class="meta full" id="cutParentNote" hidden>直接重剪入选的投放视频。保留原开头、原声和叙事顺序，精简重复镜头和停顿。每条母片制作一版，自动入库 3214「Drama-社媒专用素材」。</div>
+          <div class="meta full" id="cutParentNote" hidden>只剪入选母片，保留原开头、原声和叙事顺序，精简重复镜头和停顿，适当调整构图。每条母片制作一版，自动入库 3214「Drama-社媒专用素材」。</div>
           <div class="meta full" id="cutHighlightNote">按母素材定位原剧，AI 重新选择 3–5 秒高光开场及连续正文。每剧一版，仅自动入库 3214「Drama-社媒专用素材」。</div>
           <label class="field">爆款素材发布<select id="cutLane">
             <option value="">仅制作入库</option><option value="fb">Facebook（FB）</option>

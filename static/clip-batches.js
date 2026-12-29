@@ -629,20 +629,23 @@
   const cutFields = {
     window:'统计天数', mature:'收入成熟天数 N', posts:'最低发帖数', paid:'最低有收入账号数',
     pages:'主选最低覆盖账号数', revenue:'最低总收入（美元）', floor:'剔除头部后每帖下限（美元）',
-    multiple:'剔除头部后均收倍数', daily:'每日最多制作条数', trials:'其中最多探索条数',
+    multiple:'剔除头部后均收倍数', daily:'每次最多制作条数', trials:'其中最多探索条数',
     parent_days:'同一母素材间隔（天）', resource_days:'同剧资源间隔（天）',
     hook_score:'AI 开场最低分', overlap:'与历史正文重合低于（%）'
   };
   let editingCut, destinations = [], cutFetch = 0;
   function recutCard(t, button) {
     const p = t.recut, last = t.latest, paid = p.source === 'paid_top';
+    const plan = t.schedule_today, random = p.schedule_mode === 'random';
+    const when = random ? '每天随机 '+p.runs_per_day+' 次' : '每天 '+p.time;
     return `<article class="card daily">
       <div class="bar"><h3>${esc(t.name)}</h3>${t.enabled ? badge('定时已开启','green') : badge('定时已关闭')}</div>
       <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(paid?'跟随频道语言':language(t.languages[0]))}</div>
-      <dl><dt>自动制作</dt><dd>每天 ${esc(p.time)}（北京）· ${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
+      <dl><dt>自动制作</dt><dd>${esc(when)}（北京）· 每次${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
+      ${random && plan?.next_at ? `<dt>下次计划</dt><dd>${esc(plan.next_at)}${plan.remaining.length>1?`<details><summary>今天剩余 ${plan.remaining.length} 次</summary>${esc(plan.remaining.join('、'))}</details>`:''}</dd>`:''}
       <dt>选材条件</dt><dd>${paid?'近 3 天投放 D0 总收入 TOP · 同收入看 X 播放量':(p.source === 'facebook' ? 'FB' : 'X')+' 近 '+p.window+' 天 · 至少 '+p.paid+' 个有收入账号 · 主选覆盖 ≥ '+p.pages+' 个账号'}</dd>
       <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name+(paid?' · '+t.destination.accounts+' 个频道':'')) : '仅制作入库，未选发布模板'}</dd>
-      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+(last.totals.requested??last.totals.channels)+' 帖':''}${note(last.error)}</dd>` : ''}
+      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)}${last.scheduled_at?' '+esc(last.scheduled_at)+' · 第 '+last.slot+' 次':''} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+(last.totals.requested??last.totals.channels)+' 帖':''}${note(last.error)}</dd>` : ''}
       </dl><small>${esc(t.owner)} · 版本 ${t.version} · ${esc(t.updated_at)}</small>
       <footer>${t.can_edit ? button('edit','编辑计划','primary') : ''}${button('copy','复制')}
       ${t.can_edit && t.enabled ? button('toggle','关闭定时') : ''}
@@ -662,6 +665,7 @@
       ${receipts ? `<details><summary>查看 ${a.deliveries.length} 次投稿回执</summary><div class="stack">${receipts}</div></details>` : ''}
       </div>` : receipts;
     return `<div class="stack"><strong>${esc(dest ? b.template.recut.channel.toUpperCase()+' · '+dest.name : '仅入库')} · ${esc(a.stage)}</strong>
+      ${b.template.recut_time ? `<small>计划时间 ${esc(b.template.recut_day)} ${esc(b.template.recut_time)}（北京）· 第 ${b.template.recut_slot} 次</small>` : ''}
       ${note(a.error)}${summary}
       ${a.selection?.channels ? channelResult(a.selection,false) : a.selection?.picks?.length ? `<small>母素材 ${a.selection.picks.map(v=>esc(v.mid)).join('、')} · 统计 ${esc(a.selection.start)} 至 ${esc(a.selection.end)}</small>` : ''}</div>`;
   }
@@ -687,7 +691,7 @@
       ${a.profile_stale?'<small>画像同步有延迟，使用最近一次可用画像。</small>':''}
       ${a.view_error?'<small>X 播放数据暂不可用，同收入按素材 ID 排序。</small>':''}
       <details><summary>查看频道明细（${a.channels.length}）</summary><div class="stack">${details}</div></details>
-      ${preview?'<small>试算不会制作或发帖。正式制作时复核母片归属，发布前再核对画像、账号资格及入库回执。</small>':''}`;
+      ${preview?'<small>仅试算一次，不制作或发帖。每轮按当时可用素材重新筛选，继续执行防重复和发布条件。</small>':''}`;
   }
   function paidCut() { return $('cutSource').value === 'paid_top'; }
   function refreshCutMode() {
@@ -709,18 +713,30 @@
     cutHint();
   }
 
+  function dailyRuns() {
+    return $('cutScheduleMode').value === 'random' ? Number($('cutRuns').value) : 1;
+  }
+  function validRuns(n) {
+    return Number.isInteger(n) && n >= 1 && n <= 1440;
+  }
   function cutSchedule() {
+    const random = $('cutScheduleMode').value === 'random';
+    $('cutTime').disabled = $('cutTime').parentElement.hidden = random;
+    $('cutRuns').disabled = $('cutRuns').parentElement.hidden = $('cutRandomHint').hidden = !random;
     const time = $('cutTime').value;
     const now = new Date(Date.now()+8*3600000).toISOString().slice(11,16);
-    $('cutNext').textContent = $('cutEnabled').checked ?
-      (time > now ? '今天' : time === now ? '本分钟' : '明天')+'起按北京时间执行，每天最多一次。当天已执行的计划不会重跑。' :
-      '定时已关闭，保存后不会自动制作或发布。关闭计划不撤回已提交的任务。';
+    $('cutNext').textContent = !$('cutEnabled').checked ?
+      '定时已关闭，保存后不会自动制作或发布。关闭计划不撤回已提交的任务。' :
+      random ? '每次独立选材和制作，实际发布时间取决于制作进度和发布队列。' :
+      (time > now ? '今天' : time === now ? '本分钟' : '明天')+'起按北京时间执行，每天最多一次。当天已执行的计划不会重跑。';
   }
   function cutHint() {
     const dest = destinations.find(t=>t.id === $('cutDest').value);
     const per=Number($('cutPerChannel').value);
+    const runs=dailyRuns();
     $('cutPostGoal').textContent = !Number.isSafeInteger(per)||per<1 ? '请填写正整数' :
-      dest ? dest.accounts+' 个频道 × '+per+' 条，共 '+(dest.accounts*per).toLocaleString('zh-CN')+' 帖' : '选择发布模板后计算';
+      !validRuns(runs) ? '请检查每天执行次数' :
+      dest?.accounts!=null ? dest.accounts+' 个频道 × '+per+' 条 × '+runs+' 次，目标 '+(BigInt(dest.accounts)*BigInt(per)*BigInt(runs)).toLocaleString('zh-CN')+' 帖' : '选择发布模板后计算';
     $('cutHint').textContent = !$('cutLane').value ? '不提交任何发布任务。' : !dest ?
       '选择一个发布模板。仅提交本批次已确认入库的成片。' :
       [dest.minimum || dest.maximum ? '模板时长 '+(dest.minimum || 0)+' 至 '+(dest.maximum || '不限')+' 秒，制作时自动取交集' : '',
@@ -765,6 +781,8 @@
     $('cutMin').value = (t?.min_seconds || 600)/60;
     $('cutMax').value = (t?.max_seconds || 1200)/60;
     $('cutTime').value = p.time;
+    $('cutScheduleMode').value = p.schedule_mode ?? 'fixed';
+    $('cutRuns').value = p.runs_per_day ?? 1;
     $('cutPerChannel').value = p.per_channel??1;
     $('cutSource').value = t ? p.source : 'paid_top';
     $('cutEnabled').checked = !copy && !!t?.enabled;
@@ -787,7 +805,9 @@
     const paid = paidCut();
     if (paid && !$('cutDest').value) throw new Error('请先选择目标 X 画像模板');
     preview = preview && !paid;
-    const recut={time:$('cutTime').value, source:$('cutSource').value,
+    if (!validRuns(dailyRuns())) throw new Error('每天执行次数请填写 1–1440 的整数');
+    const recut={time:$('cutTime').value || '11:30', source:$('cutSource').value,
+      schedule_mode:$('cutScheduleMode').value, runs_per_day:dailyRuns(),
       channel:preview?'':$('cutLane').value, template:preview?'':$('cutDest').value};
     for (const key of Object.keys(cutFields)) recut[key] = Number($('cut_'+key).value);
     if (paid) {
@@ -813,9 +833,14 @@
     $('cutLane').onchange = ()=>loadDestinations();
     $('cutDest').onchange = cutHint;
     $('cutPerChannel').oninput = cutHint;
+    $('cutScheduleMode').onchange = ()=>{cutSchedule();cutHint();};
+    $('cutRuns').oninput = cutHint;
     $('cutTime').oninput = cutSchedule;
     $('cutEnabled').onchange = ()=>{cutSchedule();cutHint();};
-    $('recutForm').oninput = ()=>$('cutEstimate').replaceChildren();
+    $('recutForm').oninput = ()=>{
+      $('cutEstimate').replaceChildren();
+      if (/^(每天执行次数|每频道发布条数)/.test($('recutError').textContent)) message('recutError','');
+    };
     $('cutPreview').onclick = e=>run(e.currentTarget,async()=>{
       const body = cutPayload(true);
       const a=await api('/recut-preview',body);

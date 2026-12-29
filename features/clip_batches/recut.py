@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 
 from ai_video_editing.runtime import check,owner,packed
-from . import recut_publish as pub, recut_rank, recut_channels
+from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule
 from .store import TZ, normalize
 
 LOG=logging.getLogger('dw-clip-daily')
@@ -56,12 +56,12 @@ def preview(store,actor,data):
 
 
 def latest(db,tid):
-    row=db.execute("""select day,bid,stage,error,info from recut_run where template=?
-                       order by day desc limit 1""",(tid,)).fetchone()
+    row=db.execute("""select day,slot,bid,stage,error,info from recut_run where template=?
+                       order by day desc,slot desc limit 1""",(tid,)).fetchone()
     if not row:return {}
     info=json.loads(row['info'])
     latest=dict(day=row['day'],batch=row['bid'],stage=row['stage'],error=row['error'],
-                picks=len(info.get('picks',[])))
+                slot=row['slot'],scheduled_at=info.get('scheduled_at',''),picks=len(info.get('picks',[])))
     if info.get('channels') and row['bid']:
         summarize_delivery(latest,info,deliveries(db,row['bid']))
     return latest
@@ -115,7 +115,7 @@ def summarize_delivery(view, info, orders):
         view['stage']='部分发布'
 
 
-def start(store,who,cfg,day,*,manual=False,supersedes=None):
+def start(store,who,cfg,day,*,manual=False,supersedes=None,slot=1,scheduled_at=''):
     platform=store.sources.cat.platform
     p=cfg['recut']
     if supersedes:
@@ -124,7 +124,7 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None):
         check(p['source']==recut_rank.PAID and cfg['style']==recut_rank.STYLE,
               'manual','单次执行仅支持按频道投放收入选材')
         with store.db() as db:
-            prior=db.execute('select bid,stage from recut_run where template=? and day=?',
+            prior=db.execute('select bid,stage from recut_run where template=? and day=? order by slot limit 1',
                              (cfg['id'],day.isoformat())).fetchone()
             if prior and prior['bid']!=supersedes:
                 return dict(id=prior['bid'],stage=prior['stage'],existing=True)
@@ -135,9 +135,9 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None):
               'changed','目标模板版本已变更，请编辑后保存',409)
     if p['source']==recut_rank.PAID:
         return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day,supersedes),
-                                    manual=manual,supersedes=supersedes)
+                                    manual=manual,supersedes=supersedes,slot=slot,scheduled_at=scheduled_at)
     info=recut_rank.rank(cfg,day,*history(store,who,cfg,day))
-    info['day']=day.isoformat()
+    info.update(day=day.isoformat(),slot=slot,scheduled_at=scheduled_at)
     picks=info['picks']+info.pop('reserves')
     accepted=[]
     omitted=[]
@@ -156,34 +156,33 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None):
             if len(accepted)>=p['daily']:break
     info.update(picks=accepted,skipped=omitted)
     if accepted:
-        return store.create(actor,dict(operation_id='recut:'+cfg['id']+':'+info['day'],
+        return store.create(actor,dict(operation_id=recut_schedule.operation_id(cfg['id'],info),
                     token=snapshot['token'],items=items),recut=info)
-    with store.db(True) as db:
-        db.execute("""insert or ignore into recut_run(template,day,version,info,stage,error,updated)
-                 values(?,?,?,?,?,?,?)""",(cfg['id'],info['day'],cfg['version'],packed(info),
-                 '原剧不可用' if omitted else '无合格素材',
-                 ('无法匹配素材 '+', '.join(omitted[:6])) if omitted else '',time.time()))
+    recut_schedule.no_batch(store,cfg,info,'原剧不可用' if omitted else '无合格素材',
+                            '无法匹配素材 '+', '.join(omitted[:6]) if omitted else '')
 
 
 def due(store,now):
     today=now.date()
+    ready=[]
     with store.db() as db:
         settings=db.execute("""select t.owner,t.config from templates t
            where json_extract(t.config,'$.style')='dw_recut' and json_extract(t.config,'$.enabled')=1
-             and not exists(select 1 from recut_run r where r.template=t.id and r.day=?) order by t.rowid""",
-             (today.isoformat(),)).fetchall()
-    for row in settings:
-        cfg=json.loads(row['config'])
-        scheduled=today.isoformat()+' '+cfg['recut']['time']
-        if now.strftime('%Y-%m-%d %H:%M')<scheduled or cfg['updated_at'][:16]>scheduled:
-            continue
+           order by t.rowid""")
+        for row in settings:
+            cfg=json.loads(row['config'])
+            left=recut_schedule.pending(db,cfg,today)
+            # Advance each template at most once per pass. Delayed selections
+            # must not monopolize delivery reconciliation after an outage.
+            if left and left[0][1]<=now.strftime('%H:%M'):
+                ready.append((row['owner'],cfg,*left[0]))
+    for who,cfg,slot,scheduled in ready:
         try:
-            start(store,row['owner'],cfg,today)
+            start(store,who,cfg,today,slot=slot,scheduled_at=scheduled)
         except Exception as exc:
-            LOG.warning('Daily clip %s: %s',cfg['id'],type(exc).__name__)
-            with store.db(True) as db:
-                db.execute("""insert or ignore into recut_run(template,day,version,info,stage,error,updated)
-                values(?,?,?,'{}','选材待重试',?,?)""",(cfg['id'],today.isoformat(),cfg['version'],reason(exc),time.time()))
+            LOG.warning('Daily clip %s #%s: %s',cfg['id'],slot,type(exc).__name__)
+            recut_schedule.no_batch(store,cfg,dict(day=today.isoformat(),slot=slot,scheduled_at=scheduled),
+                                    '选材待重试',reason(exc))
 
 
 def eligible(store,bid,assignments=None):

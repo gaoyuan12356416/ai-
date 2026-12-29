@@ -12,7 +12,8 @@ from ai_video_editing.runtime import check
 ROOT = Path('/mnt/data-disk/social-material-effects')
 STYLE = "dw_recut"
 PAID = "paid_top"
-DEFAULT = dict(per_channel=1, time='11:30', source='facebook', window=7, mature=2, paid=3, pages=10, posts=3,
+DEFAULT = dict(per_channel=1, time='11:30', schedule_mode='fixed', runs_per_day=1,
+               source='facebook', window=7, mature=2, paid=3, pages=10, posts=3,
                floor=0, multiple=1, revenue=0, daily=3, trials=1, resource_days=14, parent_days=30,
                overlap=80, hook_score=80, channel='', template='')
 LIMITS = {'window': (1, 30), 'mature': (0, 7), 'paid': (0, 100000), 'pages': (1, 100000),
@@ -25,6 +26,11 @@ def normalize(data, config):
     incoming = data.get('recut')
     check(isinstance(incoming, dict), 'recut_params', '请填写每日二剪参数')
     p = {k: incoming.get(k, v) for k, v in DEFAULT.items()}
+    check(p['schedule_mode'] in ('fixed','random'), 'recut_time', '请选择执行方式')
+    check(type(p['runs_per_day']) is int and 1 <= p['runs_per_day'] <= 1440,
+          'recut_time', '每天执行次数请填写 1–1440 的整数')
+    if p['schedule_mode']=='fixed':
+        p['runs_per_day']=1
     paid = p['source'] == PAID
     if not paid:
         p['per_channel'] = 1

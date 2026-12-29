@@ -36,6 +36,29 @@ class Parent(unittest.TestCase):
             self.assertLessEqual(ms,1199000)
             self.assertGreater(ms,min(length*1000,1199000)-4000)
 
+    def test_shot_framing_preserves_cut_and_parent_association(self):
+        from clip_batches import parent_video
+        from unittest.mock import Mock
+        import hashlib
+        edges=list(range(0,10001,1000))
+        kept,_,duration=parent_edit.timeline(edges,dict(safe=True,remove=[[4,4,'反应']]),10000)
+        shots=[1700,3900,5700,7500]
+        pieces=parent_edit.framing(kept,shots,edges,[[0,108],[2,106],[3,104],[6,105],[7,125],['x',109]])
+        self.assertEqual(parent_edit.story_long.output_ms(pieces),duration)
+        self.assertEqual([(p['start_ms'],p['end_ms'],p['zoom_percent']) for p in pieces if 'zoom_percent' in p],
+                         [(1700,4000,106),(5700,7500,105)])
+        rt=Mock()
+        rt.asset.return_value=dict(series_code='dw-ad-11',sha256='h')
+        ref=dict(id='a',sha256='h',mid='11',source_key='k',location=hashlib.sha256(b'url').hexdigest())
+        def verify(clips):
+            return parent_video.association(rt,None,None,None,dict(parent=ref,input_id='11'),
+                dict(clips=[dict(p,source_id='a',mute=False) for p in clips]))
+        with patch.object(parent_video,'url_for',return_value='url'):
+            self.assertEqual(verify(pieces)['source_key'],'k')
+            for bad in (pieces[:2],pieces+[pieces[0]]):
+                with self.assertRaises(Fault):
+                    verify(bad)
+
     def test_original_and_safety(self):
         for response in (dict(safe=True,remove=[]),dict(safe=True,remove=[[0,1,"intro"]]),
                          dict(safe=False,remove=[[3,4,"skip"]]),dict(safe=True,remove=[[10,10,"end"]])):

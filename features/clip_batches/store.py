@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ai_video_editing.runtime import check, packed, owner
 from .sources import LANGUAGE_NAMES
-from . import recut_rank
+from . import recut_rank, recut_schedule
 
 TZ = timezone(timedelta(hours=8))
 
@@ -147,15 +147,13 @@ class Store:
             CREATE INDEX IF NOT EXISTS out_pending ON outputs(intake,next_at);
             CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE,created TEXT NOT NULL);
             INSERT OR IGNORE INTO schedules VALUES('daily-mobo','mobo-ai-cut.timer',datetime('now','+8 hours'));
-            CREATE TABLE IF NOT EXISTS recut_run(
-              template TEXT NOT NULL,day TEXT NOT NULL,version INTEGER NOT NULL,bid TEXT UNIQUE,
-              info TEXT NOT NULL,stage TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',updated REAL NOT NULL,
-              PRIMARY KEY(template,day));
             CREATE TABLE IF NOT EXISTS recut_delivery(
               op TEXT PRIMARY KEY,bid TEXT NOT NULL, pairs TEXT NOT NULL, state TEXT NOT NULL,
               result TEXT NOT NULL, updated REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS recut_delivery_batch ON recut_delivery(bid);
             """)
+        with self.db(True) as db:
+            recut_schedule.setup(db)
 
     @contextmanager
     def db(self, write=False):
@@ -225,6 +223,7 @@ class Store:
                 daily=False,
                 can_edit=True,
             )
+            recut_schedule.save_offset(db, config)
             db.execute(
                 "INSERT INTO templates VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config",
                 (tid, who, packed(config)),
@@ -319,6 +318,8 @@ class Store:
                 check(owner(actor)==db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0],
                       "owner","计划所属账号不符",403)
                 config['recut_day']=recut['day']
+                config['recut_slot']=recut.get('slot',1)
+                config['recut_time']=recut.get('scheduled_at','')
             valid = {v["key"]: v for v in json.loads(draft["items"]) if not v["error"]}
             bid = ident("cb_")
             db.execute(
@@ -354,7 +355,7 @@ class Store:
             check(seen, "empty", "请至少选择一条可制作的剧目")
             if recut:
                 if recut.get('supersedes'):
-                    # One daily slot, one active commission. Keep both batches and the original
+                    # One active commission per slot. Keep both batches and the original
                     # frozen run. Any output or dispatch intent rules out replacement.
                     prior = db.execute("""SELECT r.* FROM recut_run r JOIN batches b ON b.id=r.bid
                         WHERE r.template=? AND r.day=? AND r.bid=? AND b.owner=? AND r.stage='停止交接'
@@ -369,9 +370,9 @@ class Store:
                     db.execute("""UPDATE recut_run SET version=?,bid=?,info=?,stage='制作中',error='',updated=?
                                   WHERE bid=?""",(config['version'],bid,packed(recut),time.time(),prior['bid']))
                 else:
-                    db.execute("""INSERT INTO recut_run(template,day,version,bid,info,stage,updated)
-                    VALUES(?,?,?,?,?,'制作中',?)""",
-                        (config['id'],recut['day'],config['version'],bid,packed(recut),time.time()))
+                    db.execute("""INSERT INTO recut_run(template,day,slot,version,bid,info,stage,updated)
+                    VALUES(?,?,?,?,?,?,'制作中',?)""",
+                        (config['id'],recut['day'],config['recut_slot'],config['version'],bid,packed(recut),time.time()))
             db.execute("DELETE FROM drafts WHERE token=?", (token,))
             return dict(id=bid)
 

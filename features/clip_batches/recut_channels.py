@@ -7,9 +7,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 
 from ai_video_editing.runtime import check, packed
+from . import recut_schedule
 
 
 def inputs(cfg, who, day):
@@ -166,7 +166,7 @@ def plan(cfg,who,day,cooling,generated):
     return allocate(data,cooling,generated,per_channel=cfg['recut'].get('per_channel',1))
 
 
-def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=None):
+def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=None,slot=1,scheduled_at=''):
     data = inputs(cfg,who,day)
     data['catalog_count'] = len({r['mid'] for r in data['candidates']})
     data['matched_materials'] = len({m for a in data['channels'] for m in a['options']})
@@ -175,7 +175,7 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
     omitted = set()
     while True:
         info = allocate(data,cooling,generated,omitted,per_channel=cfg['recut'].get('per_channel',1))
-        info.update(day=day.isoformat(),skipped=sorted(omitted))
+        info.update(day=day.isoformat(),skipped=sorted(omitted),slot=slot,scheduled_at=scheduled_at)
         if cfg.get('edit_mode')=='parent_v1':
             info['edit_mode']='parent_v1'
             for pick in info['picks']:
@@ -183,10 +183,8 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
         if supersedes:
             info['supersedes']=supersedes
         if not info['picks']:
-            with store.db(True) as db:
-                db.execute("""INSERT OR IGNORE INTO recut_run(template,day,version,info,stage,error,updated)
-                    VALUES(?,?,?,?,?,?,?)""",(cfg['id'],info['day'],cfg['version'],packed(info),'无合格素材',
-                    '、'.join(f'{k} {n}' for k,n in info['reasons'].items()),time.time()))
+            recut_schedule.no_batch(store,cfg,info,'无合格素材',
+                                    '、'.join(f'{k} {n}' for k,n in info['reasons'].items()))
             return
         draft = store.preview(actor,dict(template_id=cfg['id'],version=cfg['version'],kind='material',
                                 rows=[dict(id=v['mid'],count=1) for v in info['picks']]),scheduled=True,manual_recut=manual)
@@ -204,7 +202,7 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
             if info.get('edit_mode')=='parent_v1':
                 from .parent_reserve import freeze
                 info['reserves']=freeze(data,cooling,generated,omitted)
-            op=('recut-parent:' if supersedes else 'recut:')+cfg['id']+':'+info['day']
+            op=recut_schedule.operation_id(cfg['id'],info)
             return store.create(actor,dict(operation_id=op,
                                 token=draft['token'],items=items),recut=info)
         # Only failed source lookups are excluded. Reassign available alternatives

@@ -77,6 +77,44 @@ class ChannelPlan(unittest.TestCase):
         self.assertEqual((r['matched'],r['placements'],r['filled']),(2,3,0))
         self.assertTrue(all(a['reason'] for a in r['channels']))
 
+    def test_random_rounds_reopen_database_and_refill_from_uncool_materials(self):
+        from clip_batches import recut_schedule as sch, parent_reserve
+        mids = [str(i) for i in range(10, 18)]
+        pool = dict(channels=[target('a',*mids)],candidates=[item(mid,100-int(mid)) for mid in mids],capacity=5)
+        cfg = self.store.save(self.actor,dict(self.cfg,enabled=True,recut=dict(
+            self.cfg['recut'],per_channel=2,schedule_mode='random',runs_per_day=3)))
+        def preview(cfg,kind,rows,**kwargs):
+            return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='en',
+                         episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',error='') for r in rows]
+        self.store.sources.preview.side_effect=preview
+        tomorrow = datetime.now(TZ)+timedelta(days=1)
+        plan = sch.times(cfg,tomorrow.date())
+        self.assertEqual([s for s,_ in plan],[1,2,3])
+        with patch.object(ch,'inputs',return_value=pool) as fetch:
+            for i,at in plan:
+                hour,minute = map(int,at.split(':'))
+                when = tomorrow.replace(hour=hour,minute=minute,second=0)
+                recut.due(self.store,when-timedelta(seconds=1))
+                self.assertEqual(fetch.call_count,i-1)
+                recut.due(self.store,when)
+                self.store=Store(self.root/'db',self.store.sources)
+                recut.due(self.store,when)
+                self.assertEqual(fetch.call_count,i)
+                with self.store.db() as db:
+                    latest=recut.latest(db,cfg['id'])
+                    self.assertEqual((latest['slot'],latest['scheduled_at'],latest['picks']),(i,at,2))
+        with self.store.db(True) as db:
+            self.assertEqual(db.execute('SELECT COUNT(DISTINCT op) FROM batches').fetchone()[0],3)
+            rows=db.execute("""SELECT r.*,b.config,b.owner,t.config AS current FROM recut_run r
+                JOIN batches b ON r.bid=b.id JOIN templates t ON t.id=r.template ORDER BY r.slot""").fetchall()
+            self.assertEqual([p['mid'] for row in rows for p in json.loads(row['info'])['picks']],mids[:6])
+            db.execute("UPDATE targets SET done=1,error=? WHERE json_extract(target,'$.input_id')='10'",
+                       (parent_reserve.REJECTED,))
+        self.assertTrue(parent_reserve.refill(self.store,rows[0]))
+        with self.store.db() as db:
+            picked=json.loads(db.execute('SELECT info FROM recut_run WHERE slot=1').fetchone()[0])['picks']
+            self.assertEqual([p['mid'] for p in picked],['11','16'])
+
     def test_multiple_handoffs_keep_whole_cuts_with_native_unique_accounts(self):
         cfg=self.store.save(self.actor,dict(self.cfg,recut=dict(self.cfg['recut'],per_channel=2)))
         pool=dict(channels=[target('1','11','12'),target('2','11','12'),target('3','12','13')],
