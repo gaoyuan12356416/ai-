@@ -140,10 +140,17 @@ class DispatchStore:
         return conn
 
     @contextlib.contextmanager
-    def transaction(self):
+    def transaction(self, *, x_media=False):
         conn = self.connect()
         try:
+            # During long X uploads every part needs a fresh, fenced permit.
+            # Only extend SQLite's bounded writer wait for acquisition. Never
+            # repeat the transaction body, a grant or the platform operation.
+            if x_media:
+                conn.execute("PRAGMA busy_timeout=20000")
             conn.execute("BEGIN IMMEDIATE")
+            if x_media:
+                conn.execute("PRAGMA busy_timeout=10000")
             yield conn
             conn.commit()
         except BaseException:
@@ -1466,7 +1473,8 @@ class DispatchStore:
             return {"accepted": True, "deferred": True, "idle_reason": str(reason)[:120]}
 
     def begin_operation(self, claim, operation):
-        with self.transaction() as c:
+        media = str(operation.get("operation", "")).startswith("x:POST:/2/media/upload/")
+        with self.transaction(x_media=media) as c:
             row = self._validate_claim(c, claim)
             key = str(operation.get("operation_id", ""))
             fingerprint = str(operation.get("request_sha256", ""))
