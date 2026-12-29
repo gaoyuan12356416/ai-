@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from guest import args, monitor, QMP
+from fit_display import fit
 
 SOCKET = Path("/desktop/vnc.sock")
 READY = SOCKET.with_name("ready")
@@ -70,7 +71,7 @@ def main():
                     time.sleep(1)
             elif not stopping and not READY.exists() and Path(QMP).is_socket():
                 tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True)
-                if b"QEMU" in tree.stdout or b"Windows-Evaluation" in tree.stdout:
+                if fit(tree.stdout):
                     READY.touch()
             time.sleep(.35)
         if vm.returncode:
