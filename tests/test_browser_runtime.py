@@ -94,6 +94,8 @@ class RuntimeTests(unittest.TestCase):
                 desktop.enable_link.touch()
                 pinned = "sha256:" + "2" * 64
                 desktop.windows.write_text(pinned)
+                self.assertTrue(runtime_node.is_windows_pilot("win"))
+                self.assertFalse(runtime_node.is_windows_pilot("other"))
                 with self.assertRaises(RuntimeError):
                     desktop.create("old", {}, "")
                 cli.assert_not_called()

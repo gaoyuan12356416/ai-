@@ -140,8 +140,12 @@ class Manager:
                 self.gateway.disconnect(pid)
             self.supervisor.notify(pid)
         if method == "GET" and path == "/profiles":
+            local = getattr(self.runtime, "local", self.runtime)
+            windows = getattr(local, "is_windows_pilot", None)
             for p in result["items"]:
                 p["controller"] = self.gateway.status(p["id"])["controller"]
+                if windows and windows(p["id"]):
+                    p["windows_pilot"] = True
         return web.json_response(result)
 
     async def drain(self, _app):

@@ -27,7 +27,7 @@ const stateTag = p => tag(states[p.state] || p.state, p.state === "running" ? "g
   ["unknown","unassigned","starting","stopping"].includes(p.state) ? "amber" : "");
 const reqTag = r => tag(requestStates[r.status] || r.status, r.status === "pending" ? "amber" : r.status === "approved" ? "good" : "");
 const identity = p => `<div class="identity"><span class="cc" data-country="${esc(p.country)}">${esc(p.country)}</span>
-  <div><strong>${esc(p.name)}</strong>${small(country(p.country) + " · " + (p.idle_minutes ? `空闲 ${p.idle_minutes} 分钟` : "常驻"))}</div></div>`;
+  <div><strong>${esc(p.name)}</strong>${small(country(p.country) + (p.windows_pilot ? " · Windows 测试" : "") + " · " + (p.idle_minutes ? `空闲 ${p.idle_minutes} 分钟` : "常驻"))}</div></div>`;
 function table(headers, rows, responsive = true) {
   return `<div class="panel table-wrap ${responsive ? "responsive" : ""}"><table><thead><tr>${headers.map(h =>
     `<th scope="col">${h === "操作" ? '<span class="right">操作</span>' : esc(h)}</th>`).join("")}</tr></thead>
@@ -193,7 +193,7 @@ async function edit(id, reapply = false) {
       <div class="wide info amber" id="placeNote" role="status" hidden></div>
       <label class="field wide" id="proxyBox">同国出口<select id="proxy"></select><small id="proxyHint"></small></label>
       ${field("UA 字符串", p
-        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">已固定，每次打开都使用此 UA。</small>`
+        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">${p.windows_pilot ? "此值保留给原 Linux 资料。Windows 测试使用本机 Chrome 默认 UA。" : "已固定，每次打开都使用此 UA。"}</small>`
         : `<input id="ua" readonly value="创建时随机分配" aria-describedby="uaHelp"><small id="uaHelp">每个身份的 UA 都不同，保存后固定。</small>`, Boolean(p))}
       ${field("运行策略",`<select id="policy">${choices({always:"默认常驻",idle:"空闲后关闭"},p?.idle_minutes ? "idle" : "always")}</select>`)}
       ${field("空闲时长（分钟）",`<input id="minutes" type="number" min="1" max="43200" step="1" value="${esc(p?.idle_minutes || 30)}"><small>最后一个操作页断开后开始计时</small>`)}
@@ -504,7 +504,7 @@ function updateControl(s, status) {
   const other = status.controller;
   const label = control ? "你正在操作" + (status.viewers ? ` · ${status.viewers} 路旁观` : "") :
     other ? `只读查看 · ${other} 正在操作` : "只读查看 · 当前无人控制";
-  const text = control ? label + " · 点选远程输入框后按 " + pasteShortcut + " 粘贴" : label;
+  const text = control ? label + (s.windows ? " · Windows 启动需要几分钟，粘贴仅支持单行英文、数字和常用符号" : " · 点选远程输入框后按 " + pasteShortcut + " 粘贴") : label;
   if ($("controlText").textContent === text) return;
   $("controlText").textContent = text;
   $("controlState").className = `between info ${control?"good":"amber"}`;
@@ -528,7 +528,7 @@ async function pollControl(s) {
   finally { s.checking = false; }
 }
 async function connect(action, prior) {
-  const s = {id:activeId,page,mode:"view",prior};
+  const s = {id:activeId,page,mode:"view",prior,windows:!!find(data.profiles,activeId)?.windows_pilot};
   stream = s;
   $("controls").replaceChildren();
   $("controlText").textContent = "正在连接远程画面…";
@@ -644,7 +644,7 @@ async function showViewer(id,action) {
       x===activeId?"selected":"",x===activeId)).join("")}</div>
       <select id="switchProfile" aria-label="切换身份">${available.map(p=>opt(p.id,p.name+" · "+country(p.country),activeId)).join("")}</select></div>`}
     <div class="between">${identity(item)}<div class="grow">${esc(item.exit_ip||"待核实")} · ${esc(item.proxy_name||"未分配")}
-      ${small(item.ua || "Chrome 默认 UA")}</div>
+      ${small(item.windows_pilot ? "Windows Server 2022 评估版 · 原生 Chrome · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
       ${row(standalone?"":link(item),button("全屏","fullscreen"),button("断开画面","detach"),button("停止 Chrome","stop",item.id,"danger"))}
     </div>
     <div class="between info" id="controlState"><b id="controlText" role="status">正在读取实例…</b><div id="controls"></div></div>
@@ -702,6 +702,17 @@ function pasteDialog() {
 function sendText(s,text) {
   if (!canPaste(s)) throw new Error("控制权已失效，请重新连接。");
   const rfb = s.rfb;
+  if (s.windows) {
+    // The VM has no shared clipboard with the host. Limit manual text input
+    // to printable keys. In particular, never generate Enter or Tab.
+    if (!/^[\x20-\x7e]+$/.test(text) || /[\r\n]/.test(text))
+      return notice("Windows 测试仅支持粘贴单行英文、数字和常用符号，请手动输入其他字符。","amber");
+    rfb.focus({preventScroll:true});
+    rfb.sendKey(0xffe3,"ControlLeft",false);
+    rfb.sendKey(0xffe4,"ControlRight",false);
+    for (const ch of text) rfb.sendKey(ch.charCodeAt(0),null);
+    return;
+  }
   if (/^[\x20-\x7e]+$/.test(text)) {
     // RFB ClientCutText carries printable ASCII in one message, without an
     // extra clipboard request round trip. Use noVNC's UTF-8 path otherwise.

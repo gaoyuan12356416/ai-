@@ -43,7 +43,7 @@ export default class RFB extends EventTarget {
   }
   focus() { this.canvas.focus(); }
   clipboardPasteFrom(text) { window.sent.push(text); }
-  sendKey(sym, code, down) { window.sent.push([code,down]); }
+  sendKey(sym, code, down) { window.sent.push([code ?? sym,down]); }
   disconnect() { this.socket.close(1000, "detached"); }
 }
 """
@@ -56,6 +56,7 @@ class Fixture:
         self.actor = ADMIN
         self.actions = []
         self.packets = []
+        self.windows_id = None
         self.workers_offline = False
         self.workers = [
             dict(id="local", name="本地 CPU", local=True, healthy=True, paused=False,
@@ -90,6 +91,10 @@ class Fixture:
             cid = parse_qs(query)["connection_id"][0]
             return self.gateway.status(path.split("/")[-2], self.actor["id"], cid)
         result = self.store.dispatch(self.actor, request.method, path, data)
+        if path == "/profiles" and request.method == "GET":
+            for item in result["items"]:
+                if item["id"] == self.windows_id:
+                    item["windows_pilot"] = True
         if path.endswith("/start"):
             result["profile"] = self.store.set_runtime(result["profile"]["id"], "running")
         return result
@@ -297,11 +302,21 @@ def exercise(page, fixture):
     assert profile["ua"] and profile["ua"] != assigned
     fixture.gateway.disconnect(profile["id"])
     fixture.gateway.issue(profile, STAFF, STAFF["id"], {})
+    fixture.windows_id = profile["id"]
     visit(ADMIN, suffix="?open=" + profile["id"])
     expect(page.locator("#screen")).to_have_text("测试旁观")
+    expect(page.locator("#content")).to_contain_text("Windows Server 2022")
+    expect(page.locator("#content")).not_to_contain_text(profile["ua"])
     act("takeover")
     expect(page.locator("#screen")).to_have_text("测试控制")
     assert fixture.actions[-1] == "takeover"
+    canvas.focus()
+    paste_text("invalid\n")
+    expect(page.locator("#notice")).to_contain_text("单行英文")
+    paste_text("Az@9")
+    assert page.evaluate("sent") == [["ControlLeft", False], ["ControlRight", False],
+                                     [65, None], [122, None], [64, None], [57, None]]
+    assert len(fixture.packets) == 1
     assert not errors, errors
     act("detach")
 

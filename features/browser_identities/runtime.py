@@ -139,6 +139,10 @@ class Runtime:
                 work / "home", self.transient / digest,
             )
 
+    def is_windows_pilot(self, profile_id):
+        digest = hashlib.sha256(str(profile_id).encode()).hexdigest()[:24]
+        return (self.root / digest / "windows-pilot.image").is_file()
+
     def inspect(self, profile_id):
         with self._locked(profile_id) as desktop:
             return desktop.status()
