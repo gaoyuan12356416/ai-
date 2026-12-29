@@ -264,7 +264,10 @@ def receipt(lane, tid, key, pairs, who):
                 from x_post_publish_log l join x_post_queue q on l.queue_id=q.id where l.status='published'
                 and l.unknown_outcome=0 and l.account_id=q.account_id and l.id in ({','.join('?' for n in ids)})""",ids)
             proof.update(tuple(str(v[k]) for k in 'qlpma') for v in ledger)
-        counts['published']=len({r['p'] for r in tasks if tuple(str(r[k]) for k in 'qlpma') in proof})
+        verified=[r for r in tasks if tuple(str(r[k]) for k in 'qlpma') in proof]
+        counts['published']=len({r['p'] for r in verified})
+        if bindings:
+            counts['published_materials']=len({r['m'] for r in verified})
     progress=read(DB[k],f"select status from {k}_auto_run where id=? and template_id=?",(run,tid))
     if progress:result['state']=progress[0]['status']
     claimed=read(DB[k],f"""select count(distinct t.{post}) n from {table} t where t.run_id=? and t.template_id=?

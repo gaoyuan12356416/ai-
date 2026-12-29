@@ -58,13 +58,55 @@ def latest(db,tid):
     row=db.execute("""select day,bid,stage,error,info from recut_run where template=?
                        order by day desc limit 1""",(tid,)).fetchone()
     if not row:return {}
-    return dict(day=row['day'],batch=row['bid'],stage=row['stage'],error=row['error'],
-                picks=len(json.loads(row['info']).get('picks',[])))
+    info=json.loads(row['info'])
+    latest=dict(day=row['day'],batch=row['bid'],stage=row['stage'],error=row['error'],
+                picks=len(info.get('picks',[])))
+    if info.get('channels') and row['bid']:
+        summarize_delivery(latest,info,deliveries(db,row['bid']))
+    return latest
 
 
 def deliveries(db,bid):
     return [dict(state=r['state'],count=len(json.loads(r['pairs'])),**json.loads(r['result']))
             for r in db.execute("select * from recut_delivery where bid=? order by rowid",(bid,))]
+
+
+def summarize_delivery(view, info, orders):
+    """Each paid cut and account belongs to at most one immutable delivery intent."""
+    if not info.get('channels'):
+        return
+    total=len(info['channels'])
+    posts=failed=unknown=materials=0
+    exact=True
+    active=False
+    for d in orders:
+        n=d.get('published') or 0
+        posts+=n
+        failed+=d.get('skipped') or 0
+        unknown+=d.get('unknown') or 0
+        if d['state'] in ('核对中','发布处理中','已提交','发布待核对'):
+            active=True
+        if not n:
+            continue
+        if 'published_materials' in d:
+            materials+=d['published_materials']
+        elif d['count']==1 or n==d.get('targets'):
+            materials+=d['count']
+        else:
+            # Pre-upgrade partial orders have no per-material receipt count.
+            exact=False
+    view['totals']=dict(scanned=info.get('materials'),channels=total,posts=posts,
+                         published_materials=materials if exact else None,failed=failed,unknown=unknown)
+    if not orders or view['stage'] in ('停止交接','制作中','制作入库中','交接待重试'):
+        return
+    if unknown or any(d['state']=='发布待核对' for d in orders):
+        view['stage']='发布待核对'
+    elif active:
+        view['stage']='发布处理中'
+    elif posts==total:
+        view['stage']='已发布'
+    elif posts:
+        view['stage']='部分发布'
 
 
 def start(store,who,cfg,day,*,manual=False,supersedes=None):

@@ -642,7 +642,7 @@
       <dl><dt>自动制作</dt><dd>每天 ${esc(p.time)}（北京）· ${paid?'每频道 1 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
       <dt>选材条件</dt><dd>${paid?'近 3 天投放 D0 总收入 TOP · 同收入看 X 播放量':(p.source === 'facebook' ? 'FB' : 'X')+' 近 '+p.window+' 天 · 至少 '+p.paid+' 个有收入账号 · 主选覆盖 ≥ '+p.pages+' 个账号'}</dd>
       <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name+(paid?' · '+t.destination.accounts+' 个频道':'')) : '仅制作入库，未选发布模板'}</dd>
-      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${note(last.error)}</dd>` : ''}
+      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+last.totals.channels+' 帖':''}${note(last.error)}</dd>` : ''}
       </dl><small>${esc(t.owner)} · 版本 ${t.version} · ${esc(t.updated_at)}</small>
       <footer>${t.can_edit ? button('edit','编辑计划','primary') : ''}${button('copy','复制')}
       ${t.can_edit && t.enabled ? button('toggle','关闭定时') : ''}
@@ -653,8 +653,16 @@
     const a = b.automation;
     if (!a?.stage) return '';
     const dest = b.template.destination;
+    const t = a.totals;
+    const receipts = a.deliveries.map(d=>`<small>${esc(d.state)} · 成片 ${d.count} 条 · 匹配 ${d.matched??'—'} 条 · 已确认 ${d.published??0} 帖 · 待核对 ${d.unknown??'—'} · 任务 ${esc(d.run || d.plan || '待回执')}</small>${note(d.error)}`).join('');
+    const summary = t ? `<div class="stack">
+      <strong>扫描 ${t.scanned?.toLocaleString('zh-CN')??'—'} 条 · 制作完成 ${b.finished} 条 · 入库 ${b.stored} 条</strong>
+      <strong>已发布 ${t.published_materials??'待核对'} 条不同成片 · 确认 ${t.posts} 帖 · 覆盖 ${t.posts} / ${t.channels} 个频道</strong>
+      ${t.failed || t.unknown ? `<small>未发出 ${t.failed} 个频道 · 结果待核对 ${t.unknown} 个频道</small>` : ''}
+      ${receipts ? `<details><summary>查看 ${a.deliveries.length} 次投稿回执</summary><div class="stack">${receipts}</div></details>` : ''}
+      </div>` : receipts;
     return `<div class="stack"><strong>${esc(dest ? b.template.recut.channel.toUpperCase()+' · '+dest.name : '仅入库')} · ${esc(a.stage)}</strong>
-      ${note(a.error)}${a.deliveries.map(d=>`<small>${esc(d.state)} · 成片 ${d.count} 条 · 匹配 ${d.matched??'—'} 条 · 已确认 ${d.published??0} 帖 · 待核对 ${d.unknown??'—'} · 任务 ${esc(d.run || d.plan || '待回执')}</small>${note(d.error)}`).join('')}
+      ${note(a.error)}${summary}
       ${a.selection?.channels ? channelResult(a.selection,false) : a.selection?.picks?.length ? `<small>母素材 ${a.selection.picks.map(v=>esc(v.mid)).join('、')} · 统计 ${esc(a.selection.start)} 至 ${esc(a.selection.end)}</small>` : ''}</div>`;
   }
 

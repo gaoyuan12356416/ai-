@@ -186,8 +186,10 @@ def batch_dto(db, batch, detail=True):
         run = db.execute('SELECT stage,error,info FROM recut_run WHERE bid=?',(bid,)).fetchone()
         if run:
             automation = dict(stage=run['stage'], error=run['error'], deliveries=recut.deliveries(db,bid))
+            selection = json.loads(run['info'])
+            recut.summarize_delivery(automation, selection, automation['deliveries'])
             if detail:
-                automation['selection'] = json.loads(run['info'])
+                automation['selection'] = selection
                 automation['selection'].pop('superseded_run', None)
                 automation['selection'].pop('reserves', None)
     return dict(

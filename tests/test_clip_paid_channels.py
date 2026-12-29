@@ -192,6 +192,20 @@ class ChannelPlan(unittest.TestCase):
             self.assertEqual(db.execute('select count(*) from targets').fetchone()[0],3)
             self.assertEqual(json.loads(db.execute('select pairs from recut_delivery').fetchone()[0]),pair)
 
+    def test_summary_uses_all_orders_and_counts_posted_materials(self):
+        run=dict(stage="已发布")
+        info=dict(channels=list(range(9)),materials=300)
+        rows=[dict(state="部分发布",count=2,published_materials=2,published=4,targets=5,skipped=1),
+              dict(state="已发布",count=1,published=4,targets=4)]
+        recut.summarize_delivery(run,info,rows)
+        self.assertEqual(run["stage"],"部分发布")
+        self.assertEqual(run["totals"],dict(scanned=300,channels=9,posts=8,published_materials=3,failed=1,unknown=0))
+        rows[0].pop('published_materials')
+        rows[0].update(state='发布处理中')
+        recut.summarize_delivery(run,info,rows)
+        self.assertIsNone(run['totals']['published_materials'])
+        self.assertEqual(run['stage'],'发布处理中')
+
     def test_product_restriction_cannot_escape_one_channel(self):
         from clip_batches.dw_clip_pool import PRODUCT
         entry=dict(material_id='90',content_id='c',language='ja')
