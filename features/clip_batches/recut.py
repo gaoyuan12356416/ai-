@@ -219,6 +219,12 @@ def handoff(store,row):
     a=pub.actor_for(platform,who,lane)
     version=cfg['destination']['version']
     check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
+    if cfg.get('edit_mode')=='parent_v1' and lane=='x':
+        try:
+            if pub.register_durations(store,bid,ready)!=len(ready):
+                LOG.warning('Some X durations need native media probing for batch %s',bid)
+        except Exception as exc:
+            LOG.warning('X duration fallback for batch %s: %s',bid,type(exc).__name__)
     key='dwcut_'+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
     with store.db(True) as db:
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])

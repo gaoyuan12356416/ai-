@@ -132,6 +132,39 @@ def authorize(lane,tid,uid,version,key,pairs):
         os.unlink(temp.name)
 
 
+def register_durations(store, bid, pairs):
+    """Share measured render lengths before several X accounts probe the same new ID.
+
+    A fresh official row can have video_duration=0. Only the verified editor
+    receipt can provide its fallback measurement. Never update the catalog.
+    """
+    expected = {str(m): (cid, proof['language']) for m,cid,proof in pairs}
+    with store.db() as db:
+        rows = db.execute("""SELECT m.material_id,m.receipt_id,m.sha256,m.snapshot FROM targets t
+            JOIN outputs o ON o.target=t.id JOIN ai_youtube_final_material m ON m.task_id=o.id
+            WHERE t.batch=? AND m.state='ready' AND o.intake='sent'""",(bid,)).fetchall()
+    evidence = []
+    for r in rows:
+        mid=str(r['material_id'])
+        if mid not in expected:
+            continue
+        snap=json.loads(r['snapshot'])
+        request=snap['request']
+        if (str(request['app_id'])=='3214' and r['receipt_id'] and r['sha256'] and
+            (request['content_id'],snap['drama']['language'])==expected[mid] and
+            request.get('url') and snap.get('duration_ms')):
+            evidence.append([mid,request['url'],snap['duration_ms']/1000,r['sha256'],r['receipt_id']])
+    if not evidence:
+        return 0
+    program="""import sys,json
+from features.material_duration import remember
+print(sum(remember(mid,url,seconds,sha=sha,receipt=rid) for mid,url,seconds,sha,rid in json.load(sys.stdin)))"""
+    result=subprocess.run([sys.executable,'-B','-c',program],cwd='/opt/x-tag-publisher/current',
+        env={'PATH':os.defpath,'LANG':'C.UTF-8'},input=json.dumps(evidence),text=True,
+        capture_output=True,timeout=30,check=True)
+    return int(result.stdout)
+
+
 def submit(platform, actor, lane, tid, version, key, pairs):
     ids=[v[0] for v in pairs]
     authorize(lane, tid, actor['user_id'], version, key, pairs)
