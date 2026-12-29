@@ -1,0 +1,11 @@
+[Unit]
+Description=CPU data disk 14-day retention at 02:30 local time
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+AccuracySec=1min
+Persistent=false
+Unit=cpu-storage-retention.service
+
+[Install]
+WantedBy=timers.target

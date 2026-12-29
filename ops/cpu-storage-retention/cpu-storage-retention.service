@@ -1,0 +1,14 @@
+[Unit]
+Description=Retain verified CPU server rollback copies and prune expired snapshots
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=40%
+NoNewPrivileges=yes
+TimeoutStartSec=infinity
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -B /mnt/data-disk/storage-maintenance/daily/current/retention.py --apply
