@@ -1,0 +1,18 @@
+[Unit]
+Description=Mirror Feishu native TikTok series mappings into ads_ai
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/mnt/data-disk/tt-native-series-map
+
+[Service]
+Type=oneshot
+UMask=0077
+WorkingDirectory=/mnt/data-disk/tt-native-series-map/current
+ExecStart=/usr/bin/flock -n /run/lock/tt-native-series-map.lock /usr/bin/python3 -B sync_sheet.py --apply
+TimeoutStartSec=240
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/lock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
