@@ -177,6 +177,19 @@ def catalog(source, metrics_by_key, languages, rules, now):
     return data, labels
 
 
+def read_catalog(*args):
+    """Discard any partial lookup and retry one dropped read on fresh connections."""
+    from pymysql.err import OperationalError
+    from features.x_auto_posts.repositories import SourceQueryError
+    try:
+        return catalog(*args)
+    except (OperationalError, SourceQueryError) as exc:
+        cause = exc.__context__ if isinstance(exc, SourceQueryError) else exc
+        if not isinstance(cause, OperationalError) or not cause.args or cause.args[0] not in (2003,2006,2013,2055):
+            raise
+    return catalog(*args)
+
+
 def get_inputs(request):
     import pymysql
     from features.x_auto_posts.publisher import selector_rules, account_duration_limit_seconds
@@ -225,7 +238,7 @@ def get_inputs(request):
     if snapshot is None:
         return dict(error='X 画像快照暂不可用，请稍后重试')
     langs = {channel_language(a) for a in selected} - {''}
-    rows, labels = catalog(source,paid,langs,rules,now)
+    rows, labels = read_catalog(source,paid,langs,rules,now)
     try:
         counters = views(day,request['counters'])
         view_error = False

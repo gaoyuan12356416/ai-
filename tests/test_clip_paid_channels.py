@@ -143,6 +143,20 @@ class ChannelPlan(unittest.TestCase):
         self.assertFalse(accepts(PRODUCT,'Dramawave','90','c','ja'))
         self.assertTrue(accepts('Dramawave','Dramawave','90','c','ja'))
 
+    def test_only_a_dropped_read_is_retried_once(self):
+        class Lost(Exception): pass
+        class Wrapped(Exception): pass
+        with patch.dict(sys.modules,{'pymysql.err':NS(OperationalError=Lost),
+            'features.x_auto_posts.repositories':NS(SourceQueryError=Wrapped)}):
+            with patch.object(recut_paid,'catalog',side_effect=[Lost(2013), 'fresh']) as lookup:
+                self.assertEqual(recut_paid.read_catalog('input'), 'fresh')
+                self.assertEqual(lookup.call_count,2)
+            for code,attempts in [(1045,1),(2006,2)]:
+                with patch.object(recut_paid,'catalog',side_effect=Lost(code)) as lookup:
+                    with self.assertRaises(Lost):
+                        recut_paid.read_catalog('input')
+                    self.assertEqual(lookup.call_count,attempts)
+
     def test_only_missing_profiles_allow_language_fallback(self):
         missing = dw_clip_pool.no_profile
         for reason in ('no_revenue_history', 'no_positive_revenue', 'no_valid_audience_profile'):
