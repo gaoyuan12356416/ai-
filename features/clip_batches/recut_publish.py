@@ -268,6 +268,7 @@ def receipt(lane, tid, key, pairs, who):
         counts['published']=len({r['p'] for r in verified})
         if bindings:
             counts['published_materials']=len({r['m'] for r in verified})
+            counts['published_accounts']=sorted({str(r['a']) for r in verified})
     progress=read(DB[k],f"select status from {k}_auto_run where id=? and template_id=?",(run,tid))
     if progress:result['state']=progress[0]['status']
     claimed=read(DB[k],f"""select count(distinct t.{post}) n from {table} t where t.run_id=? and t.template_id=?

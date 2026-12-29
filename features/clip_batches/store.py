@@ -202,7 +202,7 @@ class Store:
             p=config["recut"]
             if p["channel"]:
                 from . import recut_publish
-                if tid and not config["enabled"] and p=={k:prior["recut"].get(k) for k in p}:
+                if tid and not config["enabled"] and p=={k:prior["recut"].get(k,recut_rank.DEFAULT[k]) for k in p}:
                     config["destination"]=prior.get("destination", {})
                 else:
                     config["destination"]=recut_publish.resolve(self.sources.cat.platform,owner(actor),config)

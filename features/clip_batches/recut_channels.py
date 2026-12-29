@@ -1,4 +1,4 @@
-"""Match each X channel once and carry its decision through the actual 3214 receipt."""
+"""Match distinct paid creatives per X channel and follow their 3214 receipts."""
 from collections import Counter, defaultdict, deque
 from decimal import Decimal
 import json
@@ -50,7 +50,33 @@ def order(v):
     return (-Decimal(v['revenue']), v['views'] is None, -(v['views'] or 0), int(v['mid']))
 
 
-def allocate(data, cooling, generated, unavailable=()):
+def channel_picks(channel):
+    if 'selections' in channel:
+        return channel['selections']
+    return [dict(mid=channel['mid'],rank=channel.get('rank'))] if channel.get('mid') else []
+
+
+def set_picks(channel, values, wanted, missing=''):
+    values=sorted(values, key=lambda v: v['rank'])
+    channel['selections']=values
+    channel.pop('mid',None)
+    channel.pop('rank',None)
+    if values:
+        channel.update(values[0])  # Existing single-pick consumers.
+    channel['reason']='' if len(values)>=wanted else (
+        missing or channel.get('reason') or '合格素材或剩余频道名额不足')
+
+
+def summarize(info):
+    sizes=[len(channel_picks(a)) for a in info['channels']]
+    limit=info.get('per_channel',1)
+    info.update(matched=sum(bool(n) for n in sizes), placements=sum(sizes),
+                filled=sum(n==limit for n in sizes),requested=limit*len(sizes),
+                reasons=dict(Counter(a['reason'] for a in info['channels'] if a['reason'])))
+    return info
+
+
+def allocate(data, cooling, generated, unavailable=(), *, per_channel=1, needs=None, exclude=None):
     """Add slots in revenue order. Augment through earlier slots only to increase coverage."""
     channels = {a['id']:dict(a) for a in data['channels']}
     rows = {}
@@ -67,56 +93,77 @@ def allocate(data, cooling, generated, unavailable=()):
         resources.add((lang,v['rid']))
         dramas.add((lang,v['cid']))
     edges = defaultdict(list)
-    choices = {}
+    choices, demand, remaining = {}, {}, {}
     for aid,a in channels.items():
         options = set(a.pop('options'))
         choices[aid] = [m for m in rows if m in options]
+        demand[aid] = per_channel if needs is None else needs[aid]
         for mid in choices[aid]:
-            edges[mid].append(aid)
+            if not exclude or (aid,mid) not in exclude:
+                edges[mid].append(aid)
         if not choices[aid] and not a['reason']:
             a['reason'] = '原剧不可用' if options.intersection(unavailable) else '母素材或同剧冷却'
-    assigned = {}
-    def augment(root):
+    priority={mid:i for i,mid in enumerate(rows)}
+    assigned = {aid:set() for aid in channels}
+    limits=Counter()
+    for mid in rows:
+        edges[mid].sort(key=lambda aid:len(choices[aid]))
+        remaining[mid]=min(data.get('available',{}).get(mid,data['capacity']),len(edges[mid]))
+        if remaining[mid]:
+            limits.update(edges[mid])
+    def augment(root,level):
         queue, parent, visited = deque([root]), {root:None}, set()
         while queue:
             mid = queue.popleft()
             for aid in edges[mid]:
-                if aid in visited:
+                if aid in visited or mid in assigned[aid]:
                     continue
                 visited.add(aid)
-                prev = assigned.get(aid)
-                if prev is None:
+                if len(assigned[aid]) < min(level,demand[aid]):
                     while True:
-                        assigned[aid] = mid
+                        assigned[aid].add(mid)
                         if mid == root:
                             return True
+                        old = mid
                         mid, aid = parent[mid]
-                if prev not in parent:
-                    parent[prev] = (mid,aid)
-                    queue.append(prev)
+                        assigned[aid].remove(old)
+                # Exchange the lowest-ranked existing assignment first.
+                for prev in sorted(assigned[aid],key=priority.get,reverse=True):
+                    if prev not in parent:
+                        parent[prev]=(mid,aid)
+                        queue.append(prev)
         return False
-    for mid in rows:
-        edges[mid].sort(key=lambda aid:len(choices[aid]))
-        for _ in range(min(data.get('available',{}).get(mid,data['capacity']),len(edges[mid]))):
-            if not augment(mid):
+
+    # Give every eligible channel a first choice before filling later places.
+    # There is at most one edge per (account, mother), even across rounds.
+    possible={a:min(demand[a],limits[a]) for a in channels}
+    for level in range(1, max(possible.values(),default=0)+1):
+        need=sum(max(0,min(level,possible[a])-len(assigned[a])) for a in channels)
+        for mid in rows:
+            if not need:
                 break
+            while remaining[mid] and need and augment(mid,level):
+                remaining[mid]-=1
+                need-=1
     for aid,a in channels.items():
-        mid = assigned.get(aid)
-        if not mid:
-            a['reason'] = a['reason'] or '符合条件的成片已达频道上限'
-            continue
-        rows[mid]['accounts'].append(aid)
-        a.update(mid=mid,rank=choices[aid].index(mid)+1)
+        values=[dict(mid=m,rank=i) for i,m in enumerate(choices[aid],1) if m in assigned[aid]]
+        for v in values:
+            rows[v['mid']]['accounts'].append(aid)
+        if not values and not a['reason']:
+            a['reason']='符合条件的成片已达频道上限'
+        set_picks(a,values,demand[aid])
     picks = [v for v in rows.values() if v['accounts']]
     for v in picks:
         v['maximum'] = min(channels[aid]['maximum'] for aid in v['accounts'])
-    return dict({k:v for k,v in data.items() if k not in ('channels','candidates')},
-                picks=picks,channels=list(channels.values()),matched=len(assigned),
-                reasons=dict(Counter(a['reason'] for a in channels.values() if a['reason'])))
+    return summarize(dict({k:v for k,v in data.items() if k not in ('channels','candidates','available')},
+                          picks=picks,channels=list(channels.values()),per_channel=per_channel))
 
 
 def plan(cfg,who,day,cooling,generated):
-    return allocate(inputs(cfg,who,day),cooling,generated)
+    data=inputs(cfg,who,day)
+    data['catalog_count']=len({r['mid'] for r in data['candidates']})
+    data['matched_materials']=len({m for a in data['channels'] for m in a['options']})
+    return allocate(data,cooling,generated,per_channel=cfg['recut'].get('per_channel',1))
 
 
 def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=None):
@@ -127,7 +174,7 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
         data['manual'] = True
     omitted = set()
     while True:
-        info = allocate(data,cooling,generated,omitted)
+        info = allocate(data,cooling,generated,omitted,per_channel=cfg['recut'].get('per_channel',1))
         info.update(day=day.isoformat(),skipped=sorted(omitted))
         if cfg.get('edit_mode')=='parent_v1':
             info['edit_mode']='parent_v1'
@@ -173,17 +220,28 @@ def commission(item):
     return data
 
 
-def unclaimed(ready, prior):
-    """All prior intents count, including unknown outcomes and partial submissions."""
-    mids, taken = set(), set()
-    for mid,cid,meta in prior:
-        mids.add(mid)
-        taken.update(meta['accounts'])
-    result = []
+def unclaimed(ready, prior, per_channel=1):
+    """One native X order supports a single creative per account.
+
+    Keep each cut's recipients together. Overlapping cuts wait for another
+    order. All prior intents, including ambiguous ones, consume their places.
+    """
+    reserved=Counter(a for _,_,m in prior for a in m['accounts'])
+    mids={str(m) for m,_,_ in prior}
+    parents={m.get('mid') for _,_,m in prior if m.get('mid')}
+    used=set()
+    result=[]
     for mid,cid,meta in ready:
-        free = [aid for aid in meta['accounts'] if aid not in taken]
-        if mid not in mids and free:
-            result.append([mid,cid,dict(meta,accounts=free)])
-            mids.add(mid)
-            taken.update(free)
+        if str(mid) in mids or meta.get('mid') in parents:
+            continue
+        free=[aid for aid in dict.fromkeys(meta['accounts']) if reserved[aid]<per_channel]
+        if not free or used.intersection(free):
+            continue
+        result.append([mid,cid,dict(meta,accounts=free)])
+        used.update(free)
+        mids.add(str(mid))
+        if meta.get('mid'):
+            parents.add(meta['mid'])
+        if len(result)==200:
+            break
     return result

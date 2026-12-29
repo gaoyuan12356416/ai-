@@ -1,4 +1,5 @@
 """Scheduled DramaWave selection and handoff, run only by the clip-batches owner."""
+from collections import Counter
 import hashlib
 import json
 import logging
@@ -72,10 +73,12 @@ def deliveries(db,bid):
 
 
 def summarize_delivery(view, info, orders):
-    """Each paid cut and account belongs to at most one immutable delivery intent."""
+    """Sum posted cuts once and count distinct channels across all their orders."""
     if not info.get('channels'):
         return
     total=len(info['channels'])
+    limit=info.get('per_channel',1)
+    by_account=Counter(aid for d in orders for aid in d.get('published_accounts',[]))
     posts=failed=unknown=materials=0
     exact=True
     active=False
@@ -97,13 +100,16 @@ def summarize_delivery(view, info, orders):
             exact=False
     view['totals']=dict(scanned=info.get('materials'),channels=total,posts=posts,
                          published_materials=materials if exact else None,failed=failed,unknown=unknown)
+    if limit>1:
+        view['totals'].update(requested=total*limit,covered=len(by_account),
+                              filled=sum(n==limit for n in by_account.values()))
     if not orders or view['stage'] in ('停止交接','制作中','制作入库中','交接待重试'):
         return
     if unknown or any(d['state']=='发布待核对' for d in orders):
         view['stage']='发布待核对'
     elif active:
         view['stage']='发布处理中'
-    elif posts==total:
+    elif posts==total*limit and (limit==1 or view['totals']['filled']==total):
         view['stage']='已发布'
     elif posts:
         view['stage']='部分发布'
@@ -246,7 +252,8 @@ def handoff(store,row):
     sent={q[0] for q in prior}
     ready=[q for q in pairs if q[0] not in sent]
     if paid:
-        ready=recut_channels.unclaimed(ready,prior)[:200]
+        per_channel=p.get('per_channel',1)
+        ready=recut_channels.unclaimed(ready,prior,per_channel)
     if not ready:
         if pending and not sent: stage(store,bid,'制作入库中')
         elif not sent: stage(store,bid,'未取得有效入库回执')
@@ -274,7 +281,8 @@ def handoff(store,row):
         if paid:
             # Recheck in the same transaction even when the ready subset has changed.
             prior=[q for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])]
-            if recut_channels.unclaimed(ready,prior)!=ready:return
+            if db.execute('select info from recut_run where bid=?',(bid,)).fetchone()[0]!=row['info']:return
+            if recut_channels.unclaimed(ready,prior,per_channel)!=ready:return
         # Persist the exact intent before any network call. No time-based unlock, including after a crash.
         if not db.execute("""insert or ignore into recut_delivery(op,bid,pairs,state,result,updated)
                 values(?,?,?,'核对中','{}',?)""",(key,bid,packed(ready),time.time())).rowcount:return

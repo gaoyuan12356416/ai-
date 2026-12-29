@@ -58,6 +58,100 @@ class ChannelPlan(unittest.TestCase):
         self.cooling['rid']={('en','resource11'),('en','resource13')}
         self.assertEqual({v['mid'] for v in ch.allocate(data,self.cooling,{'10'})['picks']},{'12','13'})
         self.assertEqual(ch.allocate(data,self.cooling,{'10'},['13'])['matched'],1)
+    def test_customize_count_and_no_downgrade_on_shortage(self):
+        self.assertEqual(normalize(self.cfg)['recut']['per_channel'],1)
+        for bad in (0,-1,True,1.5,'2',None):
+            with self.assertRaises(Fault):
+                normalize(dict(self.cfg,recut=dict(self.cfg['recut'],per_channel=bad)))
+        cfg=dict(self.cfg,recut=dict(self.cfg['recut'],per_channel=2))
+        result=recut.preview(self.store,self.actor,cfg)
+        self.assertEqual((result['matched'],result['filled'],result['placements'],result['requested']),(3,1,4,8))
+        self.assertEqual(sorted(len(a['selections']) for a in result['channels']),[0,1,1,2])
+        self.assertEqual(self.store.save(self.actor,cfg)['recut']['per_channel'],2)
+        data=dict(options(),channels=[target('a','10','11','12'),target('b','10','11','12')],capacity=2)
+        r=ch.allocate(data,self.cooling,set(),per_channel=2)
+        self.assertEqual([v['mid'] for v in r['picks']],['10','11'])
+        self.assertTrue(all([v['rank'] for v in a['selections']]==[1,2] for a in r['channels']))
+        data.update(capacity=1)
+        r=ch.allocate(data,self.cooling,set(),per_channel=5)
+        self.assertEqual((r['matched'],r['placements'],r['filled']),(2,3,0))
+        self.assertTrue(all(a['reason'] for a in r['channels']))
+
+    def test_multiple_handoffs_keep_whole_cuts_with_native_unique_accounts(self):
+        cfg=self.store.save(self.actor,dict(self.cfg,recut=dict(self.cfg['recut'],per_channel=2)))
+        pool=dict(channels=[target('1','11','12'),target('2','11','12'),target('3','12','13')],
+                  candidates=[item(str(i),100-i) for i in range(11,14)],capacity=3)
+        def preview(cfg,kind,rows,**kwargs):
+            return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='en',
+                         episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',error='') for r in rows]
+        self.store.sources.preview.side_effect=preview
+        with patch.object(ch,'inputs',return_value=pool):
+            bid=recut.start(self.store,owner(self.actor),cfg,datetime.now(TZ).date(),manual=True)['id']
+        with self.store.db() as db:
+            row=db.execute("""select r.*,b.owner,b.config,t.config as current from recut_run r
+                join batches b on b.id=r.bid join templates t on t.id=r.template where r.bid=?""",(bid,)).fetchone()
+        info=json.loads(row['info'])
+        ready=[['9'+i['mid'],i['cid'],ch.commission(i)] for i in info['picks']]
+        sent=[]
+        def send(platform,actor,lane,tid,version,key,pairs):
+            mapping=recut_target.assignments(pairs,dict(account_ids=['1','2','3'],batch_material_account_limit=3))
+            self.assertEqual(len(mapping),3)
+            sent.extend((a,m['mid']) for a,m in mapping.items())
+            if len(sent)==3:
+                raise TimeoutError()  # prior intent remains occupied
+            return {}
+        with patch.object(pub,'register_durations',side_effect=lambda s,b,r:len(r)),patch.object(recut,'eligible',return_value=(ready,0,0)),patch.object(pub,'submit',side_effect=send) as issue:
+            for _ in range(4):
+                recut.handoff(self.store,row)
+            self.assertEqual(issue.call_count,2)
+        self.assertEqual(len(sent),6)
+        self.assertEqual(set(sent),{('1','11'),('1','12'),('2','11'),('2','12'),('3','12'),('3','13')})
+        with self.store.db() as db:
+            self.assertEqual(len(recut.deliveries(db,bid)),2)
+
+    def test_replace_only_dropped_slots_of_partially_delivered_channel(self):
+        from clip_batches import parent_reserve as reserve
+        raw=dict(channels=[target('a','11','12','13','14','15')],
+                 candidates=[item(str(i),100-i) for i in range(11,16)],capacity=5)
+        cfg=self.store.save(self.actor,dict(self.cfg,recut=dict(self.cfg['recut'],per_channel=3)))
+        def preview(cfg,kind,rows,**kwargs):
+            return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='en',
+                         episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',error='') for r in rows]
+        self.store.sources.preview.side_effect=preview
+        with patch.object(ch,'inputs',return_value=raw):
+            bid=recut.start(self.store,owner(self.actor),cfg,datetime.now(TZ).date(),manual=True)['id']
+        def get(db):
+            return db.execute("""select r.*,b.config,b.owner,t.config as current from recut_run r
+                join batches b on r.bid=b.id join templates t on t.id=r.template where r.bid=?""",(bid,)).fetchone()
+        with self.store.db(True) as db:
+            row=get(db)
+            info=json.loads(row['info'])
+            keep=info['picks'][0]
+            pair=[['999',keep['cid'],ch.commission(keep)]]
+            db.execute("insert into recut_delivery(op,bid,pairs,state,result,updated) values('op',?,?,'核对中','{}',1)",(bid,packed(pair)))
+            db.execute("update targets set done=1,error=? where json_extract(target,'$.input_id') in ('12','13')",(reserve.REJECTED,))
+        self.assertTrue(reserve.refill(self.store,row))
+        self.assertFalse(reserve.refill(self.store,row))
+        with self.store.db() as db:
+            info=json.loads(get(db)['info'])
+            self.assertEqual(info['placements'],3)
+            self.assertEqual(info['filled'],1)
+            self.assertEqual([v['mid'] for v in info['channels'][0]['selections']],['11','14','15'])
+            self.assertEqual(info['picks'][0],keep)
+            self.assertEqual(json.loads(db.execute('select pairs from recut_delivery').fetchone()[0]),pair)
+
+    def test_multi_order_coverage_counts_channels_and_posts_separately(self):
+        a={'stage':'已发布'}
+        desc=dict(channels=[{},{}],per_channel=2)
+        orders=[dict(state='已发布',count=1,published=2,targets=2,published_accounts=['a','b']),
+                dict(state='部分发布',count=1,published=1,targets=2,published_accounts=['a'])]
+        recut.summarize_delivery(a,desc,orders)
+        self.assertEqual(a['stage'],'部分发布')
+        self.assertEqual([a['totals'][k] for k in ['covered','filled','posts','requested']],[2,1,3,4])
+        orders[1].update(published=2,published_accounts=['a','b'],state='已发布')
+        recut.summarize_delivery(a,desc,orders)
+        self.assertEqual(a['stage'],'已发布')
+
     def test_augment_and_ties(self):
         data=dict(options(),channels=[target('a','10','11'),target('b','10','12'),target('c','12')])
         r=ch.allocate(data,self.cooling,set())

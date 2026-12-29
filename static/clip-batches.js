@@ -639,10 +639,10 @@
     return `<article class="card daily">
       <div class="bar"><h3>${esc(t.name)}</h3>${t.enabled ? badge('定时已开启','green') : badge('定时已关闭')}</div>
       <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(paid?'跟随频道语言':language(t.languages[0]))}</div>
-      <dl><dt>自动制作</dt><dd>每天 ${esc(p.time)}（北京）· ${paid?'每频道 1 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
+      <dl><dt>自动制作</dt><dd>每天 ${esc(p.time)}（北京）· ${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
       <dt>选材条件</dt><dd>${paid?'近 3 天投放 D0 总收入 TOP · 同收入看 X 播放量':(p.source === 'facebook' ? 'FB' : 'X')+' 近 '+p.window+' 天 · 至少 '+p.paid+' 个有收入账号 · 主选覆盖 ≥ '+p.pages+' 个账号'}</dd>
       <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name+(paid?' · '+t.destination.accounts+' 个频道':'')) : '仅制作入库，未选发布模板'}</dd>
-      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+last.totals.channels+' 帖':''}${note(last.error)}</dd>` : ''}
+      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+(last.totals.requested??last.totals.channels)+' 帖':''}${note(last.error)}</dd>` : ''}
       </dl><small>${esc(t.owner)} · 版本 ${t.version} · ${esc(t.updated_at)}</small>
       <footer>${t.can_edit ? button('edit','编辑计划','primary') : ''}${button('copy','复制')}
       ${t.can_edit && t.enabled ? button('toggle','关闭定时') : ''}
@@ -657,8 +657,8 @@
     const receipts = a.deliveries.map(d=>`<small>${esc(d.state)} · 成片 ${d.count} 条 · 匹配 ${d.matched??'—'} 条 · 已确认 ${d.published??0} 帖 · 待核对 ${d.unknown??'—'} · 任务 ${esc(d.run || d.plan || '待回执')}</small>${note(d.error)}`).join('');
     const summary = t ? `<div class="stack">
       <strong>扫描 ${t.scanned?.toLocaleString('zh-CN')??'—'} 条 · 制作完成 ${b.finished} 条 · 入库 ${b.stored} 条</strong>
-      <strong>已发布 ${t.published_materials??'待核对'} 条不同成片 · 确认 ${t.posts} 帖 · 覆盖 ${t.posts} / ${t.channels} 个频道</strong>
-      ${t.failed || t.unknown ? `<small>未发出 ${t.failed} 个频道 · 结果待核对 ${t.unknown} 个频道</small>` : ''}
+      <strong>已发布 ${t.published_materials??'待核对'} 条不同成片 · 确认 ${t.posts} / ${t.requested??t.channels} 帖 · 覆盖 ${t.covered??t.posts} / ${t.channels} 个频道${t.filled!=null?' · 达标 '+t.filled+' 个频道':''}</strong>
+      ${t.failed || t.unknown ? `<small>未发出 ${t.failed} 帖 · 结果待核对 ${t.unknown} 帖</small>` : ''}
       ${receipts ? `<details><summary>查看 ${a.deliveries.length} 次投稿回执</summary><div class="stack">${receipts}</div></details>` : ''}
       </div>` : receipts;
     return `<div class="stack"><strong>${esc(dest ? b.template.recut.channel.toUpperCase()+' · '+dest.name : '仅入库')} · ${esc(a.stage)}</strong>
@@ -669,13 +669,17 @@
   function channelResult(a, preview) {
     const picked = new Map(a.picks.map(row=>[row.mid,row]));
     const reasons = Object.entries(a.reasons).map(([key,n])=>esc(key)+' '+n+' 个').join(' · ');
+    const n=a.per_channel??1, total=a.requested??n*a.channels.length, assigned=a.placements??a.matched;
     const details = a.channels.map(ch=>{
-      const item = picked.get(ch.mid);
-      const text = item ? (ch.rank?'第 '+ch.rank+' 名 · ':'')+'素材 '+esc(ch.mid)+' · '+esc(item.title)+' · 投放 $'+esc(item.revenue)
-          +' · X 播放 '+esc(item.views??'无数据') : esc(ch.reason);
-      return `<div class="output-info">${badge(item?'入选':'跳过',item?'blue':'')} @${esc(ch.name)} · ${esc(language(ch.language))} · ${ch.fallback?'无画像，按语言等条件筛选 · ':''}${text}</div>`;
+      const matches=ch.selections??(ch.mid?[ch]:[]);
+      const items=matches.map(choice=>{
+        const item=picked.get(choice.mid);
+        return item ? `<div>${choice.rank?'第 '+choice.rank+' 名 · ':''}素材 ${esc(choice.mid)} · ${esc(item.title)} · 投放 $${esc(item.revenue)} · X 播放 ${esc(item.views??'无数据')}</div>` : '';
+      }).join('');
+      return `<div class="output-info">${badge(matches.length+' / '+n+' 条', matches.length===n?'blue':'')} @${esc(ch.name)} · ${esc(language(ch.language))}${ch.fallback?' · 无画像，按语言等条件筛选':''}${items}${ch.reason?'<small>'+esc(ch.reason)+'</small>':''}</div>`;
     }).join('');
-    return `<strong>${preview?'试算':'计划'}匹配 ${a.matched} / ${a.channels.length} 个频道 · 每个 1 条 · 计划制作 ${a.picks.length} 条</strong>
+    return `<strong>${preview?'试算':'计划'}匹配 ${a.matched} / ${a.channels.length} 个频道 · 每频道 ${n} 条 · 计划制作 ${a.picks.length} 条</strong>
+      <small>分配 ${assigned} / ${total} 帖 · 足额 ${a.filled??a.matched} 个频道${assigned<total?' · 缺 '+(total-assigned)+' 帖':''}</small>
       ${a.materials!=null?`<small>扫描 ${a.materials} 条 · 达到投放门槛 ${a.paid_count} 条${a.catalog_count!=null?' · 剧目与语言可用 '+a.catalog_count+' 条 · 匹配至少一个频道 '+a.matched_materials+' 条':''}</small>`:''}
       <small>${esc(a.start)} 至 ${esc(a.end)}（北京时间） · 投放收入按 D0 汇总 · 消耗及 ROAS 按模板近 ${a.metric_days} 天核对</small>
       ${a.rejected?.length?`<small>内容检查未通过 ${a.rejected.length} 条，已按同一份投放排名顺延。母片 ${a.rejected.map(v=>esc(v.mid)).join('、')}</small>`:''}
@@ -690,7 +694,7 @@
     const paid = paidCut();
     for (const id of ['cutRules','cutLegacy','cutLangField']) $(id).hidden = paid;
     $('cutRules').disabled = $('cutLang').disabled = paid;
-    $('cutPaid').hidden = $('cutAutoLang').hidden = !paid;
+    $('cutPaid').disabled = $('cutPaid').hidden = $('cutAutoLang').hidden = !paid;
     $('cutLane').disabled = paid;
     $('cutMin').disabled = $('cutMin').parentElement.hidden = $('cutHighlightNote').hidden = paid;
     $('cutParentLength').hidden = $('cutParentNote').hidden = !paid;
@@ -714,6 +718,9 @@
   }
   function cutHint() {
     const dest = destinations.find(t=>t.id === $('cutDest').value);
+    const per=Number($('cutPerChannel').value);
+    $('cutPostGoal').textContent = !Number.isSafeInteger(per)||per<1 ? '请填写正整数' :
+      dest ? dest.accounts+' 个频道 × '+per+' 条，共 '+(dest.accounts*per).toLocaleString('zh-CN')+' 帖' : '选择发布模板后计算';
     $('cutHint').textContent = !$('cutLane').value ? '不提交任何发布任务。' : !dest ?
       '选择一个发布模板。仅提交本批次已确认入库的成片。' :
       [dest.minimum || dest.maximum ? '模板时长 '+(dest.minimum || 0)+' 至 '+(dest.maximum || '不限')+' 秒，制作时自动取交集' : '',
@@ -758,6 +765,7 @@
     $('cutMin').value = (t?.min_seconds || 600)/60;
     $('cutMax').value = (t?.max_seconds || 1200)/60;
     $('cutTime').value = p.time;
+    $('cutPerChannel').value = p.per_channel??1;
     $('cutSource').value = t ? p.source : 'paid_top';
     $('cutEnabled').checked = !copy && !!t?.enabled;
     const field = key=>{
@@ -782,7 +790,11 @@
     const recut={time:$('cutTime').value, source:$('cutSource').value,
       channel:preview?'':$('cutLane').value, template:preview?'':$('cutDest').value};
     for (const key of Object.keys(cutFields)) recut[key] = Number($('cut_'+key).value);
-    if (paid) recut.window = 3;
+    if (paid) {
+      recut.window = 3;
+      recut.per_channel=Number($('cutPerChannel').value);
+      if (!Number.isSafeInteger(recut.per_channel) || recut.per_channel<1) throw new Error('每频道发布条数请填写正整数');
+    }
     return {id:editingCut?.id,version:editingCut?.version,name:$('cutName').value,style:'dw_recut',
       product_id:3214,catalog:'dramawave',mode:'independent',intake:'auto',variants:1,
       free_only:false,distribution:'total',languages:paid?[]:[$('cutLang').value],recut,
@@ -800,6 +812,7 @@
     };
     $('cutLane').onchange = ()=>loadDestinations();
     $('cutDest').onchange = cutHint;
+    $('cutPerChannel').oninput = cutHint;
     $('cutTime').oninput = cutSchedule;
     $('cutEnabled').onchange = ()=>{cutSchedule();cutHint();};
     $('recutForm').oninput = ()=>$('cutEstimate').replaceChildren();

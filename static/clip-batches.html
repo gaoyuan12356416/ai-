@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261229-parent3"></script>
+  <script defer src="/clip-batches.js?v=20261229-quantity1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -102,7 +102,7 @@
         <fieldset class="grid"><legend>每日计划</legend>
           <label class="field">制作时间（北京时间）<input id="cutTime" type="time" required></label>
           <label class="check"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
-          <label class="field">选材方式<select id="cutSource"><option value="paid_top">投放收入 TOP · 每频道 1 条</option><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
+          <label class="field">选材方式<select id="cutSource"><option value="paid_top">投放收入 TOP · 按频道选材</option><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
           <label class="field" id="cutLangField">素材语言<select id="cutLang" required></select></label>
           <div class="field" id="cutAutoLang" hidden>素材语言<strong>跟随各频道设置</strong></div>
           <div class="meta full" id="cutNext"></div>
@@ -110,10 +110,12 @@
         <fieldset class="grid" id="cutRules"></fieldset>
         <div class="meta" id="cutLegacy">按 UTC 发帖日及随后 N 个自然日统计收入。剔除最高收入账号后，剩余每帖均收须达到下限并超过所设倍数的全样本均收。设为 0 可取消该项限制。覆盖不足的合格素材仅占探索名额，探索不足时由主选补齐。</div>
         <fieldset class="grid" id="cutPaid" hidden>
-          <legend>每频道选 1 条</legend>
+          <legend>按频道选材</legend>
+          <label class="field">每频道发布条数<input id="cutPerChannel" type="number" required min="1" step="1" value="1" inputmode="numeric"></label>
+          <div class="field">每日目标<strong id="cutPostGoal" aria-live="polite"></strong></div>
           <div class="field">统计范围<strong>近 3 个完整自然日（北京）</strong></div>
           <div class="field">排名依据<strong>投放 D0 总收入从高到低</strong></div>
-          <div class="meta full">先匹配语言、受众、题材及模板条件。收入相同优先近 3 天 X 播放量高的素材。无画像的频道只按语言和其他条件筛选。同一成片达到频道上限后顺延，无合格素材时显示原因。</div>
+          <div class="meta full">先匹配语言、受众、题材及模板条件。收入相同优先近 3 天 X 播放量高的素材。无画像的频道只按语言和其他条件筛选。同一频道选不同素材，优先让每个频道都有 1 条。同一成片达到频道上限后顺延，素材不足时显示缺额。</div>
         </fieldset>
         <fieldset class="grid" id="cutControl"></fieldset>
         <fieldset class="grid"><legend>成片与发布</legend>
