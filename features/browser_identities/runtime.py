@@ -24,6 +24,7 @@ except ImportError:  # Development and contract tests on Windows
 
 LABEL = "com.yingliang.browser"
 SECCOMP = Path(__file__).resolve().parent / "node" / "seccomp.json"
+WINDOWS_RUNTIME = Path(__file__).resolve().parents[2] / "deploy" / "browser-identities" / "windows"
 UID = 10001
 LOG = logging.getLogger("browser-runtime")
 
@@ -185,6 +186,7 @@ class _Desktop:
         self.linked = self.vnc.with_name("linked")
         # Operator-managed, outside the container's writable browser home.
         self.enable_link = self.home.parent / "proxy-link.enabled"
+        self.windows = self.home.parent / "windows-pilot.image"
         self.proxy = tmp / "egress" / "proxy.sock"
 
     def component(self, part):
@@ -237,7 +239,8 @@ class _Desktop:
                     raise RuntimeError("有活动实例，无法替换")
                 # --time=-1 lets Chrome drain indefinitely, including if our
                 # local CLI times out. Do not SIGKILL, release or retry blindly.
-                _docker("stop", "--time=-1", instance_id, timeout=35)
+                limit = 100 if part == "chrome" and self.windows.is_file() else 35
+                _docker("stop", "--time=-1", instance_id, timeout=limit)
                 current_id, state = self.component(part)
                 if current_id != instance_id or state != "exited":
                     raise RuntimeError("停止尚未确认")
@@ -259,7 +262,20 @@ class _Desktop:
                        "--log-opt", "max-size=2m", "--log-opt", "max-file=2",
                        *flags, *mounts, image, *command, timeout=30)
 
+    def _guest(self):
+        if not self.windows.exists():
+            return None
+        image = self.windows.read_text().strip()
+        folder = self.home.parent / "windows"
+        disk = folder / "system.qcow2"
+        if (not re.fullmatch("sha256:[0-9a-f]{64}", image) or self.windows.is_symlink()
+                or folder.is_symlink() or disk.is_symlink() or not disk.is_file()
+                or not (WINDOWS_RUNTIME / "desktop.py").is_file()):
+            raise RuntimeError("Windows 测试节点配置不完整，保留现有资料")
+        return image, folder
+
     def create(self, image, proxy, ua):
+        guest = self._guest()
         _directory(self.home, owned=True)
         _directory(self.tmp.parent)
         _directory(self.tmp)
@@ -268,7 +284,7 @@ class _Desktop:
         control, viewer = secrets.token_urlsafe(6), secrets.token_urlsafe(6)
         while control == viewer:
             viewer = secrets.token_urlsafe(6)
-        use_link = self.enable_link.is_file()
+        use_link = not guest and self.enable_link.is_file()
         _write_secret(self.tmp / "desktop.json", {"passwords": [control, viewer], "ua": ua,
                                                   "private_link": use_link})
         _write_secret(self.tmp / "relay.json", proxy)
@@ -283,6 +299,19 @@ class _Desktop:
             time.sleep(0.1)
         else:
             raise RuntimeError("代理转发服务未就绪")
+        if guest:
+            guest_image, folder = guest
+            self._run("chrome", guest_image, "none", [
+                (folder, "/vm", False), (self.vnc.parent, "/desktop", False),
+                (self.proxy.parent, "/egress", True),
+                (self.tmp / "desktop.json", "/config/desktop.json", True),
+                (WINDOWS_RUNTIME, "/opt/pilot", True),
+            ], [
+                "--cpus", "2", "--cpu-shares", "128", "--memory", "5500m",
+                "--memory-swap", "5500m", "--pids-limit", "384", "--shm-size", "128m",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=128m",
+            ], "python3", "/opt/pilot/desktop.py")
+            return
         binds = [
             (self.home, "/home/browser", False), (self.vnc.parent, "/desktop", False),
             (self.proxy.parent, "/egress", True),

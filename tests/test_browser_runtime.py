@@ -85,6 +85,35 @@ class RuntimeTests(unittest.TestCase):
                 self.assertNotIn("dst=/opt/browser/desktop.py", " ".join(cli.call_args.args))
                 self.assertFalse(json.loads((second.tmp / "desktop.json").read_text())["private_link"])
 
+    def test_windows_pilot_mounts_only_its_own_disk_and_fixed_egress(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(os, "chown", create=True):
+            runtime_node = runtime.Runtime(root)
+            runtime_node.transient = Path(root) / "run"
+            with runtime_node._locked("win") as desktop, patch.object(runtime, "_docker") as cli, \
+                    patch.object(runtime, "_socket", return_value=True):
+                desktop.enable_link.touch()
+                pinned = "sha256:" + "2" * 64
+                desktop.windows.write_text(pinned)
+                with self.assertRaises(RuntimeError):
+                    desktop.create("old", {}, "")
+                cli.assert_not_called()
+                disk = desktop.home.parent / "windows" / "system.qcow2"
+                disk.parent.mkdir()
+                disk.touch()
+                desktop.create("old", {"password": "sensitive"}, "prior-UA")
+                relay, guest = [" ".join(c.args) for c in cli.call_args_list]
+                self.assertIn("old python3 /opt/browser/relay.py", relay)
+                self.assertIn(pinned + " python3 /opt/pilot/desktop.py", guest)
+                self.assertIn("--network none", guest)
+                self.assertIn("--cap-drop ALL", guest)
+                self.assertIn("dst=/egress,readonly", guest)
+                self.assertIn("dst=/vm", guest)
+                for value in ("/home/browser", "sensitive", "prior-UA", "relay.json",
+                              "--privileged", "--publish", "--device", "--cap-add"):
+                    self.assertNotIn(value, guest)
+            with runtime_node._locked("other") as other:
+                self.assertIsNone(other._guest())
+
     def test_only_two_distinct_isolated_sandboxes_can_be_joined(self):
         key = "none /var/run/docker/netns/abc01234abcd"
         for other, shared in [("host /var/run/docker/netns/default", False),
