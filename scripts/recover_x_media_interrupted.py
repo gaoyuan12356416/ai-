@@ -85,13 +85,17 @@ def stable(p):
     return p
 
 
-def validate(p):
+def validate(p, *, settled=False):
     j,q,l=p['job'],p['queue'],p['log'];g=j['generation']
-    require(j['channel']=='x' and j['stage']=='publish' and j['status']=='unknown' and g>=1
-            and not j['hold_reason'] and not j['canonical_receipt'],'not_terminal_unknown')
+    if settled:
+        from scripts.recover_settled_tag import check_receipt
+        check_receipt(p)
+    else:
+        require(j['status']=='unknown' and not j['canonical_receipt'],'not_terminal_unknown')
+    require(j['channel']=='x' and j['stage']=='publish' and g>=1 and not j['hold_reason'],'not_terminal_upload')
     require(p['prepare']['status']=='completed','preparation_not_complete')
     require(q['status']=='failed' and q['delivery_mode']=='direct' and l['status']=='failed'
-            and l['unknown_outcome']==1 and l['attempt_count']>=1
+            and l['unknown_outcome']==int(not settled) and l['attempt_count']>=1
             and not any(l[k] for k in ('x_media_id','x_post_id','published_at')),'native_unknown_changed')
     require(json.loads(j['source_meta_json'])['canonical_fingerprint']==canonical_fingerprint(q,'id'), 'canonical_identity_changed')
     require(not any(p[k] for k in ('publications','reposts','holds')),'other_hold_or_publication')
@@ -188,7 +192,11 @@ def make_plan(central,natives,job_ids,evidence):
 def check_plan(plan):
     unsigned=dict(plan);unsigned.pop('plan_sha256',None)
     require(digest(unsigned)==plan['plan_sha256'],'plan_changed')
-    validate_nodes(plan,plan['evidence'])
+    if plan.get('kind')=='settled_tag_upload':
+        from scripts.recover_settled_tag import check_scope
+        check_scope(plan)
+    else:
+        validate_nodes(plan,plan['evidence'])
 
 
 def backup(path,directory,label):
@@ -262,6 +270,9 @@ def apply(plan,backup_dir,actor,stop_after=None):
             c.execute('BEGIN');n.execute('BEGIN IMMEDIATE');n.execute(AUTH_SCHEMA);n.execute(SCHEMA)
             auth=rows(n,'SELECT * FROM '+AUTH+' WHERE source_key=? AND stage=? AND from_generation=?',(key,'publish',g))
             check_current(p,collect(c,n,j['id']),armed=bool(auth),held=True)
+            if plan.get('kind')=='settled_tag_upload':
+                from scripts.recover_settled_tag import check_owner
+                check_owner(plan,item,n,armed=bool(auth))
             if auth:
                 require(auth[0]['plan_sha256']==plan['plan_sha256'] and auth[0]['state']=='armed','authorization_changed')
             else:
@@ -280,6 +291,9 @@ def apply(plan,backup_dir,actor,stop_after=None):
             from features.pipeline_dispatch.x_prepost_recovery import authorization
             require(authorization(n,one(n,'SELECT * FROM x_post_queue WHERE id=?',(q['id'],)),
                                   one(n,'SELECT * FROM x_post_publish_log WHERE id=?',(l['id'],))), 'runtime_authorization_invalid')
+            if plan.get('kind')=='settled_tag_upload':
+                from scripts.recover_settled_tag import check_owner
+                check_owner(plan,item,n,armed=True)
             c.rollback();c.execute('BEGIN IMMEDIATE')
             check_job(j,one(c,'SELECT * FROM pipeline_job WHERE id=?',(j['id'],)),held=True)
             meta=json.loads(one(c,'SELECT source_meta_json FROM pipeline_job WHERE id=?',(j['id'],))['source_meta_json'])
@@ -291,7 +305,7 @@ def apply(plan,backup_dir,actor,stop_after=None):
             c.execute('DELETE FROM pipeline_legacy_resource WHERE job_id=? AND resource_key=?',(j['id'],'task:'+key))
             c.execute('INSERT INTO pipeline_event(job_id,event_type,details_json,created_at) VALUES(?,?,?,?)',
                 (j['id'],'audited_media_only_recovery',encoded({'plan_sha256':plan['plan_sha256'],'from_generation':g,'to_generation':g+1,
-                 'prior_attempt_count':l['attempt_count'],'prior_unknown':True,'actor':actor}),timestamp))
+                 'prior_attempt_count':l['attempt_count'],'prior_unknown':bool(l['unknown_outcome']),'actor':actor}),timestamp))
             c.execute("UPDATE "+AUDIT+" SET state='committed',updated_at=? WHERE job_id=? AND generation=?",(timestamp,j['id'],g))
             c.commit();n.rollback();completed.append(j['id'])
     return {'restored_job_ids':completed,'platform_called':False,'plan_sha256':plan['plan_sha256']}
