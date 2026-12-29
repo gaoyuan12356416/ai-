@@ -45,9 +45,20 @@ class RuntimeTests(unittest.TestCase):
             service = runtime.Runtime(root)
             service.transient = Path(root) / "run"
             with service._locked("a") as desktop, patch.object(runtime, "_docker") as cli, \
-                    patch.object(runtime, "_socket", return_value=True):
+                    patch.object(runtime, "_socket", return_value=True), \
+                    patch.object(runtime, "_private_link") as link:
+                cli.side_effect = ["relay-id", "chrome-id", "bridge-id"]
+                desktop.enable_link.touch()
                 desktop.create("sha256:fixture", {"password": "protected-credential"}, "private-UA")
-                relay, chrome = [" ".join(call.args) for call in cli.call_args_list]
+                link.assert_called_once_with("chrome-id", "bridge-id")
+                relay, chrome, bridge = [" ".join(call.args) for call in cli.call_args_list]
+                self.assertIn("--network none", bridge)
+                self.assertIn("dst=/egress,readonly", bridge)
+                self.assertIn("--cap-drop ALL", bridge)
+                self.assertNotIn("relay.json", bridge)
+                self.assertNotIn("/home/browser", bridge)
+                self.assertNotIn("--cap-add", chrome + bridge)
+                self.assertIn("dst=/opt/browser/desktop.py,readonly", chrome)
                 self.assertIn("--network none", chrome)
                 self.assertIn("--pids-limit 768", chrome)
                 self.assertIn("--pids-limit 32", relay)
@@ -56,10 +67,34 @@ class RuntimeTests(unittest.TestCase):
                 self.assertNotIn("relay.json", chrome)
                 self.assertNotIn("/home/browser", relay)
                 self.assertNotIn("private-UA", chrome + relay)
-                self.assertNotIn("protected-credential", chrome + relay)
+                self.assertNotIn("protected-credential", chrome + relay + bridge)
                 self.assertIn("dst=/egress,readonly", chrome)
                 self.assertNotIn("docker.sock", chrome + relay)
                 self.assertNotIn("--privileged", chrome + relay)
+
+    def test_other_profiles_keep_their_original_transport(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(os, "chown", create=True):
+            service = runtime.Runtime(root)
+            service.transient = Path(root) / "run"
+            with service._locked("a") as first:
+                first.enable_link.touch()
+            with service._locked("b") as second, patch.object(runtime, "_docker") as cli, \
+                    patch.object(runtime, "_socket", return_value=True):
+                second.create("sha256:fixture", {}, "ua")
+                self.assertEqual(2, cli.call_count)
+                self.assertNotIn("dst=/opt/browser/desktop.py", " ".join(cli.call_args.args))
+                self.assertFalse(json.loads((second.tmp / "desktop.json").read_text())["private_link"])
+
+    def test_only_two_distinct_isolated_sandboxes_can_be_joined(self):
+        key = "none /var/run/docker/netns/abc01234abcd"
+        for other, shared in [("host /var/run/docker/netns/default", False),
+                              ("none /proc/1/ns/net", False), (key, True)]:
+            with self.subTest(other=other), patch.object(runtime, "_docker", side_effect=[key, other]), \
+                    patch.object(os.path, "samefile", side_effect=[False, False, shared]), \
+                    patch.object(subprocess, "run") as run:
+                with self.assertRaises(RuntimeError):
+                    runtime._private_link("chrome", "bridge")
+                run.assert_not_called()
 
     def test_proxy_credentials_and_destination_limits(self):
         incoming = (b"CONNECT identity.test:443 HTTP/1.1\r\nHost: identity.test\r\n"
@@ -93,14 +128,18 @@ class FixtureProxy(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         self.send_response(200)
+        body = b"ok"
+        if url.path == "/network":
+            body = (b"<script>location.replace(navigator.onLine ? '/online' : '/offline')</script>")
         if url.path == "/login":
             self.send_header("Set-Cookie", f"demo={self.server.uid}; Max-Age=3600; Path=/")
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", "2")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"ok")
-        if url.path in ("/login", "/status", "/typed", "/viewer", "/copied", "/injected"):
+        self.wfile.write(body)
+        if url.path in ("/login", "/status", "/typed", "/viewer", "/copied", "/injected",
+                        "/online", "/offline"):
             self.server.events.put((url.path, self.headers.get("User-Agent"),
                                     self.headers.get("Proxy-Authorization"),
                                     self.headers.get("Cookie")))
@@ -121,6 +160,39 @@ def fixture(uid):
 
 @unittest.skipUnless(os.getenv("BROWSER_DOCKER_TEST_ROOT"), "requires isolated Linux Docker test node")
 class DockerSmoke(unittest.TestCase):
+    def test_proxy_link_online_and_no_default_route(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["BROWSER_DOCKER_TEST_ROOT"]) as root, \
+                fixture("link") as server, contextlib.ExitStack() as cleanup:
+            service = runtime.Runtime(root)
+            cleanup.callback(service.stop, "isolated")
+            proxy = dict(host="127.0.0.1", port=server.server_port)
+            with service._locked("isolated") as desktop:
+                desktop.enable_link.touch()
+            ident = service.ensure({"id": "isolated"}, proxy)["instance_id"]
+            with service._locked("isolated") as desktop:
+                self.assertTrue(desktop.linked.is_file())
+                other, state = desktop.component("bridge")
+                self.assertEqual("running", state)
+            for container in (ident, other):
+                info = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
+                self.assertEqual("none", info["HostConfig"]["NetworkMode"])
+                self.assertFalse(info["NetworkSettings"]["Ports"])
+                self.assertFalse(info["HostConfig"]["CapAdd"])
+                # Route lookup only. No external packets even on an unsafe regression.
+                for host in ("8.8.8.8", "169.254.169.254", "2001:db8::1"):
+                    route = subprocess.run(["nsenter", "--net=" + info["NetworkSettings"]["SandboxKey"],
+                                            "ip", "route", "get", host], capture_output=True)
+                    self.assertNotEqual(0, route.returncode)
+                    self.assertIn(b"unreachable", route.stderr.lower())
+            subprocess.run(["docker", "exec", ident, "google-chrome-stable",
+                            "--user-data-dir=/home/browser/data", "http://identity.test/network"],
+                           check=True, timeout=20, stdout=subprocess.DEVNULL)
+            self.assertEqual("/online", server.events.get(timeout=12)[0])
+            service.stop("isolated")
+            with service._locked("isolated") as desktop:
+                self.assertEqual(("", "absent"), desktop.component("bridge"))
+                self.assertFalse(desktop.linked.exists())
+
     def visit(self, instance, server, path):
         subprocess.run([
             "docker", "exec", instance, "google-chrome-stable",

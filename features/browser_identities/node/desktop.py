@@ -1,7 +1,8 @@
-"""PID 1 child for one offline, network-namespace-isolated Chrome desktop."""
+"""PID 1 child for a Chrome desktop with an isolated proxy-only network."""
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -54,9 +55,29 @@ def main():
               "-nolisten", "tcp", "-rfbport", "-1", "-rfbunixpath", str(SOCKET),
               "-rfbunixmode", "0600", "-SecurityTypes", "VncAuth", "-rfbauth", str(password),
               "-AlwaysShared", "-SendCutText=0", "-MaxDisconnectionTime=0")
-        # Browser has loopback only. This bridge has a single fixed Unix destination.
-        start("socat", "TCP4-LISTEN:8118,bind=127.0.0.1,reuseaddr,fork",
-              "UNIX-CONNECT:/egress/proxy.sock")
+        # The manager joins two private network namespaces while X starts.
+        # Chrome must see the link before it restores any existing tabs.
+        proxy_host = "192.0.2.2"
+        deadline = time.monotonic() + 8
+        while settings.get("private_link") and time.monotonic() < deadline:
+            check()
+            if stopping:
+                return
+            try:
+                with socket.create_connection((proxy_host, 8118), timeout=0.3):
+                    pass
+            except OSError:
+                time.sleep(0.1)
+                continue
+            READY.with_name("linked").touch()
+            break
+        else:
+            # Retain the same fixed Unix destination on older workers.
+            if settings.get("private_link"):
+                print("private proxy link unavailable, using loopback relay", file=sys.stderr)
+            proxy_host = "127.0.0.1"
+            start("socat", "TCP4-LISTEN:8118,bind=127.0.0.1,reuseaddr,fork",
+                  "UNIX-CONNECT:/egress/proxy.sock")
         for _ in range(100):
             check()
             if stopping:
@@ -70,7 +91,7 @@ def main():
         start("openbox", "--config-file", "/opt/browser/openbox.xml")
         command = [
             "google-chrome-stable", "--user-data-dir=/home/browser/data",
-            "--proxy-server=http://127.0.0.1:8118", "--proxy-bypass-list=<-loopback>",
+            f"--proxy-server=http://{proxy_host}:8118", "--proxy-bypass-list=<-loopback>",
             "--no-first-run", "--no-default-browser-check", "--disable-quic",
             "--window-size=1440,900", "--start-maximized", "--restore-last-session",
             "--disk-cache-size=52428800", "--disable-dev-shm-usage",

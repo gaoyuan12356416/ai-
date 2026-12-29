@@ -7,7 +7,9 @@ container name + a host file lock serializes work even across manager restarts.
 import hashlib
 import ipaddress
 import json
+import logging
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -23,6 +25,32 @@ except ImportError:  # Development and contract tests on Windows
 LABEL = "com.yingliang.browser"
 SECCOMP = Path(__file__).resolve().parent / "node" / "seccomp.json"
 UID = 10001
+LOG = logging.getLogger("browser-runtime")
+
+
+def _private_link(browser, bridge):
+    """One Ethernet pair per desktop. Neither end is attached to the host."""
+    namespaces = []
+    for instance in (browser, bridge):
+        info = _docker("container", "inspect", "--format",
+                       "{{.HostConfig.NetworkMode}} {{.NetworkSettings.SandboxKey}}", instance)
+        match = re.fullmatch(r"none (/(?:var/)?run/docker/netns/[a-f0-9]{12})", info)
+        if not match or os.path.samefile(match[1], "/proc/self/ns/net"):
+            raise RuntimeError("无法确认隔离网络")
+        namespaces.append(match[1])
+    desktop, peer = namespaces
+    if os.path.samefile(desktop, peer):
+        raise RuntimeError("代理与浏览器共用了网络")
+
+    def configure(namespace, commands):
+        # All arguments are fixed or Docker-owned. No host routes, bridges,
+        # NAT, DNS or NET_ADMIN capability inside either container.
+        subprocess.run(["nsenter", "--net=" + namespace, "ip", "-batch", "-"],
+                       input=commands, text=True, capture_output=True, check=True, timeout=4)
+
+    configure(desktop, f"link add proxy0 type veth peer name desktop0 netns {peer}\n"
+                       "address add 192.0.2.1/30 dev proxy0\nlink set proxy0 up\n")
+    configure(peer, "address add 192.0.2.2/30 dev desktop0\nlink set desktop0 up\n")
 
 
 def _docker(*args, missing=False, timeout=15):
@@ -154,6 +182,9 @@ class _Desktop:
         self.tmp = tmp
         self.vnc = tmp / "display" / "vnc.sock"
         self.ready = self.vnc.with_name("ready")
+        self.linked = self.vnc.with_name("linked")
+        # Operator-managed, outside the container's writable browser home.
+        self.enable_link = self.home.parent / "proxy-link.enabled"
         self.proxy = tmp / "egress" / "proxy.sock"
 
     def component(self, part):
@@ -178,6 +209,8 @@ class _Desktop:
         if state == "running":
             if self.component("relay")[1] != "running" or not _socket(self.proxy):
                 raise RuntimeError("浏览器仍在运行，但代理转发服务不可用")
+            if self.linked.is_file() and self.component("bridge")[1] != "running":
+                raise RuntimeError("浏览器仍在运行，但隔离代理连接已断开")
             if _socket(self.vnc) and self.ready.is_file():
                 result.update(state="running", running=True)
             else:
@@ -197,7 +230,7 @@ class _Desktop:
         raise RuntimeError("Chrome 启动未确认，请核查原实例")
 
     def cleanup(self, stop=False):
-        for part in ("chrome", "relay"):
+        for part in ("chrome", "bridge", "relay"):
             instance_id, state = self.component(part)
             if state == "running":
                 if part == "chrome" and not stop:
@@ -210,7 +243,7 @@ class _Desktop:
                     raise RuntimeError("停止尚未确认")
             if state == "exited":
                 _docker("rm", instance_id)
-        for path in (self.ready, self.vnc, self.proxy,
+        for path in (self.ready, self.linked, self.vnc, self.proxy,
                      self.tmp / "desktop.json", self.tmp / "relay.json"):
             path.unlink(missing_ok=True)
 
@@ -220,11 +253,11 @@ class _Desktop:
         for source, target, readonly in binds:
             spec = f"type=bind,src={source},dst={target}"
             mounts += ["--mount", spec + (",readonly" if readonly else "")]
-        _docker("run", "-d", "--name", name, "--label", f"{LABEL}={name}",
-                "--network", network, "--user", f"{UID}:{UID}", "--init",
-                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--log-opt", "max-size=2m", "--log-opt", "max-file=2",
-                *flags, *mounts, image, *command, timeout=30)
+        return _docker("run", "-d", "--name", name, "--label", f"{LABEL}={name}",
+                       "--network", network, "--user", f"{UID}:{UID}", "--init",
+                       "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                       "--log-opt", "max-size=2m", "--log-opt", "max-file=2",
+                       *flags, *mounts, image, *command, timeout=30)
 
     def create(self, image, proxy, ua):
         _directory(self.home, owned=True)
@@ -235,7 +268,9 @@ class _Desktop:
         control, viewer = secrets.token_urlsafe(6), secrets.token_urlsafe(6)
         while control == viewer:
             viewer = secrets.token_urlsafe(6)
-        _write_secret(self.tmp / "desktop.json", {"passwords": [control, viewer], "ua": ua})
+        use_link = self.enable_link.is_file()
+        _write_secret(self.tmp / "desktop.json", {"passwords": [control, viewer], "ua": ua,
+                                                  "private_link": use_link})
         _write_secret(self.tmp / "relay.json", proxy)
         # The host-network relay listens on a single per-profile Unix socket,
         # not on TCP. Its only upstream is the enrolled proxy, never a website.
@@ -248,14 +283,27 @@ class _Desktop:
             time.sleep(0.1)
         else:
             raise RuntimeError("代理转发服务未就绪")
-        self._run("chrome", image, "none", [
+        binds = [
             (self.home, "/home/browser", False), (self.vnc.parent, "/desktop", False),
             (self.proxy.parent, "/egress", True),
             (self.tmp / "desktop.json", "/config/desktop.json", True),
-        ], [
-            # Linux counts Chrome threads and socat's per-connection children
-            # together. Hitting 320 kills the bridge during parallel page loads.
+        ]
+        if use_link:
+            binds.append((SECCOMP.with_name("desktop.py"), "/opt/browser/desktop.py", True))
+        desktop = self._run("chrome", image, "none", binds, [
+            # Retain headroom for parallel tabs and the local fallback.
             "--security-opt", f"seccomp={SECCOMP}", "--pids-limit", "768",
             "--memory", os.getenv("BROWSER_NODE_MAX_MEMORY", "1536m"),
             "--shm-size", "256m", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=256m",
         ])
+        if not use_link:
+            return
+        try:
+            bridge = self._run("bridge", image, "none", [
+                (self.proxy.parent, "/egress", True),
+            ], ["--pids-limit", "512", "--memory", "128m"],
+                "socat", "TCP4-LISTEN:8118,reuseaddr,fork", "UNIX-CONNECT:/egress/proxy.sock")
+            _private_link(desktop, bridge)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            # desktop.py can still reach this identity's original Unix socket.
+            LOG.warning("Private proxy link unavailable, retaining local proxy (%s)", type(exc).__name__)
