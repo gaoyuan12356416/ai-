@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ai_video_editing import youtube_material
 from ai_video_editing.runtime import check, packed, owner
 from .sources import LANGUAGE_NAMES
 from . import recut_rank, recut_schedule
@@ -130,6 +131,8 @@ class Store:
     def __init__(self, path, sources):
         self.path, self.sources = Path(path), sources
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # SQLite validates every view when upgrading legacy recut tables below.
+        youtube_material.setup(self)
         with self.db() as db:
             db.executescript("""
             PRAGMA journal_mode=WAL;

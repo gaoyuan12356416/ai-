@@ -982,7 +982,8 @@
   function nsFill() {
     const dest=nsSelected(), d=nsDraft(dest), yt=ns.lane==='youtube';
     $('nsFields').hidden=!dest;
-    $('nsHeadline').hidden=$('nsFirstBox').hidden=!yt;
+    $('nsHeadline').hidden=!yt;
+    $('nsFirstBox').hidden=!yt || !dest?.comment;
     $('nsCopyLabel').textContent=yt?'视频简介':'发布正文';
     $('nsVideoTitle').value=d?.fields.title||'';
     $('nsCopy').value=d?.fields[yt?'description':'body']||'';
@@ -990,7 +991,7 @@
     $('nsPlanned').value=d?.planned||'';
     $('nsChannel').value=d?.channel||ns.channels?.[0]||'';
     $('nsReason').textContent=(dest?.reason||'')+(dest?.maximum?' · 最长 '+Math.floor(dest.maximum/60)+' 分钟':'')+
-      (yt&&!dest?.comment?' · 暂无首评权限，仅保留待用文案，链接放在简介。':'');
+      (yt&&!dest?.comment?' · 暂无首评权限，追剧链接放在简介。':'');
     $('nsCoverBox').hidden=!yt||!ns.media?.cover?.startsWith('https://');
     if(!$('nsCoverBox').hidden) $('nsCover').src=ns.media.cover;
     else $('nsCover').removeAttribute('src');
@@ -1036,7 +1037,7 @@
       $('nsGroup').innerHTML=fb?choices([...groups].map(([k,name])=>[k,name+' · '+k])):'';
       $('nsChannel').innerHTML=choices(ns.channels.map(c=>[c,c]));
       $('nsMatch').textContent=ns.items.length ?
-        (fb?groups.size+' 个主页组 · ':'')+ns.items.length+' 个候选 · '+ns.media.language+
+        (fb?groups.size+' 个主页组 · '+new Set(ns.items.map(v=>v.external)).size+' 个不同主页':ns.items.length+' 个候选')+' · '+ns.media.language+
         (info.labels?.length?' · '+info.labels.join(' / '):'') :
         info.checking?'频道授权核验中，请稍后刷新候选。':'未匹配到可用对象，请检查语种、时长和授权。';
       nsGroup();
@@ -1112,6 +1113,7 @@
       if (!btn) return;
       const d = btn.dataset;
       if (d.ns) {
+        if(ns.busy) {toast('上一条素材正在处理，请稍后再打开。');return;}
         const [i,k]=d.ns.split(','),t=state.batch.targets[i],o=t.outputs[k];
         ns.task=o.id;
         $('nsStory').textContent=t.title+' · '+t.language+' · 素材 '+o.material_id;

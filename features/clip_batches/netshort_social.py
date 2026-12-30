@@ -75,11 +75,14 @@ def text_fields(lane):
     return {'x':('body',),'fb':('body',),'youtube':('title','description','comment')}[lane]
 
 
-def validate_text(lane, fields):
+def validate_text(lane, fields, dest):
     limits = dict(title=100,description=4600,comment=1800,body=250 if lane=='x' else 1600)
     result={}
     for key in text_fields(lane):
         value=fields.get(key)
+        if key=='comment' and not dest.get('comment') and not str(value or '').strip():
+            result[key]=''
+            continue
         check(isinstance(value,str) and value.strip() and MARK not in value
               and not re.search(r'(?i)https?://|www\.|drama\s*wave|mobo\s*reels?|[{}<>]',value),
               'copy','请使用麦芽本剧文案，系统会单独填入追剧链接',409)
@@ -101,13 +104,13 @@ def generate(media, lane, dest, history=()):
         'youtube':'YouTube 普通视频。title 是具体剧情标题，最多 80 字符。description 为 2 至 4 句简介。comment 为一句追剧首评。'
     }[lane] + '\n' + packed(dict(facts=facts, previous=list(history)[:6]))
     result=model_json(prompt)
-    fields=validate_text(lane,result)
+    fields=validate_text(lane,result,dest)
     check(lane!='x' or fields['body'] not in history,'duplicate','相同剧目已有相同文案，请更换表达',409)
     return fields
 
 
 def compose(media,lane,dest,fields,scheduled,receipt=None):
-    fields=validate_text(lane,fields)
+    fields=validate_text(lane,fields,dest)
     url=(receipt or {}).get('url') or MARK
     text=dict(fields)
     if lane=='youtube':
@@ -188,7 +191,7 @@ def api(store, actor, action, body, cookie=''):
         fields=generate(media,lane,dest,[r['fields'].get('body','') for r in history])
     else:
         check(isinstance(body.get('fields'),dict),'fields','请先准备文案')
-        fields=validate_text(lane,body['fields'])
+        fields=validate_text(lane,body['fields'],dest)
     receipt=old.get('link') if old.get('channel')==channel else None
     if action=='link' and not receipt:
         check(channel,'channel','请先选择麦芽推广渠道')

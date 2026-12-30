@@ -87,6 +87,10 @@ class Tests(unittest.TestCase):
             d=ns.compose(MEDIA,'youtube',row,fields,'')
             self.assertFalse(d['copy']['comment'])
             self.assertEqual(d['cover'],MEDIA['cover'])
+            plain=dict(title='She knows',description='Why now?')
+            self.assertEqual(ns.compose(MEDIA,'youtube',row,plain,'')['copy']['comment'],'')
+            with self.assertRaises(Fault):
+                ns.compose(MEDIA,'youtube',dict(row,comment=True),plain,'')
         with patch.object(ns,'model_json',return_value=fields):
             d=self.call('generate',lane='youtube')
             self.assertIn(ns.MARK,d['payload']['copy']['comment'])
