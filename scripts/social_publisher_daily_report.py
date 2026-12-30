@@ -117,9 +117,12 @@ def poll_day(args, state, day, *, has_backlog):
     if now >= cutoff:
         # The 10:30 check can invalidate an earlier preparation. Do not reuse
         # this CLI process's previous generation of channel data on a rebuild.
-        from features.social_analytics import routes, query_cache
+        from features.social_analytics import routes
         routes._cache.clear()
-        query_cache.clear()
+        # Some independent reporter releases query directly without a second cache.
+        cache = sys.modules.get("features.social_analytics.query_cache")
+        if cache is not None:
+            cache.clear()
         # Repeat the sender's ledger, count and completeness checks under run.lock.
         run_day(args, state, day, now)
 
