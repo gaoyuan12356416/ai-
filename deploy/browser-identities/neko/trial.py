@@ -74,7 +74,7 @@ def desktop(image, egress):
     raise RuntimeError("Test Firefox failed to start")
 
 
-def media(address, port, fps):
+def media(address, port, fps, active):
     if docker("inspect", "-f", '{{index .Config.Labels "ai.display.trial"}}', LAB) != str(work):
         raise RuntimeError("No trial desktop")
     remove(RTC)
@@ -90,7 +90,7 @@ NEKO_DESKTOP_INPUT_ENABLED=false
 NEKO_SERVER_BIND=:8080
 NEKO_MEMBER_MULTIUSER_USER_PASSWORD={secrets.token_urlsafe(20)}
 NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD={secrets.token_urlsafe(24)}
-NEKO_WEBRTC_ICELITE=true
+NEKO_WEBRTC_ICELITE={str(not active).lower()}
 NEKO_WEBRTC_NAT1TO1={address}
 NEKO_WEBRTC_{mode}={port}
 """)
@@ -143,6 +143,7 @@ if __name__ == "__main__":
     cli.add_argument("--image")
     cli.add_argument("--egress", type=Path)
     cli.add_argument("--ip", type=IPv4Address, default="127.0.0.1")
+    cli.add_argument("--active", action="store_true", help="Let both peers perform ICE connectivity checks")
     cli.add_argument("--port", type=int, default=54872)
     cli.add_argument("--fps", type=int, choices=(30, 60), default=30)
     args = cli.parse_args()
@@ -153,7 +154,7 @@ if __name__ == "__main__":
     if args.action == "start":
         desktop(args.image, args.egress.resolve(strict=True))
     if args.action in ("start", "media"):
-        media(args.ip, args.port, args.fps)
+        media(args.ip, args.port, args.fps, args.active)
     if args.action == "pipe":
         pipe()
     if args.action == "stop":
