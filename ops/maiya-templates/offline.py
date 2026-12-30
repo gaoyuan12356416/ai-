@@ -73,7 +73,19 @@ elif host=='pub':
     from features.story_copy.bridge import receipt
     from features.story_copy.sources import x_task
     assert service._normalize_post_template(api.X_BODY,'material')==api.X_BODY
-    print('X native body contract ok')
+    from features.pipeline_dispatch.x_native import XNativeBridge
+    import features.x_posts.attribution as attr
+    attr.load_frozen=lambda *args:dict(source_owner='test',source_tenant='test')
+    def save_log(identity,long_url,short,body,**data):
+        assert data['netshort']['origin']=='ai'
+        return dict(id=identity,long_url=long_url,short_url=short,post_text=body)
+    store=NS(prepare_log=save_log)
+    bridge=NS(store=store,r=NS(POST_DB_PATH='test'))
+    queue=dict(id=1,body_template=api.X_BODY,manual_run_id=1,material_id=mid,content_id=cid,account_id=22,
+               material_url=r['url'])
+    log=XNativeBridge._links(bridge,queue,dict(id=5))
+    assert log['post_text'].startswith(url) and XNativeBridge._links(bridge,queue,log)==log
+    print('X native body and link dispatch OK')
 elif host=='f':
     from features.fb_auto_posts import maiya_fb as fb, core,moboreels,validation
     from features.fb_auto_posts.page_caption import candidate_snapshots
@@ -106,7 +118,23 @@ elif host=='f':
         task=moboreels.ensure_link(store,dict(id=1,moboreels_json=json.dumps(intent)))
         assert task['short_url']==url and task['message_text'].startswith(url)
         assert moboreels.ensure_link(store,task)==task
-        print('FB selected and rechecked',mid)
+        from features.pipeline_dispatch.fb_native import FBNativeBridge
+        task.update(video_template='original',media_url=r['url'],prepared_media_url=r['url'])
+        desc=FBNativeBridge._auto_preflight(NS(),task)
+        assert desc['message'].startswith(url)
+        print('FB selected, rechecked and preflighted',mid)
+        from features.fb_auto_posts.repositories import PageTarget
+        page=PageTarget('1',('1',),'100','200','UTC','en',1)
+        pages=NS(legacy_conflicts=lambda *a,**k:[],list_pages=lambda *a,**k:[page])
+        native=core.FBAutoPostStore(Path(tmp)/'native.sqlite3')
+        admin=core.ActorScope('test','test',True,'200')
+        tmpl=native.create_template(raw,admin)
+        assert tmpl['status']=='disabled' and tmpl['config']['app_id']=='3731'
+        result=native.create_run(tmpl['id'],'test','manual',admin,pages,NS(now_fn=lambda:now))
+        with native.connect() as db:
+            record=dict(db.execute("SELECT * FROM fb_auto_task").fetchone())
+            assert record['material_id']==mid and json.loads(record['moboreels_json'])['provider']=='netshort',record['skip_reason']
+            print('FB isolated manual plan',record['status'])
 elif host=='yt':
     from features.youtube_auto_publish.service import YouTubeWorkflow
     from features.youtube_auto_publish.pool_planner import PoolPlanner

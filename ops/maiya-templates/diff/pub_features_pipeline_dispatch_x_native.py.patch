@@ -1,0 +1,27 @@
+--- a/pub/features/pipeline_dispatch/x_native.py
++++ b/pub/features/pipeline_dispatch/x_native.py
+@@ -208,6 +208,24 @@
+     def _links(self, queue, log):
+         from features.x_posts.moboreels import assert_queue_publishable
+         assert_queue_publishable(queue)
++        from features.maiya_client import X_BODY, prepare, Unavailable
++        if queue.get('body_template')==X_BODY and queue.get('manual_run_id'):
++            from features.x_posts.attribution import load_frozen, freeze
++            actor=load_frozen(self.r.POST_DB_PATH,log['id'])
++            if actor is None:
++                actor=freeze(self.r.POST_DB_PATH,log,_resolve_attribution(queue['id'],log))
++            try:
++                data=prepare('x',actor['source_owner'],queue['material_id'],queue['content_id'],queue['account_id'],
++                     tenant=actor['source_tenant'],operation='tag:'+str(queue['id']),
++                     url=queue.get('original_material_url') or queue['material_url'])
++            except Unavailable as exc:
++                raise AdapterError('netshort_preparation_unavailable') from exc
++            long_url,short,body=data['target_url'],data['short_url'],data['copy']['body']
++            if log.get('long_url'):
++                if (log['long_url'],log['short_url'],log['post_text'])!=(long_url,short,body):
++                    raise AdapterError('netshort_promotion_changed')
++                return log
++            return self.store.prepare_log(log['id'],long_url,short,body,netshort=data)
+         if log.get("post_text") and log.get("long_url") and log.get("short_url"):
+             return log
+         duration = float(queue.get("preflight_duration") or 0)

@@ -139,6 +139,16 @@
     "09186d5bbf45b23c109cc7c4e9d8920d1f840a204e17c03aa9bc99df9be0c0fc",
     "site_youtube-channels.js.patch"
   ],
+  "pub/features/pipeline_dispatch/x_native.py": [
+    "3953e50ba8131189df1fdf967613c7b8f7c2eca2fdf82bce6660a1b08fa07440",
+    "34caa613a132423aba8eea47131ee01c429eb6d9a004f395b14b552851a82dd7",
+    "pub_features_pipeline_dispatch_x_native.py.patch"
+  ],
+  "f/features/pipeline_dispatch/fb_native.py": [
+    "5d65e33e526e969568cda3be22bafc3b2517cbd428bb8e2ed94e155220c43dc9",
+    "016a39caa2918849f47fdad43ef31e6acf628efb8c17a32d30a66a6466a25263",
+    "f_features_pipeline_dispatch_fb_native.py.patch"
+  ],
   "x/features/maiya_client.py": [
     "",
     "d8b0ad845e0263a3194865988439c03521b14161c03c717eeef4d93cacfa1704",

@@ -1,0 +1,39 @@
+--- a/f/features/pipeline_dispatch/fb_native.py
++++ b/f/features/pipeline_dispatch/fb_native.py
+@@ -137,7 +137,14 @@
+         if bool(short) != bool(long):
+             raise AdapterError("fb_auto_short_link_snapshot_invalid")
+         frozen_moboreels = obj(task.get("moboreels_json") or "{}")
+-        if frozen_moboreels:
++        if frozen_moboreels.get('provider')=='netshort':
++            link=frozen_moboreels.get('link') or {}
++            if (not short or not short.startswith('https://ai.yingliangads.com/n/')
++                    or short!=link.get('short_url') or long!=link.get('target_url')
++                    or task['page_id']!=link.get('page_id') or task['message_text']!=link.get('message')
++                    or task['message_text'].count(short)!=1):
++                raise AdapterError('netshort_promotion_changed')
++        elif frozen_moboreels:
+             link = moboreels.validate(frozen_moboreels.get("link"), task["content_id"])
+             if short != link["short_url"] or long != link["target_url"]:
+                 raise AdapterError("moboreels_link_snapshot_invalid")
+@@ -244,6 +251,9 @@
+                 if draft and (draft[0] not in ("pending","generating","retry_wait") or draft[1] is not None):
+                     return False
+             with self.runtime.store.connect() as db:
++                row=db.execute("SELECT moboreels_json FROM fb_auto_task WHERE id=?",(identity,)).fetchone()
++                if row and obj(row[0] or '{}').get('provider')=='netshort':
++                    return False
+                 if db.execute("SELECT 1 FROM story_copy_receipt WHERE task_key=?", (key,)).fetchone():
+                     return False
+                 if not db.execute("""SELECT 1 FROM fb_auto_task WHERE id=? AND status IN ('ready','queued')
+@@ -485,7 +495,9 @@
+                 # Credential responses are not replayable authorization to write.
+                 raise AdapterError("operation_already_started")
+             intent = obj(task.get("moboreels_json") or "{}") if job["family"] == "auto" else obj(task.get("snapshot_json") or "{}").get("moboreels")
+-            if intent:
++            if intent and job["family"]=="auto" and intent.get("provider")=="netshort":
++                self._auto_preflight(task)
++            elif intent:
+                 moboreels.macro_client.assert_publishable(task.get("content_id"))
+             credentials = self._credentials(job["family"], task)
+             with self.runtime.store.connect() as conn:
