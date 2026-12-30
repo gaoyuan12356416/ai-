@@ -1,0 +1,8 @@
+[Unit]
+Description=Reconcile late DramaWave receipts after the morning digest
+[Timer]
+OnCalendar=*-*-* 12:40:00 Asia/Shanghai
+OnCalendar=*-*-* 19:40:00 Asia/Shanghai
+AccuracySec=1min
+[Install]
+WantedBy=timers.target

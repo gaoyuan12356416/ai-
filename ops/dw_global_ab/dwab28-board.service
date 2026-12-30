@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh closed UTC days for the DramaWave comparison (no delivery or traffic changes)
+RequiresMountsFor=/mnt/data-disk
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data-disk/dw-global-ab-20261228/current
+EnvironmentFile=/root/codex_test/africa_fangpage_revenue_report.env
+ExecStart=/usr/bin/python3 -B board.py refresh
+TimeoutStartSec=900
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full

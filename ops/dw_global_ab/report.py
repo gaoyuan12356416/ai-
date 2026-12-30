@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from split import STATE, BASE, SLOT, STOP
+URL='https://ai.yingliangads.com/reports/dw-global-ab/'
 OUT=BASE/'reports'
 DAY=86400
 BJ=timezone(timedelta(hours=8))
@@ -34,18 +35,25 @@ def read_day(d,manual=False):
     'invalid',SUM(users IS NULL OR purchase_d0_count IS NULL OR revenue_iap_d0 IS NULL OR revenue_iaa_d0 IS NULL)))
     FROM ads_popsreel_h5_revenues FORCE INDEX(dt) WHERE dt='{iso(d).replace('-','')}'
     AND BINARY campaign_name='gyshemei' GROUP BY BINARY campaign_id; COMMIT;"""
+    lines=query(sql,manual)
+    if 'WEB' not in lines:raise RuntimeError('web section unavailable')
+    pos=lines.index('WEB')
+    return decode(lines[:pos]),decode(lines[pos+1:])
+
+def decode(part):
+    return [json.loads(bytes.fromhex(line)) for line in part]
+
+def query(sql,manual=False,timeout=105):
     args=['/usr/bin/mysql.real' if manual else '/usr/bin/mysql','--protocol=tcp','--host=101.32.56.53',
           '--port=63350','--user='+os.environ.get('MYSQL_USER','ads_aius'),'--connect-timeout=5',
           '--batch','--raw','--skip-column-names','kunlunads_dev']
     env={k:v for k,v in os.environ.items() if not k.startswith('FEISHU_')}
     env['MYSQL_PWD']=os.environ['MYSQL_PASSWORD']
-    p=subprocess.run(args,input=sql,text=True,env=env,timeout=105,capture_output=True)
+    p=subprocess.run(args,input=sql,text=True,env=env,timeout=timeout,capture_output=True)
     lines=p.stdout.splitlines()
-    if p.returncode or not lines or lines.pop(0)!='1' or 'WEB' not in lines:
+    if p.returncode or not lines or lines.pop(0)!='1':
         raise RuntimeError('missing or invalid read-only source')
-    pos=lines.index('WEB')
-    def decode(part):return [json.loads(bytes.fromhex(line)) for line in part]
-    return decode(lines[:pos]),decode(lines[pos+1:])
+    return lines
 
 def ledger(day,state=STATE):
     with closing(sqlite3.connect(state.as_uri()+'?mode=ro',uri=True,timeout=5)) as db:
@@ -57,12 +65,19 @@ def ledger(day,state=STATE):
         hits={(d,a):n for d,a,n in db.execute('SELECT day,arm,n FROM hits WHERE day<=?',(day,))}
     return visits,links,hits
 
-def evaluate(w,cut,ledger_data,days):
+def evaluate(w,cut,ledger_data,days,facts=None):
     visitors,links,hits=ledger_data
     start=w['start']//DAY
     rows=defaultdict(Counter)
     byuser={}
-    payers,old,first_web=set(),set(),set()
+    payers,old,first_web=set(),set(),{}
+    # Optional, in-memory drilldown. Never persist browser, user or campaign keys.
+    def record(v,d,first,new=0,i=0,a=0,p=0,refund=0,payer=''):
+        arm=visitors[v][0]
+        if first==d:
+            rows[d,arm]['fresh']+=i+a
+        if facts is not None:
+            facts.append((v,d,first,new,i,a,p,refund,payer))
     excluded=Counter()
     missing=[]
     for v,(arm,at) in visitors.items():
@@ -93,6 +108,7 @@ def evaluate(w,cut,ledger_data,days):
                 if u not in byuser:
                     byuser[u]=(tag,x['first'])
                     rows[d,'A']['new']+=1
+                    record(v,d,x['first']//DAY,new=1)
                 continue
             if byuser.get(u)!=(tag,x['first']):
                 excluded['unverified']+=1;continue
@@ -106,6 +122,11 @@ def evaluate(w,cut,ledger_data,days):
                     a['p']+=1;payers.add(u)
             elif x['kind']=='ad_revenue':a['a']+=amount
             elif x['kind']=='refund':a['refund']+=amount
+            purchase=x['kind']=='af_purchase'
+            paid=purchase and amount>0
+            record(v,d,x['first']//DAY,i=amount if purchase else 0,
+                   a=amount if x['kind']=='ad_revenue' else 0,p=int(paid),
+                   refund=amount if x['kind']=='refund' else 0,payer=u if paid else '')
         for x in web:
             tag=x['tag']
             if tag not in links:continue
@@ -115,13 +136,14 @@ def evaluate(w,cut,ledger_data,days):
             if x.get('invalid') or any(x[k] is None for k in ('i','a','p','users')):
                 missing.append(iso(d)+' H5');continue
             # New IDs only. A later row must follow a DNU signal on this exact key.
-            if x['users']>0:first_web.add(tag)
+            if x['users']>0:first_web.setdefault(tag,d)
             if tag not in first_web:
                 excluded['h5_unknown']+=x['i']+x['a'];continue
             b=rows[d,'B']
             for k in ('i','a','p'):b[k]+=int(x[k])
             b['new']+=int(x['users'])
             b['records']+=int(x['n'])
+            record(v,d,first_web[tag],int(x['users']),int(x['i']),int(x['a']),int(x['p']))
         # A returning receipt on another day must not hide an unsynced new cohort.
         for arm,field,label in [('A','new','App'),('B','records','H5')]:
             if rows[d,arm]['visits'] and not rows[d,arm][field]:
@@ -163,15 +185,20 @@ def compose(obj,prior=None,stopped=False):
         if asof in obj['missing'] or asof+(' App' if arm=='A' else ' H5') in obj['missing']:
             lines.append(head+'，当日转化和收入待核')
         else:
-            lines.append(head+'，新增 {:,}，购买 {:,}，分成 {:,.2f} 美元'.format(
-                today['new'],today['p'],today['income']/1e6))
+            lines.append(head+'，新增 {:,}，购买 {:,}'.format(today['new'],today['p']))
+            rate=55 if arm=='A' else 80
+            fresh=today['fresh']*rate
+            lines.append('当日纯新增{}分成 {:.2f}，此前新增贡献 {:.2f}，当日合计 {:.2f} 美元'.format(
+                '' if arm=='A' else '（估算）',fresh/1e6,(today['income']-fresh)/1e6,today['income']/1e6))
+            lines.append('当日充值 {:.2f}，广告 {:.2f}，毛收入 {:.2f} 美元'.format(
+                today['i']/1e4,today['a']/1e4,(today['i']+today['a'])/1e4))
         lines.append('累计曝光 {:,} 次，入组 {:,} 个浏览器'.format(tot['hits'],tot['visits']))
         if arm=='A':
             lines.append('新增安装用户 {:,}，付费 {:,} 人，购买 {:,} 笔'.format(tot['new'],obj['paying_users'],tot['p']))
         else:
             lines.append('H5 表新增用户数合计 {:,}，购买事件 {:,} 次，不能按人去重'.format(tot['new'],tot['p']))
         per='{:,.2f}'.format(tot['income']/1000/tot['visits']) if tot['visits'] and g is not None else '待核'
-        lines.append('充值 {:,.2f}，广告 {:,.2f}，分成 {:,.2f}，每千个入组浏览器分成 {} 美元'.
+        lines.append('累计充值 {:,.2f}，广告 {:,.2f}，分成 {:,.2f}，每千个入组浏览器分成 {} 美元'.
                      format(tot['i']/1e4,tot['a']/1e4,tot['income']/1e6,per))
         if prior and not prior['missing'] and not obj['missing'] and prior['asof']<asof:
             earlier=sum(row[arm]['income'] for day,row in obj['days'].items() if day<=prior['asof'])
@@ -190,6 +217,8 @@ def compose(obj,prior=None,stopped=False):
     pending=obj['excluded'].get('h5_unknown',0)/1e4
     lines.append('H5 实验新 ID 在 revenues 表累计新增 {:,.2f} 美元，其中无新增用户信号的 {:,.2f} 美元未计入对比。快照去重，无法逐人排除老用户。'.format((b['i']+b['a'])/1e4+pending,pending))
     lines.append('按入组 UTC 日起 7 个统计日累计，未满首周的批次仍会变化。')
+    lines.append('纯新增按 App 安装日、H5 标识首次出现新增信号日统计。晚到回传会修正历史。')
+    lines.append('每日明细、累计与批次对比 '+URL)
     return '\n'.join(lines)
 
 def deliver(day,body):
@@ -216,12 +245,12 @@ def deliver(day,body):
     save(receipt,dict(claim,state='sent',message=mid))
     return 'sent'
 
-def compute(w,d):
+def compute(w,d,facts=None):
     days={}
     for day in range(w['start']//DAY,d+1):
         try: days[day]=read_day(day)
         except Exception as e:print('source unavailable',iso(day),type(e).__name__,flush=True)
-    return evaluate(w,d,ledger(d),days)
+    return evaluate(w,d,ledger(d),days,facts)
 
 def due(now):
     if not SLOT.is_file():return
@@ -236,14 +265,22 @@ def due(now):
     if not start<=d<=last+6:return
     name=iso(d)
     if (OUT/('send-'+name+'.json')).exists():return
+    facts=None
     path=OUT/(name+'.json')
     if not path.exists() or when<630:
-        snap=compute(w,d)
+        facts=[]
+        snap=compute(w,d,facts)
         save(path,snap)
     snap=json.loads(path.read_text())
     g=gap(snap)
     if g is not None and g<=-200 and now<w['end'] and not STOP.exists():
         save(STOP,dict(reason='loss',asof=name,usd=g))
+    if facts is not None:
+        try:
+            from board import publish
+            publish(snap,facts,now)
+        except Exception as exc:
+            print('dashboard retained previous version',type(exc).__name__,flush=True)
     if when>=630:
         prev=OUT/(iso(d-1)+'.json')
         prior=json.loads(prev.read_text()) if prev.exists() else None

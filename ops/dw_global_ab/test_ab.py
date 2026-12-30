@@ -108,11 +108,12 @@ class AB(unittest.TestCase):
         snap=r.evaluate(self.w,20500,r.ledger(20500,self.db),{})
         first=20501*86400+2*3600
         with patch.object(r,'OUT',self.root),patch.object(r,'SLOT',self.root/'config'),patch.object(r,'STOP',self.root/'stop'), \
-             patch.object(r,'deliver',return_value='sample') as send,patch.object(r,'compute',return_value=snap) as calc:
+             patch.object(r,'deliver',return_value='sample') as send,patch.object(r,'compute',return_value=snap) as calc, \
+             patch('board.publish') as publish:
             r.SLOT.write_text(json.dumps(self.w))
             r.due(first-86400+1800)
             r.due(first+600)
-            calc.assert_called_once_with(self.w,20500)
+            calc.assert_called_once_with(self.w,20500,[])
             self.assertFalse(send.called)
             self.assertFalse(r.STOP.exists())
             r.due(first+1800)

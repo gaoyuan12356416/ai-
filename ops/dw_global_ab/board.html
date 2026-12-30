@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>全球短链 A/B 收入明细 · DramaWave</title>
+<link rel="icon" href="data:,">
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header>
+  <div class="shell brandline">
+    <div class="identity"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#11324a"/><path d="M8 13v10M14.5 8v20M21 12v12M27.5 15v6" stroke="#66eed2" stroke-width="3.7" stroke-linecap="round"/></svg><strong>DramaWave</strong><span class="sep"></span>全球短链 A/B</div>
+    <div class="right"><span class="updated" id="updated"></span><a href="#method">统计口径</a></div>
+  </div>
+</header>
+<main class="shell">
+  <div class="heading">
+    <div><h1>短链收入对比</h1><p id="window"></p></div>
+    <div class="right headbuttons">
+      <div class="toggle" id="measure" aria-label="金额类型">
+        <button value="net" class="selected">分成收入</button><button value="gross">毛收入</button>
+        <button value="iap">充值</button><button value="iaa">广告</button>
+      </div>
+      <button class="export" id="download"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v10m-4-4 4 4 4-4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/></svg>导出日报</button>
+    </div>
+  </div>
+  <div class="filters panel">
+    <label class="daypick"><span>统计日 · UTC</span><span class="picker"><button id="prev" aria-label="前一天">‹</button><select id="asof" aria-label="统计日"></select><button id="next" aria-label="后一天">›</button></span></label>
+    <label><span>分组</span><select id="arm"><option value="">两组对比</option><option value="A">A · App</option><option value="B">B · H5</option></select></label>
+    <label><span>首次入组平台</span><select id="site"></select></label>
+    <label><span>设备</span><select id="device"></select></label>
+    <label><span>剧目语言</span><select id="lang"></select></label>
+    <label class="drama"><span>首次入组剧目</span><input id="drama" type="search" autocomplete="off" list="names" placeholder="搜索剧名或内容 ID"><datalist id="names"></datalist></label>
+    <button class="link" id="reset">重置</button>
+  </div>
+  <div id="notice" role="status"></div>
+  <div id="metrics" class="metrics"></div>
+  <div class="caption" id="caption"></div>
+  <section class="panel compare" id="compare"></section>
+  <nav id="tabs" aria-label="报表维度">
+    <button value="daily" class="on">每日明细</button>
+    <button value="cohort">入组批次</button>
+    <button value="breakdown">平台与剧目</button>
+    <button value="audit">回填对账</button>
+  </nav>
+  <div id="report"></div>
+  <details class="panel" id="method">
+    <summary>统计口径与数据质量</summary>
+    <div id="definitions" class="definitions"></div>
+  </details>
+  <footer>DramaWave · 全球短链实验　/　UTC 统计日　/　金额单位 USD</footer>
+</main>
+<script id="snapshot" type="application/json">/*SNAPSHOT*/</script>
+<script>/*LOGIC*/</script>
+</body>
+</html>
