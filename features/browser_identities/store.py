@@ -22,6 +22,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .runtime import firefox_marker
+
 
 class DomainError(Exception):
     def __init__(self, status, message):
@@ -176,6 +178,7 @@ class Store:
         root = Path(root)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.file = root / "browser.sqlite3"
+        self.firefox_template = root / "profiles" / "default-firefox.image"
         key_path = root / "proxy.key"
         if not key_path.exists():
             # Never regenerate a lost key for an existing database.
@@ -197,6 +200,22 @@ class Store:
             db.executescript(SCHEMA)
             if not any(c["name"] == "protocol" for c in db.execute("PRAGMA table_info(nodes)")):
                 db.execute("ALTER TABLE nodes ADD COLUMN protocol TEXT NOT NULL DEFAULT 'http'")
+
+    @property
+    def default_browser(self):
+        return "firefox" if self.firefox_template.is_file() else "chrome"
+
+    def _initialize_browser(self, profile_id):
+        # Pin the operator's image per new identity. Editing, assigning an IP
+        # and replaying a request must never change an existing browser.
+        if self.default_browser != "firefox":
+            return
+        image = self.firefox_template.read_text(encoding="ascii").strip()
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "默认 Firefox 镜像配置异常", 503)
+        marker = firefox_marker(self.firefox_template.parent, profile_id)
+        marker.parent.mkdir(mode=0o700, exist_ok=True)
+        with marker.open("x", encoding="ascii") as out:
+            out.write(image + "\n")
 
     def assign_missing_uas(self):
         """One-time upgrade for existing identities. Safe to repeat without reassigning."""
@@ -619,6 +638,8 @@ class Store:
         response = {"profile": self._profile(db, item)}
         if new_id:
             response["request"] = self._request(db, actor, new_id)
+        if create:
+            self._initialize_browser(item)
         return response
 
     def _profiles(self, db, actor, method, item, op, data):

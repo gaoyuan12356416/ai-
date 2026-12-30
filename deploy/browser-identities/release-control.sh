@@ -3,11 +3,13 @@
 set -Eeuo pipefail
 umask 077
 root=/mnt/data-disk/browser-identities
-old=$root/releases/e6da82019ab30132cf5fd37ccf31e96c036a39b9
 new=$(cd "$(dirname "$0")/../.." && pwd -P)
 rev=$(basename "$new")
 [[ "$rev" =~ ^[0-9a-f]{40}$ && "$new" == "$root/releases/$rev" ]]
 backup=$root/backups/$rev
+old=$(readlink -f "$root/current")
+if [[ "${1:-}" == rollback ]]; then old=$(cat "$backup/prior-release"); fi
+[[ "$old" =~ ^$root/releases/[0-9a-f]{40}$ && "$old" != "$new" ]]
 unit=browser-identities.service
 dirs=(/root/drama_material_service/static /usr/share/nginx/html)
 js=browser-identities.js
@@ -16,11 +18,11 @@ cd "$new"
 
 idle() {
     # Only this manager's sockets and desktop transitions are affected.
-    test -z "$(ss -Htn state established '( sport = :18995 )')" || return 1
+    test -z "$(ss -Htn state established '( sport = :18995 or sport = :19781 )')" || return 1
     "$root/venv/bin/python" -B - "$root/state/browser.sqlite3" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
-if db.execute("SELECT 1 FROM profiles WHERE desired!='stopped' OR state NOT IN ('unassigned','stopped','error') LIMIT 1").fetchone():
+if db.execute("SELECT 1 FROM profiles WHERE state NOT IN ('unassigned','stopped','error','running') OR pending IS NOT NULL OR (desired='running')!=(state='running') LIMIT 1").fetchone():
     sys.exit("Browser currently active or in transition. Preserve the existing manager.")
 PY
 }
@@ -64,7 +66,7 @@ restore() {
     echo "Restored code and viewer, preserved current profile data and receipts."
 }
 if [[ "${1:-}" == rollback ]]; then restore; exit 0; fi
-[[ "${1:-}" == apply && "$(readlink -f "$root/current")" == "$old" ]]
+[[ "${1:-}" == apply && "$old" == "$root/releases/${2:?expected currently active commit}" ]]
 systemctl is-active --quiet "$unit"
 idle
 mkdir -m 700 "$backup"
@@ -85,7 +87,10 @@ def ref(path):
 source = before.read_bytes()
 if source.count(ref(previous)) != 1 or ref(script) not in script.with_suffix('.html').read_bytes():
     sys.exit("Viewer version mismatch")
-after.write_bytes(source.replace(ref(previous), ref(script)))
+source = source.replace(ref(previous), ref(script))
+old_title = "管理远端 Chrome、代理和新 IP 申请".encode()
+new_title = "管理远端浏览器、代理和新 IP 申请".encode()
+after.write_bytes(source.replace(old_title, new_title))
 PY
 done
 (cd "$backup" && sha256sum before-* after-* > manifest.sha256)

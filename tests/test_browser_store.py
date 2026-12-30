@@ -178,6 +178,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.items(ADMIN, "/proxies")[0]["bound_count"], 3)
         self.assertEqual(enter(LI), 409)
 
+    def test_firefox_defaults_cover_existing_exit_and_request_but_not_failed_create(self):
+        from features.browser_identities.runtime import Runtime
+        template = self.s.firefox_template
+        template.parent.mkdir()
+        template.write_text("sha256:" + "3" * 64)
+        runtime = Runtime(template.parent)
+        a = self.profile(self.proxy(), request_id="bound")
+        b = self.call(LI, "POST", "/profiles", name="wait", country="JP",
+                      ip_mode="new", request_id="waiting")["profile"]
+        self.fails(409, LI, "POST", "/profiles", name="full", country="JP", proxy_id=a["proxy_id"])
+        self.assertTrue(runtime.is_firefox_pilot(a["id"]) and runtime.is_firefox_pilot(b["id"]))
+        self.assertEqual(len(list(template.parent.glob("*/native-firefox.image"))), 2)
+        template.write_text("invalid")
+        self.fails(503, LI, "POST", "/profiles", name="invalid", country="JP")
+        self.assertEqual(len(self.items(LI, "/profiles")), 2)
+
     def test_fixed_ua_concurrent_create_and_replay(self):
         def create(i):
             return self.call((LI, YU, OTHER)[i % 3], "POST", "/profiles",

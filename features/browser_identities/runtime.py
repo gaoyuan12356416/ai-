@@ -89,6 +89,11 @@ def _proxy_config(proxy):
     return dict(host=str(host), port=port, protocol=protocol, username=username, password=password)
 
 
+def firefox_marker(root, profile_id):
+    digest = hashlib.sha256(str(profile_id).encode()).hexdigest()[:24]
+    return Path(root) / digest / "native-firefox.image"
+
+
 def _directory(path, owned=False):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not stat.S_ISDIR(path.lstat().st_mode):
@@ -144,8 +149,7 @@ class Runtime:
         return (self.root / digest / "windows-pilot.image").is_file() and not self.is_firefox_pilot(profile_id)
 
     def is_firefox_pilot(self, profile_id):
-        digest = hashlib.sha256(str(profile_id).encode()).hexdigest()[:24]
-        return (self.root / digest / "native-firefox.image").is_file()
+        return firefox_marker(self.root, profile_id).is_file()
 
     def inspect(self, profile_id):
         with self._locked(profile_id) as desktop:

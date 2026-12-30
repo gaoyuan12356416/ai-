@@ -69,7 +69,7 @@ class Fixture:
     def dispatch(self, request, path, query):
         data = request.post_data_json if request.post_data else {}
         if path == "/session":
-            return {"actor": self.actor}
+            return {"actor": self.actor, "default_browser": self.store.default_browser}
         if path == "/workers":
             assert self.actor == ADMIN and request.method == "GET"
             if self.workers_offline:
@@ -329,7 +329,7 @@ def exercise(page, fixture):
     fixture.firefox_id = profile["id"]
     visit(STAFF, suffix="?open=" + profile["id"])
     expect(page.locator("#screen")).to_have_text("测试控制")
-    expect(page.locator("#content")).to_contain_text("原生 Firefox ESR")
+    expect(page.locator("#content")).to_contain_text("Linux · Firefox ESR")
     expect(page.locator("#content")).to_contain_text("停止 Firefox")
     expect(page.locator("#content")).not_to_contain_text(profile["ua"])
     expect(page.locator("#content")).not_to_contain_text("Windows")
@@ -338,6 +338,19 @@ def exercise(page, fixture):
     assert page.evaluate("sent") == [sample, *keys]
     assert not errors, errors
     act("detach")
+    visit(STAFF)
+    act("edit", profile["id"])
+    expect(page.locator("#browserEngine")).to_have_value("Firefox ESR · Linux")
+    expect(page.locator("#ua")).to_have_count(0)
+    template = fixture.store.firefox_template
+    template.parent.mkdir(exist_ok=True)
+    template.write_text("sha256:" + "b" * 64)
+    visit(STAFF, 375)
+    act("new")
+    expect(page.locator("#browserEngine")).to_have_value("Firefox ESR · Linux")
+    expect(page.locator("#browserEngine")).not_to_be_editable()
+    expect(page.locator("#profileForm")).to_contain_text("新建身份默认使用 Firefox")
+    assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
 
 
 if __name__ == "__main__":

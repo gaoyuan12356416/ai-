@@ -98,7 +98,7 @@ class Manager:
             return await self.gateway.websocket(req, actor, session, validate)
 
         if method == "GET" and path == "/session":
-            return web.json_response({"actor": actor})
+            return web.json_response({"actor": actor, "default_browser": self.store.default_browser})
         data = {}
         if method != "GET" and req.can_read_body:
             require(req.content_type == "application/json", "请求格式不支持", 415)
@@ -150,14 +150,16 @@ class Manager:
             if action == "stop":
                 self.gateway.disconnect(pid)
             self.supervisor.notify(pid)
-        if method == "GET" and path == "/profiles":
+        listing = method == "GET" and path == "/profiles"
+        if listing or "profile" in result:
             local = getattr(self.runtime, "local", self.runtime)
             windows = getattr(local, "is_windows_pilot", None)
             firefox = getattr(local, "is_firefox_pilot", None)
-            for p in result["items"]:
-                if hasattr(self.runtime, "display_route"):
-                    p["runtime_node"], p["direct_display"] = self.runtime.display_route(p["id"])
-                p["controller"] = self.gateway.status(p["id"])["controller"]
+            for p in (result["items"] if listing else [result["profile"]]):
+                if listing:
+                    if hasattr(self.runtime, "display_route"):
+                        p["runtime_node"], p["direct_display"] = self.runtime.display_route(p["id"])
+                    p["controller"] = self.gateway.status(p["id"])["controller"]
                 if firefox and firefox(p["id"]):
                     p["firefox_pilot"] = True
                 elif windows and windows(p["id"]):

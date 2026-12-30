@@ -101,6 +101,41 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         await asyncio.sleep(0.04)
 
+    async def test_firefox_default_applies_only_at_first_creation(self):
+        from features.browser_identities.runtime import Runtime, firefox_marker
+        template = self.store.firefox_template
+        template.parent.mkdir(exist_ok=True)
+        local = self.runtime.local = Runtime(template.parent)
+        client = self.client
+        headers = {"Cookie": "sid=a", "Origin": ORIGIN}
+        base = "/api/browser/profiles"
+
+        async def create(token):
+            result = await client.post(base, headers=headers, json=dict(
+                country="US", name="draft", request_id=token))
+            self.assertEqual(result.status, 200)
+            return (await result.json())["profile"]
+
+        old = await create("before")
+        image = "sha256:" + "b" * 64
+        template.write_text(image)
+        session = await client.get("/api/browser/session", headers=headers)
+        self.assertEqual((await session.json())["default_browser"], "firefox")
+        self.assertEqual(old, await create("before"))
+        edit = await client.patch(base + "/" + old["id"], headers=headers,
+                                  json={"name": "old", "firefox_pilot": True})
+        self.assertFalse((await edit.json())["profile"].get("firefox_pilot"))
+        self.assertFalse(local.is_firefox_pilot(self.pid))
+        new = await create("after")
+        self.assertTrue(new["firefox_pilot"])
+        self.assertEqual(new, await create("after"))
+        marker = firefox_marker(template.parent, new["id"])
+        self.assertEqual(marker.read_text().strip(), image)
+        template.unlink()
+        self.assertTrue(local.is_firefox_pilot(new["id"]))
+        profiles = await (await client.get(base, headers=headers)).json()
+        self.assertEqual([p["id"] for p in profiles["items"] if p.get("firefox_pilot")], [new["id"]])
+
     async def test_ownership_origin_and_auth(self):
         c = self.client
         self.assertEqual((await c.get(self.url)).status, 401)

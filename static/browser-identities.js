@@ -36,6 +36,7 @@ function table(headers, rows, responsive = true) {
 }
 
 let auth, actor, current = "profiles", page = 0, busy = false, denied = false;
+let defaultFirefox = false;
 let data = {profiles:[], proxies:[], nodes:[], workers:[], requests:[], audit:[]};
 let filters = {name:"", country:"", state:"", owner:"", scope:"", request:""};
 let editor = null, review = null, stream = null, activeId = "", opened = [], clipboardTarget = null;
@@ -176,6 +177,7 @@ async function edit(id, reapply = false) {
   const locked = r && ["pending","approved"].includes(r.status);
   editor = {profile:p || null, locked, nonce:crypto.randomUUID(), preferred:p?.pending?.proxy_id || p?.proxy_id};
   const running = p && ["running","starting","stopping","unknown"].includes(p.state);
+  const firefox = p ? p.firefox_pilot || p.windows_pilot : defaultFirefox;
   $("content").innerHTML = `<form id="profileForm" class="panel form-panel">
     ${heading(p ? "身份配置" : "新建身份", p ? p.owner_name : "国家按账号所属地填写。",button("返回列表","section","profiles","link"))}
     ${running ? '<div class="info">代理修改将在当前窗口正常停止后生效，届时会重新检查目标代理的名额。</div>' : ""}
@@ -193,8 +195,8 @@ async function edit(id, reapply = false) {
       </fieldset>
       <div class="wide info amber" id="placeNote" role="status" hidden></div>
       <label class="field wide" id="proxyBox">同国出口<select id="proxy"></select><small id="proxyHint"></small></label>
-      ${field("UA 字符串", p
-        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">${p.firefox_pilot || p.windows_pilot ? "此值保留给原 Chrome 资料。Firefox 使用默认 UA。" : "已固定，每次打开都使用此 UA。"}</small>`
+      ${firefox ? field("浏览器", `<input id="browserEngine" readonly value="Firefox ESR · ${p?.windows_pilot ? "Windows" : "Linux"}"><small>${p ? "" : "新建身份默认使用 Firefox。"}使用浏览器默认 UA，每个身份独立保存登录资料。</small>`) : field("UA 字符串", p
+        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">已固定，每次打开都使用此 UA。</small>`
         : `<input id="ua" readonly value="创建时随机分配" aria-describedby="uaHelp"><small id="uaHelp">每个身份的 UA 都不同，保存后固定。</small>`, Boolean(p))}
       ${field("运行策略",`<select id="policy">${choices({always:"默认常驻",idle:"空闲后关闭"},p?.idle_minutes ? "idle" : "always")}</select>`)}
       ${field("空闲时长（分钟）",`<input id="minutes" type="number" min="1" max="43200" step="1" value="${esc(p?.idle_minutes || 30)}"><small>最后一个操作页断开后开始计时</small>`)}
@@ -239,7 +241,7 @@ function syncProfile() {
   $("placeNote").hidden = editor.locked || !valid || !!nodes.length;
   $("placeNote").textContent = `${country(cc)}暂无可用出口服务器，不能申请新 IP。请等待管理员接入，不会自动购买服务器。`;
   $("formNote").textContent = fresh ? `${country(cc)} · 1 个新 IP。每笔申请需管理员审批。当前未启用云端采购，审批通过后仍等待开通。` :
-    editor.locked ? "等待申请处理期间，可以修改 UA 和运行策略。" :
+    editor.locked ? "等待申请处理期间，可以修改运行策略。" :
     $("proxy").value ? "仅使用选定的出口，不会申请新 IP。" : "仅保存身份草稿，不提交 IP 申请。";
   $("saveProfile").disabled = !valid || Boolean(p?.proxy_id && !$("proxy").value);
   $("saveProfile").textContent = fresh ? "提交审批" : editor.locked || p?.proxy_id ? "保存配置" : $("proxy").value ? "保存并打开" : "保存为待分配";
@@ -457,7 +459,7 @@ function nodeDialog() {
 function auditPage() {
   const names = {"node.create":"登记节点","node.enable":"启用节点","node.disable":"暂停出口节点","worker.pause":"暂停 CPU 节点分配","worker.resume":"恢复 CPU 节点分配","proxy.import":"导入代理",
     "proxy.update":"更新代理","proxy.check":"检测出口","profile.create":"创建身份","profile.ua_assign":"为已有身份分配 UA","profile.edit":"修改身份","profile.start":"启动身份",
-    "profile.stop":"停止身份","profile.idle_stop":"空闲停止","ip.pending":"新 IP 申请","ip.approved":"批准新 IP",
+    "profile.stop":"停止身份","profile.idle_stop":"空闲停止","profile.browser":"切换浏览器","ip.pending":"新 IP 申请","ip.approved":"批准新 IP",
     "ip.rejected":"驳回申请","ip.cancelled":"撤回申请"};
   return heading("操作记录","按时间倒序，最多展示最近 300 条。")+(data.audit.length ?
     table(["时间","操作人","操作","对象编号","结果 / 详情"],data.audit.map(r=>[
@@ -685,7 +687,7 @@ async function showViewer(id,action) {
   notice();
   current = "viewer";
   tabs();
-  // Fetch the viewer while checking the profile and starting Chrome.
+  // Fetch the viewer while checking the profile and starting the browser.
   import("/browser-client/core/rfb.js").catch(()=>{});
   $("content").innerHTML = empty("正在读取浏览器状态…");
   if (!await load(["profiles"],token)) return;
@@ -958,6 +960,7 @@ async function init() {
   if (denied) return;
   const session = await api("/session");
   actor = session.actor;
+  defaultFirefox = session.default_browser === "firefox";
   if (!actor?.id) return gate("请先登录 AI 后台",true);
   $("subtitle").textContent = actor.admin ? "管理所有身份、出口节点与新 IP 审批" : "管理自己的浏览器身份和出口";
   if (!window.UiTopbar) $("userCard").textContent = actor.name;
