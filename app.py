@@ -3652,6 +3652,10 @@ ADMIN_NAMES = [item.strip() for item in os.environ.get("DRAMA_ADMIN_NAMES", DEFA
 
 
 MODULE_PERMISSIONS = {
+    "editor_insights": "剪辑师与运营组统计",
+    "netshort_library": "NetShort 短剧库",
+    "netshort_report": "NetShort 收益报表",
+    "browser_identities": "浏览器身份",
     "drama_pay_rank": "短剧付费 TOP100",
     "vividdrama_library": "VividDrama 短剧库（3620）",
     "moboreels_library": "Moboreels 短剧库",
@@ -3695,6 +3699,7 @@ MODULE_PERMISSIONS = {
     "youtube_auto_publish": "YouTube 自动发布",
     "youtube_shorts": "Shorts 自动发布",
     "social_analytics": "社媒数据报表",
+    "drama_ad_copy": "AI 文案库",
     "socialkit_analytics": "SocialKit 效果报表",
 
 
@@ -3744,6 +3749,10 @@ MODULE_PERMISSIONS = {
 
 
 DEFAULT_USER_PERMISSIONS = {
+    "editor_insights": False,
+    "netshort_library": False,
+    "netshort_report": False,
+    "browser_identities": False,
     "drama_pay_rank": False,
     "vividdrama_library": False,
     "moboreels_library": False,
@@ -3768,6 +3777,7 @@ DEFAULT_USER_PERMISSIONS = {
     "youtube_auto_publish": False,
     "youtube_shorts": False,
     "social_analytics": False,
+    "drama_ad_copy": False,
     "socialkit_analytics": False,
     "settings": False,
 }
@@ -8683,6 +8693,7 @@ def default_role_for_user(user_info):
 
 
 def normalize_user_permissions(value, role="user"):
+    stored_record = isinstance(value, str)
 
 
 
@@ -8985,6 +8996,9 @@ def normalize_user_permissions(value, role="user"):
         # override an explicit Shorts choice, including a later revocation.
         if "youtube_shorts" not in value:
             permissions["youtube_shorts"] = permissions["youtube_auto_publish"]
+        # Preserve access only on pre-split rows until the first explicit save.
+        if stored_record and "drama_ad_copy" not in value:
+            permissions["drama_ad_copy"] = permissions["social_analytics"]
 
 
 
@@ -56007,7 +56021,8 @@ def load_navigation_config():
         from features.x_video_publish.navigation import ensure_navigation as ensure_x_video_navigation
         from features.pipeline_dispatch.monitor import ensure_navigation as ensure_pipeline_navigation
         groups = ensure_drama_pay_navigation(ensure_report_navigation(ensure_moboreels_navigation(ensure_socialkit_navigation(filter_navigation(ensure_pipeline_navigation(ensure_x_video_navigation(ensure_navigation(json.load(handle)))))))))
-        return ensure_vivid_navigation(groups)
+        from features.browser_identities.access import navigation as browser_navigation
+        return browser_navigation(ensure_vivid_navigation(groups))
 
 
 def navigation_item_access(session, item_key, config):
@@ -94544,6 +94559,11 @@ class DramaMaterialHandler(BaseHTTPRequestHandler):
             self._send_report_auth_status()
             return
 
+        if parsed.path == "/api/ui/browser-session":
+            from features.browser_identities.access import session_response
+            status, payload = session_response(self, globals())
+            json_response(self, status, payload, no_store=True)
+            return
         if parsed.path == "/api/ui/topbar":
             json_response(self, 200, self._auth_payload())
             return

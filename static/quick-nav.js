@@ -37,7 +37,13 @@
     const path = String(item.href || "").split(/[?#]/, 1)[0];
     return RETIRED_X_KEYS.has(item.key) || RETIRED_X_KEYS.has(item.view) || RETIRED_X_PAGES.has(path);
   }
+  const BROWSER_GROUP = {
+    key: "browser_tools", label: "浏览器管理", order: 18, enabled: true,
+    items: [{ key: "browserIdentities", label: "浏览器身份", order: 10, kind: "page",
+      href: "/browser-identities.html", module: "browser_identities", enabled: true }]
+  };
   const DEFAULT_NAV = [
+    BROWSER_GROUP,
     {key:"partner_libraries", label:"合作方剧库", order:16, enabled:true,
      items:[{key:"moboreelsLibrary", label:"Moboreels 短剧库", order:10,
        href:"/moboreels-library.html", module:"moboreels_library", enabled:true},
@@ -420,12 +426,6 @@
           enabled: true,
           order: 10,
         },
-        {
-          key: "aiImageDaily", label: "AI 图片素材日报",
-          description: "查看三产品 AI 图片产出、投放效果及历史日报",
-          kind: "page", href: "/ai-image-daily.html",
-          module: "social_analytics", enabled: true, order: 20,
-        },
       ],
     },
     {
@@ -484,8 +484,12 @@
   let navCache = null;
   let styleInjected = false;
   // Open the current page's group on entry; retain explicit toggles across renders.
-  const expandedGroups = new Set();
-  const activeKeys = new WeakMap();
+  const navStates = new WeakMap();
+
+  function stateFor(root) {
+    if (!navStates.has(root)) navStates.set(root, { expanded: new Set() });
+    return navStates.get(root);
+  }
 
   function injectStyle() {
     if (styleInjected) return;
@@ -614,6 +618,7 @@
     fbAutoPublishRuns: "/fb-auto-publish-runs.html",
     ttAccounts: "/tt-accounts.html",
     xAccounts: "/x-accounts.html",
+    browserIdentities: "/browser-identities.html",
     xAccountList: "/x-account-list.html",
     xVideoPublish: "/x-video-publish.html",
     xVideoPublishRecords: "/x-video-publish.html?view=records",
@@ -740,11 +745,6 @@
     delete reports.module;
     const analytics = reports.items.find(item => item.key === "socialAnalytics");
     if (analytics) analytics.label = "社媒效果分析";
-    if (!reports.items.some(item => item.key === "aiImageDaily")) {
-      const daily = { ...defaults.items.find(item => item.key === "aiImageDaily") };
-      inheritNavAccess(daily, sourceReports);
-      reports.items.push(daily);
-    }
     // Older releases could create a second group when the main one was absent.
     for (const group of groups) {
       if (!["socialkit_reports", "drama_reports", "moboreels_reports"].includes(group.key)) continue;
@@ -772,6 +772,11 @@
   function normalizeNavConfig(config) {
     if (!Array.isArray(config)) return null;
     const normalized = cloneNav(config);
+    if (!normalized.some(g => (g.items || []).some(i => i.key === "browserIdentities"))) {
+      const target = normalized.find(g => g.key === BROWSER_GROUP.key);
+      if (target) (target.items ||= []).push({...BROWSER_GROUP.items[0]});
+      else normalized.push(cloneNav([BROWSER_GROUP])[0]);
+    }
     if (!normalized.some(g => (g.items || []).some(i => i.key === "vividDramaLibrary"))) {
       const source = DEFAULT_NAV.find(g => g.key === "partner_libraries");
       let partner = normalized.find(g => g.key === source.key);
@@ -813,6 +818,8 @@
     let assetItem;
     normalized.forEach(group => {
       group.items = (group.items || []).filter(item => {
+        if (item.key === "aiImageDaily" || item.view === "aiImageDaily" ||
+            String(item.href || "").split(/[?#]/, 1)[0] === "/ai-image-daily.html") return false;
         if (item.key !== "fbPostAdDelete") return true;
         assetItem = item;
         return false;
@@ -1022,7 +1029,7 @@
   }
 
   function itemLookup(config) {
-    const lookup = {};
+    const lookup = Object.create(null);
     for (const group of config || []) {
       for (const item of group.items || []) {
         lookup[item.key] = item;
@@ -1031,30 +1038,219 @@
     return lookup;
   }
 
-  function renderItem(item, activeKey) {
-    const active = item.key === activeKey || item.view === activeKey;
-    const description = item.description ? `<span>${escapeHtml(item.description)}</span>` : "";
-    return `<a class="nav-item ${active ? "active" : ""}" data-quick-nav-key="${escapeHtml(item.key)}" data-quick-nav-view="${escapeHtml(item.view || "")}" href="${escapeHtml(navItemHref(item))}"><strong>${escapeHtml(item.label || "")}</strong>${description}</a>`;
-  }
+  // The source groups also define API permissions. Organize only the links that
+  // passed the original group and item checks, including configured extensions.
+  const SECTIONS = [
+    ["pipeline_overview", "监测与巡检"],
+    ["tiktok_platform", "TikTok 社媒"],
+    ["facebook_platform", "Facebook 社媒"],
+    ["x_platform", "X 社媒"],
+    ["youtube_platform", "YouTube 社媒"],
+    ["social_reports", "社媒运营报表"],
+    ["material_reports", "素材效果报表"],
+    ["partner_revenue", "合作方收益"],
+    ["partner_libraries", "剧库与选剧"],
+    ["production", "剧集与封面合成"],
+    ["video_editing", "视频剪辑"],
+    ["campaign_assets", "投放素材"],
+    ["tools", "运营工具"],
+    ["system", "系统设置"],
+  ];
+  const ITEM_SECTIONS = new Map([
+    ["commentWatch", "pipeline_overview"], ["fbAdComments", "pipeline_overview"],
+    ["xMaterialEffects", "material_reports"], ["aiCutEffects", "material_reports"],
+    ["moboreelsReport", "partner_revenue"], ["netshortReport", "partner_revenue"],
+    ["dramaAdCopy", "campaign_assets"],
+    ["dramaPayRank", "partner_libraries"], ["moboreelsMediaAccounts", "tools"],
+  ]);
+  const GROUP_SECTIONS = new Map([
+    ["drama", "production"], ["voiceover", "campaign_assets"],
+    ["browser_tools", "tools"], ["meta_asset_delete", "tools"],
+  ]);
 
-  function renderGroup(group, items, activeKey) {
-    const collapsed = expandedGroups.has(group.key) ? "" : " collapsed";
-    return `<div class="nav-group${collapsed}" data-quick-nav-group="${escapeHtml(group.key)}"><button class="nav-parent" type="button" data-quick-nav-toggle="${escapeHtml(group.key)}">${escapeHtml(group.label || "")}</button><div class="nav-children">${items.map(item => renderItem(item, activeKey)).join("")}</div></div>`;
-  }
-
-  function buildNavHtml(config, options) {
-    return sortItems(config).map(group => {
-      if (!visibleFor(options.auth || {}, group)) return "";
-      const items = sortItems(group.items).filter(item => visibleFor(options.auth || {}, item) && !retiredShortcut(item));
-      if (!items.length) return "";
+  function sidebarSections(config, auth) {
+    const sections = new Map(SECTIONS.map(([key, label]) => [key, {key, label, items: []}]));
+    for (const group of sortItems(config)) {
+      if (!visibleFor(auth, group)) continue;
+      const items = sortItems(group.items).filter(item => visibleFor(auth, item) && !retiredShortcut(item));
+      if (!items.length) continue;
       // The global pool inherits the channel list's existing module and visibility.
       const source = items.findIndex(item => item.key === "youtubeChannelList");
       if (source >= 0 && !items.some(item => item.key === "youtubeGlobalPool")) {
         items.splice(source+1,0,{key:"youtubeGlobalPool",kind:"page",label:"全局素材池",
           description:"按频道画像分配并预约发布",href:"/youtube-channels.html?pool=global"});
       }
-      return renderGroup(group, items, options.activeKey);
+      for (const item of items) {
+        const key = ITEM_SECTIONS.get(item.key) || GROUP_SECTIONS.get(group.key) || group.key;
+        if (!sections.has(key)) sections.set(key, {key, label: group.label, items: []});
+        let label = item.label;
+        if (item.key === "commentWatch" && label === "评论巡检") label = "社媒评论巡检";
+        if (item.key === "clipBatches" && label === "制作任务") label = "剪辑制作任务";
+        const parent = item.key === "youtubeGlobalPool" ? items[source] : null;
+        const permissions = [group, item, parent].filter(Boolean);
+        sections.get(key).items.push({
+          ...item, label, href: navItemHref(item),
+          sourceModules: [...new Set(permissions.flatMap(node => [node.module, ...(node.requiredModules || [])]).filter(Boolean))],
+          sourceAdminOnly: permissions.some(node => node.adminOnly),
+        });
+      }
+    }
+    // Order across source groups only in the default sidebar, before saved layout overrides.
+    sections.get("pipeline_overview").items.sort((a,b) => Number(b.key === "pipelineMonitor") - Number(a.key === "pipelineMonitor"));
+    sections.get("campaign_assets").items.sort((a,b) => Number(b.key === "dramaAdCopy") - Number(a.key === "dramaAdCopy"));
+    sections.get("tools").items.sort((a,b) => Number(a.key === "fbPostAdDelete") - Number(b.key === "fbPostAdDelete"));
+    return [...sections.values()].filter(section => section.items.length);
+  }
+
+  // Saved preferences contain presentation and order only. Keep loadConfig()
+  // as the feature/ACL catalog used by the separate user permission editor.
+  const layoutCache = new Map();
+  function layoutOwner(auth) {
+    return JSON.stringify([auth.user?.tenant_key, auth.user?.user_id, !!auth.user?.is_admin]);
+  }
+
+  function rememberLayout(auth, data) {
+    const owner = layoutOwner(auth);
+    layoutCache.set(owner, Promise.resolve(data));
+    try { sessionStorage.setItem("quickNavLayout:" + owner, JSON.stringify(data)); } catch {}
+  }
+
+  async function readLayout(auth) {
+    if (!auth?.authenticated || !auth.user) return {layout: null};
+    const owner = layoutOwner(auth);
+    if (layoutCache.has(owner)) return layoutCache.get(owner);
+    const request = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const response = await fetch("/api/ui/navigation-layout", {
+          credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        });
+        if (response.status === 401 || response.status === 403) return {layout: null, signedOut: true};
+        if (!response.ok) throw new Error("导航布局暂不可用");
+        const data = await response.json();
+        if (layoutCache.get(owner) === request) rememberLayout(auth, data);
+        return data;
+      } catch (error) {
+        console.warn("读取导航布局失败", error);
+        let cached;
+        try { cached = JSON.parse(sessionStorage.getItem("quickNavLayout:" + owner)); } catch {}
+        return {layout: cached?.layout || null, warning: cached ? "布局暂未同步，显示上次菜单" : "布局暂未同步，显示默认菜单"};
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    layoutCache.set(owner, request);
+    const data = await request;
+    if ((data.warning || data.signedOut) && layoutCache.get(owner) === request) layoutCache.delete(owner);
+    return data;
+  }
+
+  // Merge by stable feature key, never array index or URL. A missing feature
+  // retains its saved slot and hidden state without becoming a live link.
+  function mergeLayout(catalog, saved) {
+    const groups = cloneNav(saved?.groups);
+    const assigned = new Set(groups.flatMap(group => group.items.map(item => item.key)));
+    const destinations = new Map(groups.map(group => [group.key, group]));
+    for (const section of catalog) {
+      for (const item of section.items) {
+        if (assigned.has(item.key)) continue;
+        let group = destinations.get(section.key);
+        if (!group) {
+          const key = saved ? "group_inbox" : section.key;
+          group = destinations.get(key);
+          if (!group) {
+            group = {key, label: saved ? "新增功能" : section.label, items: []};
+            groups.push(group);
+            destinations.set(key, group);
+          }
+        }
+        group.items.push({key: item.key});
+        assigned.add(item.key);
+      }
+    }
+    return {groups};
+  }
+
+  function validCustomLink(href) {
+    if (!href || href.length > 4096 || /[\s\u0000-\u001f\u007f\\<>"]/.test(href) || !/^(?:\/(?!\/)|https?:\/\/)/i.test(href)) return false;
+    try {
+      const url = new URL(href, location.origin);
+      if (url.username || url.password || !["http:", "https:"].includes(url.protocol)) return false;
+      if (url.origin === location.origin &&
+          (RETIRED_X_PAGES.has(url.pathname) || url.pathname === "/ai-image-daily.html")) return false;
+      return !retiredShortcut({href});
+    } catch { return false; }
+  }
+
+  function presentSections(config, auth, layout) {
+    // Only this permission-filtered catalog can supply built-in destinations.
+    const allowed = sidebarSections(config, auth);
+    if (!layout) return allowed;
+    const features = new Map(allowed.flatMap(g => g.items.map(item => [item.key, item])));
+    const sections = [];
+    for (const group of mergeLayout(allowed, layout).groups) {
+      if (group.hidden || !visibleFor(auth, group)) continue;
+      const items = [];
+      for (const entry of group.items) {
+        if (entry.hidden || !visibleFor(auth, entry)) continue;
+        if (entry.custom) {
+          if (validCustomLink(entry.href)) items.push({...entry, kind: "page"});
+          continue;
+        }
+        const item = features.get(entry.key);
+        if (!item) continue;
+        items.push({...item, label: entry.label ?? item.label, description: entry.description ?? item.description});
+      }
+      if (items.length) sections.push({...group, items});
+    }
+    return sections;
+  }
+
+  // An editor must never save a partial catalog from a fallback or stale cache.
+  async function editorCatalog(auth) {
+    if (!auth?.user?.is_admin) throw new Error("需要管理员权限");
+    const response = await fetch("/navigation.json", {cache: "no-store", credentials: "same-origin"});
+    if (!response.ok) throw new Error("功能清单加载失败，请重试");
+    const config = normalizeNavConfig(await response.json());
+    if (!config) throw new Error("功能清单格式不正确");
+    navCache = config;
+    writeStoredConfig(config);
+    return sidebarSections(config, auth);
+  }
+
+  function preview(container, auth, layout, activeKey) {
+    injectStyle();
+    container.classList.add("quick-nav-root");
+    stateFor(container).requestedKey = activeKey;
+    drawNav(container, navCache || [], {auth, onNavigate: () => {}}, {layout});
+  }
+
+
+  function renderItem(item) {
+    const name = item.label;
+    const description = item.description ? `<span>${escapeHtml(item.description)}</span>` : "";
+    return `<a class="nav-item" data-quick-nav-key="${escapeHtml(item.key)}" data-quick-nav-view="${escapeHtml(item.view || "")}" href="${escapeHtml(navItemHref(item))}"><strong>${escapeHtml(name || "")}</strong>${description}</a>`;
+  }
+
+  function drawNav(container, config, options, preferences) {
+    const state = stateFor(container);
+    const sections = presentSections(config, preferences.signedOut ? {} : options.auth || {}, preferences.layout);
+    container.innerHTML = sections.map(group => {
+      const open = state.expanded.has(group.key);
+      const key = escapeHtml(group.key);
+      return `<div class="nav-group${open ? "" : " collapsed"}" data-quick-nav-group="${key}">
+        <button class="nav-parent" type="button" aria-expanded="${open}" data-quick-nav-toggle="${key}">${escapeHtml(group.label)}</button>
+        <div class="nav-children">${group.items.map(renderItem).join("")}</div>
+      </div>`;
     }).join("");
+    setActive(container, state.requestedKey);
+    if (preferences.warning) {
+      const notice = document.createElement("small");
+      notice.textContent = preferences.warning;
+      container.append(notice);
+    }
+    bindEvents(container, sections, options);
   }
 
   function setActive(container, activeKey) {
@@ -1062,20 +1258,25 @@
     const root = typeof container === "string" ? document.querySelector(container) : container;
     if (!root) return;
     root.querySelectorAll(".nav-item").forEach(item => {
-      item.classList.toggle("active", item.dataset.quickNavKey === activeKey || (!!activeKey && item.dataset.quickNavView === activeKey));
+      const active = item.dataset.quickNavKey === activeKey || (!!activeKey && item.dataset.quickNavView === activeKey);
+      item.classList.toggle("active", active);
+      if (active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
     });
-    const activeGroup = root.querySelector(".nav-item.active")?.closest(".nav-group");
-    const previous = activeKeys.get(root);
-    if (activeGroup) {
-      const groupKey = activeGroup.dataset.quickNavGroup;
-      if (!previous || previous.key !== activeKey || previous.group !== groupKey) {
-        expandedGroups.add(groupKey);
-        activeGroup.classList.remove("collapsed");
-      }
-      activeKeys.set(root, { key: activeKey, group: groupKey });
-    } else {
-      activeKeys.delete(root);
+    const state = stateFor(root);
+    // A page switch may arrive while the saved configuration is still loading.
+    state.requestedKey = activeKey;
+    const current = root.querySelector(".nav-item.active");
+    const group = current?.closest(".nav-group");
+    const key = current?.dataset.quickNavKey;
+    const groupKey = group?.dataset.quickNavGroup;
+    if (group && (key !== state.key || groupKey !== state.group)) {
+      state.expanded.add(groupKey);
+      group.classList.remove("collapsed");
+      group.querySelector(".nav-parent").setAttribute("aria-expanded", "true");
     }
+    state.key = key;
+    state.group = groupKey;
   }
 
   function bindEvents(container, config, options) {
@@ -1083,9 +1284,11 @@
       const toggle = event.target.closest("[data-quick-nav-toggle]");
       if (toggle && container.contains(toggle)) {
         const key = toggle.dataset.quickNavToggle || "";
-        if (expandedGroups.has(key)) expandedGroups.delete(key);
-        else expandedGroups.add(key);
-        toggle.closest(".nav-group")?.classList.toggle("collapsed", !expandedGroups.has(key));
+        const collapsed = toggle.closest(".nav-group").classList.toggle("collapsed");
+        const expanded = stateFor(container).expanded;
+        if (collapsed) expanded.delete(key);
+        else expanded.add(key);
+        toggle.setAttribute("aria-expanded", String(!collapsed));
         return;
       }
       const link = event.target.closest("a.nav-item");
@@ -1103,22 +1306,31 @@
     if (!container) return;
     injectStyle();
     container.classList.add("quick-nav-root");
-    const initialOptions = renderOptions(options);
-    const initialConfig = navCache || readStoredConfig() || normalizeNavConfig(DEFAULT_NAV);
-    container.innerHTML = buildNavHtml(initialConfig, initialOptions);
-    setActive(container, initialOptions.activeKey);
-    bindEvents(container, initialConfig, initialOptions);
-    const config = await loadConfig();
-    const finalOptions = renderOptions(options);
-    container.innerHTML = buildNavHtml(config, finalOptions);
-    setActive(container, finalOptions.activeKey);
-    bindEvents(container, config, finalOptions);
+    const state = stateFor(container);
+    state.requestedKey = options.activeKey;
+    const request = Symbol();
+    state.renderRequest = request;
+    const resolved = renderOptions(options);
+    const owner = layoutOwner(resolved.auth);
+    if (state.owner !== owner) {
+      container.replaceChildren();
+      state.expanded.clear();
+      state.key = state.group = undefined;
+      state.owner = owner;
+    }
+    const [config, preferences] = await Promise.all([loadConfig(), readLayout(resolved.auth)]);
+    if (state.renderRequest !== request) return;
+    drawNav(container, config, resolved, preferences);
   }
 
   function clearCache() {
     navCache = null;
+    layoutCache.clear();
     try { localStorage.removeItem(CONFIG_CACHE_KEY); } catch (error) {}
   }
 
-  window.QuickNav = { render, loadConfig, clearCache, setActive };
+  window.QuickNav = {
+    render, loadConfig, clearCache, setActive,
+    editor: {catalog: editorCatalog, mergeLayout, preview, rememberLayout, validCustomLink},
+  };
 })();
