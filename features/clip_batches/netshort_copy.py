@@ -1,6 +1,7 @@
 """Mobo-style localized captions with NetShort facts and a separate short link."""
 import hashlib
 import re
+import unicodedata
 from story_copy import model as story
 from ai_video_editing.runtime import check, packed, Fault
 
@@ -30,6 +31,13 @@ episode number, free viewing, download instruction, search code, URL, brand, has
 Tell a friend what makes this scene worth sharing. Begin in the middle of an action or a choice.
 Name who did what to whom. Deliver the twist or the cost plainly. If the facts end with a question,
 do not invent the answer. Drop stock phrases, empty questions, plot summaries and sensational adjectives.
+Choose ONE thread. First identify the central irony in the synopsis: what the audience knows that
+one of the leads doesn't. Use a concrete moment to make that irony sting. If there's a confirmed
+identity or relationship reveal, let us in on it. Save HOW they find out for the click. A second
+cruel act or just another detail from the scene is not a payoff. No unrelated late cliffhanger.
+Avoid using injuries, disability or humiliation as bait. Use precise subjects, don't assign a line,
+object or action to a particular person on ambiguous visual evidence. Avoid redundant pronouns.
+The hook must follow the same beat. Don't promise a reunion or other unconfirmed outcome.
 Use a fresh treatment and fresh wording compared to 'avoid'. Cosmetic changes are not a new angle.
 Tags describe the relationship and its twist. Use short local words with no spaces or punctuation.
 """
@@ -37,6 +45,12 @@ POST="""Return {"opening":"...","turn":"...","motif":"romance","hooks":["..."],"
 Opening and turn are two short lines of one story. Set up one expectation and overturn it.
 Lead with a concrete slight, gesture, sacrifice or unlikely match. End the second line on the most
 surprising person, detail or consequence. Use consistent pronouns. Do not repeat the same beat.
+On Facebook, make a stranger feel what this decision cost the lead. Let the turn reveal
+why the choice hits harder than the person making it realizes. Don't bury the relationship in
+the hashtags or reduce the story to a series of actions. Favor a complete spoken thought.
+Write FB from the other lead's perspective when supported (the person affected by the decision).
+Prefer their wish, sacrifice or loss. Start with what they wanted. Make the reader understand
+every reference without needing to see the clip. Do not call two different places 'that room'.
 Choose motif from romance, intrigue, conflict, fantasy, magic, mystery. Provide a short internal angle.
 The program places a short link first and then the localized prefix in 'prefix'. Write just its natural
 continuation in hooks, about 2 to 6 words, 3 to 8 Chinese characters. Invite the viewer to discover
@@ -53,6 +67,16 @@ Keep each under 90 characters. Provide a faithful Simplified Chinese translation
 Write a short, conversational description in 2–4 sentences. Make the first two lines worth expanding.
 Add one concrete detail beyond the title. Leave the next decision open. No labels or generic hype.
 The first comment is one natural question viewers can debate about a choice in THIS story.
+All three titles, description, and question must be about the SAME two leads and central irony.
+The first title must work even without a thumbnail. Pair a vivid action with its ironic reversal
+in one sentence when possible. Avoid abstract titles, private references to 'it', yes/no headlines,
+and exaggerated villain labels. Start the description in that moment. Stay with it, and finish on
+the central reveal. Never list later events, or introduce new objects, bystanders or a different
+episode just to create suspense. The question must make sense to someone who has ONLY read
+the winning title and description. Focus it on the two leads and their decision, no new facts.
+All titles should be complete, punchy statements, not audience questions. No vague 'that room',
+'that person', 'this secret' or 'there' before the viewer knows what the phrase means.
+Before returning, rewrite any title, last line or comment that fails this check.
 The program adds the invitation and the same verified short link atop the description and comment.
 Do not repeat the invitation, make extra fields, or write any URLs. Give exactly three local tags.
 """
@@ -60,8 +84,8 @@ Do not repeat the invitation, make extra fields, or write any URLs. Give exactly
 
 def key(text):
     # Ignore boilerplate, CTA, punctuation and tags when comparing X story prose.
-    return story.normalized(' '.join(line for line in text.splitlines()
-                            if not line.lstrip().startswith(('👆','#'))))
+    prose=' '.join(line for line in text.splitlines() if not line.lstrip().startswith(('👆','#')))
+    return story.normalized(re.sub(r'(?<!\w)#\S+', '', prose))
 
 
 def preferences(media,lane,dest,history):
@@ -89,8 +113,7 @@ def tags(values,n):
     names=[s.strip().lstrip('#') for s in values]
     if len(names)!=n or len({story.normalized(t) for t in names if story.normalized(t)})!=n:
         raise ValueError(f'Give exactly {n} distinct local tags')
-    if any(not re.fullmatch(r'[\w\u0300-\u036f\u0591-\u05bd\u064b-\u065f\u0900-\u097f\u0e00-\u0e7f]{1,48}',t)
-           for t in names):
+    if any(len(t)>48 or any(c!='_' and unicodedata.category(c)[0] not in 'LNM' for c in t) for t in names):
         raise ValueError('Use only letters, digits, local marks or underscores in tags')
     return ' '.join('#'+s for s in names)
 

@@ -108,6 +108,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(Fault):self.call('save',planned='2000-01-01T08:00')
         with self.assertRaises(Fault):self.call('save',group_id='other')
 
+    def test_no_private_or_cross_account_fallback(self):
+        payload=ns.parameters(MEDIA,'x',DEST,'channel')
+        result=dict(payload,state='succeeded',linkId='9',linkUrl='https://cps.videocps.com/l/s?subId=123')
+        with patch.object(targets,'local_api',return_value=result):
+            with self.assertRaises(Fault):self.call('link')
+            self.assertFalse(ns.saved(self.store,ACTOR,MEDIA,'x'))
+            result.update(requestId='other',shortLinkUrl='https://dms.netshortpay.com/api/base/n/example')
+            with self.assertRaises(Fault):self.call('link')
+        self.assertFalse(ns.saved(self.store,ACTOR,MEDIA,'x'))
+
     def test_tags(self):
         tax=SimpleNamespace(TAG_THEME={'love_after_vows':'marital'},UNKNOWN='?',AUDIENCES={'female':'女性','?':'未标注'},THEMES={'marital':'婚恋'})
         self.assertEqual(metadata(['Love After Marriage'],tax)['audience'],'?')

@@ -39,7 +39,8 @@ class RedirectTests(unittest.TestCase):
                        'https://dms.netshortpay.com/go?url=bad','https://evil.example.org/r',
                        self.receipt['url']+'\nX-Bad: a','https://ai.yingliangads.com/m/123'):
             with self.assertRaises(Fault):self.create(dict(self.receipt,url=target))
-        self.assertTrue(ns.safe_target('https://cps.videocps.com/abc/xyz?track=123'))
+        self.assertFalse(ns.safe_target('https://cps.videocps.com/abc/xyz?track=123'))
+        self.assertFalse(ns.safe_target(self.receipt['url']+'?account=123'))
 
     def test_private_head_no_click(self):
         path='/n/'+self.create()['url'].split('/')[-1]

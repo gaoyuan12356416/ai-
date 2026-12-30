@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261230-ns3"></script>
+  <script defer src="/clip-batches.js?v=20261230-ns4"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -113,17 +113,26 @@
         <label class="field">北京时间（可选）<input type="datetime-local" id="nsPlanned"></label>
         <label class="field">麦芽推广渠道<select id="nsChannel"></select></label>
         <small class="full" id="nsReason"></small>
-        <div class="bar full"><button type="button" id="nsAI">生成 AI 文案并保存</button><small id="nsVersion"></small></div>
+        <div class="stack full">
+          <div class="actions"><button type="button" class="primary" id="nsPrepare">AI 文案 + 专属短链</button>
+            <button type="button" id="nsAI">仅生成文案</button></div>
+          <small id="nsCopyHint"></small>
+          <small id="nsVersion" role="status"></small>
+        </div>
+        <div class="stack full" id="nsAlternatives" hidden>
+          <small>选一个标题，中文译文仅供核对。选好后保存草稿。</small><div class="stack" id="nsTitleOptions"></div>
+        </div>
         <label class="field full" id="nsHeadline" hidden>视频标题<input maxlength="100" id="nsVideoTitle"></label>
-        <label class="field full"><span id="nsCopyLabel">发布正文</span><textarea rows="5" id="nsCopy"></textarea></label>
+        <label class="field full"><span id="nsCopyLabel">发布正文</span><textarea rows="5" id="nsCopy" style="min-height:156px"></textarea></label>
         <label class="field full" id="nsFirstBox" hidden>首评文案<textarea rows="2" id="nsFirst"></textarea></label>
         <div class="field full" id="nsCoverBox" hidden><span>麦芽原剧封面</span>
           <img id="nsCover" width="108" alt="原剧封面" loading="lazy" referrerpolicy="no-referrer"></div>
         <div class="stack full"><small id="nsLinkStatus"></small>
-          <a id="nsLinkUrl" hidden target="_blank" rel="noopener noreferrer"></a></div>
-        <div class="bar full"><button type="button" id="nsMakeLink">生成推广链接并保存</button>
-          <small>会在麦芽创建或复用本账号的真实链接，不发布视频。</small></div>
-        <details class="full" id="nsPreview" hidden><summary>查看完整草稿</summary>
+          <a id="nsLinkUrl" style="overflow-wrap:anywhere;" hidden target="_blank" rel="noopener noreferrer"></a></div>
+        <div class="bar full"><button type="button" id="nsMakeLink">为现有文案生成短链</button>
+          <small>使用当前账号和素材生成或复用真实短链，不会发帖。</small></div>
+        <details class="full" id="nsPreview" hidden><summary>已保存的完整草稿</summary>
+          <div class="actions" id="nsCopyButtons" style="margin-top:10px"></div>
           <pre id="nsFullText" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit"></pre></details>
       </fieldset>
     </div>

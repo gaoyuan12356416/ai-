@@ -969,13 +969,19 @@
     $('nsSave').disabled=!dest || ns.busy;
     $('nsMakeLink').disabled=!dest || ns.busy || !$('nsChannel').value || !!linked;
     $('nsVersion').textContent=d ? '已保存 · '+d.updated+' · 版本 '+d.version : '未保存';
-    $('nsLinkStatus').textContent=linked?'已绑定推广链接 · '+linked.id:
+    $('nsPrepare').disabled=!dest || ns.busy || !$('nsChannel').value;
+    $('nsPrepare').textContent=linked?'换个角度，复用短链':'AI 文案 + 专属短链';
+    $('nsAI').textContent=linked?'只改文案':'仅生成文案';
+    $('nsLinkStatus').textContent=linked?'已绑定本账号的麦芽短链 · '+linked.id:
       $('nsChannel').value?'尚未建链，生成后自动放入正文或视频简介和可用的首评。':'暂无授权渠道，可以先保存文案。';
     $('nsLinkUrl').hidden=!linked;
-    $('nsLinkUrl').textContent=linked?'查看推广链接':'';
+    $('nsLinkUrl').textContent=linked?linked.url:'';
     if(linked) $('nsLinkUrl').href=linked.url;
     else $('nsLinkUrl').removeAttribute('href');
-    $('nsPreview').hidden=!d;
+    $('nsPreview').hidden=!d || d.channel!==$('nsChannel').value;
+    const labels={body:'正文',title:'标题',description:'简介',comment:'首评'};
+    const fields=Object.keys(labels).filter(k=>d?.payload?.copy[k] && (linked || k==='title'));
+    $('nsCopyButtons').innerHTML=fields.map(k=>'<button type="button" data-nscopy="'+k+'">复制'+labels[k]+'</button>').join('');
     $('nsFullText').textContent=d ? Object.values(d.payload.copy).filter(Boolean).join('\n\n').replaceAll('{{netshort_url}}','【待建链】') : '';
     $('nsDraftList').innerHTML=ns.drafts.map((row,i)=>'<button type="button" data-draft="'+i+'">'+esc(row.target.name)+(row.link?' · 已建链':' · 草稿')+'</button>').join('');
   }
@@ -985,6 +991,13 @@
     $('nsHeadline').hidden=!yt;
     $('nsFirstBox').hidden=!yt || !dest?.comment;
     $('nsCopyLabel').textContent=yt?'视频简介':'发布正文';
+    $('nsCopyHint').textContent=(yt?'生成三个标题、剧情简介和首评，短链放在简介和可用首评的开头。':
+      '短链置顶，接着是追剧引导、两句剧情和'+(ns.lane==='x'?'两个':'三个')+'话题标签。')+' 建链使用当前选定账号。';
+    const titles=yt?d?.titles||[]:[];
+    $('nsAlternatives').hidden=!titles.length;
+    $('nsTitleOptions').innerHTML=titles.map((v,i)=>'<button type="button" data-nstitle="'+i+
+      '" style="white-space:normal;text-align:left;height:auto;overflow-wrap:anywhere;padding:10px;">'+esc(v.title)+
+      '<br><small>'+esc(v.zh)+'</small></button>').join('');
     $('nsVideoTitle').value=d?.fields.title||'';
     $('nsCopy').value=d?.fields[yt?'description':'body']||'';
     $('nsFirst').value=d?.fields.comment||'';
@@ -1048,12 +1061,24 @@
       const dest=nsSelected(), d=nsDraft(dest);
       if(!dest) throw new Error('请选择可用账号。');
       const fields=ns.lane==='youtube'?{title:$('nsVideoTitle').value,description:$('nsCopy').value,comment:$('nsFirst').value}:{body:$('nsCopy').value};
-      $('nsVersion').textContent=action==='generate'?'AI 正在生成文案…':'正在核对草稿…';
-      const saved=await api('/netshort/'+action,{lane:ns.lane,task:ns.task,target:dest.id,external:dest.external,group_id:dest.group_id||'',
-          version:d?.version||0,channel:$('nsChannel').value,planned:$('nsPlanned').value,fields});
-      ns.drafts=[saved,...ns.drafts.filter(x=>x.key!==saved.key)];
-      nsFill();
-      $('nsPreview').open=true;
+      const args={lane:ns.lane,task:ns.task,target:dest.id,external:dest.external,group_id:dest.group_id||'',
+        channel:$('nsChannel').value,planned:$('nsPlanned').value};
+      const steps=action==='prepare'?['generate','link']:[action];
+      let saved=d;
+      for (const step of steps) {
+        if(action==='prepare' && step==='link' && saved.link) break;
+        $('nsVersion').textContent=step==='generate'?'AI 正在结合成片生成文案…':step==='link'?'正在匹配专属短链…':'正在保存草稿…';
+        try {
+          saved=await api('/netshort/'+step,{...args,version:saved?.version||0,
+            fields:action==='prepare' && step==='link'?saved.fields:fields});
+        } catch(err) {
+          if(action==='prepare' && step==='link') throw new Error('文案已保存。'+err.message);
+          throw err;
+        }
+        ns.drafts=[saved,...ns.drafts.filter(x=>x.key!==saved.key)];
+        nsFill();
+        $('nsPreview').open=true;
+      }
     });
   }
   function bindNetShort() {
@@ -1063,6 +1088,24 @@
     $('nsDestination').onchange=nsFill;
     $('nsChannel').onchange=nsStatus;
     $('nsAI').onclick=()=>nsEdit('generate');
+    $('nsPrepare').onclick=()=>nsEdit('prepare');
+    $('nsTitleOptions').onclick=e=>{
+      const button=e.target.closest('[data-nstitle]');
+      const choice=button && nsDraft(nsSelected())?.titles?.[button.dataset.nstitle];
+      if(choice && !ns.busy) {
+        $('nsVideoTitle').value=choice.title;
+        $('nsVersion').textContent='已选新标题，请保存草稿';
+        $('nsVideoTitle').focus();
+      }
+    };
+    $('nsCopyButtons').onclick=async e=>{
+      const k=e.target.dataset.nscopy, draft=nsDraft(nsSelected());
+      if(!k || ns.busy || !draft?.payload.copy[k]) return;
+      try {
+        await navigator.clipboard.writeText(draft.payload.copy[k]);
+        e.target.textContent='已复制';
+      } catch { message('nsSocialError','浏览器没有剪贴板权限，请从完整草稿中选择文字复制。'); }
+    };
     $('nsSave').onclick=()=>nsEdit('save');
     $('nsMakeLink').onclick=()=>nsEdit('link');
 

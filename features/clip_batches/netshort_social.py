@@ -64,8 +64,9 @@ def link(cookie, payload):
     if state!='succeeded':
         raise Fault('link_status', '推广链接被拒绝，请核对渠道与建链记录' if state=='rejected'
                     else '链接结果待核对，请先查看麦芽原建链记录',409)
-    url=next((result[k] for k in ('shortLinkUrl','linkUrl') if netshort_redirect.safe_target(result.get(k))),None)
-    check(result.get('linkId') and url,'link','推广回执缺少可信的麦芽地址，请核对原记录',409)
+    url=result.get('shortLinkUrl')
+    check(result.get('linkId') and netshort_redirect.safe_target(url),'link',
+          '麦芽尚未返回有效短链，已保留原回执和草稿，请核对建链记录',409)
     return dict(id=str(result['linkId']),url=url,request=payload['requestId'])
 
 
@@ -151,7 +152,7 @@ def api(store, actor, action, body, cookie=''):
     check(not channel or channel in channels(),'channel','请重新选择麦芽推广渠道',409)
     titles=old.get('titles',[])
     if action=='generate':
-        previous_texts=[r['fields'].get('body') or r['fields'].get('title','') for r in history]
+        previous_texts=[] if lane=='fb' else [r['fields'].get('body') or r['fields'].get('title','') for r in history]
         if lane=='x':
             with store.db() as db:
                 previous_texts=previous_x(db,actor,media,'') or previous_texts

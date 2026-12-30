@@ -26,9 +26,8 @@ def safe_target(url):
         p=urlsplit(url)
     except ValueError:
         return False
-    return (p.scheme=='https' and not p.fragment and
-            ((p.netloc=='dms.netshortpay.com' and re.fullmatch(r'/api/base/n/[\w-]+',p.path) is not None)
-             or (p.netloc=='cps.videocps.com' and len(p.path)>1 and not p.path.startswith('//'))))
+    return (p.scheme=='https' and not p.fragment and not p.query and
+            p.netloc=='dms.netshortpay.com' and re.fullmatch(r'/api/base/n/[\w-]+',p.path) is not None)
 
 
 def bind(store, creator, media, lane, external, receipt):
