@@ -70,6 +70,32 @@ class TestNetShort(unittest.TestCase):
             self.src.product(dict(admin=False,email='x'),3731)
         self.assertEqual(self.src.product(dict(admin=False,email='x',netshort_library=True),3731)['id'], 3731)
 
+    def test_receipt_binding(self):
+        from ai_video_editing.youtube_material_io import MaterialIO
+        platform=SimpleNamespace(DB_NAME='test', COS_BUCKET='test-123',COS_REGION='ap-hongkong')
+        io=MaterialIO.__new__(MaterialIO)
+        io.db=Mock()
+        io.bucket,io.region=platform.COS_BUCKET,platform.COS_REGION
+        io.db.initiator.return_value=248
+        key=self.entry['source_key']
+        drama=self.ns.material(decode_key(key,'netshort'),key)
+        task=dict(task_id='at_'+'c'*32, version=1,sha256='a'*64)
+        request=io.request(task,drama,{})
+        item=dict(task,drama=drama,request=request,receipt_id='123')
+        row=dict(request,product=netshort.NAME,data_source_id='',type=2,is_delete=0,id=777)
+        io.db.formal.return_value=[row]
+        io.db.receipt.return_value=[dict(id='123',source_id=777,source_type=3)]
+        self.assertEqual(io.formal(item),('777','123',''))
+        for changes in [dict(data_source_id='wrong'),dict(language='fr'),dict(initiator=999),
+                        dict(product='社媒moboreel'),dict(url='different'),dict(is_delete=1)]:
+            io.db.formal.return_value=[dict(row,**changes)]
+            self.assertFalse(io.formal(item)[0])
+        io.db.formal.return_value=[row]
+        self.assertFalse(io.formal(dict(item,sha256='f'*64))[0])
+        self.assertFalse(io.formal(dict(item,request=dict(request,content_id='bad')))[0])
+        self.assertFalse(io.formal(dict(item,receipt_id='555'))[0])
+        self.assertFalse(io.formal(dict(item,request=dict(request,app_id=3642)))[0])
+
     def test_worker_lease(self):
         rt=Runtime(self.root/'rt')
         actor=dict(tenant_key='clip-batches:T',user_id='1')

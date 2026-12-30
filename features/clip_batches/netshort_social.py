@@ -20,9 +20,10 @@ LANES = ('x','fb','youtube')
 def material(store, actor, task):
     check(isinstance(task,str) and re.fullmatch('at_[0-9a-f]{32}',task), 'task','请选择已入库的麦芽成片')
     with store.db() as db:
-        row = db.execute("""SELECT m.*,b.owner AS creator,b.id AS batch,t.target FROM ai_youtube_final_material m
-            JOIN outputs o ON o.id=m.task_id JOIN targets t ON t.id=o.target JOIN batches b ON b.id=t.batch
-            WHERE m.task_id=? AND m.state='ready' AND o.intake='sent'""",(task,)).fetchone()
+        row = db.execute("""SELECT m.*,b.owner AS creator,b.batch,t.target FROM ai_youtube_final_material m
+            JOIN netshort_material_binding b ON b.task_id=m.task_id
+            JOIN outputs o ON o.id=m.task_id JOIN targets t ON t.id=o.target
+            WHERE m.task_id=?""",(task,)).fetchone()
     check(row and (row['creator']==owner(actor) or (actor['admin'] and
           json.loads(row['creator'])[0] == actor['tenant_key'])), 'material','未找到可用的麦芽成片',404)
     item, target = unpack(row), json.loads(row['target'])

@@ -148,6 +148,15 @@ class MaterialIO:
             "user_id": request["user_id"], "initiator": request["initiator"],
             "content_sign": request["content_sign"],
         }
+        # Product 3731 is a material-only product. Its formal receipt can lack a
+        # source ID. The signed editor output and the original episode tuple
+        # are then the authoritative binding. Never tolerate a conflicting ID.
+        if request.get("app_id") == 3731 and len(rows) == 1:
+            from clip_batches.netshort import binding_matches
+            if not binding_matches(item):
+                return "", "", "麦芽原剧与成片签名不一致"
+            if rows[0].get("data_source_id") in (None, ""):
+                criteria.pop("data_source_id")
         if len(rows) != 1 or any(str(rows[0].get(k)) != str(v) for k, v in criteria.items()):
             return "", "", "正式素材归属或签名尚未核对成功"
         row = rows[0]

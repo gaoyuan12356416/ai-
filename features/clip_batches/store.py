@@ -152,6 +152,20 @@ class Store:
             CREATE INDEX IF NOT EXISTS out_pending ON outputs(intake,next_at);
             CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE,created TEXT NOT NULL);
             INSERT OR IGNORE INTO schedules VALUES('daily-mobo','mobo-ai-cut.timer',datetime('now','+8 hours'));
+            CREATE VIEW IF NOT EXISTS netshort_material_binding AS
+              SELECT m.material_id, m.receipt_id, m.task_id, b.owner, b.id AS batch,
+                json_extract(t.target,'$.content_id') AS short_play_id,
+                json_extract(m.snapshot,'$.drama.series_code') AS series_code,
+                json_extract(t.target,'$.language') AS language,
+                json_extract(m.snapshot,'$.duration_ms') AS duration_ms, m.sha256
+              FROM ai_youtube_final_material m JOIN outputs o ON m.task_id=o.id
+                JOIN targets t ON t.id=o.target JOIN batches b ON b.id=t.batch
+              WHERE m.state='ready' AND m.material_id<>'' AND m.receipt_id<>'' AND o.intake='sent'
+                AND json_extract(b.config,'$.product_id')=3731
+                AND json_extract(t.target,'$.catalog')='netshort'
+                AND json_extract(t.target,'$.key')=json_extract(m.snapshot,'$.drama.source_key')
+                AND json_extract(t.target,'$.content_id')=json_extract(m.snapshot,'$.request.content_id')
+                AND json_extract(t.target,'$.language')=json_extract(m.snapshot,'$.request.language');
             CREATE TABLE IF NOT EXISTS netshort_social_draft(
               id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL REFERENCES outputs(id),
               lane TEXT NOT NULL,version INTEGER NOT NULL,updated TEXT NOT NULL,data TEXT NOT NULL);

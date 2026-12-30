@@ -9,7 +9,7 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
-from ai_video_editing.catalog import environment_file
+from ai_video_editing.catalog import environment_file, decode_key
 from ai_video_editing.runtime import check, Fault, owner
 from netshort.provider import Provider, ProviderError
 
@@ -22,6 +22,21 @@ LOCALES = {
     'ar_AE': ('ar', 'AE'), 'tr_TR': ('tr', 'TR'), 'ms_MY': ('ms', 'MY'),
     'de_DE': ('de', 'DE'), 'hi_IN': ('hi', 'IN'), 'it_IT': ('it', 'IT'), 'ko_KR': ('ko', 'KR'),
 }
+
+
+def binding_matches(item):
+    drama, request = item['drama'], item['request']
+    if drama['product'] != 'netshort' or drama['product_id'] != PRODUCT or drama.get('target_name') != NAME:
+        return False
+    cid, locale, code = decode_key(drama['source_key'], 'netshort')
+    tid, sha = item['task_id'], item['sha256']
+    sign = hashlib.sha256(f"ai-editor:youtube-material:v1/{tid}/{item['version']}/{sha}".encode()).hexdigest()
+    return (bool(re.fullmatch(r'[1-9][0-9]{0,49}',cid)) and cid == drama['content_id'] == request['content_id']
+            and code == drama['series_code'] and locale == drama['locale']
+            and LOCALES.get(locale) == (request['language'],request['country'])
+            and request['language'] == drama['language'] and request['country'] == drama['country']
+            and bool(re.fullmatch(r'[a-f0-9]{64}',sha)) and sign == request['content_sign']
+            and request['url'].endswith('/'+tid+'-'+sha+'.mp4'))
 
 
 def permitted(actor):
