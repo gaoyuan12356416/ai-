@@ -66,10 +66,11 @@ class Tests(unittest.TestCase):
         with patch.object(targets,'local_api',return_value=dict(payload,state='unknown')) as port:
             with self.assertRaises(Fault):self.call('link')
             self.assertEqual(port.call_args.args[1],'/api/netshort/links')
-            port.return_value=dict(payload,state='succeeded',linkId='2'*19,shortLinkUrl='https://example.org/r')
+            port.return_value=dict(payload,state='succeeded',linkId='2'*19,shortLinkUrl='https://dms.netshortpay.com/api/base/n/q123test')
             d=self.call('link')
             self.assertEqual(d['link']['id'],'2'*19)
-            self.assertEqual(d['payload']['copy']['body'],'One story.\nhttps://example.org/r')
+            self.assertRegex(d['link']['url'], r'^https://ai\.yingliangads\.com/n/[\w-]{16}$')
+            self.assertEqual(d['payload']['copy']['body'],d['link']['url']+'\nOne story.')
             self.assertEqual(port.call_args_list[0],port.call_args_list[1])
             self.call('link',version=1)
             self.assertEqual(port.call_count,2)
@@ -91,9 +92,13 @@ class Tests(unittest.TestCase):
             self.assertEqual(ns.compose(MEDIA,'youtube',row,plain,'')['copy']['comment'],'')
             with self.assertRaises(Fault):
                 ns.compose(MEDIA,'youtube',dict(row,comment=True),plain,'')
-        with patch.object(ns,'model_json',return_value=fields):
+        titles=[dict(title=t,zh='房间') for t in ('Her room','Their secret','Her decision')]
+        with patch.object(ns,'model_json',return_value=dict(fields,titles=titles,tags=['Drama','FirstLove','Lost'])):
             d=self.call('generate',lane='youtube')
             self.assertIn(ns.MARK,d['payload']['copy']['comment'])
+            self.assertEqual(len(d['titles']),3)
+            self.assertEqual(d['fields']['title'],'Her room')
+            self.assertTrue(d['payload']['copy']['description'].splitlines()[0].endswith(ns.MARK))
         self.assertEqual(self.call('save',lane='fb')['payload']['platform'],'fb')
 
     def test_unsafe_copy_and_missing_destination(self):
