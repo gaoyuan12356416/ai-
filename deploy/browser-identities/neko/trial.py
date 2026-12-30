@@ -59,6 +59,11 @@ def desktop(image, egress):
     x = work / "x"
     x.mkdir(exist_ok=True)
     x.chmod(0o1777)
+    # Archives unpacked with a private umask may leave the static page root-only.
+    page = work / "probe.html"
+    with page.open("xb") as f:
+        f.write((BASE / "probe.html").read_bytes())
+    page.chmod(0o644)
     seccomp = BASE.parents[2] / "features/browser_identities/node/seccomp.json"
     create(LAB, "--network", "none", "--ipc", "shareable", "--shm-size", "256m",
            "--user", "10001:10001", "--memory", "1536m", "--pids-limit", 768,
@@ -66,7 +71,7 @@ def desktop(image, egress):
            "/home/browser:rw,uid=10001,gid=10001,mode=0700,size=384m",
            "-v", f"{config}:/config/desktop.json:ro", "-v", f"{display}:/desktop",
            "-v", f"{egress}:/egress:ro", "-v", f"{x}:/tmp/.X11-unix",
-           "-v", f"{BASE / 'probe.html'}:/opt/browser/ready.html:ro", image)
+           "-v", f"{page}:/opt/browser/ready.html:ro", image)
     for _ in range(125):
         if (display / "ready").is_file() and (x / "X1").is_socket():
             return
@@ -99,7 +104,7 @@ NEKO_WEBRTC_{mode}={port}
     if fps == 60:
         pipeline = {
             "main": {"fps": "60", "gst_encoder": "vp8enc", "show_pointer": False,
-                     "gst_params": {"target-bitrate": "1996800", "cpu-used": "4",
+                     "gst_params": {"target-bitrate": "round(3072 * 650)", "cpu-used": "4",
                                     "end-usage": "cbr", "threads": "4", "deadline": "1",
                                     "undershoot": "95", "buffer-size": "12288",
                                     "buffer-initial-size": "6144", "buffer-optimal-size": "9216",
@@ -173,5 +178,5 @@ if __name__ == "__main__":
     if args.action == "stop":
         remove(RTC)
         remove(LAB)
-        for leaf in ("desktop.json", "rtc.env", "display/ready", "display/vnc.sock", "x/X1"):
+        for leaf in ("desktop.json", "rtc.env", "probe.html", "display/ready", "display/vnc.sock", "x/X1"):
             (work / leaf).unlink(missing_ok=True)
