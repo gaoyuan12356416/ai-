@@ -30,6 +30,9 @@ class Handler(EditorHandler):
         self._request_start = time.monotonic()
         try:
             parsed = urlsplit(self.path)
+            if parsed.path.startswith('/n/'):
+                from .netshort_redirect import redirect
+                return redirect(self, parsed.path)
             if parsed.path == "/local-health" and self.command == "GET":
                 ready = all(t.is_alive() for t in self.server.coordinator.threads)
                 return self.reply(200 if ready else 503, dict(ready=ready, version=self.server.version))
