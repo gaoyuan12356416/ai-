@@ -87,7 +87,7 @@ class _Remote:
         with socket.create_connection((self.host, self.port), timeout=4) as sock:
             with self.tls.wrap_socket(sock, server_hostname=self.host) as secure:
                 check_peer(secure, self.pin)
-                secure.settimeout(5 if op == "health" else 90)
+                secure.settimeout({"health": 5, "probe_exit": 18}.get(op, 90))
                 secure.sendall(frame({"op": op, **fields}))
                 with secure.makefile("rb") as stream:
                     return _response(stream.readline(16385))
@@ -121,6 +121,7 @@ class Pool:
         self.exit_config = config if config.get("exit_port") else None
         self._locks = [threading.Lock() for _ in range(128)]
         self.workers = {"local": ("本机 CPU", int(config["local_capacity"]), None)}
+        self.worker_exits = {}
         remotes = config.get("workers", [])
         tls = tls_context(config["tls"]) if remotes else None
         for worker in remotes:
@@ -128,6 +129,11 @@ class Pool:
             if key in self.workers or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
                 raise ValueError("运行节点编号无效或重复")
             self.workers[key] = (worker.get("name", key), int(worker["capacity"]), _Remote(worker, tls))
+            remote = self.workers[key][2]
+            for proxy_id, endpoint in worker.get("worker_exits", {}).items():
+                if not remote.managed_exit or proxy_id in self.worker_exits:
+                    raise ValueError("代理的运行节点配置冲突")
+                self.worker_exits[proxy_id] = remote, _proxy_config(endpoint)
         if any(limit < 0 for _, limit, _ in self.workers.values()):
             raise ValueError("运行容量不能为负数")
         with self._db() as db:
@@ -138,6 +144,16 @@ class Pool:
                 CREATE INDEX IF NOT EXISTS placement_count ON placement(node,state);
                 CREATE TABLE IF NOT EXISTS paused(node TEXT PRIMARY KEY);
             """)
+
+    def exit_worker(self, proxy):
+        """Use the same authorization source for the startup probe and live traffic."""
+        route = self.worker_exits.get(proxy["id"])
+        if not route:
+            return None
+        remote, expected = route
+        if expected != _proxy_config(proxy) or expected["username"] or expected["protocol"] != "http":
+            raise RuntimeError("节点代理绑定已变化，请复检")
+        return remote
 
     @contextmanager
     def _db(self):

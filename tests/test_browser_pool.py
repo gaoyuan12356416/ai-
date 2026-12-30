@@ -148,6 +148,88 @@ def issue_certificates(root):
 
 
 class RemoteWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bound_proxy_picks_source_for_traffic_and_probe(self):
+        from features.browser_identities.hk_link import ExitServer, Upstream
+        from features.browser_identities.supervisor import Supervisor
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pins = issue_certificates(root)
+        host = "127.0.0.1"
+
+        def tls(name):
+            return dict(ca=str(root / "ca.crt"), cert=str(root / f"{name}.crt"),
+                        key=str(root / f"{name}.key"))
+
+        async def serve(callback, **opts):
+            server = await asyncio.start_server(callback, host, 0, **opts)
+            await self.enterAsyncContext(server)
+            return server.sockets[0].getsockname()[1]
+
+        calls = []
+        async def proxy(reader, writer):
+            try:
+                h = await reader.readuntil(b"\r\n\r\n")
+                calls.append((writer.get_extra_info("sockname")[1], h, await reader.readexactly(3)))
+                writer.write(b"OK")
+                await writer.drain()
+            finally:
+                writer.close()
+
+        regular, local = await serve(proxy), await serve(proxy)
+        edge = dict(host=host, port=local)
+        worker = agent.Worker(root / "worker-data", pins["operator"])
+        port = await serve(worker.handle, ssl=pool.tls_context(tls("worker"), server=True))
+        config = dict(tls=tls("operator"), exit_port=0, local_capacity=0,
+                      workers=[dict(id="hk", host=host, port=port, sha256=pins["worker"], capacity=2,
+                                    managed_exit=True, worker_exits={"edge": edge})])
+        p = pool.Pool(root / "profiles", config)
+        with p._db() as db:
+            db.execute("INSERT INTO placement VALUES('p','hk',?,'running')", (worker.storage_id,))
+        store = Mock()
+        server = await ExitServer(p, store, config).start()
+        await self.enterAsyncContext(server)
+        settings = dict(tls=tls("worker"), exit_port=server.sockets[0].getsockname()[1],
+                        manager_sha256=pins["operator"])
+        with self.assertRaises(ValueError):
+            Upstream(dict(settings, worker_exits={"edge": edge}), worker.storage_id)
+        upstream = worker.upstream = Upstream(dict(settings, probe_ca_file=tls("worker")["ca"]),
+                                              worker.storage_id)
+        self.assertTrue(upstream.probe_tls.check_hostname)
+        # Inject the private fixture explicitly. Production config requires public proxy IPs.
+        upstream.exits["edge"] = edge
+        relay = await serve(lambda r, w: upstream("p", r, w))
+
+        async def request(name, dest):
+            store.runtime_config.return_value = (dict(desired="running", proxy_id=name),
+                                                 dict(id=name, host=host, port=dest))
+            r, w = await asyncio.open_connection(host, relay)
+            try:
+                w.write(b"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: bad\r\n\r\nxyz")
+                await w.drain()
+                return await asyncio.wait_for(r.read(2), 4)
+            finally:
+                w.close()
+
+        self.assertEqual(await request("regular", regular), b"OK")
+        self.assertEqual(await request("edge", local), b"OK")
+        self.assertEqual(await request("edge", regular), b"")
+        self.assertEqual([c[0] for c in calls], [regular, local])
+        self.assertTrue(all(b"bad" not in h and data == b"xyz" for _, h, data in calls))
+        sup = Supervisor(store, p, None, None, "https://example.org/check")
+        with patch("features.browser_identities.supervisor.measure_exit",
+                   return_value=("198.51.100.1", "GB")) as check:
+            await sup.probe(dict(id="edge", **edge))
+            self.assertEqual(check.await_args.args[1], edge)
+            self.assertIn("cloudflare.com", check.await_args.args[2])
+            store.set_proxy_health.assert_called_with("edge", "198.51.100.1", "GB")
+            del upstream.exits["edge"]
+            await sup.probe(dict(id="edge", **edge))
+            store.set_proxy_health.assert_called_with("edge", error="unreachable")
+            self.assertEqual(check.await_count, 1)
+        self.assertEqual(await request("edge", local), b"")
+        self.assertEqual(len(calls), 2)
+        upstream.exits.clear()
+        self.assertEqual(await request("regular", regular), b"OK")
+
     async def test_pinned_tls_placement_offline_and_replacement(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         pins = issue_certificates(root)

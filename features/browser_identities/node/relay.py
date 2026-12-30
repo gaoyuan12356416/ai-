@@ -71,11 +71,12 @@ async def pump(reader, writer):
         writer.write_eof()
 
 
-async def forward(src, client, proxy, credentials, tls):
+async def forward(src, client, proxy, credentials, tls, *, headers=None):
     dest = None
     tasks = []
     try:
-        headers = await asyncio.wait_for(src.readuntil(b"\r\n\r\n"), timeout=20)
+        if headers is None:
+            headers = await asyncio.wait_for(src.readuntil(b"\r\n\r\n"), timeout=20)
         outbound = upstream_headers(headers, credentials)
         response, dest = await asyncio.wait_for(
             asyncio.open_connection(proxy["host"], proxy["port"], ssl=tls), timeout=15)

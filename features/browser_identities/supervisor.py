@@ -11,6 +11,35 @@ from .runtime import _proxy_config
 from .store import DomainError
 
 
+async def measure_exit(session, proxy, check_url):
+    """Probe an enrolled proxy from the same machine that will connect to it."""
+    cfg = _proxy_config(proxy)
+    host = cfg["host"]
+    url = "{}://{}:{}".format(cfg["protocol"], "[" + host + "]" if ":" in host else host, cfg["port"])
+    auth = None
+    if cfg["username"]:
+        auth = aiohttp.BasicAuth(cfg["username"], cfg["password"], encoding="utf-8")
+    async with session.get(
+        check_url, proxy=url, proxy_auth=auth, allow_redirects=False,
+        timeout=aiohttp.ClientTimeout(total=12)
+    ) as response:
+        if response.status != 200:
+            raise ValueError("probe failed")
+        raw = bytearray()
+        async for chunk in response.content.iter_chunked(4096):
+            raw.extend(chunk)
+            if len(raw) > 16384:
+                raise ValueError("oversized probe response")
+        if check_url.endswith("/cdn-cgi/trace"):
+            values = dict(part.split("=", 1) for part in raw.decode().splitlines() if "=" in part)
+            cc = values.get("loc", "")
+        else:
+            values = json.loads(raw)
+            cc = values.get("country_code") or values.get("country", "")
+        address = str(ipaddress.ip_address(values["ip"]))
+    return address, cc
+
+
 class Supervisor:
     def __init__(self, store, runtime, gateway, session, check_url):
         self.store, self.runtime, self.gateway = store, runtime, gateway
@@ -25,30 +54,14 @@ class Supervisor:
     async def probe(self, proxy):
         """The health URL is server-owned. Never fall back to a direct request."""
         try:
-            cfg = _proxy_config(proxy)
-            host = cfg["host"]
-            url = "{}://{}:{}".format(cfg["protocol"], "[" + host + "]" if ":" in host else host, cfg["port"])
-            auth = None
-            if cfg["username"]:
-                auth = aiohttp.BasicAuth(cfg["username"], cfg["password"], encoding="utf-8")
-            async with self.check_limit, self.session.get(
-                self.check_url, proxy=url, proxy_auth=auth, allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=12)
-            ) as response:
-                if response.status != 200:
-                    raise ValueError("probe failed")
-                raw = bytearray()
-                async for chunk in response.content.iter_chunked(4096):
-                    raw.extend(chunk)
-                    if len(raw) > 16384:
-                        raise ValueError("oversized probe response")
-                if self.check_url.endswith("/cdn-cgi/trace"):
-                    values = dict(part.split("=", 1) for part in raw.decode().splitlines() if "=" in part)
-                    cc = values.get("loc", "")
+            lookup = getattr(self.runtime, "exit_worker", None)
+            remote = lookup(proxy) if lookup else None
+            async with self.check_limit:
+                if remote is None:
+                    address, cc = await measure_exit(self.session, proxy, self.check_url)
                 else:
-                    values = json.loads(raw)
-                    cc = values.get("country_code") or values.get("country", "")
-                address = str(ipaddress.ip_address(values["ip"]))
+                    result = await asyncio.to_thread(remote.call, "probe_exit", key=proxy["id"])
+                    address, cc = str(ipaddress.ip_address(result["ip"])), result["country"]
         except (ValueError, AttributeError, KeyError, TypeError, OSError, RuntimeError,
                 asyncio.IncompleteReadError, aiohttp.ClientError, asyncio.TimeoutError):
             return self.store.set_proxy_health(proxy["id"], error="unreachable")

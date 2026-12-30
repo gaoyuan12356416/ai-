@@ -89,6 +89,20 @@ class Worker:
                 healthy = (self.runtime.healthy() if self.upstream else
                            await asyncio.to_thread(_healthy, self.runtime))
                 writer.write(frame(dict(ok=healthy, storage_id=self.storage_id)))
+            elif op == "probe_exit" and self.upstream is not None:
+                # No caller-provided destination or arbitrary check URLs.
+                import aiohttp
+                from .supervisor import measure_exit
+                target = self.upstream.exits[request["key"]]
+                try:
+                    connector = aiohttp.TCPConnector(ssl=self.upstream.probe_tls)
+                    async with aiohttp.ClientSession(connector=connector, trust_env=False,
+                                                     cookie_jar=aiohttp.DummyCookieJar()) as session:
+                        ip, country = await measure_exit(
+                            session, target, "https://www.cloudflare.com/cdn-cgi/trace")
+                    writer.write(frame(dict(ok=True, ip=ip, country=country)))
+                except (aiohttp.ClientError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+                    writer.write(frame(dict(ok=False)))
             else:
                 pid = request["id"]
                 if (request["storage_id"] != self.storage_id or not isinstance(pid, str)
