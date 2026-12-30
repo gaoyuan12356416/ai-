@@ -200,7 +200,7 @@ def blocks(report):
 
 def make_card(day, content, complete, index=1, count=1):
     suffix = "（%d/%d）" % (index, count) if count > 1 else ""
-    return {"config": {"wide_screen_mode": True, "enable_forward": True},
+    return {"config": {"wide_screen_mode": True, "enable_forward": True, "update_multi": True},
             "header": {"template": "blue" if complete else "orange",
                        "title": {"tag": "plain_text", "content": "社媒发布人日报 · " + day + suffix}},
             "elements": [element for block in content for element in block]}

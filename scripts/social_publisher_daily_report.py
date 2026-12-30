@@ -19,14 +19,14 @@ from features.social_daily_report.collector import (
     collect, read_publications,
 )
 from features.social_daily_report.delivery import SEND_AT, SocialDeliveryStore, deliver
-from features.social_daily_report.readiness import check_counts
+from features.social_daily_report.readiness import check_counts, check_income, require_income
 from features.social_daily_report.report import build_cards, payload_size, preview_html, require_complete
 from features.social_daily_report import prepared
 from features.social_analytics.report import ReportError
 from scripts.post_daily_report import ensure_storage, atomic_write
 
 CHAT_ID = "oc_7c683c5770aef2e6c84a456e52cad389"
-INCOMPLETE = {"daily_report_counts_pending", "daily_report_sources_incomplete", "daily_report_metrics_incomplete"}
+INCOMPLETE = {"daily_report_income_pending", "daily_report_counts_pending", "daily_report_sources_incomplete", "daily_report_metrics_incomplete"}
 COUNT_RECHECK_SECONDS = 10
 
 
@@ -117,8 +117,9 @@ def poll_day(args, state, day, *, has_backlog):
     if now >= cutoff:
         # The 10:30 check can invalidate an earlier preparation. Do not reuse
         # this CLI process's previous generation of channel data on a rebuild.
-        from features.social_analytics import routes
+        from features.social_analytics import routes, query_cache
         routes._cache.clear()
+        query_cache.clear()
         # Repeat the sender's ledger, count and completeness checks under run.lock.
         run_day(args, state, day, now)
 
@@ -205,6 +206,14 @@ def run_day(args, state, day, now):
             if send or prepare:
                 count_source, publications = checked_inputs(
                     args, state, day, sources, prepare_until=cutoff if args.poll and prepare else None)
+                try:
+                    income, missing = check_income(day, args.env_file)
+                except (ReportError, ValueError) as exc:
+                    print(json.dumps(dict(status="income_query_failed", date=day, error=type(exc).__name__)), flush=True)
+                    raise ValueError("daily_report_income_pending") from exc
+                if missing:
+                    print(json.dumps(dict(status="income_pending", date=day, missing=missing)), flush=True)
+                    raise ValueError("daily_report_income_pending")
             if send:
                 try:
                     report = prepared.load(state, day, CHAT_ID)
@@ -212,6 +221,9 @@ def run_day(args, state, day, now):
                     print(json.dumps(dict(status="prepared_unavailable", date=day)), flush=True)
                 if report is not None and report.get("count_source") != count_source:
                     print(json.dumps(dict(status="prepared_counts_changed", date=day)), flush=True)
+                    report = None
+                if report is not None and report.get("income_source", {}) != income:
+                    print(json.dumps(dict(status="prepared_income_changed", date=day)), flush=True)
                     report = None
                 if report is not None:
                     print(json.dumps(dict(status="using_prepared", date=day,
@@ -244,8 +256,10 @@ def run_day(args, state, day, now):
                     raise
             if send or prepare:
                 report["count_source"] = count_source
+                report["income_source"] = income
                 try:
                     require_complete(report)
+                    require_income(report, income)
                 except ValueError as exc:
                     # Preserve safe source diagnostics before any batch is frozen.
                     collection_failure(state, day, str(exc), quality=report["quality"], retryable=True)
