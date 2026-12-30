@@ -105,7 +105,8 @@ def main():
         start("openbox", "--config-file", "/opt/browser/openbox.xml")
         if firefox:
             command = firefox_command(proxy_host)
-            app_class = b"firefox"
+            # The 10x10 Firefox helper appears before the visible Navigator window.
+            app_class = b'("navigator" "firefox-esr")'
         else:
             command = [
                 "google-chrome-stable", "--user-data-dir=/home/browser/data",
