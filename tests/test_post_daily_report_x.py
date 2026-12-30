@@ -219,6 +219,8 @@ class XAuditMigrationTests(unittest.TestCase):
         self.addCleanup(db.close)
         db.execute("CREATE TABLE x_post_schedule_config(source_type TEXT PRIMARY KEY,enabled INTEGER,timezone TEXT,account_ids_json TEXT,publish_times_json TEXT,schedule_mode TEXT,random_daily_count INTEGER,random_effective_date TEXT,version INTEGER,updated_at TEXT)")
         db.execute("INSERT INTO x_post_schedule_config VALUES('material',1,'Asia/Shanghai','[1,2]','[\"09:00\"]','fixed',0,'',5,'2020-01-01T00:00:00Z')")
+        # ensure_storage migrates the random-template flag before installing audit triggers.
+        db.execute("ALTER TABLE x_post_schedule_config ADD COLUMN random_template_enabled INTEGER NOT NULL DEFAULT 0")
         before = datetime.now(timezone.utc).replace(microsecond=0)
         for statement in SCHEDULE_CONFIG_AUDIT_DDL:
             db.execute(statement)

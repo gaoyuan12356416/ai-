@@ -441,10 +441,15 @@ def _target_account(run, tasks=()):
 
 
 def _frozen_run_accounts(run, config):
-    snapshot = json_value(run.get('blacklist_snapshot_json'), {})
-    hit = snapshot.get('hit_drama_publish') if isinstance(snapshot, dict) else None
-    if run.get('trigger_type') == 'manual' and isinstance(hit, dict) and 'account_ids' in hit:
-        return _accounts(hit['account_ids'])
+    if run.get('trigger_type') == 'manual':
+        snapshot = json_value(run.get('blacklist_snapshot_json'), {})
+        # The publisher freezes the selected subset before creating tasks.
+        # A selected account with no task still belongs to this batch.
+        if isinstance(snapshot, dict):
+            for key in ('candidate_pool', 'hit_material_publish', 'hit_drama_publish'):
+                batch = snapshot.get(key)
+                if isinstance(batch, dict) and 'account_ids' in batch:
+                    return _accounts(batch['account_ids'])
     return _accounts(config.get('account_ids'))
 
 

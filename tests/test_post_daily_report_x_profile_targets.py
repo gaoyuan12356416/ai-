@@ -188,6 +188,38 @@ class ProfileTargetTests(unittest.TestCase):
         self.assertFalse(rows['profile_auto_template']['data_available'])
         self.assertIn('x_tag_auto', result['cost']['unreadable_sources'])
 
+    def test_manual_profile_batches_count_selected_targets_even_without_tasks(self):
+        self.profile()
+        db = self.x_tag_auto
+        db.execute('ALTER TABLE x_auto_run ADD COLUMN blacklist_snapshot_json TEXT')
+        self.insert(db, 'x_auto_template_version', template_id=9, version=2,
+                    config_json=json.dumps({'account_ids': list(range(1, 40))}))
+        # Same minute and overlapping accounts, but each submission has its own quota.
+        batches = [
+            {'candidate_pool': {'dw_recut': True, 'account_ids': ['1', '2', 2]}},
+            {'candidate_pool': {'account_ids': [1, 3]}},
+            {'hit_material_publish': {'account_ids': ['4']}},
+        ]
+        for run_id, snapshot in enumerate(batches, 1):
+            self.insert(db, 'x_auto_run', id=run_id, template_id=9, template_version=2,
+                        shanghai_date=self.window.date, publish_time='09:00', trigger_type='manual',
+                        status='partial_failed' if run_id == 2 else 'completed',
+                        blacklist_snapshot_json=json.dumps(snapshot))
+        for run_id, account in [(1, 1), (2, 1), (3, 4)]:
+            self.insert(db, 'x_auto_task', id=run_id, run_id=run_id, account_id=str(account),
+                        status='published', publish_id=str(9000 + run_id), published_at_utc='2026-11-12T01:02:00Z')
+        self.insert(db, 'x_auto_task', id=4, run_id=1, account_id='2', status='skipped',
+                    error_code='x_account_suspended')
+        self.x_tag.commit()
+        db.commit()
+        result, rows = self.result()
+        row = rows['profile_auto_template']
+        self.assertEqual((row['planned_expected'], row['policy_skipped'], row['expected']), (5, 1, 4))
+        self.assertEqual((row['published'], row['pending'], row['blocked']), (3, 1, 0))
+        gaps = collect_plan_gaps(self.paths, self.window.cutoff, ('x',))
+        self.assertEqual([(i['plan_key'], i['account_id']) for i in gaps['items']], [('profile:auto:2', '3')])
+        validate_channel(result)
+
     def test_hit_drama_manual_scope_uses_frozen_selected_accounts(self):
         self.target_plan(accounts=('1', '2', '3'))
         self.auto.execute('ALTER TABLE x_auto_run ADD COLUMN blacklist_snapshot_json TEXT')
