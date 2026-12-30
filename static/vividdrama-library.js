@@ -49,7 +49,7 @@
   }
   function matchesEpisode(r,episode) {
     return r?.url && r.version===episode.version && r.filename===episode.filename &&
-      r.number===episode.number && r.cid===episode.cid;
+      r.number===episode.number && r.cid===episode.cid && r.app_id===episode.app_id;
   }
   async function flushSources() {
     const work=new Map(pending);
@@ -84,7 +84,7 @@
       QuickNav.render({container:$("quickNav"),activeKey:"vividDramaLibrary",auth}).catch(()=>{});
       if (!auth.authenticated) {
         $("workspace").hidden=true;
-        setNotice("请使用飞书登录后进入 VividDrama 短剧库。");
+        setNotice("请使用飞书登录后进入掌阅短剧库。");
         return;
       }
       const data=await api("/api/vividdrama/catalog"+(refresh?"?refresh=1":""));
@@ -94,7 +94,7 @@
       for (const d of items) {
         d.hasVariants=variantCounts.get(d.cid)>1;
         d.search=[d.cid,d.series,d.name,d.description].join(" ").toLowerCase();
-        d.episodes.forEach(e=>{e.cid=d.cid; live.set(e.id,{drama:d,ep:e});});
+        d.episodes.forEach(e=>{e.cid=d.cid; e.app_id=d.app_id; live.set(e.id,{drama:d,ep:e});});
         d.versions=new Map();
         for (const e of d.episodes) d.versions.set(e.number,(d.versions.get(e.number)||0)+1);
       }
@@ -142,15 +142,17 @@
     const q=$("search").value.trim().toLowerCase();
     const low=Number($("minCount").value),high=Number($("maxCount").value);
     const from=$("dateFrom").value,to=$("dateTo").value,language=$("language").value;
+    const appId=$("appId").value;
     const mode=$("sort").value;
     const batch=new Set(ids);
     visible=items.filter(d=>(!batch.size || batch.has(d.cid)) &&
+      (!appId || String(d.app_id)===appId) &&
       (!q || d.search.includes(q)) && (!language || language===d.language) &&
       (!from || d.created.slice(0,10)>=from) && (!to || d.created.slice(0,10)<=to) &&
       (!low || d.count>=low) && (!high || d.count<=high));
     visible.sort((a,b)=>mode==="name"?a.name.localeCompare(b.name):mode==="count"?b.count-a.count:
       b[mode].localeCompare(a[mode]));
-    const count=[low,high,from,to,language].filter(Boolean).length;
+    const count=[low,high,from,to,language,appId].filter(Boolean).length;
     $("reset").hidden=!(q||count||ids.length);
     $("filterCount").textContent=count?"· "+count:"";
     $("idsCount").textContent=ids.length?"· "+ids.length:"";
@@ -182,7 +184,8 @@
       cover.onerror=fallback;
       const label=node("span","entry");
       const meta=node("small");
-      meta.append(node("span","","ID "+d.cid),node("span","",lang(d.language)),node("span","",d.count+" 集"),node("em"));
+      meta.append(node("span","","ID "+d.cid),node("span","",lang(d.language)),node("span","",d.count+" 集"),
+        node("span","","来源 "+d.app_id),node("em"));
       label.append(node("b","",d.name),meta);
       open.append(cover,label);
       if (d.cover) cover.src=d.cover;else fallback();
@@ -244,10 +247,10 @@
     ep=d?.episodes[0]||null;
     if (!d) return;
     if (d.cover) video.poster=d.cover;else video.removeAttribute("poster");
-    $("metadata").replaceChildren(node("span","tag",lang(d.language)),node("span","","ID "+d.cid),
+    $("metadata").replaceChildren(node("span","tag",lang(d.language)),node("span","","来源 "+d.app_id),node("span","","ID "+d.cid),
       node("span","",d.created.slice(0,10)+" 入库"));
     if (d.series && d.series!==d.cid) $("metadata").append(node("span","","系列码 "+d.series));
-    if (items.some(other=>other!==d && other.cid===d.cid && other.language===d.language))
+    if (items.some(other=>other!==d && other.app_id===d.app_id && other.cid===d.cid && other.language===d.language))
       $("metadata").append(node("span","",[d.country,"音轨 "+d.audio].filter(Boolean).join(" · ")));
     $("title").textContent=d.name;
     $("synopsis").classList.remove("full");
@@ -393,7 +396,7 @@
     const a=node("a");
     const stamp=new Date().toISOString().replace(/[-:]/g,"").slice(0,15);
     a.href=URL.createObjectURL(blob);
-    a.download="VividDrama_3620_"+(aria?"aria2清单":"下载链接")+"_"+rows.length+"集_"+stamp+"Z."+(csv?"csv":"txt");
+    a.download="掌阅短剧库_"+(aria?"aria2清单":"下载链接")+"_"+rows.length+"集_"+stamp+"Z."+(csv?"csv":"txt");
     linkDialog.append(a);
     a.click();
     a.remove();
@@ -676,7 +679,7 @@
       filter();
     }
   };
-  const inputs=["search","minCount","maxCount","dateFrom","dateTo","language"];
+  const inputs=["search","minCount","maxCount","dateFrom","dateTo","language","appId"];
   for (const key of [...inputs,"sort"]) $(key).oninput=()=>filter();
   $("reset").onclick=()=>{inputs.forEach(k=>{$(k).value="";});ids=[];filter();};
   $("toggleFilters").onclick=()=>{

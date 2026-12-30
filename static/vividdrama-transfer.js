@@ -184,7 +184,7 @@
       // Separate variants by directory so the filename stays identical across workflows.
       let folder=safePart(title,58,104)+"_"+cid;
       if (drama.hasVariants) {
-        const variant=[drama.language,drama.country,"音轨"+drama.audio].filter(Boolean).join("_");
+        const variant=[drama.app_id,drama.language,drama.country,"音轨"+drama.audio].filter(Boolean).join("_");
         folder+="_"+safePart(variant,30,40);
       }
       if (drama.versions?.get(ep.number)>1) folder+="_片源"+safePart(ep.id,32,32);

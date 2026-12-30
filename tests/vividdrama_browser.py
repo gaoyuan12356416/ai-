@@ -21,10 +21,11 @@ TITLES=["Dinner Is Served, I'm Bleeding","A Mafia Godmother Is Never the Family'
 CAT=[]
 EP={}
 for i,(cid,count) in enumerate([(414,19),(425,21),(428,20),(429,24),(436,21)]):
-    items=[dict(id=f"{cid*100+n:032x}",number=n,filename=f"original_{cid}_{n:03d}.mp4",version="1",cid=str(cid))
+    app_id=3628 if cid==428 else 3620
+    items=[dict(id=f"{cid*100+n:032x}",number=n,filename=f"original_{cid}_{n:03d}.mp4",version="1",cid=str(cid),app_id=app_id)
            for n in range(1,count+1)]
     EP.update({e["id"]:e for e in items})
-    CAT.append(dict(cid=str(cid),key=str(cid),cover="/poster/"+str(i),language="en",
+    CAT.append(dict(cid=str(cid),app_id=app_id,key=str(cid),cover="/poster/"+str(i),language="en",
                     series=str(cid),name=TITLES[i],count=count,episodes=items,
                     description="A surprise invitation to dinner brings a chef home after years abroad. "
                     "When the family business is threatened, she has one night to decide who she can trust.",
@@ -118,6 +119,7 @@ def export_doc(p,fmt):
     with p.expect_download(timeout=4500) as download:
         p.locator("#link"+fmt.title()).click()
     item=download.value
+    assert item.suggested_filename.startswith("掌阅短剧库_")
     assert item.suggested_filename.endswith(".csv" if fmt=="csv" else ".txt")
     if fmt=="aria2":assert "aria2" in item.suggested_filename
     return item.path().read_bytes()
@@ -128,12 +130,13 @@ def expected_name(i,n):
 def check_names(p):
     samples=p.evaluate(r"""()=>{
         const dest=VividQueue.destination, ep={number:1000,id:"9".repeat(32)};
-        const d={name:"剧名",cid:"0042",language:"en",country:"US",audio:0};
+        const d={name:"剧名",cid:"0042",app_id:3620,language:"en",country:"US",audio:0};
         const many={...d,hasVariants:true,versions:new Map([[1000,2]])};
         return [
           dest(d,ep),dest({...d,name:'CON.剧/名:\n"测试"? '},{number:7}),
           dest({...d,name:"🎬剧名".repeat(100)},ep),
-          dest(many,ep),dest({...many,language:"es"},ep),dest(many,{...ep,id:"8".repeat(32)})
+          dest(many,ep),dest({...many,language:"es"},ep),dest(many,{...ep,id:"8".repeat(32)}),
+          dest({...many,app_id:3628},ep)
         ];
     }""")
     assert samples[0]["filename"]=="剧名_0042_EP1000.mp4"
@@ -141,7 +144,7 @@ def check_names(p):
     for path in samples:
         for part in path.values():
             assert 0<len(part.encode())<=255 and not re.search(r'[\\/:*?"<>|\x00-\x1f]',part)
-    assert len({s["folder"] for s in samples[3:]})==3
+    assert len({s["folder"] for s in samples[3:]})==4
     assert all(s["filename"]==samples[0]["filename"] for s in samples[3:])
     assert samples[2]["filename"].endswith("_0042_EP1000.mp4")
 
@@ -226,7 +229,19 @@ def test(browser,folder):
         print("Fixture startup failed:",errors,find("body").inner_text()[-350:],flush=True)
         raise
     expect(find(".drama")).to_have_count(5)
+    expect(find("h1")).to_have_text("掌阅短剧库")
     expect(find("[data-quick-nav-key=vividDramaLibrary]")).to_be_visible()
+    expect(find("[data-quick-nav-key=vividDramaLibrary]")).to_contain_text("掌阅短剧库")
+    find("#toggleFilters").click()
+    find("#appId").select_option("3628")
+    expect(find(".drama")).to_have_count(1)
+    expect(find("#metadata")).to_contain_text("来源 3628")
+    expect(find("#title")).to_have_text(TITLES[2])
+    find("#appId").select_option("3620")
+    expect(find(".drama")).to_have_count(4)
+    find("#reset").click()
+    expect(find(".drama")).to_have_count(5)
+    find("#toggleFilters").click()
     for w,h in [(1440,900),(1280,720),(1024,760),(390,844),(320,720)]:
         p.set_viewport_size({"width":w,"height":h})
         p.wait_for_timeout(100)

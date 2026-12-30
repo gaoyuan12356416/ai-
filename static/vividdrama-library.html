@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>VividDrama 短剧库 · AI 自动后台</title>
+  <title>掌阅短剧库 · AI 自动后台</title>
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-  <link rel="stylesheet" href="/vividdrama-library.css?v=3620links">
+  <link rel="stylesheet" href="/vividdrama-library.css?v=be219f8819a8">
 </head>
 <body>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
@@ -27,7 +27,7 @@
     <header class="topbar">
       <div class="heading">
         <button id="toggleNav" class="plain" type="button" aria-label="切换导航栏" title="切换导航栏"><svg><use href="#panelIcon"/></svg></button>
-        <h1>VividDrama 短剧库</h1><span class="product">3620</span>
+        <h1>掌阅短剧库</h1><span class="product">3620 / 3628</span>
       </div>
       <div class="top-actions">
         <button id="showQueue" class="queue" type="button"><svg><use href="#downIcon"/></svg>下载中心<span id="queueCount" hidden></span></button>
@@ -45,6 +45,7 @@
         <span class="minor" id="syncTime"></span><button class="plain" id="reload"><svg><use href="#refreshIcon"/></svg>刷新</button>
       </section>
       <section id="filters" class="filters" hidden>
+        <label>来源 <select id="appId"><option value="">全部来源</option><option>3620</option><option>3628</option></select></label>
         <label>语言 <select id="language"><option value="">全部语言</option></select></label>
         <label>收录集数 <input id="minCount" type="number" min="1" placeholder="最少"></label>至<input id="maxCount" type="number" min="1" placeholder="最多" aria-label="最多集数">
         <label>入库时间 <input id="dateFrom" type="date"></label>至<input id="dateTo" type="date" aria-label="最晚入库日期">
@@ -124,9 +125,9 @@
     <p class="minor">仅生成链接文档，不下载视频。链接 7 天有效，过期请重新导出，请仅在获授权的团队内使用。</p>
   </dialog>
   <div id="toast" role="status" hidden></div>
-  <script src="/quick-nav.js?v=7cd662bd4333"></script>
+  <script src="/quick-nav.js?v=4c09556db921"></script>
   <script src="/ui-topbar.js?v=20261112mobo1"></script>
-  <script src="/vividdrama-transfer.js?v=3620signed1"></script>
-  <script src="/vividdrama-library.js?v=3620signed1"></script>
+  <script src="/vividdrama-transfer.js?v=a552df862b79"></script>
+  <script src="/vividdrama-library.js?v=825177a552ba"></script>
 </body>
 </html>

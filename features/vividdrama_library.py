@@ -1,4 +1,4 @@
-"""Read-only catalog for the editor's VividDrama library. No media proxy."""
+"""Read-only Zhangyue catalog. Keep the original VividDrama routes and permission."""
 import hashlib
 import json
 import logging
@@ -10,9 +10,10 @@ from urllib.parse import parse_qs, urlsplit
 
 MODULE = "vividdrama_library"
 KEY = "vividDramaLibrary"
+LABEL = "掌阅短剧库"
 TABLE = "`kunlunads_dev`.`ads_drama_resource`"
-SCOPE = "app_id=3620 AND sub_number>0 AND content_id<>'' AND sub_url<>''"
-FIELDS = """'id',id,'cid',content_id,'name',name,'series',series_code,
+SCOPE = "app_id IN (3620,3628) AND sub_number>0 AND content_id<>'' AND sub_url<>''"
+FIELDS = """'id',id,'app_id',app_id,'cid',content_id,'name',name,'series',series_code,
             'language',language,'country',country,'audio',audio_type,
             'number',sub_number,'filename',file_name,'version',SHA2(sub_url,256)"""
 CATALOG_SQL = f"""SELECT HEX(JSON_OBJECT({FIELDS}, 'cover',cover,'description',`desc`,
@@ -24,14 +25,17 @@ LOG = logging.getLogger(__name__)
 
 def ensure_navigation(groups):
     """The caller supplies a freshly loaded, normalized navigation tree."""
-    if any(item.get("key") == KEY for g in groups for item in g.get("items", [])):
+    existing = next((item for g in groups for item in g.get("items", []) if item.get("key") == KEY), None)
+    if existing is not None:
+        if existing.get("label") == "VividDrama 短剧库":
+            existing["label"] = LABEL
         return groups
     target = next((g for g in groups if g.get("key") == "partner_libraries"), None)
     if target is None:
         target = dict(key="partner_libraries", label="合作方剧库", order=16, enabled=True)
         groups.append(target)
     target.setdefault("items", []).append(dict(
-        key=KEY, label="VividDrama 短剧库", order=40, href="/vividdrama-library.html",
+        key=KEY, label=LABEL, order=40, href="/vividdrama-library.html",
         module=MODULE, enabled=True))
     return groups
 
@@ -53,7 +57,7 @@ def rows(query, statement):
 
 
 def variant(r):
-    return (r["cid"], r["language"] or "", r["country"] or "", r["audio"])
+    return (r["app_id"], r["cid"], r["language"] or "", r["country"] or "", r["audio"])
 
 
 def build_catalog(records):
@@ -67,7 +71,7 @@ def build_catalog(records):
         seen.add(source)
         if identity not in groups:
             key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
-            groups[identity] = dict(key=key, cid=r["cid"], name=r["name"].strip() or r["cid"],
+            groups[identity] = dict(key=key, app_id=r["app_id"], cid=r["cid"], name=r["name"].strip() or r["cid"],
                 language=r["language"], country=r["country"], audio=r["audio"],
                 series=r["series"], description=(r["description"] or "").strip(),
                 cover=media_url(r["cover"]), created=r["created"], updated=r["updated"], episodes=[])
@@ -136,7 +140,7 @@ def dispatch(handler, parsed, app):
     try:
         if not app["has_module_permission"](session, MODULE) or not app["navigation_item_access"](
                 session, KEY, app["load_navigation_config"]()).get("allowed"):
-            return reply(403, {"error": "permission_denied", "message": "请联系管理员开通 VividDrama 短剧库权限"})
+            return reply(403, {"error": "permission_denied", "message": f"请联系管理员开通{LABEL}权限"})
         if str(app["MYSQL_PORT"]) != "63350":
             return reply(503, {"message": "剧库只读数据源配置不可用"})
         # This existing bounded runner uses the host's FIFO-gated mysql client.
@@ -152,6 +156,6 @@ def dispatch(handler, parsed, app):
         else:
             return reply(400, {"message": "剧库请求参数无效"})
     except Exception as exc:
-        LOG.warning("VividDrama read failed: %s", type(exc).__name__)
+        LOG.warning("Zhangyue catalog read failed: %s", type(exc).__name__)
         return reply(503, {"error": "catalog_unavailable", "message": "剧库读取失败，请稍后重试"})
     return reply(200, data)

@@ -3657,7 +3657,7 @@ MODULE_PERMISSIONS = {
     "netshort_report": "NetShort 收益报表",
     "browser_identities": "浏览器身份",
     "drama_pay_rank": "短剧付费 TOP100",
-    "vividdrama_library": "VividDrama 短剧库（3620）",
+    "vividdrama_library": "掌阅短剧库",
     "moboreels_library": "Moboreels 短剧库",
     "moboreels_report": "Moboreels 收益报表",
     "video_editing": "视频剪辑",

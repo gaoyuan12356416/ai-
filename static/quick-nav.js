@@ -49,7 +49,7 @@
        href:"/moboreels-library.html", module:"moboreels_library", enabled:true},
        {key:"moboreelsRecommendations",label:"Moboreels 推荐剧单",order:20,href:"/moboreels-recommendations.html",module:"moboreels_library",enabled:true},
       {key:"moboreelsMediaAccounts",label:"Moboreels 媒体账号报备",order:30,href:"/moboreels-media-accounts.html",module:"moboreels_library",enabled:true},
-      {key:"vividDramaLibrary",label:"VividDrama 短剧库",order:40,href:"/vividdrama-library.html",module:"vividdrama_library",enabled:true}]},
+      {key:"vividDramaLibrary",label:"掌阅短剧库",order:40,href:"/vividdrama-library.html",module:"vividdrama_library",enabled:true}]},
     {
       key: "pipeline_overview", label: "运行监测", order: 1,
       items: [{ key: "pipelineMonitor", label: "制作与发布监测", order: 1,
@@ -777,7 +777,9 @@
       if (target) (target.items ||= []).push({...BROWSER_GROUP.items[0]});
       else normalized.push(cloneNav([BROWSER_GROUP])[0]);
     }
-    if (!normalized.some(g => (g.items || []).some(i => i.key === "vividDramaLibrary"))) {
+    const library = normalized.flatMap(g => g.items || []).find(i => i.key === "vividDramaLibrary");
+    if (library?.label === "VividDrama 短剧库") library.label = "掌阅短剧库";
+    if (!library) {
       const source = DEFAULT_NAV.find(g => g.key === "partner_libraries");
       let partner = normalized.find(g => g.key === source.key);
       if (!partner) {
