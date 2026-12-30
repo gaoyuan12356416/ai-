@@ -65,6 +65,13 @@ def prepare(part, mode):
     desktop = part == "desktop"
     bundle = ROOT / part
     private(bundle)
+    # A private export directory may not have the normal mode of a container root.
+    # Keep the parent private, but let the unprivileged process traverse /config.
+    fs = ASSETS / "root-hk"
+    fs.chmod(0o755)
+    for leaf in ("config", "desktop", "egress"):
+        (fs / leaf).mkdir(exist_ok=True)
+        (fs / leaf).chmod(0o755)
     conf = json.loads((ROOT / "probe/config.json").read_text())
     conf["root"] = {"path": str(ASSETS / "root-hk"), "readonly": True}
     conf["hostname"] = "r01-test-" + part
@@ -118,7 +125,8 @@ def prepare(part, mode):
 def stop():
     for part in ("desktop", "relay"):
         if status(part) == "running":
-            subprocess.check_call(RUNC + ["kill", runtime_id(part), "TERM"])
+            # desktop.py handles TERM. The asyncio connector handles SIGINT as PID 1.
+            subprocess.check_call(RUNC + ["kill", runtime_id(part), "TERM" if part == "desktop" else "INT"])
             for i in range(120):
                 if status(part) != "running":
                     break
