@@ -94,6 +94,19 @@ NEKO_WEBRTC_ICELITE={str(not active).lower()}
 NEKO_WEBRTC_NAT1TO1={address}
 NEKO_WEBRTC_{mode}={port}
 """)
+    # The desktop refresh setting alone leaves Neko v3.2's VP8 encoder at 25 fps.
+    # For the high-rate run retain the default bitrate and quantizer range.
+    if fps == 60:
+        pipeline = {
+            "main": {"fps": "60", "gst_encoder": "vp8enc", "show_pointer": False,
+                     "gst_params": {"target-bitrate": "1996800", "cpu-used": "4",
+                                    "end-usage": "cbr", "threads": "4", "deadline": "1",
+                                    "undershoot": "95", "buffer-size": "12288",
+                                    "buffer-initial-size": "6144", "buffer-optimal-size": "9216",
+                                    "keyframe-max-dist": "60", "min-quantizer": "4", "max-quantizer": "20"}}
+        }
+        with env.open("a") as stream:
+            print("NEKO_CAPTURE_VIDEO_PIPELINES=" + json.dumps(pipeline), file=stream)
     publish = ["-p", f"{port}:{port}/udp"] if public else []
     create(RTC, "--entrypoint", "/bin/sh", "--user", "1000:1000", "--network", "bridge",
            "--ipc=container:" + LAB, "--pids-limit", 384, "--memory", "1024m",
