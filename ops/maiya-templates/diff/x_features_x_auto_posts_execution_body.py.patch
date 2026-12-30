@@ -1,0 +1,10 @@
+--- a/x/features/x_auto_posts/execution_body.py
++++ b/x/features/x_auto_posts/execution_body.py
+@@ -2,4 +2,7 @@
+ 
+ 
+ def execution_body(template, material):
++    if material.get('source_provider')=='netshort':
++        from features.maiya_client import X_BODY
++        return X_BODY
+     return template.replace("{{url}}", "{{m_url}}") if material.get("source_provider") == "moboreels" else template

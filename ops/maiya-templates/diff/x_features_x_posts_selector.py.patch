@@ -1,0 +1,45 @@
+--- a/x/features/x_posts/selector.py
++++ b/x/features/x_posts/selector.py
+@@ -547,7 +547,18 @@
+         row = material_rows[0]
+         from features.x_tag_publish.material_catalog import MOBO_PRODUCTS
+         moboreels = str(row.get("product") or "").strip().casefold() in MOBO_PRODUCTS
+-        if moboreels:
++        from features.maiya_client import PRODUCT, call, Unavailable
++        netshort = row.get('product') == PRODUCT and max_duration_seconds == AUTO_TEMPLATE_MAX_SOURCE_DURATION_SECONDS
++        if netshort:
++            try:
++                detail=call('x','detail',mid=str(material_id))
++            except Unavailable as exc:
++                raise PoolCandidateRejection('netshort_material_unavailable',str(exc)) from None
++            if (row['material_url']!=detail['url'] or str(row.get('content_id') or '') not in ('',detail['cid'])
++                    or material_id!=detail['material_id'] or str(row['material_language']).lower()!=detail['language']):
++                raise PoolCandidateRejection('netshort_material_changed','麦芽素材、原剧或语种不匹配')
++            row=dict(row,content_id=detail['cid'],video_duration=detail['duration_ms']/1000)
++        if moboreels or netshort:
+             require_dramawave_product = False
+             use_drama_language = True
+         try:
+@@ -684,7 +695,12 @@
+         # eligibility gates. Historical tag classifications remain visible in
+         # the source system, but they do not remove an otherwise valid item.
+ 
+-        if moboreels:
++        if netshort:
++            material_language=detail['language']
++            drama_deploy_time=''
++            drama=dict(drama_name=detail['title'],labels=['NetShort'],language=material_language,
++                       description=detail['description'] or detail['title'],series_code=detail['series_code'])
++        elif moboreels:
+             from .moboreels import story_metadata
+             from features.moboreels_library.macro_client import MoboreelsLinkError
+             try:
+@@ -794,7 +810,7 @@
+             "material_key": key,
+             "material_id": candidate_id,
+             "media_kind": media_kind,
+-            "source_provider": "moboreels" if moboreels else "dramawave",
++            "source_provider": "netshort" if netshort else "moboreels" if moboreels else "dramawave",
+             "source_duration": source_duration,
+             "content_id": content_id,
+             "material_url": material_url,

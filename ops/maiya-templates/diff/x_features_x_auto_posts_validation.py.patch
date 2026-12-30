@@ -1,0 +1,14 @@
+--- a/x/features/x_auto_posts/validation.py
++++ b/x/features/x_auto_posts/validation.py
+@@ -358,6 +358,11 @@
+     from features.material_products import selected
+     try:
+         products = list(selected(value))
++        from features.maiya_client import PRODUCT, X_BODY
++        if PRODUCT in products:
++            if len(products)!=1:
++                raise ValueError("麦芽使用独立的文案和推广渠道，请单独选择麦芽社媒素材")
++            value=dict(value,body_template=X_BODY)
+     except ValueError as exc:
+         raise ValidationError("invalid_request", str(exc)) from None
+     required = {

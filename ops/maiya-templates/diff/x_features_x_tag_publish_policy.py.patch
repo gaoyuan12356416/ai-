@@ -1,0 +1,12 @@
+--- a/x/features/x_tag_publish/policy.py
++++ b/x/features/x_tag_publish/policy.py
+@@ -151,6 +151,9 @@
+ def catalog_labels(source, dramas):
+     """Exact-version classifications shared with income portraits."""
+     metadata = dramawave_labels(source, dramas)
++    for drama in dramas:
++        if getattr(drama,'catalog','')=='netshort':
++            metadata[drama.content_id,language(drama.language)]=source.labels[drama.content_id]
+     story_ids = [d.content_id for d in dramas if getattr(d, 'catalog', None) == 'moboreels']
+     if story_ids:
+         from features.moboreels_hit import classifications

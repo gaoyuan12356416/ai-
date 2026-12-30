@@ -1,0 +1,17 @@
+--- a/x/features/x_tag_publish/material_catalog.py
++++ b/x/features/x_tag_publish/material_catalog.py
+@@ -159,6 +159,14 @@
+ 
+ def for_request(selector, request):
+     products = request.rules.material_products
++    from features.maiya_client import PRODUCT
++    if PRODUCT in products:
++        from .maiya_catalog import Source
++        if isinstance(selector.source, Source):
++            return selector
++        result = copy.copy(selector)
++        result.metrics = result.source = Source(selector.source, request)
++        return result
+     if isinstance(selector.source, CatalogSource) or not any(p.casefold() in MOBO_PRODUCTS for p in products):
+         return selector
+     # A shallow clone preserves the claimed store and the same per-thread audit

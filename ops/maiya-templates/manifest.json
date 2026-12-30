@@ -1,0 +1,167 @@
+{
+  "x/features/x_tag_publish/maiya_catalog.py": [
+    "",
+    "a2deadfb34e6e70be40569ec785d551e744949bddb920c67da1cecdb58f667fc",
+    ""
+  ],
+  "x/features/x_tag_publish/material_catalog.py": [
+    "434485338a1c98d50431ecf705ae69f4923a35a5012a16ef9dfcca078fce8406",
+    "c04ff18732440edf68df525e247cbf61be5f2e77c42681f88805bda732b537c7",
+    "x_features_x_tag_publish_material_catalog.py.patch"
+  ],
+  "x/features/x_tag_publish/paid_metrics.py": [
+    "307c24b8dbab1e972e0297ee16413b8f2e4a65bda9eb02c327bf9b469de0d86f",
+    "ab911f06833e4b3a8d1352372991d0a563b309d7ad1417bca4b3f4a87605d9fb",
+    "x_features_x_tag_publish_paid_metrics.py.patch"
+  ],
+  "x/features/x_tag_publish/policy.py": [
+    "39c796a0c9550e472e377bedafe5e05b58af76e399fb1ded5b3be79cc0969bcc",
+    "06ab7e7fe65afa6d69badf6cc141432de157bc58043f3879fa17e8171b509e96",
+    "x_features_x_tag_publish_policy.py.patch"
+  ],
+  "x/features/x_auto_posts/validation.py": [
+    "c934051d09bf7076deb27fffdd4efaaf2935c0f629815855e16eea47c3cffc0f",
+    "0165d4d4ce9325a0fe28b8e8d2a22fdc2cf4c35a3728e0f7f16bdaebc4500d5c",
+    "x_features_x_auto_posts_validation.py.patch"
+  ],
+  "x/features/x_auto_posts/selector.py": [
+    "3accaf56ca9d7f00dff5529d65e92ddf15373b5c16f8553abc27ab2640e1160f",
+    "79fc88dba4d931d3b4b01a5a814b94dff3015af26b801643560858571d25c552",
+    "x_features_x_auto_posts_selector.py.patch"
+  ],
+  "x/features/x_auto_posts/execution_body.py": [
+    "10d2994eba3a1b208b5cd1d627d51e12cabe8979f9499164612a964bcd092313",
+    "8c446d7fd732cd10ee4cf6903c0466de43dbd7c3de1e208aeecd9b9a8f3e15d5",
+    "x_features_x_auto_posts_execution_body.py.patch"
+  ],
+  "x/features/x_posts/selector.py": [
+    "87a0f1555f5338cab1bd9b0f66619295cee1aecfcd3f8423a4c8fe3c03d0792c",
+    "7a4df06d679d05b051f3e4950738877587e999a51ebb86796f4bac5d7c07d1be",
+    "x_features_x_posts_selector.py.patch"
+  ],
+  "pub/features/x_posts/service.py": [
+    "be4552cfaac57748e47904b079fb7e9cb4c7d728f2a39491a8f0713ec1db5ac7",
+    "2178b1b25d840ccb2dc03b8f246da4238f25c507758a926d5f3bdb02a134ca82",
+    "pub_features_x_posts_service.py.patch"
+  ],
+  "f/features/fb_auto_posts/maiya_fb.py": [
+    "",
+    "648d9c87a76994f32a58127cb39d019d3a7f3b1c375b9500997a17acd369edf8",
+    ""
+  ],
+  "f/features/fb_auto_posts/validation.py": [
+    "2a13895d12d034d9ea5c1a55980293dee3a942dcc92770246f2356621fe138e3",
+    "fca15085886ab936d3bd815894bb22267a78fb6d406a4e0f005c28650d120e21",
+    "f_features_fb_auto_posts_validation.py.patch"
+  ],
+  "f/features/fb_auto_posts/service.py": [
+    "6d9ca7a46f78297d9c51377b9961953c56664aa19a9af4600449412dd210ce80",
+    "40fac50e0f43c6deb08a3f261eb2c740775aba40c5f811807c54e876b466ffd6",
+    "f_features_fb_auto_posts_service.py.patch"
+  ],
+  "f/features/fb_auto_posts/page_caption.py": [
+    "1323a7f91f0255d7c1e966c15328551f5179c085ea5fef49da9957c95ac3c1db",
+    "0542825928e8a4d2391a0705067ac3406549b0a8ad6a73c9dddc436d9db2a9fe",
+    "f_features_fb_auto_posts_page_caption.py.patch"
+  ],
+  "f/features/fb_auto_posts/core.py": [
+    "4b83f3b15be9827b46dc8316c4bf1fbb6174fd70a41414e0deaf30f974811122",
+    "1fbeaf17acff793758a8ee189828b2cfaef10f3a7f3ca4b7d7ccc31102cd1028",
+    "f_features_fb_auto_posts_core.py.patch"
+  ],
+  "f/features/fb_auto_posts/moboreels.py": [
+    "633c1cc7835d59773b0451b76d8bcd1edd2f62d8bbc8ed028a460db124c27bc8",
+    "e1dd4a71f4d2f260b17c563386974b18e91a3c41dd4f2e793a2d699a18a6c371",
+    "f_features_fb_auto_posts_moboreels.py.patch"
+  ],
+  "yt/features/youtube_auto_publish/maiya_youtube.py": [
+    "",
+    "84d20710a71d40837bd9edca01eae69dd5e85472afcc3cc69c1407cb717c5e50",
+    ""
+  ],
+  "yt/features/youtube_auto_publish/channel_templates.py": [
+    "ed5ffd7e77fa4bbbfd04f3ce5ea3c8c535deb120f5f2e011511e4b5d17ea5b9b",
+    "2c53e17191b297b3a70671d3e1cbadbe705046622d4065d3a418ceb52c7b12bd",
+    "yt_features_youtube_auto_publish_channel_templates.py.patch"
+  ],
+  "yt/features/youtube_auto_publish/pool_planner.py": [
+    "55f74d582df385c0c95db5fea639831db3bf3fdbbcc567a68ab26c0b60d6e27c",
+    "1d7e1de12fbfced6ff1d46d2d555e8ea1523ed09427cd2ab1bbef98f8458b38d",
+    "yt_features_youtube_auto_publish_pool_planner.py.patch"
+  ],
+  "yt/features/youtube_auto_publish/global_planner.py": [
+    "e9f9b1364905ac33955057e0c2107bd363d84c0de4d41995ee8ab5820a746138",
+    "9e839317ab6fe402615ee0451b7a943ef70abc68e1cf6e1177bbb03167a04158",
+    "yt_features_youtube_auto_publish_global_planner.py.patch"
+  ],
+  "yt/features/youtube_auto_publish/service.py": [
+    "424f01021adeb1267c5170e464aba11cfa3438b8c33261fdcfcbb9cd0873b6a1",
+    "8cce8c440edbb3834f63ef5b7f0b99cf0d861b1af7ff99f861f938ebb04cb0ff",
+    "yt_features_youtube_auto_publish_service.py.patch"
+  ],
+  "yt/features/youtube_auto_publish/eligibility.py": [
+    "29dfa8c369bcad447a2b604869cbba6c63678916948813114ed406b33c695c7f",
+    "a0d7a018531fa410fda7be471716bff5031865f66e58b84c341a7a3eb4e3689a",
+    "yt_features_youtube_auto_publish_eligibility.py.patch"
+  ],
+  "yt/features/youtube_auto_publish/reference.py": [
+    "99f8d8d07e67491e3d88c0ab81587a411bb236c6b70323e4bf42f812669f333b",
+    "c7f30105b74c5aaa588e1b45b01829cdd9e9bcc3e0c7aea157857d7209308deb",
+    "yt_features_youtube_auto_publish_reference.py.patch"
+  ],
+  "site/material-product-picker.js": [
+    "7fec5f06d3f32c971ace93e4e8fbaabca741052c7d30a5170ddbef98a158c4d5",
+    "726a05a7d7ea2e67479b48652bf7587996c60214f8377ac7800b7e7a5c1de843",
+    "site_material-product-picker.js.patch"
+  ],
+  "site/x-tag-auto-publish-template.html": [
+    "c5241522107f5dffbe523872b506cc632e1e114c1147067f7524b6e573437d3b",
+    "4c1cd137a880f4b6bd84f3eee9bc7963a18338110fcc6767ffe8f75bf99d6108",
+    "site_x-tag-auto-publish-template.html.patch"
+  ],
+  "site/fb-auto-publish-template.html": [
+    "33581fe205a891300652650152a115df86bbc70d9a4333ccc4c17cf6966d5e97",
+    "fa3e9cb84729e2dc4dbc090cd4cd5c5f18464d618cf15860c81b0774b9876f9f",
+    "site_fb-auto-publish-template.html.patch"
+  ],
+  "site/fb-auto-publish-template.js": [
+    "daba18d86249e8ee75b6e58b10bdd8f43d248fe42393f60d2d16537697d69cb1",
+    "c27a67b06a0ff84276130997268eff48c8c4216440e899e9a7a72af680c6ec8f",
+    "site_fb-auto-publish-template.js.patch"
+  ],
+  "site/youtube-channels.html": [
+    "ae8a0ef1c871db99e964180a015eb9d8ff6d533dfe072ca8b9c4760b32f78f8a",
+    "dc5a11915785bd89c69adb5e36aa0d44c6ae5d6f251da0fc820be31fae98f280",
+    "site_youtube-channels.html.patch"
+  ],
+  "site/youtube-channels.js": [
+    "024c15f8badeb0b728cc966d3232211a78b892bebae2dfe1d3d15e59f9c29602",
+    "09186d5bbf45b23c109cc7c4e9d8920d1f840a204e17c03aa9bc99df9be0c0fc",
+    "site_youtube-channels.js.patch"
+  ],
+  "x/features/maiya_client.py": [
+    "",
+    "d8b0ad845e0263a3194865988439c03521b14161c03c717eeef4d93cacfa1704",
+    ""
+  ],
+  "pub/features/maiya_client.py": [
+    "",
+    "d8b0ad845e0263a3194865988439c03521b14161c03c717eeef4d93cacfa1704",
+    ""
+  ],
+  "f/features/maiya_client.py": [
+    "",
+    "d8b0ad845e0263a3194865988439c03521b14161c03c717eeef4d93cacfa1704",
+    ""
+  ],
+  "yt/features/maiya_client.py": [
+    "",
+    "d8b0ad845e0263a3194865988439c03521b14161c03c717eeef4d93cacfa1704",
+    ""
+  ],
+  "x/features/maiya_x_labels.py": [
+    "",
+    "e3d084ab6439d70b24ee04e0e27af95e5ee44d4dac27a4be7606cc9f66e7b117",
+    ""
+  ]
+}

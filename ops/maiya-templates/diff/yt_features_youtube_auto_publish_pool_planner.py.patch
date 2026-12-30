@@ -1,0 +1,29 @@
+--- a/yt/features/youtube_auto_publish/pool_planner.py
++++ b/yt/features/youtube_auto_publish/pool_planner.py
+@@ -86,6 +86,8 @@
+ 
+     def claim(self, key):
+         w, now = self.workflow, self.clock()
++        from .maiya_youtube import refill
++        refill(self,key,now)
+         stamp = iso(now)
+         with w.db(True) as c:
+             pool = c.execute('SELECT * FROM youtube_channel_pool WHERE tenant=? AND channel_id=? AND enabled=1', key).fetchone()
+@@ -122,7 +124,7 @@
+                 slot = next((at for at in upcoming(times, now) if at not in occupied), None)
+                 if not slot:
+                     return
+-                row = c.execute("""SELECT id,material_id FROM youtube_channel_pool_item
++                row = c.execute("""SELECT id,material_id,app_id FROM youtube_channel_pool_item
+                                WHERE tenant=? AND channel_id=? AND state='pending' ORDER BY position LIMIT 1""", key).fetchone()
+                 if not row:
+                     return
+@@ -142,6 +144,8 @@
+                                                     else pool['production_template']),
+                                description_template=description, comment_template=template['comment_template'],
+                                requirements=template['cover_requirements_template'], cover_source='ai')
++                if row['app_id']=='3731':
++                    request.update(title_template='{name}',description_template='{desc}',comment_template='')
+                 c.execute("""INSERT INTO youtube_channel_pool_slot(tenant,channel_id,at_utc,item_id)
+                              VALUES(?,?,?,?)""", (*key, slot, item_id))
+                 c.execute("""UPDATE youtube_channel_pool_item SET state='creating',slot=?,request=?,reason='' WHERE id=?""",

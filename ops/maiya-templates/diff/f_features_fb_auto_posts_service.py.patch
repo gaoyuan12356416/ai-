@@ -1,0 +1,25 @@
+--- a/f/features/fb_auto_posts/service.py
++++ b/f/features/fb_auto_posts/service.py
+@@ -102,6 +102,9 @@
+         # Pool product labels describe the Page inventory, not the content source.
+         # Keep the existing source defaults; material_product and the Moboreels
+         # macro continue to select their respective content/link paths.
++        from features.maiya_client import PRODUCT, selected
++        if selected(payload):
++            return dict(app_id='3731',product=PRODUCT,metric_product=PRODUCT,metric_platform=0,material_data_source=0)
+         return {"app_id": "1479", "product": "Dramawave", "material_data_source": 6, "metric_product": "Dramawave", "metric_platform": 0}
+ 
+     def validate_activation(self, template: Mapping[str, Any]) -> Dict[str, Any]:
+@@ -121,7 +124,11 @@
+         today = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=8))).date()
+         metric_dates = [(today - timedelta(days=offset)).isoformat() for offset in range(int(config["metric_window_days"]), 0, -1)]
+         from features.fb_video_publish.moboreels import contains
+-        if contains(config.get("message_template")):
++        from features.maiya_client import selected
++        if selected(config):
++            from .maiya_fb import validate
++            validate(config)
++        elif contains(config.get("message_template")):
+             from .moboreels import validate_rules
+             validate_rules(config)
+         else:

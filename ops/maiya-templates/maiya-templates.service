@@ -1,0 +1,23 @@
+[Unit]
+Description=NetShort material, AI copy and scoped short links for native templates
+After=network.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/maiya-templates/current
+RuntimeDirectory=maiya-templates
+RuntimeDirectoryMode=0711
+EnvironmentFile=/root/drama_material_service/.env
+EnvironmentFile=-/etc/ai-video-editing/runtime.env
+EnvironmentFile=/opt/maiya-templates/current/runtime.env
+ExecStart=/usr/bin/python3 -B /opt/maiya-templates/current/worker.py
+TimeoutStopSec=infinity
+KillMode=mixed
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

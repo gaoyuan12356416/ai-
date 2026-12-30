@@ -1,0 +1,87 @@
+--- a/pub/features/x_posts/service.py
++++ b/pub/features/x_posts/service.py
+@@ -16525,7 +16525,7 @@
+         item["created"] = created
+         return item
+ 
+-    def prepare_log(self, log_id, long_url, short_url, post_text, *, story_product_url=None):
++    def prepare_log(self, log_id, long_url, short_url, post_text, *, story_product_url=None, netshort=None):
+         log_id = _positive_int(log_id, "log_id")
+         timestamp = utc_now()
+         with contextlib.closing(_connect(self.db_path)) as conn:
+@@ -16540,11 +16540,20 @@
+                     conn.rollback()
+                     raise XPostError("x_post_log_conflict", "发布日志已进入执行阶段", 409)
+             else:
+-                try:
+-                    from features.story_copy.bridge import x_final
+-                    post_text=x_final(conn,row,post_text,short_url,self.db_path,story_product_url)
+-                except Exception as story_error:
+-                    __import__('logging').getLogger(__name__).warning('story_copy.fallback %s',type(story_error).__name__)
++                if netshort:
++                    from features.story_copy.bridge import receipt
++                    from features.story_copy.sources import x_task
++                    q=conn.execute('SELECT * FROM x_post_queue WHERE id=?',(row['queue_id'],)).fetchone()
++                    task=x_task(conn,dict(q),True)
++                    if not task or not task['key'].startswith('tag:auto:'):
++                        raise XPostError('netshort_task','麦芽文案的自动任务身份不一致',409)
++                    receipt(conn,task,'ai','netshort_'+netshort['origin'],post_text,short_url,'')
++                else:
++                    try:
++                        from features.story_copy.bridge import x_final
++                        post_text=x_final(conn,row,post_text,short_url,self.db_path,story_product_url)
++                    except Exception as story_error:
++                        __import__('logging').getLogger(__name__).warning('story_copy.fallback %s',type(story_error).__name__)
+                 if (self.db_path.resolve() == Path("/mnt/data-disk/x-tag-publisher/posts.sqlite3")
+                         and not (row["long_url"] and row["short_url"])):
+                     from features.x_tag_publish.caption_gate import caption_ready, enabled_for
+@@ -19497,14 +19506,17 @@
+             assert_queue_publishable(queue)
+         except Exception as exc:
+             raise XPostError("moboreels_drama_not_publishable", str(exc), 409) from None
++        from features.maiya_client import X_BODY, prepare, Unavailable
++        is_maiya = (queue.get("body_template") == X_BODY and queue.get('manual_run_id')
++                    and Path(db_path).resolve()==Path('/mnt/data-disk/x-tag-publisher/posts.sqlite3'))
+         attribution_context = None
+-        if os.environ.get("X_POST_ATTRIBUTION_V2_ENABLED", "0") == "1":
++        if is_maiya or os.environ.get("X_POST_ATTRIBUTION_V2_ENABLED", "0") == "1":
+             from features.x_posts.attribution import AttributionError, load_frozen, freeze, resolve_via_loopback, build_url
+             try:
+                 attribution_context = load_frozen(db_path, log["id"])
+                 if attribution_context is None:
+                     attribution_context = freeze(db_path, log, resolve_via_loopback(queue["id"], log["id"]))
+-                if log["long_url"] and log["long_url"] != build_url(attribution_context, log):
++                if not is_maiya and log["long_url"] and log["long_url"] != build_url(attribution_context, log):
+                     raise XPostError("x_attribution_migration_required", "历史链接尚未完成归因迁移", 409)
+             except AttributionError as exc:
+                 raise XPostError(exc.code, "发布人员归属待核实，未执行 X 发布", exc.status_code) from None
+@@ -19522,7 +19534,19 @@
+                 m_url = resolve_x_url(store.db_path, queue, log)
+             except Exception as exc:
+                 raise XPostError("moboreels_link_unavailable", str(exc), 409) from None
+-        if log["long_url"]:
++        if is_maiya:
++            try:
++                data=prepare('x',attribution_context['source_owner'],queue['material_id'],queue['content_id'],
++                    queue['account_id'],tenant=attribution_context['source_tenant'],operation='tag:'+str(queue['id']),
++                    url=queue.get('original_material_url') or queue['material_url'])
++            except Unavailable as exc:
++                raise XPostError('netshort_prepare',str(exc),409) from None
++            long_url,short_url,post_text=data['target_url'],data['short_url'],data['copy']['body']
++            if log['long_url'] and (log['long_url'],log['short_url'],log['post_text'])!=(long_url,short_url,post_text):
++                raise XPostError('netshort_changed','麦芽短链或冻结文案已变化',409)
++            log=store.prepare_log(log['id'],long_url,short_url,post_text,netshort=data)
++            prepare_link_after_probe=False
++        elif log["long_url"]:
+             long_url = log["long_url"]
+             short_url = log["short_url"]
+             post_text = log["post_text"]
+@@ -19565,7 +19589,7 @@
+                 )
+                 log = store.prepare_log(log["id"], long_url, short_url, post_text, story_product_url=m_url)
+                 post_text = log["post_text"]
+-        if not prepare_link_after_probe:
++        if not prepare_link_after_probe and not is_maiya:
+             if callable(storage_guard):
+                 storage_guard()
+             write_short_redirect(

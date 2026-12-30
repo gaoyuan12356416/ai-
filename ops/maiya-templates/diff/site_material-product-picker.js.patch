@@ -1,0 +1,70 @@
+--- a/site/material-product-picker.js
++++ b/site/material-product-picker.js
+@@ -2,6 +2,48 @@
+   "use strict";
+   const known = ["Dramawave", "Moboreels", "Moboshort"];
+   const labels = { Dramawave: "DramaWave", Moboreels: "MoboReels", Moboshort: "MoboShort" };
++  const product = "麦芽社媒素材";
++  function update(root, changed, saved) {
++    const input = root.querySelector('input[value="'+product+'"]');
++    if (!input) return;
++    if (changed && changed.checked) {
++      if (changed === input) root.querySelectorAll('input').forEach(el => { if (el !== input) el.checked=false; });
++      else input.checked=false;
++    }
++    const x = root.dataset.maiya==='x';
++    const field = document.getElementById(x?'bodyTemplate':'message');
++    const hint = document.getElementById('maiyaHint');
++    const code = (x?'{{url}}\n':'')+'{{drama_name}}\n{{desc}}\n#NetShort';
++    const active = input.checked;
++    hint.hidden = !active;
++    if (!field) return;
++    if (active && field.dataset.maiya !== 'yes') {
++      field.dataset.restore = saved || field.value===code ? field.defaultValue : field.value;
++      field.dataset.maiya='yes';
++      field.value=code;
++      if (!x) {
++        const duration = document.getElementById('durationMax');
++        duration.dataset.restore=duration.value;
++        if (!saved && !location.search.includes('id=') && duration.value==='600') duration.value='14400';
++        document.getElementById('dataSource').value='0';
++      }
++    } else if (!active && field.dataset.maiya==='yes') {
++      field.value=field.dataset.restore || field.defaultValue;
++      delete field.dataset.maiya;
++      if (!x) {
++        const duration=document.getElementById('durationMax');
++        duration.value=duration.dataset.restore || '600';
++        document.getElementById('dataSource').value='6';
++      }
++    }
++    field.readOnly=active;
++    field.hidden=active;
++    field.style.display=active?'none':'';
++    const label=document.querySelector('label[for="'+field.id+'"]');
++    if (label) label.style.display=active?'none':'';
++    field.nextElementSibling.style.display=active?'none':'';
++    if (changed) field.dispatchEvent(new Event('input',{bubbles:true}));
++  }
+   function render(config = {}) {
+     const root = document.getElementById("materialProducts");
+     const values = Array.isArray(config.material_products)
+@@ -9,6 +51,7 @@
+     const selected = new Set(values.map(value => String(value).trim().toLowerCase()));
+     const options = root.dataset.sourceOption === "true" ? [...known, "DramawaveSource"] : [...known];
+     if (root.dataset.socialMobo === "true") options.push("社媒moboreel");
++    if (root.dataset.maiya) options.push(product);
+     values.forEach(value => {
+       if (!options.some(option => option.toLowerCase() === String(value).toLowerCase())) options.push(String(value));
+     });
+@@ -27,6 +70,10 @@
+       label.append(input, text);
+       root.append(label);
+     });
++    if (root.dataset.maiya) {
++      root.onchange = event => update(root,event.target,false);
++      if (selected.has(product)) queueMicrotask(() => update(root,null,true));
++    }
+   }
+   function read() {
+     const values = Array.from(document.querySelectorAll('#materialProducts input:checked')).map(input => input.value);

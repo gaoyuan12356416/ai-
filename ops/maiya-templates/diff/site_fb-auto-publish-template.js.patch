@@ -1,0 +1,20 @@
+--- a/site/fb-auto-publish-template.js
++++ b/site/fb-auto-publish-template.js
+@@ -46,7 +46,7 @@
+       group_ids: Array.from(document.querySelectorAll('input[name="group"]:checked')).map(input => input.value),
+       page_daily_limits: saved.page_daily_limits,
+       default_daily_count: saved.default_daily_count,
+-      feedback_selection: saved.feedback_selection,
++      feedback_selection: window.MaterialProductPicker.read().includes("麦芽社媒素材") ? undefined : saved.feedback_selection,
+       message_template: ui.byId("message").value,
+       video_template: ui.byId("videoTemplate").value,
+       material_data_source: Number(ui.byId("dataSource").value),
+@@ -60,7 +60,7 @@
+       stagger_minutes: schedule.mode === "fixed" ? Number(ui.byId("staggerMinutes").value) : 0,
+       drama_rule: {
+         ...range("d"),
+-        resource_type_v2: saved.drama_rule?.resource_type_v2 || [],
++        resource_type_v2: window.MaterialProductPicker.read().includes("麦芽社媒素材") ? [] : saved.drama_rule?.resource_type_v2 || [],
+       },
+       material_rule: {
+         ...range("m"),

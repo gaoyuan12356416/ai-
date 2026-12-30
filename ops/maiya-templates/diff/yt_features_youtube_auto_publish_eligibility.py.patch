@@ -1,0 +1,12 @@
+--- a/yt/features/youtube_auto_publish/eligibility.py
++++ b/yt/features/youtube_auto_publish/eligibility.py
+@@ -10,6 +10,9 @@
+ 
+ def assert_body_publishable(body):
+     material = body.get('material') or {}
++    if material.get('promotion_provider')=='netshort':
++        from .maiya_youtube import recheck
++        return recheck(body)
+     request = body.get('request') or {}
+     enabled = (material.get('promotion_provider') == 'moboreels'
+                or bool(material.get('moboreels_promotion'))

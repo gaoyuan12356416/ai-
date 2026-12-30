@@ -1,0 +1,22 @@
+--- a/f/features/fb_auto_posts/moboreels.py
++++ b/f/features/fb_auto_posts/moboreels.py
+@@ -6,7 +6,8 @@
+ def intent(config, material, template):
+     raw = dataclasses.asdict(material) if dataclasses.is_dataclass(material) else dict(material)
+     raw = json.loads(json.dumps(raw, ensure_ascii=False, default=str))
+-    return {"creator":{"user_id":str(template.get("created_by") or ""),"name":str(template.get("created_name") or ""),"tenant_key":""},
++    from features.maiya_client import selected
++    return {**({'provider':'netshort'} if selected(config) else {}),"creator":{"user_id":str(template.get("created_by") or ""),"name":str(template.get("created_name") or ""),"tenant_key":""},
+             "message_template":str(config["message_template"]),"material":raw}
+ 
+ def ensure_link(store, task):
+@@ -22,6 +23,9 @@
+         if moboreels.contains(current.get("message_text")):
+             raise moboreels.MoboreelsFBError("任务缺少Moboreels创建者快照，未调用平台")
+         return current
++    if frozen.get("provider")=="netshort":
++        from .maiya_fb import freeze
++        return freeze(store,current,frozen)
+     if frozen.get("link"):
+         link = moboreels.validate(frozen["link"],current["content_id"])
+         if current.get("short_url") != link["short_url"] or current.get("long_url") != link["target_url"]:

@@ -1,0 +1,46 @@
+--- a/yt/features/youtube_auto_publish/service.py
++++ b/yt/features/youtube_auto_publish/service.py
+@@ -453,7 +453,14 @@
+         normalize_publish_at(publish_at,future=True)
+         copy_templates=[request[field+'_template'] for field in ('title','description','comment')]
+         needs_mobo=contains_macro(*copy_templates) or any('{{m_code}}' in str(text) for text in copy_templates)
+-        material=self.source.get(str(request['material_id']), **({'moboreels':True} if needs_mobo else {}))
++        maiya=bool(pool_claim and not pool_claim['global_pool'] and pool_claim['app_id']=='3731')
++        if maiya:
++            from . import maiya_youtube
++            if needs_mobo or shorts or str(request['material_id'])!=pool_claim['material_id']:
++                raise WorkflowError('netshort_identity','麦芽任务和素材不匹配',409)
++            material,regular_media=maiya_youtube.media(self,actor,pool_claim)
++        else:
++            material=self.source.get(str(request['material_id']), **({'moboreels':True} if needs_mobo else {}))
+         if regular_media is None:
+             from .regular_media import editor_object_sha
+             if editor_object_sha(material.get('url') or ''):
+@@ -518,10 +525,16 @@
+             except MoboreelsLinkError as exc:
+                 raise WorkflowError('moboreels_link_unavailable', str(exc), 409) from None
+             material.update(macro_m_url=link['short_url'], macro_m_code=link.get('koc_code'), moboreels_promotion=link)
+-        resolved={field:render(effective[field+'_template'],material,field) for field in ('title','description','comment')}
++        if maiya:
++            if self.channel_templates.get(tenant,channel['channel_id'])['language']!=material['language']:
++                raise WorkflowError('netshort_language','频道与麦芽素材语种不匹配',409)
++            resolved=maiya_youtube.compose(actor,material,channel,op)
++            effective=dict(request,**{k+'_template':v for k,v in resolved.items()})
++        else:
++            resolved={field:render(effective[field+'_template'],material,field) for field in ('title','description','comment')}
+         created=now()
+         body=dict(resolved,id=task_id,operation_id=op,material=material,channel=channel,creator=dict(actor),request=request,
+-                  title_template=effective['title_template'],description_template=request['description_template'],comment_template=request['comment_template'],
++                  title_template=effective['title_template'],description_template=effective['description_template'],comment_template=effective['comment_template'],
+                   cover_source=cover_source,requirements=requirements,reference_cover=None,created_at=created,updated_at=created,current_version=1,versions=[],publish_id=None,error={},phase='cover',notification={},
+                   publish_at=publish_at,schedule_version=0,schedule_state='pending' if publish_at else 'none',schedule_control=None)
+         if shorts:
+@@ -779,7 +792,7 @@
+                            if body.get('production_template') else {}),
+                         **({'expected_source_sha256':regular['sha256'],'expected_source_size':regular['size_bytes']} if regular else {}),
+                         preparation_id=task_id,source_material_id=m['id'],approved_cover_path=asset['path'],approved_cover_sha256=asset['sha256'],
+-                        operation_id='youtube-auto-'+task_id,job_id=(task_id if m.get('attribution') else m.get('source_job_id') or m.get('link_job_id') or task_id),content_id=m.get('content_id') or ('custom_source:'+m['id']),app_id='1479',
++                        operation_id='youtube-auto-'+task_id,job_id=(task_id if m.get('attribution') else m.get('source_job_id') or m.get('link_job_id') or task_id),content_id=m.get('content_id') or ('custom_source:'+m['id']),app_id='3731' if m.get('promotion_provider')=='netshort' else '1479',
+                         channel_local_id=str(ch['id']),channel_id=ch['channel_id'],youtube_account_id=ch['youtube_account_id'],source_kind='custom_source',source_url=m['url'],title=body['title'],
+                         description_template=body['description_template'],description_rendered=body['description'],comment_text=body['comment'],duplicate_confirmed=False,
+                         scopes=ch['scopes'],operator_user_id=body['creator']['user_id'],operator_name=body['creator'].get('name',''),

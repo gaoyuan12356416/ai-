@@ -1,0 +1,11 @@
+--- a/yt/features/youtube_auto_publish/global_planner.py
++++ b/yt/features/youtube_auto_publish/global_planner.py
+@@ -67,7 +67,7 @@
+     templates = {r['channel_id']:r for r in c.execute(
+         "SELECT * FROM youtube_channel_template WHERE tenant=?",(tenant,))}
+     active = {ch:opts for ch,opts in options.items() if ch in config['channels'] and opts['eligible']
+-              and ch in templates and templates[ch]['language'] and templates[ch]['cover_requirements_template']
++              and ch in templates and not dict(templates[ch]).get('material_product') and templates[ch]['language'] and templates[ch]['cover_requirements_template']
+               and (not templates[ch]['comment_template'] or opts.get('comment_eligible'))}
+     plans = calendar(c,tenant,config,now)
+     slots = {ch:list(upcoming_slots(plans[ch],now)) for ch in active}

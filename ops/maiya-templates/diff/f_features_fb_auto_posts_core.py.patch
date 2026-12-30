@@ -1,0 +1,40 @@
+--- a/f/features/fb_auto_posts/core.py
++++ b/f/features/fb_auto_posts/core.py
+@@ -734,6 +734,9 @@
+             remaining = (datetime.fromisoformat(expected_due_lease_expires_at_utc) - self.now_fn()).total_seconds()
+             # Leave the Page refresh and atomic queue insert inside the same lease.
+             catalog_seconds = max(1, min(6900, int(remaining) - 300))
++        from features.maiya_client import selected as is_maiya
++        if is_maiya(config):
++            source_config=dict(source_config,_template_uid=template['created_by'])
+         candidate_snapshots = page_caption.candidate_snapshots({**source_config,'_candidate_limit':candidate_limit,
+             '_balance_drama_pool':pool_kind == 'drama' or automatic,
+             '_automatic_depth':len(page_rows) + max_reserved if automatic else 0,
+@@ -971,7 +974,7 @@
+                     selection['caption']=page_caption.freeze(self,conn,config,page,material,task_id,link_timestamp,caption_snapshot)
+                 if status == 'planned' and material is not None and page_caption.handles(config) and '{{url}}' not in config['message_template']:
+                     selection['caption']=page_caption.freeze(self,conn,config,page,material,int(task_cursor.lastrowid),link_timestamp,caption_snapshot)
+-                if status == "planned" and material is not None and moboreels_fb.contains(config["message_template"]):
++                if status == "planned" and material is not None and (is_maiya(config) or moboreels_fb.contains(config["message_template"])):
+                     from .moboreels import intent
+                     conn.execute("UPDATE fb_auto_task SET moboreels_json=? WHERE id=?", (json.dumps(intent(config,material,dict(template)),ensure_ascii=False),int(task_cursor.lastrowid)))
+                 if target_slot:
+@@ -994,7 +997,7 @@
+                         selection['hit_drama_publish'] = dict(hit_drama)
+                 try:
+                     from features.story_copy.bridge import fb_plan
+-                    if status == 'planned' and material is not None:
++                    if status == 'planned' and material is not None and not is_maiya(config):
+                         fb_plan(selection,self,config,page,material,int(task_cursor.lastrowid),link_timestamp)
+                 except Exception as story_error:
+                     __import__('logging').getLogger(__name__).warning('story_copy.fallback %s',type(story_error).__name__)
+@@ -1235,7 +1238,8 @@
+             conn.execute("UPDATE fb_auto_run SET status='running' WHERE id=?", (int(row["run_id"]),))
+             try:
+                 from features.story_copy.bridge import fb_final, fb_redirect
+-                fb_final(conn,'fa',row,extra_link_writer=fb_redirect)
++                if json.loads(row['moboreels_json'] or '{}').get('provider')!='netshort':
++                    fb_final(conn,'fa',row,extra_link_writer=fb_redirect)
+             except Exception as story_error:
+                 __import__('logging').getLogger(__name__).warning('story_copy.fallback %s',type(story_error).__name__)
+             conn.commit()

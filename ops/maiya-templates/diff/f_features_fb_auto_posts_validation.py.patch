@@ -1,0 +1,23 @@
+--- a/f/features/fb_auto_posts/validation.py
++++ b/f/features/fb_auto_posts/validation.py
+@@ -157,6 +157,11 @@
+     from features.material_products import SOCIAL_MOBO, selected
+     try:
+         products = list(selected(value))
++        from features.maiya_client import PRODUCT, FB_BODY
++        if PRODUCT in products:
++            if len(products)!=1:
++                raise ValueError("请单独选择麦芽社媒素材，以匹配专属推广渠道")
++            value=dict(value,message_template=FB_BODY,product=PRODUCT,app_id='3731',metric_product=PRODUCT,material_data_source=0)
+     except ValueError as exc:
+         raise ValidationError("invalid_request", str(exc)) from None
+     required = {"name", "group_ids", "message_template", "drama_rule", "material_rule", "schedule", "video_template"}
+@@ -201,7 +206,7 @@
+         "metric_window_days": _int(value.get("metric_window_days", 7), "指标窗口", 1, 30),
+         "drama_launch_window_days": _launch_window(value.get("drama_launch_window_days", 0)),
+         "cooldown_days": _int(value.get("cooldown_days", 30), "Page素材冷却窗口", 0, 3650),
+-        "material_data_source": _int(value.get("material_data_source", 6), "素材来源", 1, 1000),
++        "material_data_source": 0 if PRODUCT in products else _int(value.get("material_data_source", 6), "素材来源", 1, 1000),
+         "app_id": str(value.get("app_id") or ""),
+         "product": str(value.get("product") or "")[:128],
+         "metric_product": str(value.get("metric_product") or "")[:128],

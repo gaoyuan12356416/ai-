@@ -1,0 +1,23 @@
+--- a/f/features/fb_auto_posts/page_caption.py
++++ b/f/features/fb_auto_posts/page_caption.py
+@@ -9,7 +9,8 @@
+ 
+ def handles(config):
+     # Preserve the other product's independently frozen promotion receipts.
+-    return '{m_url}' not in str(config.get('message_template') or '')
++    from features.maiya_client import selected
++    return not selected(config) and '{m_url}' not in str(config.get('message_template') or '')
+ 
+ 
+ def normalize(text):
+@@ -64,6 +65,10 @@
+     Keep strict and optional pools separate so missing-description rows cannot
+     crowd valid fallback candidates out of the existing top-N bound.
+     """
++    from features.maiya_client import selected
++    if selected(config):
++        from .maiya_fb import snapshots
++        return snapshots(config,pages,materials)
+     from .languages import candidate_snapshots_for_pages,page_language
+     from features.social_material_effects.selection import pin_facebook_config
+     from features.social_material_effects.percentile import enabled

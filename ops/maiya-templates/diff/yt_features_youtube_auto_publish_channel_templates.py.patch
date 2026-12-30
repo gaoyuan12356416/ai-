@@ -1,0 +1,59 @@
+--- a/yt/features/youtube_auto_publish/channel_templates.py
++++ b/yt/features/youtube_auto_publish/channel_templates.py
+@@ -29,17 +29,19 @@
+                 c.execute("ALTER TABLE youtube_channel_template ADD COLUMN cover_requirements_template TEXT NOT NULL DEFAULT ''")
+             if 'production_template' not in columns:
+                 c.execute("ALTER TABLE youtube_channel_template ADD COLUMN production_template TEXT NOT NULL DEFAULT ''")
++            if 'material_product' not in columns:
++                c.execute("ALTER TABLE youtube_channel_template ADD COLUMN material_product TEXT NOT NULL DEFAULT ''")
+             if 'language' not in columns:
+                 c.execute("ALTER TABLE youtube_channel_template ADD COLUMN language TEXT NOT NULL DEFAULT ''")
+ 
+     @staticmethod
+     def empty(channel_id):
+-        return dict(channel_id=channel_id, language='', production_template='', version=0, updated_by='',
++        return dict(channel_id=channel_id, material_product='', language='', production_template='', version=0, updated_by='',
+                     updated_by_name='', updated_at='', **{f: '' for f in FIELDS})
+ 
+     @staticmethod
+     def summary(value):
+-        return {**{k: value[k] for k in ('version', 'updated_by', 'updated_by_name', 'updated_at')},
++        return {'material_product':dict(value).get('material_product',''), **{k: value[k] for k in ('version', 'updated_by', 'updated_by_name', 'updated_at')},
+                 'configured_fields': [f.removesuffix('_template') for f in FIELDS if value[f].strip()]}
+ 
+     def all(self, tenant):
+@@ -88,7 +90,7 @@
+             values['language'] = payload['language'].strip().lower()
+         stamp = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+         with self.db(True) as c:
+-            row = c.execute('SELECT version,cover_requirements_template,language,production_template FROM youtube_channel_template WHERE tenant=? AND channel_id=?',
++            row = c.execute('SELECT version,cover_requirements_template,language,production_template,material_product FROM youtube_channel_template WHERE tenant=? AND channel_id=?',
+                             (tenant, channel_id)).fetchone()
+             if (row['version'] if row else 0) != version:
+                 raise WorkflowError('template_conflict', '模板已被其他人修改，当前输入已保留，请重新加载后核对', 409)
+@@ -100,15 +102,22 @@
+             if 'language' not in values:
+                 values['language'] = row['language'] if row else ''
+             values.setdefault('production_template', row['production_template'] if row else '')
++            from features.maiya_client import PRODUCT
++            product=payload.get('material_product',row['material_product'] if row else '')
++            if product not in ('',PRODUCT):
++                raise WorkflowError('invalid_product','请选择频道素材产品')
++            if product and not values['language']:
++                raise WorkflowError('netshort_language','选择麦芽后，请设置频道语种')
++            values['material_product']=product
+             c.execute('''INSERT INTO youtube_channel_template
+                 (tenant,channel_id,title_template,description_template,comment_template,cover_requirements_template,language,production_template,
+-                 version,updated_by,updated_by_name,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
++                 material_product,version,updated_by,updated_by_name,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(tenant,channel_id) DO UPDATE SET
+                 title_template=excluded.title_template,description_template=excluded.description_template,
+                 comment_template=excluded.comment_template,cover_requirements_template=excluded.cover_requirements_template,
+-                language=excluded.language,production_template=excluded.production_template,version=excluded.version,
++                material_product=excluded.material_product,language=excluded.language,production_template=excluded.production_template,version=excluded.version,
+                 updated_by=excluded.updated_by,updated_by_name=excluded.updated_by_name,updated_at=excluded.updated_at''',
+-                (tenant, channel_id, *(values[f] for f in FIELDS), values['language'], values['production_template'], version + 1,
++                (tenant, channel_id, *(values[f] for f in FIELDS), values['language'], values['production_template'], product, version + 1,
+                  actor['user_id'], actor.get('name', ''), stamp))
+         # Return this exact write, even if another publisher saves immediately after it.
+         return dict(channel_id=channel_id, **values, version=version + 1,

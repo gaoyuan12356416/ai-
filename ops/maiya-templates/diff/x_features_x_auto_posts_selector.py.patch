@@ -1,0 +1,25 @@
+--- a/x/features/x_auto_posts/selector.py
++++ b/x/features/x_auto_posts/selector.py
+@@ -821,10 +821,10 @@
+         for row in rows:
+             mobo = row.catalog == "moboreels"
+             if (
+-                (not mobo and row.app_id != self.app_id)
++                (not mobo and row.app_id != (3731 if row.catalog=="netshort" else self.app_id))
+                 or (mobo and (row.app_id != 0 or allowed_types
+                               or (window and ready_times.get(row.content_id) != row.deploy_time)))
+-                or row.catalog not in {"dramawave", "moboreels"}
++                or row.catalog not in {"dramawave", "moboreels", "netshort"}
+                 or row.release_status != 1
+                 or row.language != language
+                 or (not mobo and row.deploy_time <= 0)
+@@ -948,7 +948,8 @@
+                 or row.product.casefold() not in {p.casefold() for p in request.rules.material_products}
+                 or row.material_type != 2
+                 or row.is_delete != 0
+-                or row.data_source != self.material_data_source
++                or row.data_source != (0 if drama.catalog == "netshort" else self.material_data_source)
++                or (row.product == "麦芽社媒素材") != (drama.catalog == "netshort")
+                 or (not _https_url(row.media_url) and not top_percent_enabled(request.rules))
+                 or row.video_duration <= 0
+                 or row.video_duration > MAX_SOURCE_DURATION_SECONDS

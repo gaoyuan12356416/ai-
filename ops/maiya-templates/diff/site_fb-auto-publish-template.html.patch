@@ -1,0 +1,25 @@
+--- a/site/fb-auto-publish-template.html
++++ b/site/fb-auto-publish-template.html
+@@ -84,7 +84,8 @@
+ 
+             <div class="field">
+               <label class="required" id="materialProductsLabel">素材产品（可多选）</label>
+-              <div id="materialProducts" role="group" aria-labelledby="materialProductsLabel" data-source-option="true" data-social-mobo="true"></div>
++              <div id="materialProducts" data-maiya="fb" role="group" aria-labelledby="materialProductsLabel" data-source-option="true" data-social-mobo="true"></div>
++                    <div id="maiyaHint" hidden role="status" style="margin:6px 0 12px;padding:12px 14px;border-radius:8px;background:#eef6ff;color:#174478;font-size:13px;line-height:1.7"><strong>麦芽 · AI 文案与短链</strong><br>按 Page 语种选材。AI 生成剧情文案和标签，首行放该主页的追剧短链。麦芽新模板的时长上限为 240 分钟，可自行调整。<br>只选麦芽正式入库的成片，单独使用此产品。无需填写链接宏，请留空投放消耗和 ROAS 筛选。</div>
+               <span class="helper">默认 DramaWave，可同时选择多个素材产品。使用 {{m_url}} 时沿用 Moboreels 剧目及链接规则。</span>
+             </div>
+             <div class="field">
+@@ -221,10 +222,10 @@
+   <script src="/quick-nav.js?v=7cd662bd4333"></script>
+   <script src="/fb-auto-publish-common.js?v=4934cb980598"></script>
+   <script src="/drama-launch-window.js?v=20261117-range1"></script>
+-  <script src="/material-product-picker.js?v=7fec5f06d3f3"></script>
++  <script src="/material-product-picker.js?v=maiya-3731-1"></script>
+   <script src="/x-effect-fields.js?v=20261201-percent1"></script>
+   <script src="/ai-workbench.js?v=d799e37053c0"></script>
+-<script src="/fb-auto-publish-template.js?v=daba18d86249"></script>
++<script src="/fb-auto-publish-template.js?v=maiya-3731-1"></script>
+ <script src="/ai-focus.js?v=1214b"></script>
+ </body>
+ </html>

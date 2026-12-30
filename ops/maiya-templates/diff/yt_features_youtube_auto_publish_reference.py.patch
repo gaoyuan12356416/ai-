@@ -1,0 +1,11 @@
+--- a/yt/features/youtube_auto_publish/reference.py
++++ b/yt/features/youtube_auto_publish/reference.py
+@@ -22,7 +22,7 @@
+     'static-v1.mydramawave.com', 'static-v2.mydramawave.com',
+     'static-v10.mydramawave.com',
+     'cdn.usrgrow.com', 'ads-cdn.yingliang.tech',
+-    'video-cdn3.cdreader.com',
++    'video-cdn3.cdreader.com', 'cover.netshort.com',
+ )
+ MAX_REFERENCE_BYTES = 8 * 1024 * 1024
+ _DNS_SLOTS = threading.BoundedSemaphore(2)
