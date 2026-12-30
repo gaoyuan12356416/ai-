@@ -1,0 +1,10 @@
+{
+  "features/x_tag_publish/candidate_pool.py": [
+    "3fe495a3d94929aa704f7c1cd98c691053af82e99daefafa76f70c999dffeffa",
+    "93705223aed8b7d62a023bd9903b9b082c4d1bf2c42f2870e1da331b3a5d4304"
+  ],
+  "features/publish_candidate_pool.py": [
+    "3396c3ca58e60c4957f56da499ab4f868183d9817ca0079611a211210dd4ac98",
+    "8aec66603c5cfcd7ef8894369f97f7154cdc5ff7bc2d0840b845a72d2886e029"
+  ]
+}

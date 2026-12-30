@@ -1,0 +1,48 @@
+--- a/features/x_tag_publish/candidate_pool.py
++++ b/features/x_tag_publish/candidate_pool.py
+@@ -9,9 +9,37 @@
+ 
+ 
+-def resolve_pool(pool, source, config):
++def _maiya_materials(pool, template_id):
++    # Editor outputs intentionally leave ads_custom_source.data_source_id empty.
++    # Use the same owner-scoped signed bindings as the live X selector.
++    from features import maiya_client
++    if not template_id:
++        raise ValueError('麦芽素材需要指定发布模板')
++    try:
++        rows = maiya_client.call('x', 'catalog', template=template_id, language='')
++    except maiya_client.Unavailable as exc:
++        raise AutoPostServiceError('maiya_catalog_unavailable', '麦芽成片目录暂时不可用', 503) from exc
++    matches = {mid: set() for mid in pool['ids']}
++    for row in rows:
++        mid, cid = str(row['material_id']), str(row['cid'] or '').strip()
++        if mid in matches and cid:
++            matches[mid].add(cid)
++    bindings = {mid: next(iter(ids)) for mid, ids in matches.items() if len(ids) == 1}
++    if not bindings:
++        raise ValueError('没有匹配的麦芽成片，请核对素材 ID、成片关联、模板归属和剧目上架状态')
++    skipped = [dict(id=mid, reason='未找到当前模板可用的唯一麦芽成片关联')
++               for mid in matches if mid not in bindings]
++    return dict(policy=pools.POLICY, pool=pool, maiya_bindings=bindings,
++                targets=[dict(catalog='netshort', content_ids=sorted(set(bindings.values())))],
++                skipped_candidates=skipped)
++
++
++def resolve_pool(pool, source, config, *, template_id=None):
+     """Skip candidate-local mapping failures; source outages still fail the attempt."""
+     from .hit_drama import resolve
+     products = selected(config)
+     if pool['kind'] != 'drama':
++        from features.maiya_client import PRODUCT
++        if products == (PRODUCT,):
++            return _maiya_materials(pool, template_id)
+         return pools.resolve(pool, None, source._stream_select, source.schema, products)
+     resolved, skipped = {}, []
+@@ -70,5 +98,5 @@
+                     raise ValueError('二剪仅限 DramaWave 成片')
+                 scope = dict(template.config, material_products=[PRODUCT]) if pairs else template.config
+-                frozen = resolve_pool(pool, source, scope)
++                frozen = resolve_pool(pool, source, scope, template_id=template.id)
+                 if pairs:
+                     from .recut_target import assignments
