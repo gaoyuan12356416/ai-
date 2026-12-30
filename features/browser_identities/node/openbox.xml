@@ -2,6 +2,10 @@
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <desktops><number>1</number></desktops>
   <focus><focusNew>yes</focusNew></focus>
+  <applications>
+    <application class="firefox*" type="normal"><maximized>yes</maximized></application>
+    <application class="Firefox*" type="normal"><maximized>yes</maximized></application>
+  </applications>
   <keyboard><keybind key="A-Tab"><action name="NextWindow"/></keybind></keyboard>
   <mouse><context name="Titlebar">
     <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>

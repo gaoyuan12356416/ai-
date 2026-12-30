@@ -3,6 +3,11 @@ import ctypes as C
 import re
 import subprocess
 
+# R01's standard VGA Windows desktop is 1024x768. SDL's absolute tablet
+# coordinates must use this same grid. Only noVNC scales to the viewer.
+WIDTH, HEIGHT = 1024, 768
+GEOMETRY = f"{WIDTH}x{HEIGHT}"
+
 
 def fit(tree=None):
     if tree is None:
@@ -10,7 +15,7 @@ def fit(tree=None):
     window = re.search(rb'(0x[0-9a-fA-F]+)\s+"QEMU \(Windows-Evaluation[^"]*".*?(\d+x\d+[+-]\d+[+-]\d+)', tree)
     if not window:
         return False
-    if window[2] == b"1280x960+0+0":
+    if window[2] == (GEOMETRY + "+0+0").encode():
         return True
     x = C.CDLL("libX11.so.6")
     ptr = C.c_void_p
@@ -22,7 +27,7 @@ def fit(tree=None):
     if not display:
         return False
     try:
-        x.XMoveResizeWindow(display, int(window[1], 16), 0, 0, 1280, 960)
+        x.XMoveResizeWindow(display, int(window[1], 16), 0, 0, WIDTH, HEIGHT)
     finally:
         x.XCloseDisplay(display)
     return True

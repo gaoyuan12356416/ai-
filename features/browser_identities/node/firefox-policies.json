@@ -1,0 +1,11 @@
+{
+  "policies": {
+    "DontCheckDefaultBrowser": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "OverrideFirstRunPage": "",
+    "Preferences": {
+      "browser.crashReports.unsubmittedCheck.autoSubmit2": {"Value": false, "Status": "locked"}
+    }
+  }
+}

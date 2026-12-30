@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from guest import args, monitor, QMP
-from fit_display import fit
+from fit_display import GEOMETRY, fit
 
 SOCKET = Path("/desktop/vnc.sock")
 READY = SOCKET.with_name("ready")
@@ -39,7 +39,7 @@ def main():
     if len(encrypted) != 16 or encrypted[:8] == encrypted[8:]:
         raise RuntimeError("Missing distinct desktop grants")
     Path("/tmp/vnc-auth").write_bytes(encrypted)
-    display = start("Xtigervnc", ":1", "-geometry", "1280x960", "-depth", "24",
+    display = start("Xtigervnc", ":1", "-geometry", GEOMETRY, "-depth", "24",
                     "-nolisten", "tcp", "-rfbport", "-1", "-rfbunixpath", str(SOCKET),
                     "-rfbunixmode", "0600", "-SecurityTypes", "VncAuth", "-rfbauth", "/tmp/vnc-auth",
                     "-AlwaysShared", "-SendCutText=0", "-MaxDisconnectionTime=0")

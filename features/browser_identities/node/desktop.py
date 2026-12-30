@@ -1,4 +1,4 @@
-"""PID 1 child for a Chrome desktop with an isolated proxy-only network."""
+"""PID 1 child for a desktop with an isolated proxy-only network."""
 import json
 import os
 import signal
@@ -11,6 +11,19 @@ from pathlib import Path
 SOCKET = Path("/desktop/vnc.sock")
 READY = Path("/desktop/ready")
 stopping = False
+
+
+def firefox_command(host):
+    # Private network namespaces provide no direct route. Keep the same
+    # endpoint on every restart, including when using the local relay fallback.
+    profile = Path("/home/browser/firefox")
+    profile.mkdir(mode=0o700, exist_ok=True)
+    prefs = {"network.proxy.type": 1, "network.proxy.http": host, "network.proxy.http_port": 8118,
+             "network.proxy.ssl": host, "network.proxy.ssl_port": 8118,
+             "network.proxy.no_proxies_on": "", "network.proxy.failover_direct": False}
+    (profile / "user.js").write_text("".join(
+        f'user_pref({json.dumps(k)}, {json.dumps(v)});\n' for k, v in prefs.items()))
+    return ["firefox-esr", "--no-remote", "--profile", str(profile), "file:///opt/browser/ready.html"]
 
 
 def shutdown(*_):
@@ -36,7 +49,8 @@ def main():
         raise RuntimeError("VNC did not create two independent access roles")
 
     children = []
-    chrome = None
+    firefox = settings.get("native_firefox", False)
+    browser = None
 
     def start(*cmd):
         child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
@@ -51,12 +65,12 @@ def main():
     try:
         start("dbus-daemon", "--session", "--nofork", "--nopidfile",
               "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"])
-        start("Xtigervnc", os.environ["DISPLAY"], "-geometry", "1440x900", "-depth", "24",
+        start("Xtigervnc", os.environ["DISPLAY"], "-geometry", "1280x800" if firefox else "1440x900", "-depth", "24",
               "-nolisten", "tcp", "-rfbport", "-1", "-rfbunixpath", str(SOCKET),
               "-rfbunixmode", "0600", "-SecurityTypes", "VncAuth", "-rfbauth", str(password),
               "-AlwaysShared", "-SendCutText=0", "-MaxDisconnectionTime=0")
         # The manager joins two private network namespaces while X starts.
-        # Chrome must see the link before it restores any existing tabs.
+        # Set the browser proxy before opening any page.
         proxy_host = "192.0.2.2"
         deadline = time.monotonic() + 8
         while settings.get("private_link") and time.monotonic() < deadline:
@@ -89,39 +103,44 @@ def main():
         else:
             raise RuntimeError("display did not start")
         start("openbox", "--config-file", "/opt/browser/openbox.xml")
-        command = [
-            "google-chrome-stable", "--user-data-dir=/home/browser/data",
-            f"--proxy-server=http://{proxy_host}:8118", "--proxy-bypass-list=<-loopback>",
-            "--no-first-run", "--no-default-browser-check", "--disable-quic",
-            "--window-size=1440,900", "--start-maximized", "--restore-last-session",
-            "--disk-cache-size=52428800", "--disable-dev-shm-usage",
-        ]
-        if settings["ua"]:
-            command.append("--user-agent=" + settings["ua"])
-        chrome = start(*command)
+        if firefox:
+            command = firefox_command(proxy_host)
+            app_class = b"firefox"
+        else:
+            command = [
+                "google-chrome-stable", "--user-data-dir=/home/browser/data",
+                f"--proxy-server=http://{proxy_host}:8118", "--proxy-bypass-list=<-loopback>",
+                "--no-first-run", "--no-default-browser-check", "--disable-quic",
+                "--window-size=1440,900", "--start-maximized", "--restore-last-session",
+                "--disk-cache-size=52428800", "--disable-dev-shm-usage",
+            ]
+            if settings["ua"]:
+                command.append("--user-agent=" + settings["ua"])
+            app_class = b"google-chrome"
+        browser = start(*command)
         for _ in range(200):
             check()
             if stopping:
                 return
             # Wait for a real mapped application window, not just an RFB listener.
             tree = subprocess.check_output(["xwininfo", "-root", "-tree"])
-            if b"google-chrome" in tree.lower():
+            if app_class in tree.lower():
                 READY.touch()
                 break
             time.sleep(0.1)
         else:
-            raise RuntimeError("Chrome did not create a window")
-        while not stopping and chrome.poll() is None:
+            raise RuntimeError("Browser did not create a window")
+        while not stopping and browser.poll() is None:
             check()
             time.sleep(0.4)
-        if not stopping and chrome.returncode:
-            raise RuntimeError("Chrome exited unexpectedly")
+        if not stopping and browser.returncode:
+            raise RuntimeError("Browser exited unexpectedly")
     finally:
         READY.unlink(missing_ok=True)
-        if chrome and chrome.poll() is None:
-            # Keep the X server and DBus alive until Chrome has flushed the profile.
-            chrome.terminate()
-            chrome.wait()
+        if browser and browser.poll() is None:
+            # Keep X and DBus alive until the browser has flushed the profile.
+            browser.terminate()
+            browser.wait()
         for child in reversed(children):
             if child.poll() is None:
                 child.terminate()

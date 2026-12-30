@@ -1,0 +1,12 @@
+# Build against the installed, verified browser-node image on the same host.
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE}
+USER root
+RUN sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources \
+ && apt-get -o Acquire::Retries=3 -o Dir::Etc::SourceList=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::SourceParts=- update \
+ && apt-get -o Acquire::Retries=3 -o Dir::Etc::SourceList=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::SourceParts=- install -y --no-install-recommends firefox-esr \
+ && firefox-esr --version && rm -rf /var/lib/apt/lists/*
+COPY desktop.py openbox.xml ready.html /opt/browser/
+COPY firefox-policies.json /usr/lib/firefox-esr/distribution/policies.json
+RUN chmod 0644 /opt/browser/desktop.py /opt/browser/openbox.xml /opt/browser/ready.html /usr/lib/firefox-esr/distribution/policies.json
+USER 10001:10001
