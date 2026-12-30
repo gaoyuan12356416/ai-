@@ -130,7 +130,7 @@ elif host=='f':
         admin=core.ActorScope('test','test',True,'200')
         tmpl=native.create_template(raw,admin)
         assert tmpl['status']=='disabled' and tmpl['config']['app_id']=='3731'
-        result=native.create_run(tmpl['id'],'test','manual',admin,pages,NS(now_fn=lambda:now))
+        result=native.create_run(tmpl['id'],'test','manual',admin,pages,MaterialRepository(NS(),now_fn=lambda:now))
         with native.connect() as db:
             record=dict(db.execute("SELECT * FROM fb_auto_task").fetchone())
             assert record['material_id']==mid and json.loads(record['moboreels_json'])['provider']=='netshort',record['skip_reason']

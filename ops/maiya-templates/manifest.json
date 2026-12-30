@@ -96,7 +96,7 @@
   ],
   "yt/features/youtube_auto_publish/service.py": [
     "424f01021adeb1267c5170e464aba11cfa3438b8c33261fdcfcbb9cd0873b6a1",
-    "8cce8c440edbb3834f63ef5b7f0b99cf0d861b1af7ff99f861f938ebb04cb0ff",
+    "367893d555416c16636ad07635d131d9636c8b307881b66b3746e816e5fc5c62",
     "yt_features_youtube_auto_publish_service.py.patch"
   ],
   "yt/features/youtube_auto_publish/eligibility.py": [
