@@ -33,7 +33,7 @@
   async function request(path, body) {
     const write = body !== undefined;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), path === BASE + '/preview' ? 320000 : path === BASE + '/recut-preview' ? 160000 : 60000);
+    const timer = setTimeout(() => controller.abort(), path.startsWith(BASE + '/netshort/') ? 350000 : path === BASE + '/preview' ? 320000 : path === BASE + '/recut-preview' ? 160000 : 60000);
     try {
       const res = await fetch(path, {
         method: write ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
@@ -186,6 +186,7 @@
       <div class="stack"><div class="tags">${receipts[o.intake] ? badge(...receipts[o.intake]) : '—'}</div>
         ${o.material_id ? `<small>素材 ID ${esc(o.material_id)}</small>` : ''}${note(o.intake_error)}</div>
       <div class="actions">
+        ${state.batch.template?.catalog==='netshort' && o.intake==='stored' ? `<button type="button" class="primary" data-ns="${i},${k}">社媒准备</button>` : ''}
         ${preview ? `<button type="button" data-play="${i},${k}">预览</button>` : ''}
         ${download ? `<a href="${download}" download target="_blank" rel="noopener noreferrer" class="button">下载</a>` : ''}
         ${!state.batch.daily && o.intake === 'failed' ? `<button type="button" data-retry-output="${i},${k}">重试入库</button>` : ''}
@@ -960,7 +961,123 @@
     await loadData();
     toast((action === 'approve' ? '已提交入库 ' : '已提交重试 ') + result.count + ' 项。');
   }
+  const ns = {lane:'x',task:'',items:[],drafts:[],busy:false};
+  const nsSelected = () => ns.items.find(v=>v.id===$('nsDestination').value && (ns.lane!=='fb'||v.group_id===$('nsGroup').value));
+  const nsDraft = dest => ns.drafts.find(d=>d.target.external===dest?.external);
+  function nsStatus() {
+    const dest=nsSelected(), d=nsDraft(dest), linked=d?.channel===$('nsChannel').value && d?.link;
+    $('nsSave').disabled=!dest || ns.busy;
+    $('nsMakeLink').disabled=!dest || ns.busy || !$('nsChannel').value || !!linked;
+    $('nsVersion').textContent=d ? '已保存 · '+d.updated+' · 版本 '+d.version : '未保存';
+    $('nsLinkStatus').textContent=linked?'已绑定推广链接 · '+linked.id:
+      $('nsChannel').value?'尚未建链，生成后自动放入正文或视频简介和可用的首评。':'暂无授权渠道，可以先保存文案。';
+    $('nsLinkUrl').hidden=!linked;
+    $('nsLinkUrl').textContent=linked?'查看推广链接':'';
+    if(linked) $('nsLinkUrl').href=linked.url;
+    else $('nsLinkUrl').removeAttribute('href');
+    $('nsPreview').hidden=!d;
+    $('nsFullText').textContent=d ? Object.values(d.payload.copy).filter(Boolean).join('\n\n').replaceAll('{{netshort_url}}','【待建链】') : '';
+    $('nsDraftList').innerHTML=ns.drafts.map((row,i)=>'<button type="button" data-draft="'+i+'">'+esc(row.target.name)+(row.link?' · 已建链':' · 草稿')+'</button>').join('');
+  }
+  function nsFill() {
+    const dest=nsSelected(), d=nsDraft(dest), yt=ns.lane==='youtube';
+    $('nsFields').hidden=!dest;
+    $('nsHeadline').hidden=$('nsFirstBox').hidden=!yt;
+    $('nsCopyLabel').textContent=yt?'视频简介':'发布正文';
+    $('nsVideoTitle').value=d?.fields.title||'';
+    $('nsCopy').value=d?.fields[yt?'description':'body']||'';
+    $('nsFirst').value=d?.fields.comment||'';
+    $('nsPlanned').value=d?.planned||'';
+    $('nsChannel').value=d?.channel||ns.channels?.[0]||'';
+    $('nsReason').textContent=(dest?.reason||'')+(dest?.maximum?' · 最长 '+Math.floor(dest.maximum/60)+' 分钟':'')+
+      (yt&&!dest?.comment?' · 暂无首评权限，仅保留待用文案，链接放在简介。':'');
+    $('nsCoverBox').hidden=!yt||!ns.media?.cover?.startsWith('https://');
+    if(!$('nsCoverBox').hidden) $('nsCover').src=ns.media.cover;
+    else $('nsCover').removeAttribute('src');
+    nsStatus();
+  }
+  function nsGroup() {
+    const filtered=ns.items.filter(v=>ns.lane!=='fb'||v.group_id===$('nsGroup').value);
+    $('nsDestination').innerHTML=choices(filtered.map(v=>[v.id,v.name+' · '+v.external]));
+    nsFill();
+  }
+  async function nsRun(action) {
+    if(ns.busy) return;
+    ns.busy=true;
+    message('nsSocialError','');
+    $('nsFields').disabled=true;
+    $('nsSave').disabled=true;
+    $('nsSocial').querySelectorAll('button').forEach(b=>b.disabled=true);
+    try { await action(); }
+    catch(e) { if(!ns.items.length) $('nsMatch').textContent='本平台暂不可用，其他平台可以继续。'; message('nsSocialError',e.message||'请稍后重试'); }
+    finally {
+      ns.busy=false;
+      $('nsFields').disabled=false;
+      $('nsSocial').querySelectorAll('button').forEach(b=>b.disabled=false);
+      nsStatus();
+    }
+  }
+  function nsOptions(lane) {
+    return nsRun(async()=>{
+      Object.assign(ns,{lane,items:[],drafts:[],channels:[]});
+      $('nsFields').hidden=true;
+      $('nsDraftList').replaceChildren();
+      $('nsMatch').textContent='正在核对正式入库回执和同语种候选…';
+      for (const b of $('nsTabs').querySelectorAll('[data-lane]')) {
+        b.classList.toggle('primary',b.dataset.lane===lane);
+        b.setAttribute('aria-pressed',String(b.dataset.lane===lane));
+      }
+      const info=await api('/netshort/options',{task:ns.task,lane});
+      Object.assign(ns,info);
+      const fb=lane==='fb';
+      $('nsGroupBox').hidden=!fb;
+      $('nsTargetName').textContent=fb?'Facebook 主页':lane==='x'?'X 账号':'YouTube 频道';
+      const groups=new Map(ns.items.map(v=>[v.group_id,v.group_name]));
+      $('nsGroup').innerHTML=fb?choices([...groups].map(([k,name])=>[k,name+' · '+k])):'';
+      $('nsChannel').innerHTML=choices(ns.channels.map(c=>[c,c]));
+      $('nsMatch').textContent=ns.items.length ?
+        (fb?groups.size+' 个主页组 · ':'')+ns.items.length+' 个候选 · '+ns.media.language+
+        (info.labels?.length?' · '+info.labels.join(' / '):'') :
+        info.checking?'频道授权核验中，请稍后刷新候选。':'未匹配到可用对象，请检查语种、时长和授权。';
+      nsGroup();
+    });
+  }
+  function nsEdit(action) {
+    return nsRun(async()=>{
+      const dest=nsSelected(), d=nsDraft(dest);
+      if(!dest) throw new Error('请选择可用账号。');
+      const fields=ns.lane==='youtube'?{title:$('nsVideoTitle').value,description:$('nsCopy').value,comment:$('nsFirst').value}:{body:$('nsCopy').value};
+      $('nsVersion').textContent=action==='generate'?'AI 正在生成文案…':'正在核对草稿…';
+      const saved=await api('/netshort/'+action,{lane:ns.lane,task:ns.task,target:dest.id,external:dest.external,group_id:dest.group_id||'',
+          version:d?.version||0,channel:$('nsChannel').value,planned:$('nsPlanned').value,fields});
+      ns.drafts=[saved,...ns.drafts.filter(x=>x.key!==saved.key)];
+      nsFill();
+      $('nsPreview').open=true;
+    });
+  }
+  function bindNetShort() {
+    $('nsTabs').onclick=e=>{ if(e.target.dataset.lane) nsOptions(e.target.dataset.lane); };
+    $('nsReload').onclick=()=>nsOptions(ns.lane);
+    $('nsGroup').onchange=nsGroup;
+    $('nsDestination').onchange=nsFill;
+    $('nsChannel').onchange=nsStatus;
+    $('nsAI').onclick=()=>nsEdit('generate');
+    $('nsSave').onclick=()=>nsEdit('save');
+    $('nsMakeLink').onclick=()=>nsEdit('link');
+
+    $('nsDraftList').onclick=e=>{
+      const row=ns.drafts[e.target.dataset.draft];
+      if(!row||ns.busy) return;
+      if(!ns.items.some(a=>a.external===row.target.external && a.group_id===row.target.group_id)) {
+        message('nsSocialError','该草稿的目标已不在候选范围，未重新分配。');return;
+      }
+      if(ns.lane==='fb') { $('nsGroup').value=row.target.group_id; nsGroup(); }
+      $('nsDestination').value=row.target.id;nsFill();
+    };
+  }
+
   function bindTasks() {
+    bindNetShort();
     $('targetSearch').oninput = $('targetFilter').onchange = showTargets;
     $('expand').onclick = () => {
       const expand = !!document.querySelector('.target:not([open])');
@@ -994,7 +1111,13 @@
       const btn = e.target.closest('button');
       if (!btn) return;
       const d = btn.dataset;
-      if (d.play || d.retryOutput) {
+      if (d.ns) {
+        const [i,k]=d.ns.split(','),t=state.batch.targets[i],o=t.outputs[k];
+        ns.task=o.id;
+        $('nsStory').textContent=t.title+' · '+t.language+' · 素材 '+o.material_id;
+        $('nsSocial').showModal();
+        nsOptions('x');
+      } else if (d.play || d.retryOutput) {
         const [i,k] = (d.play || d.retryOutput).split(',');
         const t = state.batch.targets[i], o = t.outputs[k];
         if (d.play) play(t,o);
@@ -1047,7 +1170,7 @@
       }
     } catch (_) { /* No recoverable draft in this session. */ }
     document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
-    document.querySelectorAll('dialog').forEach(d=>d.oncancel=e=>{if(state.busy)e.preventDefault();});
+    document.querySelectorAll('dialog').forEach(d=>d.oncancel=e=>{if(state.busy||ns.busy)e.preventDefault();});
     $('filter').onchange = $('search').oninput = showList;
     $('refreshData').onclick = () => run($('refreshData'),loadData);
     window.addEventListener('hashchange', route);

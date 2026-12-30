@@ -152,6 +152,10 @@ class Store:
             CREATE INDEX IF NOT EXISTS out_pending ON outputs(intake,next_at);
             CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE,created TEXT NOT NULL);
             INSERT OR IGNORE INTO schedules VALUES('daily-mobo','mobo-ai-cut.timer',datetime('now','+8 hours'));
+            CREATE TABLE IF NOT EXISTS netshort_social_draft(
+              id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL REFERENCES outputs(id),
+              lane TEXT NOT NULL,version INTEGER NOT NULL,updated TEXT NOT NULL,data TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS ns_drafts_by_actor ON netshort_social_draft(owner,task,lane);
             CREATE TABLE IF NOT EXISTS recut_delivery(
               op TEXT PRIMARY KEY,bid TEXT NOT NULL, pairs TEXT NOT NULL, state TEXT NOT NULL,
               result TEXT NOT NULL, updated REAL NOT NULL);

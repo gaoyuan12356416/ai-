@@ -64,6 +64,10 @@ class Handler(EditorHandler):
                 if not self._require_same_origin_json():
                     return
                 body = self.payload()
+            if path.startswith('/netshort/') and self.command == 'POST':
+                from . import netshort_social
+                return self.reply(200, netshort_social.api(store, actor, path.split('/',2)[2], body,
+                                  self.headers.get("Cookie","")))
             return self.reply(200, api(store, actor, self.command, path, body))
         except (ConnectionError, BrokenPipeError):
             return
