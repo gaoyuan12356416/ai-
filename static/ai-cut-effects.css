@@ -60,6 +60,9 @@
 #cutSummary .kpi-hint { font-size: 12px; }
 #cutSummary .kpi-card:not(:first-child) :is(.kpi-label, .kpi-hint) { color: #5d718e; }
 .cut-report .chart-heading { align-items: center; flex-wrap: wrap; padding-block: 12px; }
+.cut-overview .chart-heading { justify-content: flex-start; }
+#cutFresh { margin-left: auto; }
+.cut-overview .analytics-table-scroll { max-height: 54vh; }
 .cut-report .chart-heading h2 { font-size: 16px; }
 #cutFresh, .cut-foot, .cut-report .report-pagination { color: #5a6f8c; font-size: 12px; }
 .cut-foot { border-top: 1px solid var(--line); line-height: 1.75; padding: 11px 22px; }
@@ -122,6 +125,15 @@
 #cutOverview td { font-size: 14px; font-weight: 550; }
 #cutOverview .cut-ai > * { background: #f1f6ff; color: #17459d; }
 #cutOverview .cut-delta > * { font-size: 12px; color: #536783; padding-block: 8px; }
+#cutOverview.cut-grouped th[scope=rowgroup] {
+  color: var(--ink); background: #fff; font-weight: 600;
+  max-width: 210px; white-space: normal; overflow-wrap: anywhere;
+}
+#cutOverview.cut-grouped th[scope=row], #cutOverview.cut-grouped thead th:nth-child(2) {
+  text-align: left; padding-left: 12px; border-right: 0;
+}
+#cutOverview.cut-grouped th[scope=row] { position: static; }
+#cutOverview.cut-grouped tbody + tbody tr:first-child > * { border-top: 1px solid #dce5f4; }
 .cut-report .analytics-table i {
   display: inline-block;
   width: 8px;
@@ -158,17 +170,24 @@
   #cutSummary .kpi-label, #cutSummary .kpi-hint { font-size: 11px; }
   .cut-report .chart-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .cut-overview .chart-heading { grid-template-columns: 1fr; }
+  #cutFresh { margin-left: 0; }
   .cut-details .report-search { width: 100%; max-width: none; min-width: 0; }
   #cutTable th:first-child :is(span,small) { max-width: clamp(116px, 37cqi, 172px); }
   #cutTable tbody th:first-child small { white-space: normal; overflow-wrap: anywhere; }
   #cutTable .cut-empty { padding: 18px 12px; }
-  #cutOverview { display: none; }
-  #cutByMetric { display: table; }
+  #cutOverview:not(.cut-grouped) { display: none; }
+  #cutOverview.cut-grouped :is(th,td) { font-size: 12px; padding: 9px 7px; }
+  #cutOverview.cut-grouped th[scope=row] { min-width: 98px; max-width: 108px; white-space: normal; }
+  #cutOverview.cut-grouped th[scope=rowgroup] { max-width: 118px; }
+  #cutOverview.cut-grouped thead th:first-child { white-space: normal; min-width: 103px; }
+  #cutByMetric:not(:empty) { display: table; }
   #cutByMetric :is(th,td) { font-size: 12px; padding: 8px 5px; }
   #cutByMetric td:nth-child(2) { background: #f1f6ff; color: #17459d; }
   #cutByMetric :is(th,td):last-child { padding-right: 10px; }
   #cutExport, .cut-report .date-shortcuts button { font-size: 11px; padding-inline: 5px; }
   #cutSearch { padding-inline: 6px; font-size: 12px; }
+  .cut-details:has(.cut-grouped) :is(#cutDetailTitle,#cutKind) { grid-column: 1/-1; }
+  #cutTable.cut-grouped tbody th:first-child span { white-space: normal; overflow-wrap: anywhere; }
   .cut-report .report-pagination { gap: 8px; padding-inline: 12px; flex-wrap: wrap; }
 }
 

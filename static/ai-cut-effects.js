@@ -8,7 +8,15 @@
   const names = {x:'X', fb:'Facebook', ai:'AI 制作', other:'推荐剧 · 爆款剧发布', all:'全部平台',
     en:'英语', ja:'日语', es:'西语', fr:'法语', pt:'葡语', ko:'韩语', id:'印尼语', de:'德语',
     ar:'阿语', it:'意大利语', th:'泰语', ru:'俄语', tr:'土耳其语', unknown:'语种待确认'};
-  const dimensions = {material:'素材',day:'发布日期',platform:'平台',lang:'语种',batch:'制作批次',story:'剧目'};
+  const dimensions = {material:'素材',product:'产品',day:'发布日期',product_day:'产品 × 发布日期',
+    platform:'平台',lang:'语种',batch:'制作批次',story:'剧目'};
+  const grouped = group => ['product','day','product_day'].includes(group);
+  const productName = r => r.product || '产品待确认';
+  function groupOrder(a,b,descending=Boolean(a.day)) {
+    const sign=descending?-1:1;
+    const product=productName(a).localeCompare(productName(b),'zh-CN');
+    return a.day ? sign*a.day.localeCompare(b.day)||product : sign*product;
+  }
   const fmt = (v,k) => v == null ? '—' : Number(v).toLocaleString('zh-CN', {
     minimumFractionDigits:k, maximumFractionDigits:k});
   const stamp = s => s ? new Date(s).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',
@@ -47,7 +55,7 @@
       <label>观察期<select name="age"><option value="0">发布至今</option><option value="1">发布首日</option>
         <option value="3">前 3 个自然日</option><option value="7">前 7 个自然日</option></select></label>
       <label class="cut-match">同期对照范围<select name="match"></select></label>
-      <label id="cutGroup">明细分组<select name="group">${options(Object.entries(dimensions))}</select></label>
+      <label id="cutGroup">统计分组<select name="group">${options(Object.entries(dimensions))}</select></label>
       <div class="cut-actions">
         <button type="button" class="btn btn-secondary" id="cutReset">重置</button>
         <button class="btn btn-primary" type="submit">查询</button>
@@ -60,7 +68,15 @@
       <div id="publishedPanel" class="report-content" hidden>
       <section class="kpi-grid" id="cutSummary" aria-label="AI 制作核心指标"></section>
       <section class="analytics-panel cut-overview" aria-labelledby="cutCompareTitle">
-        <div class="chart-heading"><h2 id="cutCompareTitle">同期对比</h2><span id="cutFresh"></span></div>
+        <div class="chart-heading"><h2 id="cutCompareTitle">同期对比</h2>
+          <div id="cutBreakdown" class="date-shortcuts" role="group" aria-label="同期对比分组">
+            <button type="button" data-group="material" title="汇总对比与素材明细">汇总</button>
+            <button type="button" data-group="product">按产品</button>
+            <button type="button" data-group="day">按日期</button>
+            <button type="button" data-group="product_day">产品 × 日期</button>
+          </div>
+          <span id="cutFresh"></span>
+        </div>
         <div class="analytics-table-scroll" tabindex="0" aria-label="同期对比表">
           <table class="analytics-table" id="cutOverview"></table>
           <table class="analytics-table" id="cutByMetric"></table>
@@ -68,6 +84,7 @@
         <div class="cut-foot"><p id="cutExclusions"></p>
           <details><summary>统计口径与数据覆盖</summary>
             <ul><li>按本机构 Mobo 社媒短剧库的发布短链和 X、Facebook 成功回执核验。按平台和帖子 ID 去重，素材按正式素材 ID 跨平台去重。AI 制作来自已核验的 Codex 剪辑批次。对照仅含发起批次当天在 MoboReels 社媒推荐榜、通过「爆款剧发布」成功发布的其他素材。同一资源 ID 的不同语种按同一部剧核对，AI 素材只计入 AI 组。</li>
+            <li>产品取自已核对的素材记录，日期按北京时间发布日划分。各组分别去重，同一素材或账号跨日出现时，合计按整个筛选期去重。只在同一分组有两方数据时显示相对差异。</li>
             <li>按发布时间筛选，观察期从发布当天开始。固定天数只纳入观察期已结束且订单、广告已同步的帖子。严格对照仅保留两组均有发布的组合，按实际帖子计数，未作等权抽样。</li>
             <li>浏览、赞、评论取平台最近一次累计采样，固定观察期取末日最后一次采样。缺样不补零。X 与 Facebook 的浏览定义不同，建议分平台对比。有效点击排除自动流量，按短链计次。</li>
             <li>金额为美元。净充值为充值减退款。收入合计为净充值加广告收入，只取两者共同同步的已结束日期。充值单与净充值可比收入合计更早更新。订单和广告沿用 Mobo 来源日期，来源未明示时区。</li>
@@ -156,22 +173,44 @@
         <strong class="kpi-value">${numeric(key, ai[key])}</strong>
         <span class="kpi-hint">${hint}</span></div>`).join('');
   }
+  function delta(a,b,k) {
+    if (!['views_per_post','revenue_per_post','revenue_per_material'].includes(k) || a[k]==null || !(b[k]>0)) return '';
+    const v=(a[k]/b[k]-1)*100;
+    return `<span class="${v>=0?'cut-up':'cut-down'}">${v>0?'+':''}${fmt(v,1)}%</span>`;
+  }
+  function comparisonRows({ai,other},group) {
+    const r=ai||other;
+    const key=group ? `<th scope="rowgroup" rowspan="${ai&&other?3:1}">${groupLabel(r)}</th>` : '';
+    const row = (k,item,first) => item ? `<tr class="cut-${k}">${first?key:''}<th scope="row"><i></i>${names[k]}</th>${brief.map(f=>cell(item,f)).join('')}</tr>` : '';
+    const diff=ai&&other ? `<tr class="cut-delta"><th scope="row">AI 相对差异</th>${brief.map(k=>`<td>${delta(ai,other,k)}</td>`).join('')}</tr>` : '';
+    return `<tbody>${row('ai',ai,true)}${row('other',other,!ai)}${diff}</tbody>`;
+  }
   function compare(d) {
     const a=d.summary.ai, b=d.summary.other;
     summary(d);
-    const row = (k,r) => `<tr class="cut-${k}"><th scope="row"><i></i>${names[k]}</th>${brief.map(f=>cell(r,f)).join('')}</tr>`;
-    const delta = k => {
-      if (!['views_per_post','revenue_per_post','revenue_per_material'].includes(k) || a[k]==null || !(b[k]>0)) return '';
-      const v=(a[k]/b[k]-1)*100;
-      return `<span class="${v>=0?'cut-up':'cut-down'}">${v>0?'+':''}${fmt(v,1)}%</span>`;
-    };
-    $('cutOverview').innerHTML = `<thead><tr><th scope="col">对比组</th>${brief.map(k=>`<th scope="col">${labels[k]}</th>`).join('')}</tr></thead>
-      <tbody>${row('ai',a)}${row('other',b)}
-        <tr class="cut-delta"><th scope="row">AI 相对差异</th>${brief.map(k=>`<td>${delta(k)}</td>`).join('')}</tr></tbody>`;
-    // On small screens keep both cohorts and the difference in the same row.
-    $('cutByMetric').innerHTML = `<thead><tr><th scope="col">指标</th><th scope="col">AI 制作</th>
+    const split=grouped(d.group);
+    const tab=split?d.group:'material';
+    for (const button of $('cutBreakdown').querySelectorAll('button')) {
+      button.setAttribute('aria-pressed',String(button.dataset.group===tab));
+    }
+    const table=$('cutOverview');
+    table.classList.toggle('cut-grouped',split);
+    table.parentElement.scrollTop=0;
+    table.parentElement.scrollLeft=0;
+    const groups=new Map();
+    if (split) {
+      for (const item of [...d.items].sort(groupOrder)) {
+        if (!groups.has(item.key)) groups.set(item.key,{});
+        groups.get(item.key)[item.kind]=item;
+      }
+    }
+    const body=split ? [...groups.values()].map(pair=>comparisonRows(pair,d.group)).join('') : comparisonRows(d.summary);
+    table.innerHTML = `<thead><tr>${split?`<th scope="col">${dimensions[d.group]}</th>`:''}<th scope="col">对比组</th>${brief.map(k=>`<th scope="col">${labels[k]}</th>`).join('')}</tr></thead>
+      ${body||`<tbody><tr><td colspan="${brief.length+2}">当前条件下暂无可对比的帖子。</td></tr></tbody>`}`;
+    // Keep the compact metric layout for the ungrouped mobile summary.
+    $('cutByMetric').innerHTML = split ? '' : `<thead><tr><th scope="col">指标</th><th scope="col">AI 制作</th>
       <th scope="col">推荐剧<br>爆款剧发布</th><th scope="col">相对差异</th></tr></thead>
-      <tbody>${brief.map(k=>`<tr><th scope="row">${labels[k]}</th>${cell(a,k)}${cell(b,k)}<td>${delta(k)||'—'}</td></tr>`).join('')}</tbody>`;
+      <tbody>${brief.map(k=>`<tr><th scope="row">${labels[k]}</th>${cell(a,k)}${cell(b,k)}<td>${delta(a,b,k)||'—'}</td></tr>`).join('')}</tbody>`;
     $('cutFresh').textContent = `AI 已发布 ${d.released} 条素材${d.batch_size==null?'':' / 该批入库 '+d.batch_size+' 条'} · 订单${d.orders_through?'至 '+d.orders_through:'待同步'} · 广告${d.ads_through?'至 '+d.ads_through:'待同步'}`;
     const notes=[];
     if (!b.posts) notes.push('当前条件下暂无符合要求的推荐剧爆款发布对照');
@@ -183,13 +222,18 @@
     $('cutExclusions').textContent=notes.join('。');
     $('cutSync').textContent=`平台采样快照更新于 X ${stamp(d.metrics.x)}、Facebook ${stamp(d.metrics.fb)}，收入读取于 ${stamp(d.financial)}。均为北京时间。`;
     $('cutDetailTitle').textContent = dimensions[d.group]+'明细';
+    $('cutSearch').placeholder = split ? '搜索'+dimensions[d.group].replace(' × ','或') : '素材 ID、剧名或批次';
   }
 
-  const heading = r => r.title || (Object.hasOwn(names,r.key) ? names[r.key] : null) || r.key || names[r.kind];
+  const heading = r => Object.hasOwn(r,'product') ? [productName(r),r.day].filter(Boolean).join(' · ') :
+    r.title || (Object.hasOwn(names,r.key) ? names[r.key] : null) || r.key || names[r.kind];
+  const groupLabel = r => r.day && Object.hasOwn(r,'product') ?
+    `${enc(productName(r))}<small>${enc(r.day)}</small>` : enc(heading(r));
   const desc = r => [r.title?'ID '+r.key:'',r.kind==='ai'?r.batch||'AI 制作':'推荐剧 · 爆款剧发布',r.title?names[r.lang]||r.lang:'',r.platforms.map(k=>names[k]).join(' / ')].filter(Boolean).join(' · ');
   function detail() {
     const d=state.data;
     if (!d) return;
+    $('cutTable').classList.toggle('cut-grouped',grouped(d.group));
     const word=$('cutSearch').value.trim().toLowerCase();
     const columns=['revenue',...full.filter(k=>k!=='revenue'&&(d.group!=='material'||k!=='materials'))];
     const rows=d.items.filter(r=>(state.kind==='both'||r.kind===state.kind)
@@ -197,6 +241,9 @@
     const field=state.sort;
     rows.sort((a,b)=>{
       if (a[field]==null || b[field]==null) return Number(a[field]==null)-Number(b[field]==null);
+      if (field==='key' && grouped(d.group)) {
+        return groupOrder(a,b,state.desc) || a.kind.localeCompare(b.kind);
+      }
       const delta = field==='key'?a.key.localeCompare(b.key,'zh-CN'):(+a[field])-(+b[field]);
       return (state.desc?-1:1)*delta || (b.posts-a.posts) || a.key.localeCompare(b.key);
     });
@@ -207,7 +254,7 @@
     const th = k=>`<th scope="col" aria-sort="${field===k?(state.desc?'descending':'ascending'):'none'}">
       <button type="button" data-sort="${k}">${labels[k]||dimensions[d.group]}</button></th>`;
     const body=part.map(r=>`<tr class="cut-${r.kind}">
-      <th scope="row"><span title="${enc(heading(r))}"><i></i>${enc(heading(r))}</span>
+      <th scope="row"><span title="${enc(heading(r))}"><i></i>${groupLabel(r)}</span>
       <small title="${enc(desc(r))}">${enc(desc(r))}</small></th>${columns.map(k=>cell(r,k)).join('')}</tr>`).join('');
     const empty=word?'明细中没有匹配结果':d.pending?'暂无完整观察期数据，可切换到「发布至今」查看进度。':
       d.unpaired?'暂无符合严格对照条件的帖子，可放宽对照范围。':'当前条件下暂无已核验帖子。';
@@ -228,9 +275,11 @@
       o[k]=[...ctrl[k].options].find(v=>v.value===String(d[k]))?.text||d[k]; return o;
     },{});
     const scope=[d.start,d.end,fields.age,fields.match,fields.platform,fields.lang,fields.batch,d.created,d.joint_through];
-    const table=[[...meta,'对比组',dimensions[d.group]+'键','名称','剧目ID','语种','批次','涉及平台',
+    const keys=d.group==='product_day'?['产品','发布日期']:grouped(d.group)?[dimensions[d.group]]:[dimensions[d.group]+'键','名称','剧目ID','语种','批次'];
+    const values=r=>d.group==='product_day'?[productName(r),r.day]:grouped(d.group)?[heading(r)]:[r.key,heading(r),r.story,r.lang,r.batch];
+    const table=[[...meta,'对比组',...keys,'涉及平台',
       ...full.map(k=>labels[k]),'有浏览帖数','有点击统计帖数','有订单统计帖数','有收入统计帖数','有收入统计素材数','共用推广帖数']];
-    for (const r of state.rows) table.push([...scope,names[r.kind],r.key,heading(r),r.story,r.lang,r.batch,
+    for (const r of state.rows) table.push([...scope,names[r.kind],...values(r),
       r.platforms.map(k=>names[k]).join(' / '), ...full.map(k=>r[k]),r.coverage.views,r.coverage.clicks,
       r.coverage.orders,r.coverage.revenue,r.earning_materials,r.shared]);
     const csv=v=>{
@@ -269,6 +318,13 @@
       const d=await r.json();
       if(version!==state.request) return;
       if(d.control_scope!=='recommended_drama_hit' || (quality ? !d.quality : !d.summary)) throw Error('数据正在更新，请稍后刷新。');
+      if (!quality && d.group!==state.data?.group) {
+        if (grouped(d.group)!==grouped(state.data?.group)) state.kind=grouped(d.group)?'both':'ai';
+        if (grouped(d.group)||grouped(state.data?.group)) {
+          state.sort=grouped(d.group)?'key':'revenue';
+          state.desc=d.group!=='product';
+        }
+      }
       state.data=d; state.page=1;
       ctrl.lang.innerHTML=options([['','全部语种'],...d.languages.map(k=>[k,names[k]||k])]);
       ctrl.batch.innerHTML=options([['','全部批次'],...d.batches.map(k=>[k,k])]);
@@ -330,6 +386,11 @@
   };
   $('cutReset').onclick=()=>{state.kind='ai';state.sort='revenue';state.desc=true;void load(new URLSearchParams());};
   $('cutDays').onclick=e=>{if(e.target.dataset.span){preset(+e.target.dataset.span);apply();}};
+  $('cutBreakdown').onclick=e=>{
+    if (!e.target.dataset.group || e.target.getAttribute('aria-pressed')==='true') return;
+    ctrl.group.value=e.target.dataset.group;
+    apply();
+  };
   $('cutKind').onclick=e=>{if(e.target.dataset.kind){state.kind=e.target.dataset.kind;state.page=1;detail();}};
   $('cutTable').onclick=e=>{
     const k=e.target.dataset.sort;

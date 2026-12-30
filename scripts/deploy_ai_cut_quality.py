@@ -1,4 +1,4 @@
-"""Scoped Mobo diagnostics release. Stage the collector, then activate the GET-only report."""
+"""Stage material product metadata, then activate the grouped GET-only report."""
 import argparse
 import hashlib
 import json
@@ -11,13 +11,13 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = '1fbbda7a5737bef46e64b20d03e2f28cc3d672e2'
+BASE = '67f44bce81092da5918e875eeb064aede5f0c879'
 BACKUP = ROOT.parent / 'backup'
 REPORT = Path('/opt/social-material-effects/current/features/social_material_effects')
 PATHS = {'report': REPORT, 'main': Path('/root/drama_material_service/static'),
          'web': Path('/usr/share/nginx/html')}
 MODULES = ('ai_source.py','ai_report.py')
-ASSETS = ('ai-cut-quality.js','ai-cut-effects.js','x-material-effects.html')
+ASSETS = ('ai-cut-effects.css','ai-cut-effects.js','x-material-effects.html')
 NEW = ()
 SERVICE = 'social-material-effects-report.service'
 
@@ -123,7 +123,7 @@ def run(action):
                 shutil.copy2(PATHS[r['lane']]/r['name'],copy)
                 require(current(copy)==r['before'],copy)
             record.write_text(json.dumps(dict(commit=commit, report=str(REPORT.resolve()), files=rows),indent=2))
-            switch(rows[0])  # The next normal snapshot marks verified board controls. No queue changes.
+            switch(rows[0])  # The next snapshot includes material products on verified posts.
     else:
         meta=json.loads(record.read_text())
         require(meta['commit']==commit and meta['report']==str(REPORT.resolve()),'Check release paths')
@@ -132,7 +132,8 @@ def run(action):
             restore(rows)
         if action=='activate':
             snapshot=json.loads(Path('/mnt/data-disk/ai-cut-effects/report.json').read_bytes())
-            require(snapshot.get('control_scope')=='recommended_drama_hit', 'Await updated snapshot')
+            require(snapshot.get('control_scope')=='recommended_drama_hit' and
+                    all('product' in p for p in snapshot['posts']), 'Await updated snapshot')
             try:
                 require(current(REPORT/'ai_source.py')==rows[0]['after'],'Collector changed')
                 for row in rows[1:]:

@@ -260,13 +260,15 @@ def add_engagement(rows, start):
         with reader(EFFECTS/(name+'.sqlite3')) as db:
             generated[code] = json.loads(db.execute('select value from metadata').fetchone()[0])['generated_at']
             # A post ID alone is insufficient if a publisher catalog has been rebuilt.
-            sql = """select post_id,account_id,material_id,content_id,language,drama_name,material_name,
+            sql = """select post_id,account_id,material_id,content_id,product,language,drama_name,material_name,
                      views,likes,comments from posts where published_at>=?"""
             for r in db.execute(sql, (str(date.fromisoformat(start)-timedelta(days=1)),)):
                 p = selected.get(str(r['post_id']))
                 if not p or any(str(r[k]) != p[a] for k,a in [('account_id','account'),
                                                               ('material_id','mid'),('content_id','story')]):
                     continue
+                # Use the verified material product, not the shared Mobo catalog or the AI batch.
+                p['product'] = (r['product'] or '').strip()
                 for new, old in [('lang','language'),('name','material_name'),('title','drama_name')]:
                     p[new] = p[new] or r[old] or ''
                 p['samples'] = {'0': [r[m] for m in METRICS]}
@@ -392,6 +394,7 @@ def collect(directory):
         code = link['short_code']
         p['clicks'] = clicks.get(code,{}) if code and short_counts[code]==1 else None
         p['tenant'],p['owner'] = link.get('tenant_key'),link.get('user_id')
+        p.setdefault('product', '')  # A new receipt can precede the platform snapshot.
         p['lang'] = p['lang'].lower().strip() or 'unknown'
         p['title'] = p['title'] or p['story']
         del p['post']

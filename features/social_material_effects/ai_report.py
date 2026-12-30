@@ -121,7 +121,7 @@ def report(data, params, actor, now=None):
     if (not date.fromisoformat(data['start'])<=start<=end<=asof
             or scope not in (('near','account','story') if quality else ('period','matched','story'))
             or channel not in ('all','x','fb')
-            or dimension not in ('material','day','platform','lang','batch','story')
+            or dimension not in ('material','product','day','product_day','platform','lang','batch','story')
             or age not in ((1,3,7) if quality else (0,1,3,7))):
         raise ValueError('invalid selection')
     visible = [r for r in data['posts'] if admin or
@@ -182,7 +182,11 @@ def report(data, params, actor, now=None):
         kind = 'ai' if p['batch'] else 'other'
         entry = (p,project(p,age,order_day,ad_day,joint,data['coverage']))
         by_type[kind].append(entry)
-        idx = p['mid'] if dimension=='material' else p[dimension]
+        if dimension in ('product','product_day'):
+            product = p.get('product') or ''
+            idx = (p['day'], product) if dimension=='product_day' else product
+        else:
+            idx = p['mid'] if dimension=='material' else p[dimension]
         buckets[kind,idx].append(entry)
         selected_days[p['idx']] = p['day']
     summary = {kind:summarize(group) for kind,group in by_type.items()}
@@ -190,6 +194,11 @@ def report(data, params, actor, now=None):
     for (kind,idx), group in sorted(buckets.items()):
         attr = dict(kind=kind,key=idx)
         sample = group[0][0]
+        if dimension=='product_day':
+            day, product = idx
+            attr.update(day=day, product=product, key=day+' · '+product)
+        elif dimension in ('day','product'):
+            attr[dimension] = idx
         if dimension in ('material','story'):
             attr.update(story=sample['story'],title=sample['title'],lang=sample['lang'])
         if dimension=='material':

@@ -74,8 +74,61 @@ class Comparisons(unittest.TestCase):
         self.assertFalse(self.report(match='story')['items'])
         self.assertEqual(self.report(batch='20261215_A')['summary']['other']['posts'],1)
         self.assertEqual(self.report(batch='20261216_D')['released'],1)
-        for g in ('material','batch','lang','platform','story','day'):
+        for g in ('material','batch','lang','platform','story','day','product','product_day'):
             self.assertEqual(sum(r['posts'] for r in self.report(group=g)['items']),4)
+
+    def test_product_day_preserves_cohorts_dedup_and_scope(self):
+        rows=self.data['posts']
+        for p in rows:
+            p['product']='社媒moboreel'
+        rows[3]['mid']='1'  # Same material on another Beijing publication day.
+        rows.extend([post('4',5,'',product='MoboShort'),post('5',6,'',product='moboreels')])
+        summary=self.report()['summary']
+        product=self.report(group='product')
+        items={(r['kind'],r['product']):r for r in product['items']}
+        self.assertEqual(len(items),4)
+        self.assertEqual(product['summary'],summary)
+        ai=items['ai','社媒moboreel']
+        self.assertEqual((ai['posts'],ai['materials'],ai['accounts']),(3,1,2))
+        self.assertEqual(ai['revenue_per_material'],1.105)
+        self.assertEqual(items['other','社媒moboreel']['posts'],1)
+        by_day=self.report(group='product_day')
+        self.assertEqual(by_day['summary'],summary)
+        days={r['day']:r for r in by_day['items'] if r['kind']=='ai'}
+        self.assertEqual(len(days),2)
+        self.assertEqual(days['2026-12-15']['posts'],2)
+        self.assertEqual(days['2026-12-15']['materials'],1)
+        self.assertIsNone(days['2026-12-16']['revenue'])
+        self.assertEqual(self.report(group='day')['summary'],summary)
+        self.assertEqual(self.report(group='product_day',age='1')['pending'],1)
+        own=self.report(OWNER,group='product_day',platform='x',match='matched')
+        self.assertEqual({(r['product'],r['day']) for r in own['items']},
+                         {(k,'2026-12-15') for k in ('MoboShort','moboreels','社媒moboreel')})
+        self.assertEqual(sum(r['posts'] for r in own['items']),3)
+        rows[0].pop('product')
+        rows[1]['product']=''
+        unknown=[r for r in self.report(group='product_day')['items'] if not r['product']]
+        self.assertEqual([(r['day'],r['posts']) for r in unknown],[('2026-12-15',2)])
+
+    def test_product_attached_only_to_verified_platform_post(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            for platform in ('x','facebook'):
+                db=sqlite3.connect(Path(tmp)/(platform+'.sqlite3'))
+                db.executescript("""
+                  create table metadata(value);
+                  insert into metadata values('{"generated_at":"2026-12-15"}');
+                  create table posts(post_id,account_id,material_id,content_id,product,language,
+                      drama_name,material_name,views,likes,comments,published_at);
+                  insert into posts values('7','3','1','17',' MoboShort ','en','A','B',3,2,1,'2026-12-15');
+                  create table counter_day(day,post_id,metric,value);
+                """)
+                db.close()
+            with patch.object(sources,'EFFECTS',Path(tmp)):
+                for changes in ({},{'account':'4'},{'mid':'2'},{'story':'18'}):
+                    row=dict(post(),post='7',name='',**changes)
+                    sources.add_engagement([row],'2026-12-15')
+                    self.assertEqual(row.get('product'),None if changes else 'MoboShort')
 
     def test_duplicate_promotion_does_not_multiply(self):
         links=[dict(koc_code='code',story_id='17',star_user_id='star')]*2
