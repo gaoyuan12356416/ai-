@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>R01 · Firefox display test</title>
+<style>
+html,body { margin:0; background:#142945; font: 22px system-ui; color:white; overflow:hidden }
+header { padding:4vh 6vw; background:#12444e }
+section { position:fixed; inset:23vh 32vw; background:#151820; display:grid; place-items:end center }
+aside { position:fixed; inset:15vh 0 0; z-index:-1 }
+body {background:transparent}
+body.wide aside { background:repeating-linear-gradient(171deg,#25617b 0 22px,#153650 22px 48px) }
+body.wide.light aside { background-position:0 77px; background-color:#1d3560 }
+.light section { background:#f5faff }
+footer { position:fixed; bottom:4vh; left:6vw; color:#cadfde }
+</style>
+<aside></aside><header>R01 &nbsp; / &nbsp; Firefox &nbsp; · &nbsp; Display latency test</header>
+<section></section><footer>Local page &nbsp; · &nbsp; W / B for tile &nbsp; · &nbsp; Y / N for scene &nbsp; · &nbsp; click to toggle</footer>
+<script>
+function show(light,wide) {
+  document.body.className = (light ? 'light ' : '') + (wide ? 'wide' : '');
+}
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const key = e.key.toLowerCase();
+  if ('wbyn'.includes(key)) {
+    e.preventDefault();
+    show('wy'.includes(key),'yn'.includes(key));
+  }
+});
+window.addEventListener('pointerdown', () => show(!document.body.classList.contains('light'),false));
+</script>
