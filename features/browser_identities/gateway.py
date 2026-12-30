@@ -144,6 +144,51 @@ class Gateway:
         self.tickets.pop(ticket)
         return link
 
+    async def _direct(self, link, offer, ws, revalidate):
+        """Keep the same WSS grant authoritative while only RFB bytes go direct."""
+        tasks = []
+        writer = None
+        active = False
+        try:
+            reader, writer, answer = await self.runtime.open_direct(
+                link.profile, not link.control, offer)
+            if link.dead:
+                return True
+            link.writer = writer
+            writer.write(b"+")
+            await writer.drain()
+            await ws.send_json({"answer": answer})
+            ack = await asyncio.wait_for(reader.readline(), 9)
+            if not ack or json.loads(ack).get("ok") is not True:
+                return False
+            active = True
+
+            async def watch():
+                while not link.dead:
+                    writer.write(b"+")
+                    await writer.drain()
+                    await asyncio.sleep(2)
+
+            async def verify():
+                while not link.dead:
+                    await asyncio.sleep(9)
+                    await revalidate(link)
+
+            tasks = [asyncio.create_task(job) for job in
+                     (watch(), verify(), reader.read(1), ws.receive())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            return True
+        except (OSError, RuntimeError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            return active
+        finally:
+            if writer:
+                writer.transport.abort()
+            if not active and link.writer is writer:
+                link.writer = None
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def websocket(self, request, actor, session, revalidate):
         ws = web.WebSocketResponse(protocols=("binary",), heartbeat=20, compress=False,
                                    max_msg_size=2**20)
@@ -151,11 +196,20 @@ class Gateway:
         link, tasks = None, []
         try:
             first = await ws.receive(timeout=8)
-            if first.type != WSMsgType.TEXT or len(first.data) > 512:
+            if first.type != WSMsgType.TEXT or len(first.data) > 15000:
                 return ws
-            link = self.redeem(str(json.loads(first.data)["ticket"]), actor, session)
+            msg = json.loads(first.data)
+            link = self.redeem(str(msg["ticket"]), actor, session)
             link.ws = ws
             await revalidate(link)
+            if msg.get("offer"):
+                if hasattr(self.runtime, "open_direct") and await self._direct(
+                        link, msg["offer"], ws, revalidate):
+                    return ws
+                if link.dead or ws.closed:
+                    return ws
+                await revalidate(link)
+                await ws.send_json({"relay": True})
             async with asyncio.timeout(12):
                 if hasattr(self.runtime, "open_desktop"):
                     reader, writer, password = await self.runtime.open_desktop(link.profile, not link.control)

@@ -44,11 +44,19 @@ class Manager:
         async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
                                          timeout=aiohttp.ClientTimeout(total=6)) as client:
             self.client = client
+            exit_service = None
+            if getattr(self.runtime, "exit_config", None):
+                from .hk_link import ExitServer
+                exit_service = await ExitServer(self.runtime, self.store,
+                                                self.runtime.exit_config).start()
             self.supervisor = Supervisor(self.store, self.runtime, self.gateway, client, self.check_url)
             worker = asyncio.create_task(self.supervisor.run())
             try:
                 yield
             finally:
+                if exit_service:
+                    exit_service.close()
+                    await exit_service.wait_closed()
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
                 await self.supervisor.shutdown()
@@ -144,6 +152,8 @@ class Manager:
             windows = getattr(local, "is_windows_pilot", None)
             firefox = getattr(local, "is_firefox_pilot", None)
             for p in result["items"]:
+                if hasattr(self.runtime, "display_route"):
+                    p["runtime_node"], p["direct_display"] = self.runtime.display_route(p["id"])
                 p["controller"] = self.gateway.status(p["id"])["controller"]
                 if firefox and firefox(p["id"]):
                     p["firefox_pilot"] = True

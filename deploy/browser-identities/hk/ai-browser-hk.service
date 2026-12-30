@@ -1,0 +1,21 @@
+[Unit]
+Description=Hong Kong isolated browser worker
+After=network-online.target ai-browser-hk-link.service
+Wants=network-online.target ai-browser-hk-link.service
+RequiresMountsFor=/opt/browser-identities-hk
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/browser-identities-hk/current
+ExecStart=/opt/browser-identities-hk/venv/bin/python -B -m features.browser_identities.agent /opt/browser-identities-hk/cfg/worker.json
+Restart=on-failure
+RestartSec=4
+UMask=0077
+TimeoutStopSec=20
+KillMode=process
+LimitNOFILE=32768
+Nice=4
+
+[Install]
+WantedBy=multi-user.target

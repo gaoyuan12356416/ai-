@@ -76,6 +76,8 @@ def _healthy(local):
 class _Remote:
     def __init__(self, worker, tls):
         self.host, self.port = worker["host"], int(worker["port"])
+        self.managed_exit = bool(worker.get("managed_exit"))
+        self.direct = bool(worker.get("direct"))
         self.pin, self.tls = worker["sha256"].lower(), tls
         if (not re.fullmatch(r"[0-9a-f]{64}", self.pin)
                 or not re.fullmatch(r"[A-Za-z0-9.:-]+", self.host) or not 0 < self.port <= 65535):
@@ -90,17 +92,21 @@ class _Remote:
                 with secure.makefile("rb") as stream:
                     return _response(stream.readline(16385))
 
-    async def open_desktop(self, pid, view_only, storage_id):
+    async def open_desktop(self, pid, view_only, storage_id, offer=None):
         writer = None
         try:
             async with asyncio.timeout(15):
                 reader, writer = await asyncio.open_connection(
                     self.host, self.port, ssl=self.tls, server_hostname=self.host, limit=16384)
                 check_peer(writer.get_extra_info("ssl_object"), self.pin)
-                writer.write(frame(dict(op="desktop", id=pid, view_only=view_only, storage_id=storage_id)))
+                message = dict(op="direct" if offer else "desktop", id=pid,
+                               view_only=view_only, storage_id=storage_id)
+                if offer:
+                    message["offer"] = offer
+                writer.write(frame(message))
                 await writer.drain()
                 response = _response(await reader.readline())
-                return reader, writer, response["password"]
+                return reader, writer, response["answer" if offer else "password"]
         except BaseException:
             if writer:
                 writer.close()
@@ -112,6 +118,7 @@ class Pool:
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.local = Runtime(root)
+        self.exit_config = config if config.get("exit_port") else None
         self._locks = [threading.Lock() for _ in range(128)]
         self.workers = {"local": ("本机 CPU", int(config["local_capacity"]), None)}
         remotes = config.get("workers", [])
@@ -196,6 +203,25 @@ class Pool:
                        "DELETE FROM paused WHERE node=?", (node_id,))
         return next(r for r in self.nodes() if r["id"] == node_id)
 
+    def placement(self, pid):
+        with sqlite3.connect(self.root / "pool.sqlite3", timeout=4) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute("SELECT * FROM placement WHERE profile=?", (pid,)).fetchone()
+
+    def display_route(self, pid):
+        row = self.placement(pid)
+        if not row or row["node"] not in self.workers:
+            return "", False
+        name, _, remote = self.workers[row["node"]]
+        return name, bool(remote and remote.direct)
+
+    async def open_direct(self, pid, view_only, offer):
+        row = await asyncio.to_thread(self.placement, pid)
+        remote = self.workers[row["node"]][2] if row else None
+        if not remote or not remote.direct:
+            raise RuntimeError("direct transport unavailable")
+        return await remote.open_desktop(pid, view_only, row["storage_id"], offer)
+
     def _lookup(self, pid):
         with self._db() as db:
             row = db.execute("SELECT * FROM placement WHERE profile=?", (pid,)).fetchone()
@@ -248,7 +274,10 @@ class Pool:
             if remote:
                 fields = {"id": pid, "storage_id": row["storage_id"]}
                 if op == "ensure":
-                    fields.update(ua=profile.get("ua", ""), proxy=_proxy_config(proxy))
+                    if getattr(remote, "managed_exit", False):
+                        fields.update(ua=profile.get("ua", ""), firefox=self.local.is_firefox_pilot(pid))
+                    else:
+                        fields.update(ua=profile.get("ua", ""), proxy=_proxy_config(proxy))
                 result = remote.call(op, **fields)["result"]
             elif op == "ensure":
                 result = self.local.ensure(profile, proxy)

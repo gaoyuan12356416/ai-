@@ -60,15 +60,22 @@ def _worker_id(root):
 
 
 class Worker:
-    def __init__(self, root, manager_pin):
+    def __init__(self, root, manager_pin, config=None):
         self.pin = manager_pin
         self.storage_id = _worker_id(root)
         self.runtime = Runtime(root)
+        self.upstream = None
+        self.writers = {}
+        if config and config.get("assets"):
+            from .oci import OCIRuntime
+            from .hk_link import Upstream
+            self.runtime = OCIRuntime(root, config["assets"])
+            self.upstream = Upstream(config, self.storage_id)
 
     async def handle(self, reader, writer):
         # One authenticated request per connection. No commands, files, addresses
         # or operation names are forwarded to a shell or arbitrary dispatcher.
-        streaming = False
+        streaming, controlling = False, None
         try:
             check_peer(writer.get_extra_info("ssl_object"), self.pin)
             raw = await asyncio.wait_for(reader.readline(), 10)
@@ -79,26 +86,49 @@ class Worker:
                 return
             op = request["op"]
             if op == "health":
-                healthy = await asyncio.to_thread(_healthy, self.runtime)
+                healthy = (self.runtime.healthy() if self.upstream else
+                           await asyncio.to_thread(_healthy, self.runtime))
                 writer.write(frame(dict(ok=healthy, storage_id=self.storage_id)))
             else:
                 pid = request["id"]
                 if (request["storage_id"] != self.storage_id or not isinstance(pid, str)
                         or not pid or len(pid) > 128):
                     return
-                if op == "desktop" and type(request["view_only"]) is bool:
+                if op in ("desktop", "direct") and type(request["view_only"]) is bool:
+                    if op == "direct" and not self.upstream:
+                        return
                     path, _, password = await asyncio.to_thread(
                         self.runtime.target, pid, request["view_only"])
                     streaming = True
+                    if not request["view_only"]:
+                        controlling = pid
+                        previous = self.writers.get(pid)
+                        if previous:
+                            previous.cancel()
+                            await asyncio.gather(previous, return_exceptions=True)
+                        self.writers[pid] = asyncio.current_task()
+                    if op == "direct":
+                        from .direct import direct
+                        await direct(reader, writer, path, password, request["offer"])
+                        return
                     await _bridge(reader, writer, path, password)
                     return
                 if op == "ensure":
-                    result = await asyncio.to_thread(
-                        self.runtime.ensure, dict(id=pid, ua=request["ua"]), request["proxy"])
+                    if self.upstream:
+                        await self.runtime.listen(pid, self.upstream)
+                        result = await asyncio.to_thread(self.runtime.ensure, dict(
+                            id=pid, ua=request["ua"], firefox=request.get("firefox") is True))
+                    else:
+                        result = await asyncio.to_thread(
+                            self.runtime.ensure, dict(id=pid, ua=request["ua"]), request["proxy"])
                 elif op == "inspect":
                     result = await asyncio.to_thread(self.runtime.inspect, pid)
+                    if self.upstream and result["running"]:
+                        await self.runtime.listen(pid, self.upstream)
                 elif op == "stop":
                     result = await asyncio.to_thread(self.runtime.stop, pid)
+                    if self.upstream:
+                        await self.runtime.unlisten(pid)
                 else:
                     return
                 writer.write(frame(dict(ok=True, result=result)))
@@ -107,6 +137,8 @@ class Worker:
             if not streaming and not writer.is_closing():
                 writer.write(frame(dict(ok=False)))
         finally:
+            if controlling and self.writers.get(controlling) is asyncio.current_task():
+                del self.writers[controlling]
             writer.close()
 
 
@@ -114,7 +146,7 @@ async def start(config):
     address = ipaddress.ip_address(config["bind"])
     if not address.is_private or address.is_unspecified or address.is_link_local:
         raise ValueError("工作节点仅可监听指定的内网地址")
-    worker = Worker(Path(config["root"]).resolve(), config["manager_sha256"])
+    worker = Worker(Path(config["root"]).resolve(), config["manager_sha256"], config)
     return await asyncio.start_server(worker.handle, str(address), int(config["port"]),
                                       ssl=tls_context(config["tls"], server=True),
                                       ssl_handshake_timeout=6, limit=16384)
