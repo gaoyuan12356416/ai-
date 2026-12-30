@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %}</title>
+  {% set icon = base ~ 'static/app-icon.png' %}
+  <link rel="icon" type="image/png" href="{{ icon }}">
+  <link rel="stylesheet" href="{{ base }}static/site.css">
+  {% block scripts %}{% endblock %}
+</head>
+<body data-base="{{ base }}">
+  <header>
+    <a class="logo" href="{{ base }}"><img width="44" height="44" alt="" src="{{ icon }}"> 盈量 <span>Creator Studio</span></a>
+    {% block navigation %}{% endblock %}
+  </header>
+  {% block content %}{% endblock %}
+</body>
+</html>

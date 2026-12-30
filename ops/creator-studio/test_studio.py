@@ -97,11 +97,25 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         return state, r.location
 
+    def test_shared_icon_on_public_pages(self):
+        icon = BASE + "static/app-icon.png"
+        for path in ("", "privacy", "terms"):
+            with self.subTest(path=path):
+                response = self.request(path)
+                self.assertEqual(response.status_code, 200)
+                html = response.get_data(as_text=True)
+                head = html.split("</head>", 1)[0]
+                header = html.split("<header>", 1)[1].split("</header>", 1)[0]
+                self.assertIn('rel="icon"', head)
+                self.assertIn(f'href="{icon}"', head)
+                self.assertIn(f'src="{icon}"', header)
+        with self.request("static/app-icon.png") as asset:
+            self.assertEqual(asset.status_code, 200)
+            self.assertEqual(asset.mimetype, "image/png")
+
     def test_public_auth_and_owner_scoped_captions(self):
-        for path in ("", "privacy", "terms", "static/studio.js"):
-            response = self.request(path)
+        with self.request("static/studio.js") as response:
             self.assertEqual(response.status_code, 200)
-            response.close()
         self.assertEqual(self.request("api/posts").status_code, 401)
         self.assertEqual(
             self.client.post(

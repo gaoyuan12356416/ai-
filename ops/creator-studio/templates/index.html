@@ -1,7 +1,8 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>盈量创作者工作台 · TikTok 手动发布</title><link rel="icon" href="{{base}}static/app-icon.png"><link rel="stylesheet" href="{{base}}static/site.css"><script src="{{base}}static/studio.js" defer></script></head>
-<body data-base="{{base}}"><header><a class="logo" href="{{base}}"><img width="30" height="30" alt="" src="{{base}}static/app-icon.png"> 盈量 <span>Creator Studio</span></a><nav><a href="#compose">素材与文案</a><a href="#accounts">我的账号</a><a href="#records">发布记录</a></nav></header>
+{% extends "base.html" %}
+{% block title %}盈量创作者工作台 · TikTok 手动发布{% endblock %}
+{% block scripts %}<script src="{{base}}static/studio.js" defer></script>{% endblock %}
+{% block navigation %}<nav><a href="#compose">素材与文案</a><a href="#accounts">我的账号</a><a href="#records">发布记录</a></nav>{% endblock %}
+{% block content %}
 <main><section class="intro"><div><h1>创作者工作台</h1><p>选择你创作的视频和文案，预览后为自己的每个 TikTok 账号单独设置观看范围。</p></div><span id="env">{% if staging %}TikTok 沙箱 · 测试账号{% endif %}</span></section>
 <div id="notice" role="status" aria-live="polite"></div>
 <section id="identity"><div class="title"><h2>工作台账号</h2><button id="logout" hidden>退出登录</button></div><p id="identityText">无需员工账号。首次使用请注册自己的工作台。</p>
@@ -16,4 +17,5 @@
 <p>发布即表示你同意 TikTok 的<a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener">音乐使用确认</a><span id="brandPolicy" hidden>和<a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noopener">品牌内容政策</a></span>。</p>
 <button class="primary" disabled id="send">发布到所选账号</button><p id="progress" role="status"></p></section>
 <section id="records"><div class="title"><h2>发布记录</h2><button id="refresh">刷新记录</button></div><div id="history"></div></section></main>
-<footer>北京盈量科技有限公司 <a href="{{base}}privacy">隐私政策</a><a href="{{base}}terms">服务条款</a><a href="mailto:gaoyuan@yingliangads.com">联系我们</a></footer></body></html>
+<footer>北京盈量科技有限公司 <a href="{{base}}privacy">隐私政策</a><a href="{{base}}terms">服务条款</a><a href="mailto:gaoyuan@yingliangads.com">联系我们</a></footer>
+{% endblock %}

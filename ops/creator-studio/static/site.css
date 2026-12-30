@@ -29,6 +29,9 @@ header nav {
   flex-wrap: wrap;
 }
 .logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
   font-weight: 800;
   letter-spacing: 0.02em;
   color: #183c37;
