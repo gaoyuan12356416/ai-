@@ -147,7 +147,7 @@ def channel_posts(db, platform, registry, start, end, issues):
                     if until>=end:
                         continue
                     counters = dict(db.execute("""SELECT metric,value FROM counter_day
-                        WHERE post_id=? AND day=?""",(pid,until)))
+                        WHERE day=? AND metric IN ('views','likes','comments') AND post_id=?""",(until,pid)))
                     p['samples'][str(age)] = [counters.get(m) for m in METRICS]
             except SOURCE_ERRORS:
                 issues.add('samples')
