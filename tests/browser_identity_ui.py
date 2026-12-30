@@ -57,6 +57,7 @@ class Fixture:
         self.actions = []
         self.packets = []
         self.windows_id = None
+        self.firefox_id = None
         self.workers_offline = False
         self.workers = [
             dict(id="local", name="本地 CPU", local=True, healthy=True, paused=False,
@@ -95,6 +96,8 @@ class Fixture:
             for item in result["items"]:
                 if item["id"] == self.windows_id:
                     item["windows_pilot"] = True
+                if item["id"] == self.firefox_id:
+                    item["firefox_pilot"] = True
         if path.endswith("/start"):
             result["profile"] = self.store.set_runtime(result["profile"]["id"], "running")
         return result
@@ -319,6 +322,20 @@ def exercise(page, fixture):
     assert page.evaluate("sent") == [["ControlLeft", False], ["ControlRight", False],
                                      [65, None], [122, None], [64, None], [57, None]]
     assert len(fixture.packets) == 1
+    assert not errors, errors
+    act("detach")
+    fixture.gateway.disconnect(profile["id"])
+    fixture.windows_id = None
+    fixture.firefox_id = profile["id"]
+    visit(STAFF, suffix="?open=" + profile["id"])
+    expect(page.locator("#screen")).to_have_text("测试控制")
+    expect(page.locator("#content")).to_contain_text("原生 Firefox ESR")
+    expect(page.locator("#content")).to_contain_text("停止 Firefox")
+    expect(page.locator("#content")).not_to_contain_text(profile["ua"])
+    expect(page.locator("#content")).not_to_contain_text("Windows")
+    canvas.focus()
+    paste_text(sample)
+    assert page.evaluate("sent") == [sample, *keys]
     assert not errors, errors
     act("detach")
 

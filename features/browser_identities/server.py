@@ -142,9 +142,12 @@ class Manager:
         if method == "GET" and path == "/profiles":
             local = getattr(self.runtime, "local", self.runtime)
             windows = getattr(local, "is_windows_pilot", None)
+            firefox = getattr(local, "is_firefox_pilot", None)
             for p in result["items"]:
                 p["controller"] = self.gateway.status(p["id"])["controller"]
-                if windows and windows(p["id"]):
+                if firefox and firefox(p["id"]):
+                    p["firefox_pilot"] = True
+                elif windows and windows(p["id"]):
                     p["windows_pilot"] = True
         return web.json_response(result)
 

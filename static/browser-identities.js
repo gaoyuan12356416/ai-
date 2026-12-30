@@ -26,8 +26,9 @@ const health = {pending:"待检测",ok:"正常",mismatch:"国家不符",unknown:
 const stateTag = p => tag(states[p.state] || p.state, p.state === "running" ? "good" : p.state === "error" ? "bad" :
   ["unknown","unassigned","starting","stopping"].includes(p.state) ? "amber" : "");
 const reqTag = r => tag(requestStates[r.status] || r.status, r.status === "pending" ? "amber" : r.status === "approved" ? "good" : "");
+const engine = p => p?.firefox_pilot ? "Firefox" : p?.windows_pilot ? "Windows" : "Chrome";
 const identity = p => `<div class="identity"><span class="cc" data-country="${esc(p.country)}">${esc(p.country)}</span>
-  <div><strong>${esc(p.name)}</strong>${small(country(p.country) + (p.windows_pilot ? " · Windows 测试" : "") + " · " + (p.idle_minutes ? `空闲 ${p.idle_minutes} 分钟` : "常驻"))}</div></div>`;
+  <div><strong>${esc(p.name)}</strong>${small(country(p.country) + (p.firefox_pilot ? " · Linux Firefox" : p.windows_pilot ? " · Windows 测试" : "") + " · " + (p.idle_minutes ? `空闲 ${p.idle_minutes} 分钟` : "常驻"))}</div></div>`;
 function table(headers, rows, responsive = true) {
   return `<div class="panel table-wrap ${responsive ? "responsive" : ""}"><table><thead><tr>${headers.map(h =>
     `<th scope="col">${h === "操作" ? '<span class="right">操作</span>' : esc(h)}</th>`).join("")}</tr></thead>
@@ -193,7 +194,7 @@ async function edit(id, reapply = false) {
       <div class="wide info amber" id="placeNote" role="status" hidden></div>
       <label class="field wide" id="proxyBox">同国出口<select id="proxy"></select><small id="proxyHint"></small></label>
       ${field("UA 字符串", p
-        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">${p.windows_pilot ? "此值保留给原 Linux 资料。Windows 测试使用 Firefox 默认 UA。" : "已固定，每次打开都使用此 UA。"}</small>`
+        ? `<textarea id="ua" rows="3" readonly spellcheck="false" aria-describedby="uaHelp">${esc(p.ua)}</textarea><small id="uaHelp">${p.firefox_pilot || p.windows_pilot ? "此值保留给原 Chrome 资料。Firefox 使用默认 UA。" : "已固定，每次打开都使用此 UA。"}</small>`
         : `<input id="ua" readonly value="创建时随机分配" aria-describedby="uaHelp"><small id="uaHelp">每个身份的 UA 都不同，保存后固定。</small>`, Boolean(p))}
       ${field("运行策略",`<select id="policy">${choices({always:"默认常驻",idle:"空闲后关闭"},p?.idle_minutes ? "idle" : "always")}</select>`)}
       ${field("空闲时长（分钟）",`<input id="minutes" type="number" min="1" max="43200" step="1" value="${esc(p?.idle_minutes || 30)}"><small>最后一个操作页断开后开始计时</small>`)}
@@ -304,7 +305,7 @@ async function decide(act,id) {
 
 
 function proxiesPage() {
-  return heading("代理池","每个出口默认绑定一个身份，停止 Chrome 后保留绑定。",button("批量导入","import","","primary")) +
+  return heading("代理池","每个出口默认绑定一个身份，停止浏览器后保留绑定。",button("批量导入","import","","primary")) +
     `<div class="toolbar row"><select data-filter="scope" aria-label="代理范围">${choices({"":"全部代理",public:"公共池",private:actor.admin?"私人池":"我的私人池"},filters.scope)}</select>
     ${button("检测待检项","checkPending","","small")}</div><div id="rows"></div>`;
 }
@@ -431,8 +432,8 @@ async function loadWorkers(token, update) {
 }
 function workersPage(token) {
   if (!actor.admin) return;
-  $("content").innerHTML = heading("CPU 运行节点","运行节点承载 Chrome 实例，出口节点负责各国家的代理线路。",button("刷新节点","section","workers","small")) +
-    '<div class="info">暂停分配只停止向该节点分配新身份，已分配身份保留原节点，正在运行的 Chrome 不会被关闭。节点接入由运维人员在服务端配置。</div>' +
+  $("content").innerHTML = heading("CPU 运行节点","运行节点承载浏览器实例，出口节点负责各国家的代理线路。",button("刷新节点","section","workers","small")) +
+    '<div class="info">暂停分配只停止向该节点分配新身份，已分配身份保留原节点，正在运行的浏览器不会被关闭。节点接入由运维人员在服务端配置。</div>' +
     '<div id="workerPanel" role="status">'+empty("正在读取运行节点…")+'</div>';
   loadWorkers(token);
 }
@@ -528,12 +529,13 @@ async function pollControl(s) {
   finally { s.checking = false; }
 }
 async function connect(action, prior) {
-  const s = {id:activeId,page,mode:"view",prior,windows:!!find(data.profiles,activeId)?.windows_pilot};
+  const item = find(data.profiles, activeId);
+  const s = {id:activeId,page,mode:"view",prior,windows:!!item?.windows_pilot};
   stream = s;
   $("controls").replaceChildren();
   $("controlText").textContent = "正在连接远程画面…";
   $("controlState").className = "between info";
-  $("screen").textContent = s.windows ? "正在连接 Windows 桌面" : "正在连接 Chrome";
+  $("screen").textContent = s.windows ? "正在连接 Windows 桌面" : "正在连接 " + engine(item);
   s.timer = setTimeout(()=>streamFailure(s,"远程组件加载超时，请重新连接。"),45000);
   try {
     const {default:RFB} = await import("/browser-client/core/rfb.js");
@@ -607,7 +609,7 @@ async function openRunning(token,item,action) {
     p = (await api(profilePath(p.id)+"/start","POST")).profile;
   }
   while (token===page && p.state==="starting" && Date.now()<until) {
-    $("controlText").textContent = item.windows_pilot ? "Windows 正在启动，请稍候…" : "Chrome 正在启动，请稍候…";
+    $("controlText").textContent = engine(item) + " 正在启动，请稍候…";
     await new Promise(done=>setTimeout(done,1200));
     if (token!==page) return;
     p = (await api(profilePath(p.id))).profile;
@@ -644,11 +646,11 @@ async function showViewer(id,action) {
       x===activeId?"selected":"",x===activeId)).join("")}</div>
       <select id="switchProfile" aria-label="切换身份">${available.map(p=>opt(p.id,p.name+" · "+country(p.country),activeId)).join("")}</select></div>`}
     <div class="between">${identity(item)}<div class="grow">${esc(item.exit_ip||"待核实")} · ${esc(item.proxy_name||"未分配")}
-      ${small(item.windows_pilot ? "Windows Server 2022 评估版 · Firefox ESR · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
-      ${row(standalone?"":link(item),button("全屏","fullscreen"),button("断开画面","detach"),button(item.windows_pilot?"关闭 Windows":"停止 Chrome","stop",item.id,"danger"))}
+      ${small(item.firefox_pilot ? "原生 Firefox ESR · 独立测试资料" : item.windows_pilot ? "Windows Server 2022 评估版 · Firefox ESR · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
+      ${row(standalone?"":link(item),button("全屏","fullscreen"),button("断开画面","detach"),button(item.windows_pilot?"关闭 Windows":"停止 " + engine(item),"stop",item.id,"danger"))}
     </div>
     <div class="between info" id="controlState"><b id="controlText" role="status">正在读取实例…</b><div id="controls"></div></div>
-    <div id="screen" aria-label="${item.windows_pilot?"Windows 桌面":"Chrome 远程画面"}"></div></section>`;
+    <div id="screen" aria-label="${item.windows_pilot?"Windows 桌面":engine(item) + " 远程画面"}"></div></section>`;
   $("screen").addEventListener("keydown",pasteShortcutDown,true);
   $("screen").addEventListener("paste",pasteFromDevice,true);
   openRunning(token,item,action).catch(error=>{
@@ -746,7 +748,7 @@ async function act(action,id) {
     case "open": return showViewer(id);
     case "stop": {
       const p = find(data.profiles,id);
-      if (!confirm(`停止「${p?.name || "当前身份"}」的 ${p?.windows_pilot?"Windows 桌面":"Chrome"}？所有操作页将断开，未提交的内容可能丢失。`)) return;
+      if (!confirm(`停止「${p?.name || "当前身份"}」的 ${p?.windows_pilot?"Windows 桌面":engine(p)}？所有操作页将断开，未提交的内容可能丢失。`)) return;
       await api(profilePath(id)+"/stop","POST");
       if (standalone) return detach();
       await go("profiles");
@@ -897,7 +899,7 @@ async function init() {
   const session = await api("/session");
   actor = session.actor;
   if (!actor?.id) return gate("请先登录 AI 后台",true);
-  $("subtitle").textContent = actor.admin ? "管理所有身份、出口节点与新 IP 审批" : "管理自己的 Chrome 身份和出口";
+  $("subtitle").textContent = actor.admin ? "管理所有身份、出口节点与新 IP 审批" : "管理自己的浏览器身份和出口";
   if (!window.UiTopbar) $("userCard").textContent = actor.name;
   await go(standalone ? "viewer":"profiles",standalone);
 }

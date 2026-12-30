@@ -85,6 +85,45 @@ class RuntimeTests(unittest.TestCase):
                 self.assertNotIn("dst=/opt/browser/desktop.py", " ".join(cli.call_args.args))
                 self.assertFalse(json.loads((second.tmp / "desktop.json").read_text())["private_link"])
 
+    def test_native_firefox_preserves_disks_and_keeps_proxy_roles(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(os, "chown", create=True):
+            node = runtime.Runtime(root)
+            node.transient = Path(root) / "run"
+            with node._locked("pilot") as desk, patch.object(runtime, "_docker") as cli, \
+                    patch.object(runtime, "_socket", return_value=True), \
+                    patch.object(runtime, "_private_link") as link:
+                desk.windows.write_text("sha256:" + "1"*64)
+                desk.firefox.write_text("latest")
+                with self.assertRaises(RuntimeError):
+                    desk.create("base", {}, "")
+                cli.assert_not_called()
+                native = "sha256:" + "2"*64
+                desk.firefox.write_text(native)
+                desk.enable_link.touch()
+                self.assertTrue(node.is_firefox_pilot("pilot"))
+                self.assertFalse(node.is_windows_pilot("pilot"))
+                self.assertFalse(node.is_firefox_pilot("other"))
+                cli.side_effect = ["relay", "browser", "bridge"]
+                desk.create("base", {"password": "protected"}, "chrome-UA")
+                link.assert_called_once_with("browser", "bridge")
+                relay, browser, bridge = [" ".join(c.args) for c in cli.call_args_list]
+                self.assertIn("base python3 /opt/browser/relay.py", relay)
+                self.assertIn("base socat", bridge)
+                self.assertIn(native, browser)
+                self.assertIn("firefox-home,dst=/home/browser", browser)
+                self.assertIn("--network none", browser)
+                self.assertIn("seccomp=", browser)
+                self.assertIn("--cap-drop ALL", browser)
+                self.assertNotIn("relay.json", browser)
+                self.assertNotIn("dst=/vm", browser)
+                self.assertFalse(desk.home.exists())
+                cfg = json.loads((desk.tmp / "desktop.json").read_text())
+                self.assertTrue(cfg["native_firefox"] and cfg["private_link"])
+                self.assertEqual("", cfg["ua"])
+                self.assertNotIn("protected", str(cfg))
+                desk.firefox.unlink()
+                self.assertTrue(node.is_windows_pilot("pilot"))
+
     def test_windows_pilot_mounts_only_its_own_disk_and_fixed_egress(self):
         with tempfile.TemporaryDirectory() as root, patch.object(os, "chown", create=True):
             runtime_node = runtime.Runtime(root)

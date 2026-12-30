@@ -1,4 +1,4 @@
-"""Linux Docker node for private, persistent Google Chrome desktops.
+"""Linux Docker node for private, persistent browser desktops.
 
 Only the backend calls these methods, after authorizing the identity and resolving
 the endpoint from the administrator's enrolled proxy inventory. A deterministic
@@ -141,7 +141,11 @@ class Runtime:
 
     def is_windows_pilot(self, profile_id):
         digest = hashlib.sha256(str(profile_id).encode()).hexdigest()[:24]
-        return (self.root / digest / "windows-pilot.image").is_file()
+        return (self.root / digest / "windows-pilot.image").is_file() and not self.is_firefox_pilot(profile_id)
+
+    def is_firefox_pilot(self, profile_id):
+        digest = hashlib.sha256(str(profile_id).encode()).hexdigest()[:24]
+        return (self.root / digest / "native-firefox.image").is_file()
 
     def inspect(self, profile_id):
         with self._locked(profile_id) as desktop:
@@ -191,6 +195,7 @@ class _Desktop:
         # Operator-managed, outside the container's writable browser home.
         self.enable_link = self.home.parent / "proxy-link.enabled"
         self.windows = self.home.parent / "windows-pilot.image"
+        self.firefox = self.home.parent / "native-firefox.image"
         self.proxy = tmp / "egress" / "proxy.sock"
 
     def component(self, part):
@@ -231,9 +236,9 @@ class _Desktop:
                 if state["running"]:
                     return state
             if self.component("chrome")[1] != "running":
-                raise RuntimeError("Chrome 启动失败，请核查容器日志")
+                raise RuntimeError("浏览器启动失败，请核查容器日志")
             time.sleep(0.35)
-        raise RuntimeError("Chrome 启动未确认，请核查原实例")
+        raise RuntimeError("浏览器启动未确认，请核查原实例")
 
     def cleanup(self, stop=False):
         for part in ("chrome", "bridge", "relay"):
@@ -281,8 +286,19 @@ class _Desktop:
         return image, folder
 
     def create(self, image, proxy, ua):
-        guest = self._guest()
-        _directory(self.home, owned=True)
+        # A root-owned opt-in takes priority over the preserved Windows marker.
+        # Neither the VM disk nor the Chrome home is visible to Firefox.
+        if self.firefox.is_symlink():
+            raise RuntimeError("Firefox 镜像配置异常")
+        native = self.firefox.exists()
+        desktop_image, home = image, self.home
+        if native:
+            desktop_image = self.firefox.read_text().strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", desktop_image):
+                raise RuntimeError("Firefox 镜像配置异常")
+            home = self.home.parent / "firefox-home"
+        guest = None if native else self._guest()
+        _directory(home, owned=True)
         _directory(self.tmp.parent)
         _directory(self.tmp)
         _directory(self.proxy.parent, owned=True)
@@ -291,8 +307,8 @@ class _Desktop:
         while control == viewer:
             viewer = secrets.token_urlsafe(6)
         use_link = not guest and self.enable_link.is_file()
-        _write_secret(self.tmp / "desktop.json", {"passwords": [control, viewer], "ua": ua,
-                                                  "private_link": use_link})
+        _write_secret(self.tmp / "desktop.json", {"passwords": [control, viewer], "ua": "" if native else ua,
+                                                  "private_link": use_link, "native_firefox": native})
         _write_secret(self.tmp / "relay.json", proxy)
         # The host-network relay listens on a single per-profile Unix socket,
         # not on TCP. Its only upstream is the enrolled proxy, never a website.
@@ -319,13 +335,13 @@ class _Desktop:
             ], "python3", "/opt/pilot/desktop.py")
             return
         binds = [
-            (self.home, "/home/browser", False), (self.vnc.parent, "/desktop", False),
+            (home, "/home/browser", False), (self.vnc.parent, "/desktop", False),
             (self.proxy.parent, "/egress", True),
             (self.tmp / "desktop.json", "/config/desktop.json", True),
         ]
-        if use_link:
+        if use_link and not native:
             binds.append((SECCOMP.with_name("desktop.py"), "/opt/browser/desktop.py", True))
-        desktop = self._run("chrome", image, "none", binds, [
+        desktop = self._run("chrome", desktop_image, "none", binds, [
             # Retain headroom for parallel tabs and the local fallback.
             "--security-opt", f"seccomp={SECCOMP}", "--pids-limit", "768",
             "--memory", os.getenv("BROWSER_NODE_MAX_MEMORY", "1536m"),
