@@ -1,6 +1,6 @@
 --- a/site/material-product-picker.js
 +++ b/site/material-product-picker.js
-@@ -2,6 +2,48 @@
+@@ -2,6 +2,52 @@
    "use strict";
    const known = ["Dramawave", "Moboreels", "Moboshort"];
    const labels = { Dramawave: "DramaWave", Moboreels: "MoboReels", Moboshort: "MoboShort" };
@@ -18,6 +18,10 @@
 +    const code = (x?'{{url}}\n':'')+'{{drama_name}}\n{{desc}}\n#NetShort';
 +    const active = input.checked;
 +    hint.hidden = !active;
++    hint.nextElementSibling.style.display=active?'none':'';
++    document.querySelectorAll('[data-mobo-launch-clock]').forEach(el=>{el.style.display=active?'none':'';});
++    if (!x) document.getElementById('dataSource').nextElementSibling.textContent=active
++      ? '使用麦芽成片的正式入库回执匹配原剧。' : '固定使用素材来源 6，按上方配置的素材产品筛选。';
 +    if (!field) return;
 +    if (active && field.dataset.maiya !== 'yes') {
 +      field.dataset.restore = saved || field.value===code ? field.defaultValue : field.value;
@@ -49,7 +53,7 @@
    function render(config = {}) {
      const root = document.getElementById("materialProducts");
      const values = Array.isArray(config.material_products)
-@@ -9,6 +51,7 @@
+@@ -9,6 +55,7 @@
      const selected = new Set(values.map(value => String(value).trim().toLowerCase()));
      const options = root.dataset.sourceOption === "true" ? [...known, "DramawaveSource"] : [...known];
      if (root.dataset.socialMobo === "true") options.push("社媒moboreel");
@@ -57,7 +61,7 @@
      values.forEach(value => {
        if (!options.some(option => option.toLowerCase() === String(value).toLowerCase())) options.push(String(value));
      });
-@@ -27,6 +70,10 @@
+@@ -27,6 +74,10 @@
        label.append(input, text);
        root.append(label);
      });

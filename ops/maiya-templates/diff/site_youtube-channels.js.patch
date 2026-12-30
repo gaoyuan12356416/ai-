@@ -1,6 +1,6 @@
 --- a/site/youtube-channels.js
 +++ b/site/youtube-channels.js
-@@ -5,6 +5,20 @@
+@@ -5,6 +5,21 @@
    const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
    const time = value => value ? new Date(value).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '—';
    let auth, rows = [], editor = null, serial = 0, timer, polls = 0;
@@ -10,6 +10,7 @@
 +    for (const f of ['title','description','comment']) $('#template-'+f).closest('.field').style.display=selected?'none':'';
 +    $('#template-language').required=selected;
 +    $('#template-cover_requirements').required=selected;
++    $('#template-cover_requirements').closest('.field').querySelector('.optional-label').textContent=selected?'必填 · 最多 2000 字':'选填 · 最多 2000 字';
 +    if (selected && !$('#template-cover_requirements').value.trim()) {
 +      $('#template-cover_requirements').value='参考原剧封面，保留人物外貌和服装，突出主角关系与冲突。使用横版近景、清晰表情，不添加文字、标志或水印。';
 +      $('#template-cover_requirements').dataset.auto=$('#template-cover_requirements').value;
@@ -21,7 +22,7 @@
    async function api(path, options = {}) {
      const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), path.includes('pool/') || path.startsWith('/channel-list/') || path.endsWith('/profile') ? 60000 : 12000);
      try {
-@@ -97,7 +111,7 @@
+@@ -97,7 +112,7 @@
          <td>${esc(r.language_label || '未设置语种')}</td>
          <td><span class="badge badge-${r.eligible?'green':r.auth_status==='blocked'?'red':'amber'}">${status}</span><span class="channel-meta">${esc(r.reason)}</span><span class="channel-meta">${esc(time(r.checked_at))}</span></td>
          <td>${r.comment_eligible?'已授权':r.auth_status==='verified'?'未授权':'待核实'}</td>
@@ -30,7 +31,7 @@
          <td>${esc(t.updated_by_name || t.updated_by || '—')}<span class="channel-meta">${esc(time(t.updated_at))}</span></td>
          <td>${showingDeleted?'—':shared.column(r,false)}</td><td>${showingDeleted?'—':shared.column(r,true)}</td>
          <td>${pool.summary(r.pool)}</td><td><div class="yp-actions">${actions}</div></td></tr>`;
-@@ -147,6 +161,8 @@
+@@ -147,6 +162,8 @@
        if (editor !== current || current.request !== request) return;
        if (!result.template || result.template.channel_id !== current.channel.channel_id || fields.some(f => typeof result.template[f + '_template'] !== 'string' && !(f === 'cover_requirements' && result.template[f + '_template'] === undefined))) throw new Error('频道身份或模板已变化，请关闭后刷新列表');
        current.template = result.template;
@@ -39,7 +40,7 @@
        $('#template-production').value = current.template.production_template || '';
        const language = $('#template-language');
        language.querySelector('option[data-legacy]')?.remove();
-@@ -160,7 +176,7 @@
+@@ -160,7 +177,7 @@
        language.value = saved;
        fields.forEach(f => { $('#template-' + f).value = current.template[f + '_template'] || ''; });
        $('#template-fields').disabled = false; $('#save-template').disabled = false;
@@ -48,7 +49,7 @@
      } catch (error) { if (editor === current) { editorMessage(error.message,true); $('#reload-template').hidden = false; } }
      finally { if (editor === current && current.request === request) current.loading = false; }
    }
-@@ -174,7 +190,7 @@
+@@ -174,7 +191,7 @@
    async function save(event) {
      event.preventDefault(); const current = editor;
      if (!current || current.loading || current.saving || !current.template) return;
