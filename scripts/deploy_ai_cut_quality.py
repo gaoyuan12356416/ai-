@@ -1,4 +1,4 @@
-"""Stage material product metadata, then activate the grouped GET-only report."""
+"""Stage verified DramaWave publications, then activate the grouped GET-only report."""
 import argparse
 import hashlib
 import json
@@ -11,14 +11,16 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = '67f44bce81092da5918e875eeb064aede5f0c879'
+BASE = 'd32055c2afd62606f584502e0ced826ab26fed34'
 BACKUP = ROOT.parent / 'backup'
 REPORT = Path('/opt/social-material-effects/current/features/social_material_effects')
-PATHS = {'report': REPORT, 'main': Path('/root/drama_material_service/static'),
+PATHS = {'unit': Path('/etc/systemd/system'), 'report': REPORT, 'main': Path('/root/drama_material_service/static'),
          'web': Path('/usr/share/nginx/html')}
-MODULES = ('ai_source.py','ai_report.py')
+UNIT = 'ai-cut-effects-refresh.service'
+MODULES = ('ai_dramawave.py','ai_source.py','ai_report.py')
 ASSETS = ('ai-cut-effects.css','ai-cut-effects.js','x-material-effects.html')
-NEW = ()
+NEW = ('ai_dramawave.py',)
+COLLECTOR = (UNIT, 'ai_dramawave.py', 'ai_source.py')
 SERVICE = 'social-material-effects-report.service'
 
 
@@ -32,6 +34,8 @@ def git(*args):
 
 
 def source(name):
+    if name==UNIT:
+        return 'deploy/'+name
     return ('features/social_material_effects/' if name in MODULES else 'static/') + name
 
 
@@ -47,7 +51,7 @@ def current(path):
 def plan():
     html = git('show','HEAD:static/x-material-effects.html')
     for lane, folder in PATHS.items():
-        for name in MODULES if lane=='report' else ASSETS:
+        for name in {'unit':(UNIT,), 'report':MODULES}.get(lane, ASSETS):
             key = source(name)
             after = digest(git('show','HEAD:'+key))
             before = None if name in NEW else digest(git('show',BASE+':'+key))
@@ -96,13 +100,17 @@ def restart():
 
 def restore(rows):
     changed = False
+    reload_unit = False
     conflicts = []
     for r in reversed(rows):
         try:
-            if switch(r,True) and r['name']=='ai_report.py':
-                changed = True
+            if switch(r,True):
+                changed |= r['name']=='ai_report.py'
+                reload_unit |= r['name']==UNIT
         except RuntimeError as err:
             conflicts.append(str(err))
+    if reload_unit:
+        subprocess.run(['systemctl','daemon-reload'],check=True)
     if changed:
         restart()
     require(not conflicts,conflicts)
@@ -123,7 +131,15 @@ def run(action):
                 shutil.copy2(PATHS[r['lane']]/r['name'],copy)
                 require(current(copy)==r['before'],copy)
             record.write_text(json.dumps(dict(commit=commit, report=str(REPORT.resolve()), files=rows),indent=2))
-            switch(rows[0])  # The next snapshot includes material products on verified posts.
+            try:
+                for row in rows:
+                    if row['name'] in COLLECTOR:
+                        switch(row)
+                        if row['name']==UNIT:
+                            subprocess.run(['systemctl','daemon-reload'],check=True)
+            except Exception:
+                restore(rows)
+                raise
     else:
         meta=json.loads(record.read_text())
         require(meta['commit']==commit and meta['report']==str(REPORT.resolve()),'Check release paths')
@@ -133,10 +149,12 @@ def run(action):
         if action=='activate':
             snapshot=json.loads(Path('/mnt/data-disk/ai-cut-effects/report.json').read_bytes())
             require(snapshot.get('control_scope')=='recommended_drama_hit' and
-                    all('product' in p for p in snapshot['posts']), 'Await updated snapshot')
+                    'dramawave' in snapshot, 'Await updated snapshot')
             try:
-                require(current(REPORT/'ai_source.py')==rows[0]['after'],'Collector changed')
-                for row in rows[1:]:
+                for row in rows:
+                    if row['name'] in COLLECTOR:
+                        require(current(PATHS[row['lane']]/row['name'])==row['after'],'Collector changed')
+                        continue
                     installed = switch(row)
                     if installed and row['name']=='ai_report.py':
                         restart()

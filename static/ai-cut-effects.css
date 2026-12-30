@@ -124,6 +124,10 @@
 #cutByMetric { display: none; }
 #cutOverview td { font-size: 14px; font-weight: 550; }
 #cutOverview .cut-ai > * { background: #f1f6ff; color: #17459d; }
+#cutOverview .cut-dw > * { background: #eefaf7; color: #08604d; }
+.cut-report .analytics-table .cut-dw i { background: #129979; }
+#cutCatalog:not([hidden]) { display: flex; align-items: center; gap: 9px; color: #536783; font-size: 13px; }
+#cutCatalog select { border: 1px solid #dce4ef; border-radius: 8px; height: 38px; padding: 0 12px; background: white; color: var(--ink); }
 #cutOverview .cut-delta > * { font-size: 12px; color: #536783; padding-block: 8px; }
 #cutOverview.cut-grouped th[scope=rowgroup] {
   color: var(--ink); background: #fff; font-weight: 600;
@@ -175,7 +179,8 @@
   #cutTable th:first-child :is(span,small) { max-width: clamp(116px, 37cqi, 172px); }
   #cutTable tbody th:first-child small { white-space: normal; overflow-wrap: anywhere; }
   #cutTable .cut-empty { padding: 18px 12px; }
-  #cutOverview:not(.cut-grouped) { display: none; }
+  #cutOverview:not(.cut-grouped):not(.cut-multi) { display: none; }
+  #cutOverview.cut-multi th[scope=row] { max-width: 116px; white-space: normal; }
   #cutOverview.cut-grouped :is(th,td) { font-size: 12px; padding: 9px 7px; }
   #cutOverview.cut-grouped th[scope=row] { min-width: 98px; max-width: 108px; white-space: normal; }
   #cutOverview.cut-grouped th[scope=rowgroup] { max-width: 118px; }

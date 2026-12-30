@@ -399,10 +399,20 @@ def collect(directory):
         p['title'] = p['title'] or p['story']
         del p['post']
         selected.append(p)
+    try:
+        if __package__:
+            from . import ai_dramawave
+        else:
+            import ai_dramawave
+        dw = ai_dramawave.collect(DISK,reader,start,end)
+    except Exception as exc:
+        print('DramaWave report unavailable',type(exc).__name__,flush=True)
+        dw = dict(posts=[],editions={},issues=['unavailable'],through={},metrics={})
+    print('DramaWave AI',len(dw['posts']),'posts,',len(dw['editions']),'materials, issues',dw['issues'],flush=True)
     snapshot = dict(version=1, control_scope="recommended_drama_hit", start=start,end=end,created=datetime.now(BJ).isoformat(),
                     metrics=generated, coverage=coverage, orders=cached['orders'],ads=cached['ads'],
                     financial=cached['created'], sync=cached['sync'],degraded=degraded,
-                    posts=selected, shared=shared, conflicts=conflicts,
+                    posts=selected, shared=shared, conflicts=conflicts, dramawave=dw,
                     editions={mid:v[1] for mid,v in editions.items()})
     write(directory/'report.json',snapshot)
     print('AI comparison',snapshot['created'],len(selected),'posts,',len(editions),'creative IDs,',
