@@ -79,7 +79,7 @@ def desktop(image, egress):
     raise RuntimeError("Test Firefox failed to start")
 
 
-def media(address, port, fps, active):
+def media(address, port, fps, active, adaptive):
     if docker("inspect", "-f", '{{index .Config.Labels "ai.display.trial"}}', LAB) != str(work):
         raise RuntimeError("No trial desktop")
     remove(RTC)
@@ -110,6 +110,14 @@ NEKO_WEBRTC_{mode}={port}
                                     "buffer-initial-size": "6144", "buffer-optimal-size": "9216",
                                     "keyframe-max-dist": "60", "min-quantizer": "4", "max-quantizer": "20"}}
         }
+        # Optional motion test. Permit stronger quantization to limit bursts
+        # on a congested link, at the cost of some image detail.
+        if adaptive:
+            pipeline["main"]["gst_params"].update({
+                "target-bitrate": "900000", "max-quantizer": "56",
+                "buffer-size": "500", "buffer-initial-size": "160",
+                "buffer-optimal-size": "240", "cpu-used": "6",
+            })
         with env.open("a") as stream:
             print("NEKO_CAPTURE_VIDEO_PIPELINES=" + json.dumps(pipeline), file=stream)
     publish = ["-p", f"{port}:{port}/udp"] if public else []
@@ -164,6 +172,7 @@ if __name__ == "__main__":
     cli.add_argument("--active", action="store_true", help="Let both peers perform ICE connectivity checks")
     cli.add_argument("--port", type=int, default=54872)
     cli.add_argument("--fps", type=int, choices=(30, 60), default=30)
+    cli.add_argument("--adaptive", action="store_true", help="Limit VP8 bursts in the 60 fps trial")
     args = cli.parse_args()
     os.umask(0o077)
     work = args.work.resolve(strict=True)
@@ -172,7 +181,7 @@ if __name__ == "__main__":
     if args.action == "start":
         desktop(args.image, args.egress.resolve(strict=True))
     if args.action in ("start", "media"):
-        media(args.ip, args.port, args.fps, args.active)
+        media(args.ip, args.port, args.fps, args.active, args.adaptive)
     if args.action == "pipe":
         pipe()
     if args.action == "stop":
