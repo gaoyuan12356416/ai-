@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -47,6 +47,36 @@ class PoolTests(unittest.TestCase):
     def test_default_remains_local(self):
         with patch.dict(os.environ, BROWSER_POOL_CONFIG=""):
             self.assertIsInstance(pool.configured_runtime(self.root / "new"), pool.Runtime)
+
+    def test_managed_exit_uses_live_binding_and_keeps_secrets_local(self):
+        from features.browser_identities.hk_link import ExitServer
+        p = self.runtime
+        remote = Mock(managed_exit=True, direct=True)
+        remote.call.return_value = dict(result=dict(profile_id="a", state="running"))
+        p.workers["remote"] = ("HK", 3, remote)
+        with p._db() as db:
+            db.execute("INSERT INTO placement VALUES('a','remote','store','stopped')")
+        p.local.is_firefox_pilot = lambda pid: pid == "a"
+        p.ensure({"id": "a", "ua": "sample"}, dict(PROXY, password="private"))
+        remote.call.assert_called_once_with("ensure", id="a", storage_id="store",
+                                            ua="sample", firefox=True)
+        self.assertEqual(p.display_route("a"), ("HK", True))
+        with patch("features.browser_identities.hk_link.tls_context"):
+            relay = ExitServer(p, Mock(), dict(tls={}, exit_port=19781))
+        profile = dict(proxy_id="approved", desired="running")
+        relay.store.runtime_config.return_value = profile, dict(PROXY, id="approved")
+        with patch("features.browser_identities.hk_link.check_peer") as check:
+            self.assertEqual(relay.proxy("a", "store", None)["port"], PROXY["port"])
+            check.assert_called_once_with(None, remote.pin)
+            for pid, storage in [("other", "store"), ("a", "wrong")]:
+                with self.assertRaises(PermissionError):
+                    relay.proxy(pid, storage, None)
+            profile.update(desired="stopped")
+            with self.assertRaises(PermissionError):
+                relay.proxy("a", "store", None)
+            profile.update(desired="running", proxy_id="changed")
+            with self.assertRaises(PermissionError):
+                relay.proxy("a", "store", None)
 
     def test_capacity_is_concurrent_not_lifetime(self):
         pool1 = self.runtime

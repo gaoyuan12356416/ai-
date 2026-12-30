@@ -28,7 +28,7 @@ const stateTag = p => tag(states[p.state] || p.state, p.state === "running" ? "g
 const reqTag = r => tag(requestStates[r.status] || r.status, r.status === "pending" ? "amber" : r.status === "approved" ? "good" : "");
 const engine = p => p?.firefox_pilot ? "Firefox" : p?.windows_pilot ? "Windows" : "Chrome";
 const identity = p => `<div class="identity"><span class="cc" data-country="${esc(p.country)}">${esc(p.country)}</span>
-  <div><strong>${esc(p.name)}</strong>${small(country(p.country) + (p.firefox_pilot ? " · Linux Firefox" : p.windows_pilot ? " · Windows 测试" : "") + " · " + (p.idle_minutes ? `空闲 ${p.idle_minutes} 分钟` : "常驻"))}</div></div>`;
+  <div><strong>${esc(p.name)}</strong>${small([country(p.country),p.runtime_node && p.runtime_node+"节点",engine(p),p.idle_minutes ? `空闲 ${p.idle_minutes} 分钟` : "常驻"].filter(Boolean).join(" · "))}</div></div>`;
 function table(headers, rows, responsive = true) {
   return `<div class="panel table-wrap ${responsive ? "responsive" : ""}"><table><thead><tr>${headers.map(h =>
     `<th scope="col">${h === "操作" ? '<span class="right">操作</span>' : esc(h)}</th>`).join("")}</tr></thead>
@@ -479,6 +479,7 @@ function disconnect() {
       old.rfb.viewOnly = true;
       if (old.socket?.readyState === WebSocket.OPEN) old.rfb.disconnect();
     }
+    old.peer?.close();
     old.socket?.close();
   }
   if (clipboardTarget) closeModal();
@@ -505,7 +506,7 @@ function updateControl(s, status) {
   const other = status.controller;
   const label = control ? "你正在操作" + (status.viewers ? ` · ${status.viewers} 路旁观` : "") :
     other ? `只读查看 · ${other} 正在操作` : "只读查看 · 当前无人控制";
-  const text = control ? label + (s.windows ? " · Windows 冷启动较慢，请等待 Firefox 自动打开，粘贴仅支持单行英文、数字和常用符号" : " · 点选远程输入框后按 " + pasteShortcut + " 粘贴") : label;
+  const text = (s.route ? s.route+" · " : "") + label + (control ? (s.windows ? " · Windows 冷启动较慢，请等待 Firefox 自动打开，粘贴仅支持单行英文、数字和常用符号" : " · 点选远程输入框后按 " + pasteShortcut + " 粘贴") : "");
   if ($("controlText").textContent === text) return;
   $("controlText").textContent = text;
   $("controlState").className = `between info ${control?"good":"amber"}`;
@@ -528,6 +529,29 @@ async function pollControl(s) {
   } catch (error) { streamFailure(s,error.message); }
   finally { s.checking = false; }
 }
+async function desktopOffer(s) {
+  try {
+    const pc = s.peer = new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+    const channel = pc.createDataChannel("desktop",{ordered:true,negotiated:true,id:0});
+    channel.binaryType = "arraybuffer";
+    const gathered = new Promise(done=>{
+      const timer = setTimeout(done,2500);
+      pc.onicecandidate = ({candidate})=>{
+        if (!candidate || candidate.type==="srflx") {
+          clearTimeout(timer);
+          done();
+        }
+      };
+    });
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered;
+    const offer = pc.localDescription.sdp;
+    if (isLive(s) && offer.length<=12288 && / typ srflx\b/.test(offer)) return {channel,offer};
+  } catch { /* Relay remains available when WebRTC is unsupported. */ }
+  s.peer?.close();
+  s.peer = null;
+  return null;
+}
 async function connect(action, prior) {
   const item = find(data.profiles, activeId);
   const s = {id:activeId,page,mode:"view",prior,windows:!!item?.windows_pilot};
@@ -541,7 +565,7 @@ async function connect(action, prior) {
     const {default:RFB} = await import("/browser-client/core/rfb.js");
     if (!isLive(s)) return;
     clearTimeout(s.timer);
-    s.timer = setTimeout(()=>streamFailure(s,"画面连接超时，请重新连接。"),25000);
+    s.timer = setTimeout(()=>streamFailure(s,"画面连接超时，请重新连接。"),35000);
     const grant = await api(profilePath(s.id)+"/connections","POST",{
       action, version:prior?.version, connection_id:prior?.connection_id
     });
@@ -556,18 +580,20 @@ async function connect(action, prior) {
     socketURL.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = s.socket = new WebSocket(socketURL,["binary"]);
     socket.binaryType = "arraybuffer";
-    socket.addEventListener("open",()=>{
-      if (!isLive(s)) return socket.close();
+    const direct = grant.direct_display && window.RTCPeerConnection ? desktopOffer(s) : null;
+    const attach = transport=>{
+      if (!isLive(s)) return;
       try {
-        socket.send(JSON.stringify({ticket:grant.ticket}));
+        s.transport = transport;
+        s.route = (grant.runtime_node || "") + (transport===socket ? "后台转发" : "直连");
         $("screen").replaceChildren();
-        const rfb = s.rfb = new RFB($("screen"),socket,{shared:true});
+        const rfb = s.rfb = new RFB($("screen"),transport,{shared:true});
         applyQuality(rfb);
         rfb.scaleViewport = true;
         rfb.resizeSession = false;
         rfb.viewOnly = s.mode !== "control";
         rfb.addEventListener("connect",()=>{
-          if (!isLive(s)) return;
+          if (!isLive(s) || s.rfb!==rfb) return;
           clearTimeout(s.timer);
           s.ready = true;
           s.poll = setInterval(()=>pollControl(s),4000);
@@ -576,6 +602,38 @@ async function connect(action, prior) {
         });
         rfb.addEventListener("credentialsrequired",()=>streamFailure(s,"网关未完成远端身份验证。"));
       } catch (error) { streamFailure(s,error.message); }
+    };
+    socket.addEventListener("open",async()=>{
+      const rtc = await direct;
+      if (!isLive(s) || socket.readyState!==WebSocket.OPEN) return socket.close();
+      socket.send(JSON.stringify({ticket:grant.ticket,offer:rtc?.offer}));
+      if (!rtc) return attach(socket);
+      const {channel} = rtc;
+      channel.addEventListener("open",()=>{
+        if (!isLive(s) || !s.peer) return;
+        attach(channel);
+        if (isLive(s) && channel.readyState==="open") channel.send("ready");
+      },{once:true});
+      channel.addEventListener("close",()=>{
+        if (isLive(s) && s.ready && s.transport===channel) socket.close();
+      });
+      const signal = async event=>{
+        if (!isLive(s) || typeof event.data!=="string") return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.relay) {
+            socket.removeEventListener("message",signal);
+            s.transport = null;
+            s.rfb?.disconnect();
+            s.peer?.close();
+            s.peer = null;
+            attach(socket);
+          } else if (msg.answer) {
+            await s.peer.setRemoteDescription({type:"answer",sdp:msg.answer});
+          }
+        } catch { s.peer?.close(); } // The manager switches to relay on failed negotiation.
+      };
+      socket.addEventListener("message",signal);
     },{once:true});
     socket.addEventListener("close",()=>{
       if (!isLive(s)) return;
@@ -589,6 +647,7 @@ async function connect(action, prior) {
 }
 function disposePrior(s) {
   if (s.socket?.readyState === WebSocket.OPEN) s.rfb?.disconnect();
+  s.peer?.close();
   s.socket?.close();
   s.rfb = s.socket = null;
 }
@@ -646,7 +705,7 @@ async function showViewer(id,action) {
       x===activeId?"selected":"",x===activeId)).join("")}</div>
       <select id="switchProfile" aria-label="切换身份">${available.map(p=>opt(p.id,p.name+" · "+country(p.country),activeId)).join("")}</select></div>`}
     <div class="between">${identity(item)}<div class="grow">${esc(item.exit_ip||"待核实")} · ${esc(item.proxy_name||"未分配")}
-      ${small(item.firefox_pilot ? "原生 Firefox ESR · 独立测试资料" : item.windows_pilot ? "Windows Server 2022 评估版 · Firefox ESR · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
+      ${small(item.firefox_pilot ? "Linux · Firefox ESR" : item.windows_pilot ? "Windows Server 2022 评估版 · Firefox ESR · 独立测试资料" : item.ua || "Chrome 默认 UA")}</div>
       ${row(standalone?"":link(item),button("全屏","fullscreen"),button("断开画面","detach"),button(item.windows_pilot?"关闭 Windows":"停止 " + engine(item),"stop",item.id,"danger"))}
     </div>
     <div class="between info" id="controlState"><b id="controlText" role="status">正在读取实例…</b><div id="controls"></div></div>
@@ -669,7 +728,8 @@ function detach() {
 }
 function canPaste(s) {
   return s?.ready && isLive(s) && !document.hidden && s.mode==="control" &&
-    !s.rfb.viewOnly && s.socket.readyState===WebSocket.OPEN;
+    !s.rfb.viewOnly && s.socket.readyState===WebSocket.OPEN &&
+    (s.transport===s.socket || s.transport?.readyState==="open");
 }
 function pasteShortcutDown(event) {
   if (!canPaste(stream) || event.altKey || event.isComposing) return;
@@ -722,7 +782,7 @@ function sendText(s,text) {
     packet[0] = 6;
     new DataView(packet.buffer).setUint32(4,text.length);
     new TextEncoder().encodeInto(text,packet.subarray(8));
-    s.socket.send(packet);
+    s.transport.send(packet);
   } else rfb.clipboardPasteFrom(text);
   rfb.focus({preventScroll:true});
   rfb.sendKey(0xffe3,"ControlLeft",true);

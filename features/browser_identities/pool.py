@@ -204,7 +204,8 @@ class Pool:
         return next(r for r in self.nodes() if r["id"] == node_id)
 
     def placement(self, pid):
-        with sqlite3.connect(self.root / "pool.sqlite3", timeout=4) as db:
+        from contextlib import closing
+        with closing(sqlite3.connect(self.root / "pool.sqlite3", timeout=4)) as db:
             db.row_factory = sqlite3.Row
             return db.execute("SELECT * FROM placement WHERE profile=?", (pid,)).fetchone()
 

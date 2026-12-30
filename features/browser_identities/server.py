@@ -128,7 +128,10 @@ class Manager:
             pid, action = profile_action.groups()
             profile = self.get_profile(actor, pid)
             if method == "POST" and action == "connections":
-                return web.json_response(self.gateway.issue(profile, actor, session, data))
+                route = getattr(self.runtime, "display_route", None)
+                node, direct = route(pid) if route else ("", False)
+                grant = self.gateway.issue(profile, actor, session, data)
+                return web.json_response(dict(grant, runtime_node=node, direct_display=direct))
             if method == "GET" and action == "control":
                 return web.json_response(self.gateway.status(pid, session, data.get("connection_id")))
             if method == "POST" and action == "stop":

@@ -82,7 +82,11 @@ async def direct(reader, writer, path, password, offer):
     async def serve():
         nonlocal desktop
         await pc.setRemoteDescription(RTCSessionDescription(sdp=offer, type="offer"))
-        await pc.setLocalDescription(await pc.createAnswer())
+        # Let the viewer initiate DTLS after it nominates the candidate pair.
+        # An active answer stalled at DTLS on the production Chrome/HK path.
+        answer = await pc.createAnswer()
+        await pc.setLocalDescription(RTCSessionDescription(
+            sdp=answer.sdp.replace("a=setup:active", "a=setup:passive"), type="answer"))
         writer.write(frame({"ok": True, "answer": public_sdp(pc.localDescription.sdp)}))
         await writer.drain()
         if await asyncio.wait_for(queue.get(), 7) != "ready":

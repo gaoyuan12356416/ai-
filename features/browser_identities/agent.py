@@ -103,10 +103,10 @@ class Worker:
                     if not request["view_only"]:
                         controlling = pid
                         previous = self.writers.get(pid)
+                        self.writers[pid] = asyncio.current_task()
                         if previous:
                             previous.cancel()
                             await asyncio.gather(previous, return_exceptions=True)
-                        self.writers[pid] = asyncio.current_task()
                     if op == "direct":
                         from .direct import direct
                         await direct(reader, writer, path, password, request["offer"])
