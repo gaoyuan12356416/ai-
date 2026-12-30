@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 WorkingDirectory=/opt/browser-identities-hk
-ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=/opt/browser-identities-hk/cfg/known_hosts -i /opt/browser-identities-hk/cfg/tunnel_key -R 127.0.0.1:19780:127.0.0.1:19780 -L 127.0.0.1:19781:127.0.0.1:19781 root@43.166.187.96
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=/opt/browser-identities-hk/cfg/known_hosts -i /opt/browser-identities-hk/cfg/tunnel_key -R 127.0.0.1:19780:127.0.0.1:19780 -L 127.0.0.1:19781:127.0.0.1:19781 ai-browser-link@43.166.187.96
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes
