@@ -51,7 +51,7 @@ def actor_for(q):
 
 def catalog(language='', mid='', actor=None):
     with STORE.db() as db:
-        rows=[dict(r) for r in db.execute("""SELECT b.*,m.snapshot FROM netshort_material_binding b
+        rows=[dict(r) for r in db.execute("""SELECT b.*,m.snapshot,m.version FROM netshort_material_binding b
               JOIN ai_youtube_final_material m ON m.task_id=b.task_id
               WHERE (?='' OR b.language=?) AND (?='' OR b.material_id=?)
               ORDER BY CAST(b.material_id AS INTEGER) DESC""",(language,language,mid,mid))]
@@ -73,7 +73,7 @@ def catalog(language='', mid='', actor=None):
             live={p['id']:p for p in present}
             for row in page:
                 try:
-                    item=json.loads(row['snapshot'])
+                    item=dict(json.loads(row['snapshot']),version=row['version'])
                     material=row['material_id']
                     req=item['request']
                     current=live.get(material)
