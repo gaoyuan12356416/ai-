@@ -12,6 +12,7 @@ from .runtime import check
 
 
 PRODUCTS = {
+    "netshort": (3731, "麦芽社媒素材"),
     "dramawave": (3214, "Drama-社媒专用素材"),
     "moboreels": (3642, "社媒moboreel"),
 }
@@ -23,6 +24,9 @@ def resolve_drama(catalog, product, key, country=""):
     check(isinstance(product, str) and product in PRODUCTS and isinstance(key, str) and key,
           "material_drama_required", "请选择成片所属的素材产品和原剧")
     values = decode_key(key, product)
+    if product == "netshort":
+        from clip_batches.netshort import library
+        return library().material(values, key)
     if product == "dramawave":
         condition = " AND ".join(
             name + "=" + literal(value)

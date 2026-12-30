@@ -7,8 +7,9 @@ from collections import defaultdict
 from ai_video_editing.catalog import LANGUAGES, literal, source_key
 from ai_video_editing.runtime import Fault, check
 from features.video_editing.material_source import ReadOnlyCatalog
+from . import netshort
 
-PRODUCTS = {1479: "dramawave", 3360: "moboreels", 2373: "moboreels", 3214: "dramawave", 3642: "moboreels"}
+PRODUCTS = {1479: "dramawave", 3360: "moboreels", 2373: "moboreels", 3214: "dramawave", 3642: "moboreels", 3731: "netshort"}
 LANGUAGE_NAMES = dict(
     zip(
         LANGUAGES.values(),
@@ -71,7 +72,8 @@ class Sources:
             f"SELECT JSON_OBJECT('id',id,'name',name) FROM {schema}.ads_apps_setting a "
             f"WHERE id IN ({ids}){condition} ORDER BY id"
         )
-        return [dict(p, id=int(p["id"]), catalog=PRODUCTS[int(p["id"])]) for p in products]
+        return [dict(p, id=int(p["id"]), catalog=PRODUCTS[int(p["id"])]) for p in products
+                if int(p["id"]) != 3731 or (netshort.permitted(actor) and p["name"] == netshort.NAME)]
 
     def product(self, actor, product_id):
         item = next((p for p in self.products(actor) if p["id"] == product_id), None)
@@ -117,6 +119,8 @@ class Sources:
     def _lookup(self, catalog, kind, ids, languages=()):
         # Use the indexed business code to resolve IDs first, then load exact
         # source metadata by content ID in bounded queries. Never expose URLs.
+        if catalog == "netshort":
+            return netshort.library().lookup(kind, ids)
         if catalog == "dramawave" and kind == "resource":
             return self._dw_resources(ids, languages)
         resources = defaultdict(set)
@@ -183,6 +187,8 @@ class Sources:
             if not lang or (allowed and lang not in allowed) or (cid, lang) in seen:
                 continue
             keys = [cid]
+            if catalog == "netshort":
+                keys += [row["locale"], row["series_code"]]
             if catalog == "dramawave":
                 keys += [str(row[k] or "") for k in ("app", "country", "language")]
             key = source_key(keys)
@@ -348,6 +354,9 @@ class Sources:
         item = next((v for v in versions if v["source_key"] == target["key"]), None)
         check(item and not item["error"], "changed", "剧集范围已改变或片源不可用，请检查后重试", 409)
         valid = set(item["episodes"])
+        if catalog == "netshort":
+            check(item["language"] == target["language"], "changed", "麦芽语种变化，请重新预览", 409)
+            valid &= {v["number"] for v in self.cat.episodes(catalog, target["key"], private=True, refresh=True)["items"]}
         if catalog == "moboreels":
             valid &= {v["number"] for v in self.cat.episodes(catalog, target["key"], refresh=True)["items"]}
         result = sorted(valid.intersection(target["episodes"]))

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261229-random1"></script>
+  <script defer src="/clip-batches.js?v=20261230-ns1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -155,8 +155,9 @@
           <legend>取片与数量</legend>
           <label class="field">素材产品<select required id="product"></select></label>
           <label class="field">来源剧库<select id="catalog" required>
-            <option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option>
+            <option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option><option value="netshort" disabled>麦芽 NetShort</option>
           </select></label>
+          <small class="full" id="nsHint" hidden>麦芽仅导入免费集。成片通过检查后自动存入【麦芽社媒素材】，不会发帖。</small>
           <label class="field">剧集范围<select id="episodes">
             <option value="free">仅免费集</option><option value="all">全部可用集</option>
           </select></label>

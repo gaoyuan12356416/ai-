@@ -83,7 +83,7 @@ def submit_rows(db, actor, body):
     )
     who, now = owner(actor), time.time()
     active = db.execute(
-        "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading')",
+        "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading','ns_queued','ns_downloading')",
         (who,),
     ).fetchone()[0]
     rows = []
@@ -100,10 +100,12 @@ def submit_rows(db, actor, body):
                 429,
             )
             active += 1
+            # The legacy editor reads the same queue but cannot resolve NetShort.
+            # Keep acquisition and recovery with batch workers. Ready assets remain shared.
             jid = ident("ci")
             db.execute(
-                "INSERT INTO catalog_imports(id,owner,product,source_key,episode,status,created,updated) VALUES(?,?,?,?,?,'queued',?,?)",
-                (jid, who, product, key, n, now, now),
+                "INSERT INTO catalog_imports(id,owner,product,source_key,episode,status,created,updated) VALUES(?,?,?,?,?,?,?,?)",
+                (jid, who, product, key, n, 'ns_queued' if product=='netshort' else 'queued', now, now),
             )
             previous = db.execute(
                 "SELECT * FROM catalog_imports WHERE id=?", (jid,)
@@ -134,12 +136,12 @@ def retry(rt, actor, jid):
             409,
         )
         active = db.execute(
-            "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading')",
+            "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading','ns_queued','ns_downloading')",
             (owner(actor),),
         ).fetchone()[0]
         check(active < queue_limit(owner(actor)), "catalog_queue_full", "导入队列已满", 429)
         db.execute(
-            "UPDATE catalog_imports SET status='queued',stage='queued',error='',attempts=0,bytes=0,total=0,speed=0,updated=? WHERE id=?",
+            "UPDATE catalog_imports SET status=CASE product WHEN 'netshort' THEN 'ns_queued' ELSE 'queued' END,stage='queued',error='',attempts=0,bytes=0,total=0,speed=0,updated=? WHERE id=?",
             (time.time(), jid),
         )
     return {"ok": True}
@@ -151,6 +153,8 @@ def next_import(db, now, batches, ranks, *, media=False):
     order = "clip_rank(owner,product,source_key,episode)," if ranks else ""
     eligible = ("product='dramawave' AND status='queued' AND attempts<2" if media else
                 "(status='queued' OR (status='downloading' AND expires<? AND attempts<3))")
+    if batches and not media:
+        eligible = "(status IN ('queued','ns_queued') OR (status IN ('downloading','ns_downloading') AND expires<? AND attempts<3))"
     args = () if media else (now,)
     return db.execute(
         f"""SELECT * FROM catalog_imports WHERE {eligible} AND (?=0 OR owner LIKE ?)
@@ -169,12 +173,15 @@ def claim(rt, *, batches=False):
                 "UPDATE catalog_imports SET status='failed',error='导入多次中断，请重试',updated=? WHERE status='downloading' AND expires<? AND attempts>=3",
                 (now, now),
             )
+        else:
+            db.execute("UPDATE catalog_imports SET status='failed',error='麦芽导入多次中断，请重试',updated=? "
+                       "WHERE status='ns_downloading' AND expires<? AND attempts>=3", (now, now))
         row = next_import(db, now, batches, ranks)
         if not row:
             return None
         lease = ident("clip" if batches else "lease")
         db.execute(
-            "UPDATE catalog_imports SET status='downloading',stage='resolving',lease=?,expires=?,attempts=attempts+1,updated=?,started=? WHERE id=?",
+            "UPDATE catalog_imports SET status=CASE product WHEN 'netshort' THEN 'ns_downloading' ELSE 'downloading' END,stage='resolving',lease=?,expires=?,attempts=attempts+1,updated=?,started=? WHERE id=?",
             (lease, now + 120, now, now, row["id"]),
         )
         return dict(row, lease=lease)
@@ -188,7 +195,7 @@ def progress(rt, job, count, total, title=""):
         if previous['speed'] and count >= previous['bytes']:
             speed = previous['speed']*.6+speed*.4
         changed = db.execute(
-            "UPDATE catalog_imports SET bytes=?,total=?,title=?,updated=?,expires=?,speed=?,stage='downloading' WHERE id=? AND lease=? AND status='downloading'",
+            "UPDATE catalog_imports SET bytes=?,total=?,title=?,updated=?,expires=?,speed=?,stage='downloading' WHERE id=? AND lease=? AND status IN ('downloading','ns_downloading')",
             (
                 count,
                 total,
@@ -292,7 +299,7 @@ def process(rt, catalog, job):
         while not done.wait(20):
             try:
                 with rt.db(True) as db:
-                    if not db.execute("UPDATE catalog_imports SET expires=? WHERE id=? AND lease=? AND status='downloading'",(time.time()+120,job['id'],job['lease'])).rowcount:
+                    if not db.execute("UPDATE catalog_imports SET expires=? WHERE id=? AND lease=? AND status IN ('downloading','ns_downloading')",(time.time()+120,job['id'],job['lease'])).rowcount:
                         return
             except Exception:
                 LOG.warning('Import heartbeat delayed %s',job['id'])

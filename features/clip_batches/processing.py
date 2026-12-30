@@ -275,6 +275,9 @@ class Coordinator:
         target, config, state, actor = [json.loads(row[k]) for k in ("target", "config", "state", "actor")]
         parent = config.get("edit_mode") == "parent_v1"
         if not target.get("verified"):
+            if target["catalog"] == "netshort":
+                from .netshort import authorize
+                actor = authorize(self.store.sources, actor)
             if parent:
                 from . import parent_video
                 ref = parent_video.get_source(self.rt, self.store.sources, actor, editor_actor(actor), target)
@@ -409,12 +412,16 @@ class Coordinator:
             409,
         )
         sources = self.store.sources
+        if target["catalog"] == "netshort":
+            from .netshort import authorize
+            check(config["product_id"] == 3731, "product", "麦芽入库产品不符", 409)
+            actor = authorize(sources, actor)
         product = sources.product(actor, config["product_id"])
         check(product["name"] == config["product_name"], "changed", "目标产品名称已变化，请核对", 409)
         drama = resolve_drama(sources.cat, target["catalog"], target["key"])
         drama.update(product_id=product["id"], target_name=product["name"])
         request = self.workflow.io.request(item, drama, actor)
-        if product["id"] not in (3214, 3642):
+        if product["id"] not in (3214, 3642, 3731):
             request["category"] = "fine cut"
         snapshot = dict(
             request=request,

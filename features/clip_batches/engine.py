@@ -42,7 +42,7 @@ def fill_import_slots(rt, actor, target, episodes):
     who = runtime.owner(actor)
     with rt.db(True) as db:
         active = db.execute(
-            "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading')",
+            "SELECT count(*) FROM catalog_imports WHERE owner=? AND status IN ('queued','downloading','ns_queued','ns_downloading')",
             (who,),
         ).fetchone()[0]
         limit = catalog_imports.queue_limit(who)

@@ -40,7 +40,7 @@ LANGUAGES = {
     21: "ms",
     22: "tr",
 }
-PRODUCTS = {"dramawave": "DramaWave", "moboreels": "MoboReels"}
+PRODUCTS = {"dramawave": "DramaWave", "moboreels": "MoboReels", "netshort": "麦芽 NetShort"}
 
 
 def literal(value):
@@ -61,7 +61,7 @@ def decode_key(value, product):
     try:
         values = json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
         assert isinstance(values, list) and len(values) == (
-            4 if product == "dramawave" else 1
+            4 if product == "dramawave" else 3 if product == "netshort" else 1
         )
         assert all(
             isinstance(v, str) and len(v) <= 160 and not any(ord(c) < 32 for c in v)
@@ -326,7 +326,10 @@ class Catalog:
 
     def _episodes(self, product, key, private=False):
         values = decode_key(key, product)
-        if product == "dramawave":
+        if product == "netshort":
+            from clip_batches.netshort import library
+            rows = library().episodes(values)
+        elif product == "dramawave":
             condition = " AND ".join(
                 k + "=" + literal(v)
                 for k, v in zip(("content_id", "app", "country", "language"), values)

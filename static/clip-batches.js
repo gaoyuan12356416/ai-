@@ -11,7 +11,7 @@
   const empty = (title, detail = '') => `<div class="empty"><strong>${esc(title)}</strong>${esc(detail)}</div>`;
   const link = id => '#task/' + encodeURIComponent(id);
   const urlFor = id => '/batches/' + encodeURIComponent(id);
-  const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels'};
+  const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels', netshort: '麦芽 NetShort'};
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
   const styleNames = {dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
   const isHighlight = t => t?.style === 'dw_highlight';
@@ -366,9 +366,27 @@
     const count = $('languages').querySelectorAll('[aria-pressed=true]').length;
     $('languageHint').textContent = count ? `已选 ${count} 种语言` : '未指定语言，将匹配所有可用语言。';
   }
+  function syncNetShort() {
+    const ns = $('product').value === '3731';
+    const dw = social({style:$('style').value});
+    $('nsHint').hidden = !ns;
+    for (const key of ['episodes','catalog','intake']) {
+      if (ns) $(key).disabled = true;
+      else if (!dw) $(key).disabled = false;
+    }
+    for (const opt of $('style').options) {
+      if (social({style:opt.value})) opt.disabled = ns || !state.options.products.some(p=>p.id===3214);
+    }
+    if (ns) {
+      $('episodes').value = 'free';
+      $('catalog').value = 'netshort';
+      $('intake').value = 'auto';
+    }
+  }
   function setProduct() {
     const p = state.options.products.find(item => item.id === Number($('product').value));
     if (p) $('catalog').value = p.catalog;
+    syncNetShort();
   }
   async function loadOptions() {
     if (state.options) return state.options;
@@ -402,6 +420,7 @@
       $('enabled').checked = t.enabled;
     }
     duration(t);
+    syncNetShort();
     refreshMode(!t);
     languageHint();
     message('editorError', products.length ? '' : '当前账号没有可用素材产品，请核对产品权限。');
@@ -434,7 +453,9 @@
     $('submit').hidden = true;
     $('quantity').textContent = '';
     message('orderError','');
-    if (isHighlight(state.order) && $('kind').value !== 'resource') {
+    if (state.order?.catalog === 'netshort') {
+      $('rows').placeholder = $('kind').value === 'drama' ? '1808055875428081665  1' : 'N003  1';
+    } else if (isHighlight(state.order) && $('kind').value !== 'resource') {
       $('rows').placeholder = ({drama: 'Znt43J3CkD  3', material: '9320574  2'})[$('kind').value] ||
         'Znt43J3CkD  3\n9320574  2';
     } else if (social(state.order)) {
@@ -460,6 +481,12 @@
     $('pasteHint').textContent = highlight ?
       '每行一个 ID，空格后填该剧条数，省略则用上方默认值。可混填剧 ID 和素材 ID。素材会追溯到原剧，同一剧目版本的条数会合并。' : dw ? '每行填一个 ID。单独指定条数时，在 ID 后加空格和数字，例如 38296 3。' :
       '每行一个 ID 和对应条数，支持用空格、逗号或制表符分隔。可直接粘贴表格中的两列。';
+    const ns = t.catalog === 'netshort';
+    $('kind').querySelector('[value=resource]').textContent = ns ? '麦芽剧目编号 · 匹配语言版本' : '资源 ID · 关联语言版本';
+    if (ns) {
+      $('rowsLabel').textContent = '麦芽短剧 ID 或剧目编号和条数';
+      $('pasteHint').textContent = '请选择对应类型，每行填写短剧 ID 或剧目编号，空格后填条数。请粘贴原始 19 位 ID，避免表格自动取整。';
+    }
     $('rows').value = '';
     $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t, !dw)}
       <small>${highlight ? '按每部剧的总条数制作' : t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配'} · ${t.languages?.length ? t.languages.map(x=>esc(language(x))).join('、') : '全部语言'}</small>`;
@@ -889,7 +916,7 @@
     };
     $('product').onchange = setProduct;
     $('mode').onchange = refreshMode;
-    $('style').onchange = () => duration();
+    $('style').onchange = () => { duration(); syncNetShort(); };
     $('languages').onclick = e => {
       const btn = e.target.closest('button[data-lang]');
       if (btn) btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));

@@ -56,7 +56,7 @@ def normalize(data):
         "请填写模板名称并选择素材产品",
     )
     for k, options in [
-        ("catalog", ("dramawave", "moboreels")),
+        ("catalog", ("dramawave", "moboreels", "netshort")),
         ("distribution", ("total", "each")),
         ("style", ("hook", "long", "dw_romance", "dw_highlight", recut_rank.STYLE)),
         ("mode", ("independent", "variant", "mixed")),
@@ -68,6 +68,11 @@ def normalize(data):
         "switch",
         "请检查模板状态及免费集选项",
     )
+    if config["catalog"] == "netshort" or config["product_id"] == 3731:
+        check(config["catalog"] == "netshort" and config["product_id"] == 3731,
+              "product", "麦芽剧库必须对应麦芽社媒素材产品 3731")
+        check(config["free_only"] and config["intake"] == "auto" and config["style"] in ("hook", "long"),
+              "config", "麦芽只取免费集，成片通过检查后自动入库")
     langs = config["languages"]
     check(
         isinstance(langs, list) and all(isinstance(x, str) and x in LANGUAGE_NAMES for x in langs),
@@ -309,6 +314,8 @@ class Store:
             draft = db.execute("SELECT * FROM drafts WHERE token=? AND owner=?", (token, who)).fetchone()
             check(draft and draft["expires"] > time.time(), "expired", "请重新预览剧集范围和数量", 409)
             config = json.loads(draft["template"])
+            if config["catalog"] == "netshort":
+                self.sources.product(actor, 3731)
             once = bool(recut and recut.get('manual') is True)
             self._template(db, actor, config["id"], config["version"], manual_recut=once)
             if once:

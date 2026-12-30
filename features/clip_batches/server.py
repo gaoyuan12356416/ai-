@@ -51,6 +51,7 @@ class Handler(EditorHandler):
             session = self._session() or {}
             actor = {k: str(session.get(k) or "") for k in ("user_id", "tenant_key", "name", "email")}
             actor["admin"] = platform.session_is_admin(session)
+            actor["netshort_library"] = platform.has_module_permission(session, "netshort_library")
             check(actor["user_id"], "identity", "请重新登录", 401)
             store = self.server.coordinator.store
             path = parsed.path[len(BASE) :]
