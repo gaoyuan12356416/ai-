@@ -76,6 +76,29 @@ class RomanceTest(unittest.TestCase):
         self.assertEqual(1, result["review_failed"])
         self.assertIsNone(result["hook"])
 
+    def test_motion_beats_inflated_kiss_scores_and_episode_diversity(self):
+        self.add(18, 10000, score=4)
+        self.add(18, 50000, score=4)
+        self.add(19, 24000, score=5, beat="interrupted")
+        self.screens["18"]["hooks"][0]["reason"] = "男方将她抱起放到桌沿，她环住他的肩。"
+        self.screens["18"]["hooks"][1]["reason"] = "她攥住对方衣领主动拉近，他回应。"
+        self.screens["19"]["hooks"][0].update(reason="两人捧脸拥吻被撞见，旁人惊呼。", movement="shift")
+        plans = self.plan()
+        self.assertEqual([(18, 10000), (18, 50000), (19, 24000)],
+                         [(int(u["clips"][0]["source_id"]), u["clips"][0]["start_ms"]) for u, _ in plans])
+
+    def test_reviewer_cannot_promote_a_kiss_with_a_label_or_a_negative(self):
+        row = dict(self.row, movement="shift", reason="捧脸持续热吻，没有抱起或换位。")
+        with patch.object(dw.story_edges, "boundaries", return_value={}), patch.object(
+                dw.story_edges, "snap", return_value=(0, 99999, [])):
+            hook = dw.opening(None, None, self.asset, row, 64, 300)
+            self.assertEqual(("kiss", 4), (hook["movement"], hook["score"]))
+            d = dict(row, reason="女子主动环住男子肩颈，男子抱着她向室内走去。")
+            self.assertEqual("shift", dw.opening(None, None, self.asset, d, 64, 300)["movement"])
+            self.assertIsNone(dw.opening(None, None, self.asset, dict(d, consent_ok=False), 64, 300))
+        self.assertEqual("draw", dw.movement(dict(reason="两人换了角度，他转向颈侧亲吻。")))
+        self.assertEqual("kiss", dw.movement(dict(reason="女子手搭在肩颈，两人持续拥吻。")))
+
     def test_close_events_make_three_distinct_stories_and_legacy_stamp_stays_used(self):
         self.add(19, 40000)
         self.add(19, 65000, beat="interrupted")

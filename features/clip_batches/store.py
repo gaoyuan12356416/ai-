@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ai_video_editing import youtube_material
 from ai_video_editing.runtime import check, packed, owner
-from .sources import LANGUAGE_NAMES
+from .sources import LANGUAGE_NAMES, PRODUCTS
 from . import netshort, recut_rank, recut_schedule, recap_board
 
 TZ = timezone(timedelta(hours=8))
@@ -72,8 +72,10 @@ def normalize(data):
     if config["catalog"] == "netshort" or config["product_id"] == 3731:
         check(config["catalog"] == "netshort" and config["product_id"] == 3731,
               "product", "麦芽剧库必须对应麦芽社媒素材产品 3731")
-        check(config["free_only"] and config["intake"] == "auto" and config["style"] in ("hook", "long"),
-              "config", "麦芽只取免费集，成片通过检查后自动入库")
+        check(config["free_only"], "config", "麦芽只取免费集")
+        if config["style"] != "dw_romance":
+            check(config["intake"] == "auto" and config["style"] in ("hook", "long"),
+                  "config", "麦芽爆点引流和连贯剧情通过检查后自动入库")
     if "boards" in data and data["boards"] != []:
         check(config["catalog"] == "netshort", "boards", "官网榜单仅适用于麦芽剧库")
         config.update(netshort.chart_settings(data["boards"], data.get("board_count", 1)))
@@ -97,9 +99,10 @@ def normalize(data):
         name = "剧情高光前置" if highlight else "亲密戏前置"
         pair = (config["product_id"], config["catalog"])
         check(
-            pair == (3214, "dramawave") or (highlight and pair == (3642, "moboreels")),
+            pair in ((3214, "dramawave"), (3642, "moboreels")) if highlight
+            else PRODUCTS.get(config["product_id"]) == config["catalog"],
             "product", "剧情高光前置请选择对应剧库的 DramaWave 或 MoboReels 社媒产品"
-            if highlight else "亲密戏前置仅支持 DramaWave 社媒产品",
+            if highlight else "亲密戏前置的来源剧库须与所选产品匹配",
         )
         check(
             config["mode"] == "independent" and config["intake"] == "review",

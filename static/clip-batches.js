@@ -355,13 +355,7 @@
       $('mode').value = 'independent';
       $('intake').value = 'review';
       if (!t) {
-        if (highlight) {
-          selectHighlightProduct();
-        } else {
-          $('product').value = '3214';
-          $('catalog').value = 'dramawave';
-        }
-        $('episodes').value = 'all';
+        if (highlight) selectHighlightProduct();
         if (!$('languages').querySelector('[aria-pressed=true]')) {
           $('languages').querySelectorAll('[data-lang]').forEach(b =>
             b.setAttribute('aria-pressed', String(highlight ? ['en','ja','ko'].includes(b.dataset.lang) : b.dataset.lang === 'en')));
@@ -436,12 +430,22 @@
     if (match) $('catalog').value = match.catalog;
   }
   function syncProductOptions() {
-    const ns = $('product').value === '3731';
     const highlight = $('style').value === 'dw_highlight';
     const romance = $('style').value === 'dw_romance';
     const pairs = highlightProducts();
     $('highlightProductHint').hidden = !highlight;
-    $('product').disabled = romance;
+    $('romanceProductHint').hidden = !romance;
+    if (romance) {
+      const products = state.options.products;
+      const current = products.find(p => p.id === Number($('product').value));
+      if (current) $('catalog').value = current.catalog;
+      else if (products.length === 1) {
+        $('product').value = products[0].id;
+        $('catalog').value = products[0].catalog;
+      }
+      $('intake').value = 'review';
+    }
+    const ns = $('product').value === '3731';
     $('catalog').disabled = ns || romance;
     for (const opt of $('product').options) {
       opt.disabled = highlight && !!opt.value && !pairs.some(p => p.id === Number(opt.value));
@@ -449,18 +453,19 @@
     for (const opt of $('catalog').options) {
       opt.disabled = opt.value === 'netshort' || (highlight && !pairs.some(p => p.catalog === opt.value));
     }
-    $('nsHint').hidden = $('templateBoards').hidden = !ns;
+    $('nsHint').hidden = !ns || romance;
+    $('templateBoards').hidden = !ns;
     $('templateBoards').querySelector('input[type=number]').disabled = !ns || $('templateBoards').querySelector('[data-settings]').hidden;
     $('episodes').disabled = ns || highlight;
     $('intake').disabled = ns || highlight || romance;
     for (const opt of $('style').options) {
       if (opt.value === 'dw_highlight') opt.disabled = ns || !pairs.length;
-      if (opt.value === 'dw_romance') opt.disabled = ns || $('catalog').value === 'moboreels' || !pairs.some(p => p.id === 3214);
+      if (opt.value === 'dw_romance') opt.disabled = !state.options.products.length;
     }
     if (ns) {
       $('episodes').value = 'free';
       $('catalog').value = 'netshort';
-      $('intake').value = 'auto';
+      $('intake').value = romance ? 'review' : 'auto';
     }
   }
   function setProduct() {
@@ -540,7 +545,9 @@
       const material = mobo ? '9425671  2' : '9320574  2';
       $('rows').placeholder = ({drama, material})[$('kind').value] || drama + '\n' + material;
     } else if (social(state.order)) {
-      $('rows').placeholder = $('kind').value === 'drama' ? 'Znt43J3CkD' : '38296';
+      $('rows').placeholder = state.order.catalog === 'moboreels'
+        ? ($('kind').value === 'resource' ? 'XEY468  2' : '159182322  2')
+        : ($('kind').value === 'drama' ? 'Znt43J3CkD' : '38296');
     } else {
       $('rows').placeholder = $('kind').value === 'drama' ? '123456  20\n123457  30' : 'XEY468  20\nXEY463  30';
     }

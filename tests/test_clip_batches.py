@@ -124,6 +124,35 @@ class Batches(unittest.TestCase):
         with self.assertRaises(Fault):
             self.call("/preview", request, self.other)
 
+    def test_romance_uses_product_catalog_and_review_across_all_products(self):
+        from clip_batches.sources import PRODUCTS
+        self.src.products = lambda actor: [dict(id=i, name=str(i), catalog=c) for i, c in PRODUCTS.items()]
+        for pid, catalog in PRODUCTS.items():
+            with self.subTest(product=pid):
+                spec = dict(self.cfg, product_id=pid, catalog=catalog, style="dw_romance",
+                            free_only=True, min_seconds=60, max_seconds=600, intake="review")
+                template = self.call("/templates", spec)
+                self.assertEqual((pid, catalog, "review"), tuple(template[k] for k in ("product_id", "catalog", "intake")))
+                example = dict(cid="1001", title="Series", lang=3, language="en", free=2,
+                               locale="en-US", series_code="R01", app="app", country="US", episodes="1,2,3")
+                self.src._lookup = Mock(side_effect=[{}, {"R01": [example]}])
+                draft = self.call("/preview", dict(template_id=template["id"], version=1, kind="auto",
+                                                 rows=[dict(id="R01", count=1)]))
+                self.assertEqual([(catalog, "drama"), (catalog, "resource")],
+                                 [call.args[:2] for call in self.src._lookup.call_args_list])
+                self.assertEqual(2, draft["items"][0]["episodes"])
+                for change in (dict(intake="auto"), dict(mode="mixed"),
+                               dict(catalog="moboreels" if catalog=="dramawave" else "dramawave")):
+                    with self.assertRaises(Fault):
+                        self.call("/templates", dict(spec, **change))
+                if catalog == "netshort":
+                    with self.assertRaises(Fault):
+                        self.call("/templates", dict(spec, free_only=False))
+        # An unassigned product cannot be selected by posting a valid pair manually.
+        self.src.products = lambda actor: []
+        with self.assertRaises(Fault):
+            self.call("/templates", dict(spec, product_id=2373, catalog="moboreels"))
+
     def test_mobo_highlight_keeps_product_and_resolves_only_its_own_materials(self):
         products = [dict(id=3642, name="社媒moboreel", catalog="moboreels")]
         self.src.products = lambda actor: products
@@ -135,7 +164,7 @@ class Batches(unittest.TestCase):
         self.assertEqual((3642, "moboreels", "社媒moboreel", False, ["zh-tw", "en"]),
                          tuple(paused[k] for k in ("product_id", "catalog", "product_name", "enabled", "languages")))
         products.append(dict(id=3214, name="Drama-社媒专用素材", catalog="dramawave"))
-        for change in (dict(catalog="dramawave"), dict(product_id=3214), dict(style="dw_romance")):
+        for change in (dict(catalog="dramawave"), dict(product_id=3214), dict(product_id=2373)):
             with self.assertRaises(Fault):
                 self.call("/templates", dict(spec, **change))
         template = self.call("/templates", dict(paused, enabled=True))

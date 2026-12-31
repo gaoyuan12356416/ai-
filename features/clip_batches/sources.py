@@ -308,7 +308,7 @@ class Sources:
                     config["catalog"], "drama" if auto else kind, ids, config["languages"]
                 )
                 if auto and not highlight:
-                    resources = self._lookup("dramawave", "resource", ids, config["languages"])
+                    resources = self._lookup(config["catalog"], "resource", ids, config["languages"])
             except Fault as exc:
                 for i in ids:
                     out.append(dict(id=i, error=exc.message, count=0))

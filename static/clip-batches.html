@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-voice130"></script>
+  <script defer src="/clip-batches.js?v=20261231-motion1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -252,6 +252,7 @@
             <option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option><option value="netshort" disabled>麦芽 NetShort</option>
           </select></label>
           <small class="full" id="nsHint" hidden>麦芽仅导入免费集。成片通过检查后自动存入【麦芽社媒素材】，不会发帖。</small>
+          <small class="full" id="romanceProductHint" hidden>剧库跟随所选产品。优先选择抱起、换位或主动拉近等有明确回应的动作，单纯热吻仅作备选。成片需人工审核。</small>
           <small class="full" id="highlightProductHint" hidden>剧情高光前置使用社媒产品。切换产品或剧库时，另一项会同步切换。</small>
           <div class="chart-picker full" id="templateBoards" hidden></div>
           <label class="field">剧集范围<select id="episodes">
@@ -275,7 +276,7 @@
           <small class="full" id="modeHint"></small>
           <label class="field">剪辑策略<select id="style">
             <option value="hook">爆点引流</option><option value="long">连贯剧情</option>
-            <option value="dw_romance">DramaWave · 亲密戏前置</option>
+            <option value="dw_romance">亲密戏前置</option>
             <option value="dw_highlight">剧情高光前置（3–5 秒）</option>
           </select></label>
           <div class="field">
@@ -318,7 +319,7 @@
           </div>
         </div>
         <label class="field">每个 ID 制作条数<input id="orderCount" type="number" min="1" step="1"></label>
-        <small id="romanceHint" class="full">可设 1–30 分钟，两端填相同数值可指定时长。逐集筛选成年角色的双向亲密戏，前置后回到连续剧情。独立片段不足时显示缺口。</small>
+        <small id="romanceHint" class="full">可设 1–30 分钟，两端相同可指定时长。优先选择成年角色自愿互动中有明显动作变化的镜头，仅有热吻时降权。前置后接连续剧情，片段不足时显示缺口。</small>
         <small id="highlightHint" class="full" hidden>从全剧选取 10–30 分钟的连贯剧情。先放本段最有悬念的 3–5 秒，再按原剧顺序讲清前因后果。独立片段不足时显示缺口。</small>
       </fieldset>
       <label class="field" for="kind">ID 类型
