@@ -83,6 +83,9 @@ def times(cfg, day):
 
 
 def pending(db, cfg, day):
+    if cfg.get('recut',{}).get('source')=='romance_catalog':
+        from .romance_daily import slot
+        return slot(db,cfg,day)
     used = {row[0] for row in db.execute('SELECT slot FROM recut_run WHERE template=? AND day=?',
                                         (cfg['id'], day.isoformat()))}
     return [(i, t) for i, t in times(cfg, day) if i not in used]

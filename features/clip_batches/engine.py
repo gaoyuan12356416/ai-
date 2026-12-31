@@ -230,6 +230,8 @@ def _plan(rt, actor, group, target, config, state):
                 stamp = hashes[spans[0]["source_id"]]
                 stamp = strategy.opening_key(stamp, spans[0])
                 ref["opening_ms"] = story_long.output_ms(spans[:1])
+                if config.get("recut",{}).get("source") == "romance_catalog":
+                    ref["action"] = dw_romance.movement(spans[0])
                 ref.update(
                     opening_hash=stamp,
                     body_frames=dw_romance.body_frames(spans[1:]),

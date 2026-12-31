@@ -9,6 +9,7 @@ from collections import Counter
 
 from ai_video_editing import catalog_imports, output_storage, source_jobs, youtube_material as delivery
 from ai_video_editing.runtime import check, owner, packed
+from . import romance_daily
 from ai_video_editing.youtube_material_io import MaterialIO, resolve_drama
 from .engine import Engine, _outputs
 
@@ -113,6 +114,7 @@ def batch_dto(db, batch, detail=True):
         pending_intake=0,
         unknown=0,
         intake_failed=0,
+        rejected=0,
     )
     active = []
     for row in db.execute("SELECT * FROM targets WHERE batch=? ORDER BY rowid", (bid,)):
@@ -156,7 +158,7 @@ def batch_dto(db, batch, detail=True):
                     error=row["error"],
                     outputs=outputs,
                     episodes=t["episodes"],
-                    can_retry=bool(
+                    can_retry=not romance_daily.active(config) and bool(
                         row["done"] and (failed or row["failures"] or (missing and state.get("skipped")))
                     ),
                 )
@@ -166,6 +168,8 @@ def batch_dto(db, batch, detail=True):
         stage = _stage_summary(active)
     elif counts["pending_intake"]:
         status, stage = "running", "核对入库进度"
+    elif counts["rejected"]:
+        status, stage = "partial", "自动复核未通过，已跳过不合格成片"
     elif counts["review"]:
         status, stage = "review", "待人工审核"
     elif counts["stored"] == counts["total"]:
@@ -367,13 +371,18 @@ class Coordinator:
         self.stop.wait(4)
         return True
 
-    def prepare(self):
+    def review_romance(self):
+        return self.prepare(romance=True)
+
+    def prepare(self, *, romance=False):
         with self.store.db() as db:
             row = db.execute(
                 """SELECT o.id,o.failures,b.actor,b.config,t.target FROM outputs o
                          JOIN targets t ON o.target=t.id JOIN batches b ON b.id=t.batch
-                         WHERE o.intake='pending' AND o.next_at<=? ORDER BY o.next_at,o.rowid LIMIT 1""",
-                (time.time(),),
+                         WHERE o.intake='pending' AND o.next_at<=?
+                           AND (COALESCE(json_extract(b.config,'$.recut.source'),'')='romance_catalog')=?
+                         ORDER BY o.next_at,o.rowid LIMIT 1""",
+                (time.time(),int(romance)),
             ).fetchone()
         if not row:
             return False
@@ -389,7 +398,8 @@ class Coordinator:
                 db.execute(
                     "UPDATE outputs SET intake=?,intake_error=?,next_at=?,failures=? WHERE id=? AND intake='pending'",
                     (
-                        "pending" if retry else "failed",
+                        "rejected" if romance and getattr(exc,"code","") == "romance_rejected"
+                        else ("pending" if retry else "failed"),
                         str(message)[:240],
                         time.time() + 15 * failures,
                         failures,
@@ -423,6 +433,10 @@ class Coordinator:
         check(product["name"] == config["product_name"], "changed", "目标产品名称已变化，请核对", 409)
         drama = resolve_drama(sources.cat, target["catalog"], target["key"])
         drama.update(product_id=product["id"], target_name=product["name"])
+        evidence = []
+        if romance_daily.active(config):
+            from .romance_review import inspect_task
+            evidence = [inspect_task(self.store, self.rt, tid, item, config)]
         request = self.workflow.io.request(item, drama, actor)
         if product["id"] not in (3214, 3642, 3731):
             request["category"] = "fine cut"
@@ -430,7 +444,7 @@ class Coordinator:
             request=request,
             drama=drama,
             size=output_storage.file_size(self.rt, tid),
-            evidence=[],
+            evidence=evidence,
             **{k: item[k] for k in ("width", "height", "duration_ms")}
         )
         cos = output_storage.record(self.rt, tid).get("_cos")
@@ -476,6 +490,7 @@ class Coordinator:
                 self.poll,
                 self.reconcile_renders,
                 self.prepare,
+                self.review_romance,
                 self.workflow.tick,
             )
         ]

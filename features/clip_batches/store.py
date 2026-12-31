@@ -12,7 +12,7 @@ from pathlib import Path
 from ai_video_editing import youtube_material
 from ai_video_editing.runtime import Fault, check, packed, owner
 from .sources import LANGUAGE_NAMES, PRODUCTS
-from . import netshort, recut_rank, recut_schedule, recap_board, automation
+from . import netshort, recut_rank, recut_schedule, recap_board, automation, romance_daily
 
 TZ = timezone(timedelta(hours=8))
 
@@ -109,10 +109,13 @@ def normalize(data):
             "product", "剧情高光前置请选择对应剧库的 DramaWave 或 MoboReels 社媒产品"
             if highlight else "亲密戏前置的来源剧库须与所选产品匹配",
         )
-        check(
-            config["mode"] == "independent" and config["intake"] == "review",
-            "config", f"{name}使用独立剪辑，成片需人工审核",
-        )
+        if romance_daily.active(data):
+            romance_daily.normalize(data, config)
+        else:
+            check(
+                config["mode"] == "independent" and config["intake"] == "review",
+                "config", f"{name}使用独立剪辑，成片需人工审核",
+            )
         if highlight:
             check(
                 not config["free_only"] and config["distribution"] == "total",
@@ -241,6 +244,8 @@ class Store:
                 product = self.sources.product(actor, config["product_id"])
         else:
             product = self.sources.product(actor, config["product_id"])
+        if tid and romance_daily.active(prior) != romance_daily.active(config):
+            check(False, "style", "自动亲密戏与手动剪辑请分别建计划")
         if tid and ("recut" in config or "recut" in prior):
             if {config["style"],prior["style"]} & {recap_board.STYLE,recut_rank.STYLE}:
                 check(config["style"] == prior["style"], "style", "请新建独立的剪辑计划")
@@ -331,7 +336,12 @@ class Store:
                 config["max_seconds"] = min(config["max_seconds"], int(dest.get("maximum") or 1800))
                 normalize(config)
         kind = data.get("kind")
-        if config["style"] == recap_board.STYLE:
+        if romance_daily.active(config):
+            check(scheduled, "scheduled", "自动亲密戏按计划选剧，请使用独立手动模板试剪")
+            items, config["board_summary"] = romance_daily.choose(self, config, datetime.now(TZ).date())
+            if not items:
+                return dict(token="", items=[], board_summary=config["board_summary"])
+        elif config["style"] == recap_board.STYLE:
             items, config["board_summary"] = recap_board.preview(self, config, datetime.now(TZ).date())
             if not items:
                 return dict(token="", items=[], board_summary=config["board_summary"])
@@ -402,13 +412,18 @@ class Store:
                 config['recut_once'] = True
             if "recut" in config and config["style"] != recut_rank.STYLE:
                 board_day = config["board_summary"]["day"] if config["style"]==recap_board.STYLE else now()[:10]
+                if romance_daily.active(config):
+                    check(recut and recut["day"] == config["board_summary"]["day"] == board_day,
+                          "scheduled", "选剧日期发生变化，请重新选剧", 409)
+                    rows = romance_daily.inventory(db, config["id"], recut["day"])
+                    check(len(items) <= romance_daily.remaining(rows), "daily", "当日剪辑名额不足", 409)
                 if not recut:
                     # The automatic run uses slot 1. Manual orders never consume it.
                     number = db.execute("SELECT min(slot) FROM recut_run WHERE template=? AND day=?",
                                         (config["id"], board_day)).fetchone()[0]
                     recut = dict(day=board_day, slot=min(0, number or 0) - 1)
                 recut.update(picks=[])
-                if config["style"]==recap_board.STYLE:
+                if config["style"]==recap_board.STYLE or romance_daily.active(config):
                     recut.update(board=config["board_summary"])
                 else:
                     recut.setdefault("source","manual")
@@ -449,8 +464,8 @@ class Store:
                 target = dict(
                     row, input_id=row["id"], key=row["source_key"], id=ident("t_"), count=v["count"]
                 )
-                if config["style"] == recap_board.STYLE:
-                    check(v["count"] == 1, "count", "解说每剧制作一条，可另选剧目")
+                if config["style"] == recap_board.STYLE or romance_daily.active(config):
+                    check(v["count"] == 1, "count", "每剧仅制作一条，可另选剧目")
                 if recut and config["style"]!=recut_rank.STYLE:
                     recut["picks"].append(dict(cid=row["content_id"], title=row["title"], rank=row.get("rank"),
                                                 rid=row["id"], language=row["language"]))
@@ -489,6 +504,9 @@ class Store:
         with self.db(True) as db:
             access(actor, db.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone())
             if action == "retry" and data.get("target_id"):
+                check(not romance_daily.active(json.loads(db.execute(
+                    "SELECT config FROM batches WHERE id=?", (bid,)).fetchone()[0])),
+                    "daily", "自动选剧缺额由原计划补选，避免重复制作", 409)
                 cur = db.execute(
                     """UPDATE targets SET done=0,retry=1,error='',stage='等待重试',next_at=0,failures=0
                                   WHERE batch=? AND id=? AND done=1 AND error<>''""",

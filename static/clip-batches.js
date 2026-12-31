@@ -28,7 +28,7 @@
   };
   const receipts = {
     review: ['待审核', 'amber'], pending: ['入库处理中', 'blue'], stored: ['已入库', 'green'],
-    unknown: ['回执待核对', 'amber'], failed: ['入库失败', 'red']
+    rejected: ['自动复核未通过', 'amber'], unknown: ['回执待核对', 'amber'], failed: ['入库失败', 'red']
   };
   const state = {
     auth: null, options: null, view: '', batchId: '', items: [], batch: null, seq: 0,
@@ -123,8 +123,9 @@
   const starIcon = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="m12 2 3 6.4 7 1-5 5 1.1 7-6.1-3.3-6.1 3.3 1.1-7-5-5 7-1Z"/></svg>';
   const scheduled = t => !!(t.enabled && (t.daily || (t.recut?.scheduled ?? t.style === 'dw_recut')));
   const templateStyle = t => t.daily ? '原计划' : isHighlight(t) ? '剧情高光前置' : styleNames[t.style] || t.style;
-  const intakeName = t => t.intake === 'review' ? '人工审核' : '自动入库';
-  const languageText = t => t.recut?.source === 'paid_top' ? '跟随频道语言' :
+  const autoRomance = t => t.recut?.source === 'romance_catalog';
+  const intakeName = t => autoRomance(t) ? '自动复核' : t.intake === 'review' ? '人工审核' : '自动入库';
+  const languageText = t => autoRomance(t) ? '按账号语言选剧' : t.recut?.source === 'paid_top' ? '跟随频道语言' :
     t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
   const templateTasks = id => '#tasks/' + encodeURIComponent(id);
 
@@ -132,6 +133,7 @@
     const latest = t.latest_id || t.latest?.batch;
     const recent = latest ? `<a href="${link(latest)}">最近批次</a>` : '';
     if (t.daily) return (recent || `<a href="${templateTasks(t.id)}">制作记录</a>`) + button('copy','另存为自动模板');
+    if (autoRomance(t)) return (t.can_edit ? button('toggle',t.enabled ? '停用' : '启用') : '') + recent;
     const copy = button('copy','复制');
     if (t.style === 'story_recap') return (t.can_edit ? button('edit','编辑计划') : '') + copy + recent +
       (t.enabled && t.can_edit ? button('selectRecap','预览选剧','primary') : '');
@@ -143,6 +145,11 @@
   }
 
   function templateDetails(t, button) {
+    if (autoRomance(t)) return `
+      <dt>自动选剧</dt><dd>按 X 和 Facebook 账号语言选剧，7 天内去重</dd>
+      <dt>制作目标</dt><dd>每天 ${esc(t.recut.daily)} 条，每剧 1 条 · 每条在两个平台各发 1 次</dd>
+      <dt>剪辑规则</dt><dd>亲密动作前置 · ${esc(timeRange(t))} · 不用普通亲吻补量 · 成片复核通过后自动入库</dd>
+      ${autoDetails(t,button)}`;
     if (t.style === 'dw_recut') return recutDetails(t);
     if (t.style === 'story_recap') return `
       <dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(t.recut.daily,t.max_materials??Infinity)} 部</dd>
@@ -202,7 +209,7 @@
   function batchCard(b) {
     const progress = b.unavailable ? '进度 —' : b.total == null ? '目标待确认' :
       meter(b.finished, b.total, `入库 ${b.stored ?? '—'}`);
-    const alerts = [['待审核', b.review], ['待核对', b.unknown], ['入库失败', b.intake_failed], ['剪辑失败', b.failed], ['缺口', b.shortage]];
+    const alerts = [['待审核', b.review], ['待核对', b.unknown], ['入库失败', b.intake_failed], ['复核跳过', b.rejected], ['剪辑失败', b.failed], ['缺口', b.shortage]];
     return `<a href="${link(b.id)}" class="batch">
       <div class="stack"><h3>${esc(b.name)}</h3><small>${[b.created_at, b.owner].filter(Boolean).map(esc).join(' · ')}</small></div>
       ${progress}<div class="stack"><div class="tags">${status(b)}${b.daily ? badge('每日自动') : ''}</div>
@@ -1190,7 +1197,7 @@
     const source=p?.source==='catalog' && p.scheduled ?
       (p.kind==='rank' ? (t.catalog==='moboreels'?'Mobo 推荐榜':'DramaWave 付费 TOP100')+' · 最多 '+p.daily+' 部' :
        p.kind==='boards' ? '麦芽官网榜单 · 最多 '+p.daily+' 部' : '指定 '+(p.rows||[]).length+' 个 ID') : '';
-    return `<dt>自动执行</dt><dd><span>${esc(planSummary(t))}</span> ${t.can_edit!==false?button('plan','设置','link'):''}</dd>
+    return `<dt>自动执行</dt><dd><span>${esc(planSummary(t))}</span> ${t.can_edit!==false&&!autoRomance(t)?button('plan','设置','link'):''}</dd>
       ${source?'<dt>自动选剧</dt><dd>'+esc(source)+'</dd>':''}
       ${next?'<dt>下次执行</dt><dd>'+esc(next)+(t.schedule_today.remaining.length>1?
         '<details><summary>今天剩余 '+t.schedule_today.remaining.length+' 次</summary>'+esc(t.schedule_today.remaining.join('、'))+'</details>':'')+'</dd>':''}
@@ -1306,7 +1313,7 @@
       keep:!!state.edit?.recut||p.scheduled};
   }
   const isMoboRecap = () => $('rcProduct').value === '3642';
-  const boardLabel = t => t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
+  const boardLabel = t => autoRomance(t) ? '按账号语言自动选剧' : t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
   const recapDestination = t => recapBindings(t.recut).map(x=>
     platformNames[x.channel]+' · '+destName(t,x)).join('、') || '仅入库';
 

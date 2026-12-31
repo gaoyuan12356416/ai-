@@ -102,6 +102,8 @@ def templates(platform, who, lane, *, mobo=False, product=3214):
             limits.append('社媒排名前 '+str(percent)+'%')
         r.update(id=str(r['id']), active=bool(r['active']), limits=limits,
                  minimum=rule.get('duration_min_seconds'),maximum=rule.get('duration_max_seconds'))
+        if lane=='fb':
+            r.update(capacity=int(cfg.get('max_pages_per_material') or 0))
         if lane=='x':
             r.update(accounts=len(set(map(str,cfg['account_ids']))),
                      capacity=int(cfg.get('batch_material_account_limit',1)),
@@ -115,6 +117,8 @@ def resolve(platform, who, cfg):
     options = product_options(cfg.get('product_id',3214))
     t=next((t for t in templates(platform,who,p['channel'], **options) if t['id']==p['template']),None)
     check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
+    if p.get('source')=='romance_catalog':
+        check(t.get('capacity')==1, 'capacity', '自动亲密戏单条素材在各平台限一个账号', 409)
     check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and
           (not t['maximum'] or int(t['maximum'])>=cfg['min_seconds']),
           'duration','制作时长与发布模板没有交集，请调整时长或目标模板',409)
@@ -185,7 +189,7 @@ print(sum(remember(mid,url,seconds,sha=sha,receipt=rid) for mid,url,seconds,sha,
 def submit(platform, actor, lane, tid, version, key, pairs):
     ids=[v[0] for v in pairs]
     # DramaWave uses a signed association with product 3214. The Mobo
-    # publisher natively resolves exact material IDs under product 3642.
+    # publisher natively resolves exact material IDs under products 2373 and 3642.
     if key.startswith('dwcut_'):
         authorize(lane, tid, actor['user_id'], version, key, pairs)
     payload=dict(expected_version=version,candidate_pool={'kind':'material','ids':ids})

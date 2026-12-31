@@ -135,6 +135,9 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None,slot=1,scheduled_at='
     auto=p['source']==automation.CATALOG
     a=pub.actor_for(platform,who,'' if auto else p['channel'])
     actor=pub.public_actor(a)
+    if p['source']=='romance_catalog':
+        from . import romance_daily
+        return romance_daily.scheduled(store,actor,cfg,day,slot,scheduled_at)
     if auto:
         if cfg['catalog']=='netshort':
             from .netshort import authorize

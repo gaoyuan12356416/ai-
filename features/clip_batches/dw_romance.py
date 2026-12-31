@@ -290,6 +290,8 @@ def composition(spans, language):
         "en": ("EARLIER", "WATCH THE FULL STORY"),
         "ja": ("その少し前", "本編を見る"),
         "ko": ("그 이전", "전체 이야기 보기"),
+        "de": ("ZUVOR", "DIE GANZE GESCHICHTE ANSEHEN"),
+        "pl": ("WCZEŚNIEJ", "ZOBACZ CAŁĄ HISTORIĘ"),
         "es": ("ANTES", "VER LA HISTORIA COMPLETA"),
         "pt": ("ANTES", "ASSISTA À HISTÓRIA COMPLETA"),
         "fr": ("PLUS TÔT", "VOIR LA SUITE"),
@@ -298,7 +300,7 @@ def composition(spans, language):
         "zh-tw": ("先前", "觀看完整故事"),
     }.get(language, ("EARLIER", "WATCH THE FULL STORY"))
     if len(spans) > 1 and spans[0].get("reviewed") and spans[0]["episode"] < spans[1]["episode"]:
-        earlier = {"ja": "その後", "ko": "그 후", "es": "DESPUÉS", "pt": "DEPOIS", "fr": "PLUS TARD",
+        earlier = {"de": "SPÄTER", "pl": "PÓŹNIEJ", "ja": "その後", "ko": "그 후", "es": "DESPUÉS", "pt": "DEPOIS", "fr": "PLUS TARD",
                    "zh": "之后", "zh-cn": "之后", "zh-tw": "之後"}.get(language, "LATER")
     return dict(
         style=dict(height=15, size=36, outline=2),
@@ -437,6 +439,9 @@ def choices_for(rt, actor, group, screens, config, preferred):
 
 def options(rt, actor, group, config, state, count):
     screens = state["screens"]
+    if config.get('recut',{}).get('source') == 'romance_catalog':
+        screens = {k: dict(s, hooks=[h for h in hooks_for(s) if h.get('reviewed') is True
+                                     and movement(h) in ('shift','draw')]) for k,s in screens.items()}
     eligible = [s for s in group if screens[str(s["episode"])]["body_ok"] is True]
     preferred = min(
         config["max_seconds"] * 30,

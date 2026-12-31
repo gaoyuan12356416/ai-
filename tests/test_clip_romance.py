@@ -87,6 +87,17 @@ class RomanceTest(unittest.TestCase):
         self.assertEqual([(18, 10000), (18, 50000), (19, 24000)],
                          [(int(u["clips"][0]["source_id"]), u["clips"][0]["start_ms"]) for u, _ in plans])
 
+    def test_scheduled_no_kiss_fallback_and_ref_for_review(self):
+        self.cfg.update(recut=dict(source="romance_catalog"), min_seconds=60, max_seconds=130)
+        self.add(3, 24000)
+        self.screens["3"]["hooks"][0].update(movement="shift",reason="两人捧脸接吻，没有换位。")
+        self.assertFalse(self.plan(1))
+        self.add(6, 40000)
+        self.screens["6"]["hooks"][0].update(reason="男方将她抱起放到桌沿，她环住他的肩。")
+        (unit, ref), = self.plan(1)
+        self.assertEqual(("6", "shift"), (unit["clips"][0]["source_id"], ref["action"]))
+        self.assertGreaterEqual(ref["opening_ms"],2400)
+
     def test_reviewer_cannot_promote_a_kiss_with_a_label_or_a_negative(self):
         row = dict(self.row, movement="shift", reason="捧脸持续热吻，没有抱起或换位。")
         with patch.object(dw.story_edges, "boundaries", return_value={}), patch.object(
