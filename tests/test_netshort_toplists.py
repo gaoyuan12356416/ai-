@@ -7,10 +7,10 @@ import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
 from features.netshort.store import Store
-from features.netshort.toplists import BOARDS, SITE, ChartError, parse, refresh_due
+from features.netshort.toplists import BOARDS, SITE, ChartError, HttpFailure, parse, read_public, refresh_due
 
 
 NOW = datetime(2026, 12, 31, 0, 16, tzinfo=timezone.utc)
@@ -33,12 +33,13 @@ class ToplistsTest(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.store = Store(Path(d.name)/"test.db")
         self.stop = threading.Event()
+        self.stop.wait = Mock(return_value=False)
         self.pages = {"/robots.txt": ROBOTS, **{path: chart(key) for key, path in BOARDS.items()}}
         self.pages[BOARDS["recommended"]] = chart("recommended", (C, A))
         self.fetch = Mock(side_effect=lambda path: self.pages[path])
 
-    def run_sync(self, clock=NOW):
-        refresh_due(self.store, self.stop, now=clock, fetch=self.fetch)
+    def run_sync(self, clock=NOW, proxy=""):
+        refresh_due(self.store, self.stop, now=clock, fetch=self.fetch, proxy=proxy)
 
     def test_jsonld_identity_completeness_and_exact_ids(self):
         self.assertEqual([x["id"] for x in parse("new", chart("new"))], [A, B, C])
@@ -79,6 +80,7 @@ class ToplistsTest(unittest.TestCase):
 
     def test_daily_restart_and_failure_isolation(self):
         self.run_sync()
+        self.assertEqual(self.stop.wait.call_args_list, [call(30)]*3)
         tomorrow = NOW+timedelta(days=1)
         self.store = Store(self.store.path)
         self.fetch.reset_mock()
@@ -86,7 +88,7 @@ class ToplistsTest(unittest.TestCase):
         self.fetch.assert_not_called()
         def fetch(path):
             if path == BOARDS["trending"]:
-                raise ChartError("官网返回 HTTP 403")
+                raise HttpFailure(403)
             return self.pages[path]
         self.pages[BOARDS["new"]] = "<html>challenge</html>"
         self.fetch.side_effect = fetch
@@ -99,15 +101,52 @@ class ToplistsTest(unittest.TestCase):
         self.assertTrue(boards["recommended"]["lastSuccessAt"].startswith("2027-01-01"))
         self.fetch.reset_mock()
         self.pages[BOARDS["new"]] = chart("new", (B,))
-        self.run_sync(tomorrow+timedelta(hours=1))
-        self.assertEqual([c.args[0] for c in self.fetch.call_args_list],["/robots.txt", BOARDS["new"]])
-        self.fetch.reset_mock()
+        self.run_sync(tomorrow+timedelta(hours=12))
+        self.fetch.assert_not_called()
         self.fetch.side_effect = lambda path: self.pages[path]
-        self.run_sync(tomorrow+timedelta(hours=3))
-        self.assertEqual([c.args[0] for c in self.fetch.call_args_list],["/robots.txt", BOARDS["trending"]])
+        self.run_sync(tomorrow+timedelta(days=1))
+        self.assertEqual(self.fetch.call_count,4)
         boards = self.store.list_rows("catalog")["boards"]
         self.assertFalse(boards["trending"]["error"])
         self.assertEqual(boards["new"]["total"],1)
+
+    def test_403_one_fallback_only_and_no_proxy_for_ordinary_requests(self):
+        backup = "http://test.invalid:8080"
+        def fetch(path, *, proxy=""):
+            if path!="/robots.txt" and not proxy:
+                raise HttpFailure(403)
+            return self.pages[path]
+        self.fetch.side_effect=fetch
+        self.run_sync(proxy=backup)
+        self.assertEqual(self.fetch.call_args_list, [
+            call("/robots.txt"), call(BOARDS["trending"]), call(BOARDS["trending"],proxy=backup),
+            call(BOARDS["recommended"]), call(BOARDS["new"])])
+        self.assertEqual(self.stop.wait.call_args_list, [call(30),call(60),call(30),call(30)])
+        self.assertEqual(self.store.list_rows("catalog")["boards"]["trending"]["total"],3)
+        self.run_sync(NOW+timedelta(hours=6), proxy=backup)
+        self.assertEqual(self.fetch.call_count,5)
+
+    def test_challenge_and_throttle_pause_without_retry(self):
+        self.fetch.side_effect=[ROBOTS, HttpFailure(429,"100000")]
+        self.run_sync(proxy="http://test.invalid:8080")
+        self.run_sync(NOW+timedelta(days=1))
+        self.assertEqual(self.fetch.call_count,2)
+        self.fetch.side_effect=[ROBOTS, HttpFailure(403, challenge=True)]
+        self.run_sync(NOW+timedelta(days=2), proxy="http://test.invalid:8080")
+        self.assertEqual(self.fetch.call_count,4)
+
+    @patch("features.netshort.toplists.http.client.HTTPSConnection")
+    def test_fixed_https_destination(self, connect):
+        response = connect.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b"body"
+        response.headers.get_content_type.return_value = "text/html"
+        self.assertEqual(read_public(BOARDS["new"],proxy="http://test.invalid:8080"),"body")
+        connect.assert_called_once_with("test.invalid",8080,timeout=12)
+        connect.return_value.set_tunnel.assert_called_once_with("netshort.com",443)
+        self.assertEqual(set(connect.return_value.request.call_args.kwargs["headers"]),{"User-Agent","Accept-Language"})
+        with self.assertRaises(ChartError):
+            read_public(BOARDS["new"],proxy="http://admin@example.org:8888")
 
     def test_disallow_and_stop(self):
         self.pages["/robots.txt"]="User-agent: *\nDisallow: /toplist/"

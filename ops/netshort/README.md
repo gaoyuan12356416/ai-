@@ -34,7 +34,9 @@
 
 榜单取自 netshort.com 英文公开页的 JSON-LD ItemList，按对应榜单 URL、position 和详情链接的原始短剧 ID 校验，不使用 CPS 的 rank，也不推算播放量。短剧 ID 以文本与 en_US 剧库匹配，未提供 CPS 资源的条目保留在「暂未入库」，不开放推广。剧库更新后重新查询即可匹配。
 
-复用 netshort-cps 的每小时调度，每 UTC 日首轮（北京时间 08 时后）同步，重启时补齐当天尚未成功的榜单。SQLite 的 toplist_snapshots 按榜单与 UTC 日期记录结果。失败继续使用该榜最近成功的数据，页面显示原因与原更新时间。普通失败下轮重试，HTTP 403 至少间隔 3 小时再试。独立请求先检查 robots.txt，只读公开页面，不携带 CPS 凭据、登录状态或代理。排查时查看 journalctl -u netshort-cps 中的 NetShort toplist 记录及页面更新时间。长期被拒绝时请供应商开放服务出口或提供正式榜单数据源。
+复用 netshort-cps 的每小时调度，每 UTC 日首轮（北京时间 08 时后）同步，重启补齐当天尚未尝试的榜单。SQLite 的 toplist_snapshots 按榜单与 UTC 日期记录每次结果。先检查 robots.txt，只读公开页面，串行请求间隔至少 30 秒。日常共 4 次请求，不读取详情页，不携带 CPS 凭据或浏览器登录态。页面查询、导出及手动同步 CPS 剧库不触发官网请求。
+
+失败继续显示各榜最近成功的数据、原更新时间和失败原因，当天不反复重试。如有已获授权的专用备用出口，可在服务环境中设置 NETSHORT_TOPLIST_PROXY（仅支持 IP 授权的 HTTP CONNECT）。普通 403 等待 60 秒，整轮最多额外请求一次，默认未配置。遇到访问验证、限流或 Retry-After 不换出口，尊重网站冷却时间。排查时查看 journalctl -u netshort-cps 中的 NetShort toplist 记录和页面更新时间。长期被拒绝时请供应商开放服务出口或提供正式榜单数据源。
 
 ### 剧库操作
 

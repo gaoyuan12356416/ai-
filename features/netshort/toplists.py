@@ -4,7 +4,9 @@ import json
 import re
 import urllib.robotparser
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 
 SITE = "https://netshort.com"
@@ -21,14 +23,39 @@ class ChartError(Exception):
     """Only include safe, user-visible diagnostics."""
 
 
-def read_public(path):
+class HttpFailure(ChartError):
+    def __init__(self, code, retry_after="", challenge=False):
+        super().__init__("官网返回 HTTP %d" % code)
+        self.code, self.retry_after, self.challenge = code, retry_after, challenge
+
+    def cooldown(self, now):
+        if self.retry_after:
+            try:
+                if self.retry_after.isdigit():
+                    return now + timedelta(seconds=int(self.retry_after))
+                return parsedate_to_datetime(self.retry_after).astimezone(timezone.utc)
+            except (ValueError, TypeError, OverflowError):
+                pass
+        return now + timedelta(days=1) if self.code == 429 or self.challenge else None
+
+
+def read_public(path, *, proxy=""):
     # Fixed host and paths, no redirects, no login, CPS headers or browser cookies.
-    conn = http.client.HTTPSConnection("netshort.com", timeout=12)
+    if proxy:
+        endpoint = urlsplit(proxy)
+        if (endpoint.scheme != "http" or not endpoint.hostname or not endpoint.port or endpoint.username is not None
+                or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment):
+            raise ChartError("备用出口配置无效")
+        conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, timeout=12)
+        conn.set_tunnel("netshort.com", 443)
+    else:
+        conn = http.client.HTTPSConnection("netshort.com", timeout=12)
     try:
         conn.request("GET", path, headers={"User-Agent": AGENT, "Accept-Language": "en-US,en;q=0.9"})
         with conn.getresponse() as response:
             if response.status != 200:
-                raise ChartError("官网返回 HTTP %d" % response.status)
+                raise HttpFailure(response.status, response.getheader("Retry-After", ""),
+                                  response.getheader("cf-mitigated") == "challenge")
             expected = "text/plain" if path == "/robots.txt" else "text/html"
             raw = response.read(MAX_BYTES + 1)
             if not raw or len(raw) > MAX_BYTES or response.headers.get_content_type() != expected:
@@ -101,50 +128,69 @@ def _message(exc):
     return "榜单解析异常"
 
 
-def refresh_due(store, stop, *, now=None, fetch=read_public):
+def refresh_due(store, stop, *, now=None, fetch=read_public, proxy=""):
     # The service already wakes hourly. Each UTC day starts at 08:00 Beijing time.
-    now = now or datetime.now(timezone.utc)
-    day = now.date().isoformat()
+    def clock():
+        return now or datetime.now(timezone.utc)
+
+    day = clock().date().isoformat()
     due = []
     with store._connect() as db:
+        until = db.execute("SELECT MAX(resume_at) FROM toplist_snapshots").fetchone()[0]
+        if until and clock() < datetime.fromisoformat(until):
+            return
         for board in BOARDS:
-            last = db.execute("""SELECT day,attempted_at,error FROM toplist_snapshots WHERE board=?
-                                 ORDER BY day DESC LIMIT 1""", (board,)).fetchone()
-            if last:
-                if last["day"] == day and not last["error"]:
-                    continue
-                if last["error"]:
-                    delay = timedelta(hours=3) if "403" in last["error"] else timedelta(minutes=55)
-                    if now - datetime.fromisoformat(last["attempted_at"].replace("Z", "+00:00")) < delay:
-                        continue
-            due.append(board)
+            if not db.execute("SELECT 1 FROM toplist_snapshots WHERE board=? AND day=?", (board, day)).fetchone():
+                due.append(board)
     if not due or stop.is_set():
         return
     rules = urllib.robotparser.RobotFileParser()
-    policy_error = ""
+    pause, resume_at = "", ""
+    backup_used = False
     try:
         rules.parse(fetch("/robots.txt").splitlines())
     except Exception as exc:
-        policy_error = _message(exc)
+        pause = _message(exc)
+        if isinstance(exc, HttpFailure):
+            until = exc.cooldown(clock())
+            resume_at = until.isoformat() if until else ""
     for board in due:
         if stop.is_set():
             return
         path = BOARDS[board]
         items, error = None, ""
         try:
-            if policy_error:
-                raise ChartError(policy_error)
+            if pause:
+                raise ChartError(pause)
             if not rules.can_fetch(AGENT, SITE + path):
                 raise ChartError("官网访问规则限制")
-            items = json.dumps(parse(board, fetch(path)), ensure_ascii=False)
+            if stop.wait(30):
+                return
+            try:
+                page = fetch(path)
+            except HttpFailure as exc:
+                # One optional alternate network attempt per run. Never retry a
+                # challenge or throttle, or send the CPS client's credentials.
+                if exc.code != 403 or exc.challenge or exc.retry_after or not proxy or backup_used:
+                    raise
+                if stop.wait(60):
+                    return
+                backup_used = True
+                print("NetShort toplist", board, "403, trying configured backup once", flush=True)
+                page = fetch(path, proxy=proxy)
+            items = json.dumps(parse(board, page), ensure_ascii=False)
         except Exception as exc:
             error = _message(exc)
-        stamp = now.isoformat(timespec="seconds").replace("+00:00", "Z")
+            if isinstance(exc, HttpFailure):
+                until = exc.cooldown(clock())
+                if until:
+                    resume_at = until.isoformat()
+                    pause = error + "，当日剩余榜单暂停"
+        stamp = clock().isoformat(timespec="seconds").replace("+00:00", "Z")
         with store._connect(write=True) as db:
-            db.execute("""INSERT INTO toplist_snapshots(board,day,attempted_at,items,error)
-                          VALUES(?,?,?,?,?) ON CONFLICT(board,day) DO UPDATE SET
-                          attempted_at=excluded.attempted_at, items=excluded.items, error=excluded.error
-                          WHERE toplist_snapshots.items IS NULL""", (board, day, stamp, items, error))
+            db.execute("""INSERT INTO toplist_snapshots(board,day,attempted_at,items,error,resume_at)
+                          VALUES(?,?,?,?,?,?) ON CONFLICT(board,day) DO NOTHING""",
+                       (board, day, stamp, items, error, resume_at))
         print("NetShort toplist", board, day, error or "ok", flush=True)
 
 

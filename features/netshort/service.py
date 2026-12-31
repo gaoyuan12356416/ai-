@@ -4,6 +4,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -83,6 +84,7 @@ class Service:
         self.channels = list(dict.fromkeys(c.strip() for c in env.get("NETSHORT_CHANNELS", "").split(",")
                                            if c.strip())) if self.configured else []
         self.provider = provider or Provider(url, app, secret)
+        self.chart_proxy = env.get("NETSHORT_TOPLIST_PROXY", "").strip()
         # Credential rotation keeps the ledger. A new app or a test environment never shares it.
         bucket = hashlib.sha256(json.dumps([host.netloc.lower(), app]).encode()).hexdigest()[:24] if self.configured else "unconfigured"
         self.root = Path(root) / bucket
@@ -191,11 +193,12 @@ class Service:
                     if exc.status != 409:
                         print("NetShort scheduler", kind, exc.status, flush=True)
                 self.stop.wait(1)
+            wake = time.monotonic() + 3595
             try:
-                toplists.refresh_due(self.store, self.stop)
+                toplists.refresh_due(self.store, self.stop, proxy=self.chart_proxy)
             except Exception as exc:
                 print("NetShort toplist storage failed", type(exc).__name__, flush=True)
-            self.stop.wait(3595)
+            self.stop.wait(max(0, wake - time.monotonic()))
 
     def _create(self, owner, body, actor):
         req = body.get("requestId")

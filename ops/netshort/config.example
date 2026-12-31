@@ -5,3 +5,6 @@ NETSHORT_CLIENT_ID=
 NETSHORT_CLIENT_SECRET=
 # Comma-separated channel numbers authorized for this application.
 NETSHORT_CHANNELS=
+# Optional dedicated IP-authorized HTTP CONNECT proxy for the three public charts only.
+# Leave empty unless a separate approved exit is available. Format http://host:port
+NETSHORT_TOPLIST_PROXY=

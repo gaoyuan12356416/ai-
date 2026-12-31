@@ -78,7 +78,7 @@ class Store:
                 CREATE INDEX IF NOT EXISTS ns_catalog_code ON catalog(json_extract(data,'$.shortPlayLibraryRemark'));
                 CREATE TABLE IF NOT EXISTS toplist_snapshots (
                     board TEXT NOT NULL, day TEXT NOT NULL, attempted_at TEXT NOT NULL,
-                    items TEXT, error TEXT NOT NULL, PRIMARY KEY(board, day)
+                    items TEXT, error TEXT NOT NULL, resume_at TEXT NOT NULL, PRIMARY KEY(board, day)
                 );
                 CREATE TABLE IF NOT EXISTS links (
                     owner TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,

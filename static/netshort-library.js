@@ -200,7 +200,7 @@
           +'</ul></details>';
       }
     }
-    $("boardState").innerHTML=detail+warnings.map(s=>'<div class="stale">'+esc(s)+'，稍后自动重试。</div>').join("");
+    $("boardState").innerHTML=detail+warnings.map(s=>'<div class="stale">'+esc(s)+'，下一同步日再检查。</div>').join("");
   }
   function selectView(k,initialBoard="") {
     if(!active) return;
