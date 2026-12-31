@@ -18,7 +18,7 @@ def main():
     from features.video_editing.service import get_service
     from features.video_editing.material_source import MaterialSourceWorker
     logging.basicConfig(level=logging.INFO)
-    worker=MaterialSourceWorker(get_service(app).material_source)
+    worker=MaterialSourceWorker(get_service(app).material_source,social=True)
     while True:
         try:worker.tick()
         except Exception:logging.warning('video editing material-source tick failed; durable state retained')

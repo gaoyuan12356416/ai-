@@ -19,6 +19,7 @@ from .uploads import MAX_BYTES, _status
 
 PRODUCT_ID = 3214
 PRODUCT_NAME = 'Drama-社媒专用素材'
+SOCIAL_PRODUCTS = {PRODUCT_ID: PRODUCT_NAME, 3642: '社媒moboreel'}
 CATEGORY = 'dramawave_post'
 READ_PORT = 63350
 COUNTRY_FOR_LANGUAGE = dict(en='US', es='ES', pt='PT', fr='FR', de='DE', it='IT',
@@ -185,7 +186,15 @@ class MaterialSource:
                 re.fullmatch(r'[0-9a-f]{64}',str(artifact.get('sha256',''))),
                 'material_artifact_invalid','成片 COS 身份无效',409)
         source_variant=None
-        if task['data'].get('schema_version')==2:
+        product_id=PRODUCT_ID
+        social=task['data'].get('social')
+        if social:
+            # Always use the version frozen with the body, even for manual delivery.
+            source_variant=dict(social['variant'])
+            product_id=source_variant['target_id']
+            require(product_id in SOCIAL_PRODUCTS,'material_product_invalid','社媒产品归属无效',409)
+            country,language,content_id=(source_variant[k] for k in ('country','language','content_id'))
+        elif task['data'].get('schema_version')==2:
             payload={} if payload is None else payload
             require(isinstance(payload,dict),'material_variant_required','请选择成片所属的产品和语言剧目版本',409)
             require(payload.get('app_id') and payload.get('content_id'),
@@ -203,14 +212,14 @@ class MaterialSource:
         else:
             country,language=self._catalog().drama(task['data'].get('app_id'),task['data'].get('content_id'))
             content_id=str(task['data']['content_id'])
-        initiator=self._catalog().initiator(actor.get('email'))
+        initiator=(task['data'].get('social_initiator') if social else None) or self._catalog().initiator(actor.get('email'))
         bucket,region,prefix,domain=self.settings()
         sign=hashlib.sha256(('video-editing-material-source-v1\0'+output_id+'\0'+artifact['sha256']).encode()).hexdigest()
         key=prefix+'/'+output_id+'-'+artifact['sha256'][:16]+'.mp4'
         url='https://'+domain+'/'+quote(key,safe='/')
         name=(str(task['data'].get('drama_title') or content_id).strip()[:180]
               +'_'+output_id+'.mp4')
-        request={'app_id':PRODUCT_ID,'country':country,'language':language,'content_id':content_id,
+        request={'app_id':product_id,'country':country,'language':language,'content_id':content_id,
                  'content_sign':sign,'url':url,'name':name,'user_id':248,'initiator':initiator,'category':CATEGORY}
         data={'artifact':artifact,'target_bucket':bucket,'target_region':region,'target_key':key,
               'request':request,'attempts':0,'receipt_id':'','material_id':'','error':'','next_check_at':0}
@@ -406,7 +415,7 @@ class MaterialSource:
         if len(rows)!=1:
             return self.change(row,'unknown_outcome',error='正式素材签名对应多条记录，需要人工核实')
         formal=rows[0]
-        expected={'product':PRODUCT_NAME,'type':2,'data_source_id':request['content_id'],
+        expected={'product':SOCIAL_PRODUCTS[int(request.get('app_id',PRODUCT_ID))],'type':2,'data_source_id':request['content_id'],
                   'content_sign':request['content_sign'],'category':CATEGORY,'url':request['url'],
                   'name':request['name'],'user_id':request['user_id'],'initiator':request['initiator'],'is_delete':0}
         mismatch=[field for field,value in expected.items() if str(formal.get(field))!=str(value)]
@@ -435,7 +444,8 @@ class MaterialSource:
 
 class MaterialSourceWorker:
     """One bounded item per tick; unknown writes are readback-only forever."""
-    def __init__(self,material):
+    def __init__(self,material,*,social=False):
+        self.social=social
         self.material=material;self.store=material.store
         self.holder='material_'+hashlib.sha256(os.urandom(32)).hexdigest()[:24]
 
@@ -446,7 +456,7 @@ class MaterialSourceWorker:
             row=db.execute('SELECT * FROM ve_material_upload WHERE status IN ('+values+
                 ") AND json_extract(data,'$.next_check_at')<=? ORDER BY created_at,output_id LIMIT 1",
                 (*sorted(ACTIVE),now())).fetchone()
-        if not row:return False
+        if not row:return self.social and self.queue_social()
         row=self.store.row(row)
         stop=threading.Event()
         def heartbeat():
@@ -456,6 +466,28 @@ class MaterialSourceWorker:
         thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
         try:self.process(row)
         finally:stop.set();thread.join(timeout=1)
+        return True
+
+    def queue_social(self):
+        # A closed browser cannot lose a delivery request. Only completed renders
+        # without any outbox row are eligible, including after a process restart.
+        with closing(self.store.connect()) as db:
+            task=self.store.row(db.execute(
+                "SELECT t.* FROM ve_task t WHERE t.kind='render' AND t.status='completed' "
+                "AND json_extract(t.data,'$.social.auto_ingest')=1 "
+                "AND COALESCE(json_extract(t.data,'$.intake_next'),0)<=? "
+                "AND NOT EXISTS(SELECT 1 FROM ve_material_upload u WHERE u.task_id=t.id) "
+                "ORDER BY t.updated_at,t.id LIMIT 1",(now(),)).fetchone())
+        if not task:return False
+        tenant,user=json.loads(task['owner'])
+        try:
+            self.material.enqueue(task['id'],{'tenant_key':tenant,'user_id':user})
+        except Exception as exc:
+            message=exc.message if isinstance(exc,VideoEditingError) else '暂时无法准备入库'
+            with self.store.transaction() as db:
+                data=self.store.get('task',task['id'],db)['data']
+                data.update(intake_error=message,intake_next=now()+60)
+                self.store.update('task',task['id'],{'data':data},db)
         return True
 
     def process(self,row):

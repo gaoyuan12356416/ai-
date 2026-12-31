@@ -6,7 +6,7 @@
   <meta name="referrer" content="same-origin">
   <title>视频剪辑 · AI 后台</title>
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-  <link rel="stylesheet" href="/video-editing.css?v=20261030-material-category-1">
+  <link rel="stylesheet" href="/video-editing.css?v=20261231-social-1">
 </head>
 <body>
   <div class="app">
@@ -23,7 +23,7 @@
       <div id="loginGate" class="gate hidden"><strong>登录后开始剪辑</strong><p>请使用飞书登录，并由管理员分配“视频剪辑”权限。</p></div>
       <div id="pageRoot" class="hidden">
         <div id="configNotice" class="banner demo hidden" role="status"></div>
-        <nav class="view-tabs" aria-label="功能区域"><button data-view="editor" class="active">工作台</button><button data-view="free">免费集 <b id="freeCount">—</b></button><button data-view="library">素材库 <b id="assetCount">0</b></button><button data-view="tasks">制作任务 <b id="taskCount">0</b></button><div class="output-spec">竖屏 720p <i></i> 30 fps <i></i> MP4</div></nav>
+        <nav class="view-tabs" aria-label="功能区域"><button data-view="editor" class="active">工作台</button><button data-view="social">SQ 前贴合成</button><button data-view="free">免费集 <b id="freeCount">—</b></button><button data-view="library">素材库 <b id="assetCount">0</b></button><button data-view="tasks">制作任务 <b id="taskCount">0</b></button><div class="output-spec">竖屏 720p <i></i> 30 fps <i></i> MP4</div></nav>
         <section id="editorView" class="view">
           <div class="project-toolbar"><div class="project-name"><label class="sr-only" for="projectName">项目名称</label><input id="projectName" placeholder="未命名剪辑项目" maxlength="120"><span id="saveStatus" role="status">尚未保存</span><button id="retryProjectSources" class="button small hidden">重试载入</button></div><div class="toolbar-actions"><select id="projectPicker" aria-label="打开项目"><option value="">打开项目…</option></select><button id="newProject" class="button quiet">＋ 新建</button><button id="undoEdit" class="button" disabled>↶ 撤销</button><button id="saveProject" class="button">保存草稿</button><button id="saveCopy" class="button hidden">将本地修改另存副本</button><button id="renderProject" class="button primary">制作所选单元 <span>↗</span></button></div></div>
           <div class="studio">
@@ -33,8 +33,61 @@
             <section class="timeline-panel"><div class="timeline-heading"><div><h2>时间线 <span id="timelineDuration">0 秒</span></h2><p>拖动调整顺序 · 点击片段编辑 · 切割后删除中间内容</p></div><div class="timeline-actions"><button id="moveLeft" class="button small" title="片段左移">← 左移</button><button id="moveRight" class="button small" title="片段右移">右移 →</button><button id="insertAsset" class="button small">＋ 插入视频</button></div></div><div id="timeline" class="timeline" aria-label="剪辑片段时间线"></div><div id="validationErrors" class="validation-errors hidden" role="alert"></div><div class="common-settings"><span class="common-title">公共衔接设置</span><label>衔接<select id="commonTransition"><option value="cut">直接切换</option><option value="fade">交叉淡化 0.3 秒</option></select></label><button id="applyCommon" class="button small">应用到所有单元</button><span class="micro">保留各单元片段和剪切点</span></div></section>
           </div>
         </section>
+        <section id="socialView" class="view hidden" aria-label="前贴合成">
+          <div class="sq-work">
+            <section class="sq-panel">
+              <div class="sq-head">
+                <div><h2><span>1</span>选择 SQ 前贴</h2><p>可跨剧复用。多选时，每条前贴各出一版。</p></div>
+                <button type="button" class="button" id="sqAdd">＋ 批量上传前贴</button>
+                <input id="sqIntros" type="file" multiple accept="video/*,.mkv,.webm,.avi" hidden>
+              </div>
+              <div class="sq-row">
+                <select id="sqScope" aria-label="前贴来源"><option value="intro">前贴库</option><option value="material">共享素材库</option></select>
+                <input type="search" id="sqSearch" placeholder="搜索前贴名称" aria-label="搜索前贴名称">
+                <button class="text-button" id="sqClear">清空选择</button>
+              </div>
+              <div id="sqGrid" class="sq-grid"></div>
+              <button id="sqMore" class="button small hidden">加载更多</button>
+              <p class="micro">前贴库包含新上传的前贴和共享库里文件名带「前贴」「前帖」或「SQ」的视频。有剪辑权限的同事可复用。</p>
+            </section>
+            <section class="sq-panel">
+              <div class="sq-head"><div><h2><span>2</span>添加正片</h2><p>整条正片接在前贴后，保留原声与画面比例。</p></div></div>
+              <div class="sq-modes">
+                <button data-sq-mode="id" aria-pressed="true">输入素材 ID</button>
+                <button data-sq-mode="local" aria-pressed="false">上传本地素材</button>
+              </div>
+              <div id="sqIdBox">
+                <form id="sqFind" class="sq-row"><input type="text" inputmode="numeric" id="sqId" placeholder="输入视频素材 ID" aria-label="视频素材 ID" autocomplete="off" required><button id="sqRead" class="button">读取素材</button></form>
+                <p class="micro">自动识别 DramaWave / MoboReels 的原剧和语言。</p>
+              </div>
+              <div id="sqLocalBox" class="hidden">
+                <input id="sqFile" type="file" accept="video/*,.mkv,.webm,.avi" hidden>
+                <button class="sq-drop" id="sqChoose">＋ 选择或拖入本地视频 <small>单个文件最大 8 GiB · 支持分片续传</small></button>
+                <select id="sqRecent" class="hidden" aria-label="我的本地正片"></select>
+                <label class="sq-caption" for="sqProduct">正片归属</label>
+                <form id="sqLookup" class="sq-row">
+                  <select id="sqProduct" aria-label="正片产品"><option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option></select>
+                  <input type="search" id="sqQuery" placeholder="剧目 ID、资源 ID 或英文剧名" aria-label="查询正片原剧" required>
+                  <button class="button" id="sqQueryBtn">查找</button>
+                </form>
+                <select class="hidden" id="sqVariants" aria-label="正片语言版本"></select>
+              </div>
+              <div id="sqMain" aria-live="polite"></div>
+              <div class="sq-summary">
+                <h2><span>3</span>确认成片</h2>
+                <div class="sq-order"><div id="sqPicked">未选前贴</div><b>→</b><div id="sqEnd">未选正片</div></div>
+                <p id="sqDestination"></p>
+                <label><input type="checkbox" id="sqAuto" checked> 制作成功后自动入社媒素材库</label>
+                <p class="micro">入库后可复制新素材 ID 到社媒发布页。此处不会直接发帖。</p>
+                <button id="sqSubmit" class="button primary" disabled>制作并入库</button>
+                <p id="sqMessage" role="status" aria-live="polite"></p>
+              </div>
+            </section>
+          </div>
+          <div id="sqUploads" class="upload-list"></div>
+        </section>
         <section id="libraryView" class="view hidden"><div class="section-toolbar"><div><h2 id="libraryTitle">共享素材库</h2><p id="libraryDescription">原素材直接上传 COS，有权限的同事均可使用。</p></div><div class="toolbar-actions"><button id="libraryResourceFilter" class="button">按资源筛选</button><button id="clearLibraryResource" class="text-button hidden">清除筛选</button><input id="assetSearch" type="search" placeholder="搜索视频名称"><button id="uploadButton" class="button primary">↑ 上传本地素材</button></div></div><div class="upload-resource"><span class="label">上传资源标签</span><span id="uploadResourceLabel">新上传必选一个资源</span><button id="chooseUploadResource" class="button small">搜索并选择资源</button></div><input id="fileInput" type="file" accept="video/*,.mp4,.mov,.mkv,.webm,.avi" multiple hidden><div id="uploadDrop" class="upload-drop" tabindex="0" role="button" aria-label="拖入或选择本地视频"><span>＋</span><strong>拖入视频，开始上传</strong><p id="uploadLimits">单个文件最大 8 GiB · 支持分片续传 · 视频直接进入 COS</p></div><div id="uploadList" class="upload-list"></div><div class="library-note">刷新页面后，可重新选择同一原文件继续未完成上传。通过媒体校验后即可剪辑。</div><div id="assetGrid" class="asset-grid"></div><button id="loadMoreAssets" class="button hidden">加载更多素材</button></section>
-        <section id="tasksView" class="view hidden"><div class="section-toolbar"><div><h2>制作任务</h2><p>每部短剧独立制作，已完成的成片会保留。</p></div><button id="refreshTasks" class="button">刷新任务</button></div><div class="delivery-banner"><span class="delivery-icon">↗</span><div><strong>成片使用</strong><p>已完成的成片可预览、下载，也可逐条上传至【Drama-社媒专用素材】。成片入库后可提交素材复刻，受理回执单独展示。</p></div><span class="small-tag">逐条上传</span></div><div id="taskList" class="task-list"></div></section>
+        <section id="tasksView" class="view hidden"><div class="section-toolbar"><div><h2>制作任务</h2><p>每部短剧独立制作，已完成的成片会保留。</p></div><button id="refreshTasks" class="button">刷新任务</button></div><div class="delivery-banner"><span class="delivery-icon">↗</span><div><strong>成片使用</strong><p>成片可预览、下载。SQ 前贴成片按正片产品入社媒库，核实后显示新素材 ID。</p></div><span class="small-tag">按成片入库</span></div><div id="taskList" class="task-list"></div></section>
       </div>
     </main>
   </div>
@@ -72,6 +125,6 @@
   </dialog>
   <dialog id="replicationHistoryDialog" class="replication-history-dialog" aria-labelledby="replicationHistoryTitle"><div class="dialog-head"><div><h2 id="replicationHistoryTitle">复刻记录</h2><p>展示已保存的受理回执，成品生成与回推进度尚未接入。</p></div><button type="button" data-close="replicationHistoryDialog" class="icon-button" aria-label="关闭复刻记录">×</button></div><div id="replicationHistoryList"></div><div class="dialog-foot"><button id="replicationRefreshHistory" type="button" class="button">刷新记录</button><button type="button" data-close="replicationHistoryDialog" class="button">关闭</button></div></dialog>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/quick-nav.js?v=7cd662bd4333"></script><script src="/ui-topbar.js"></script><script src="/video-editing.js?v=20261030-material-category-1"></script>
+  <script src="/quick-nav.js?v=7cd662bd4333"></script><script src="/ui-topbar.js"></script><script src="/video-editing.js?v=20261231-social-1"></script>
 </body>
 </html>

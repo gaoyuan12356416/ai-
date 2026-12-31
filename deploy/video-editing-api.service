@@ -1,0 +1,24 @@
+[Unit]
+Description=Video editing API with shared Feishu authentication
+After=network.target
+RequiresMountsFor=/mnt/data-disk
+
+[Service]
+Type=simple
+WorkingDirectory=/root/drama_material_service
+EnvironmentFile=/root/drama_material_service/.env
+EnvironmentFile=/etc/drama-synthesis/cpu.env
+EnvironmentFile=/etc/video-editing/video-editing.env
+EnvironmentFile=-/etc/drama-material-service/a-group-expansion.env
+EnvironmentFile=/etc/ads-ai-storage/drama-material-api.service.env
+ExecStart=/usr/bin/python3 -B /root/drama_material_service/scripts/video_editing_api.py
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=infinity
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

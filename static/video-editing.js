@@ -234,7 +234,7 @@
   function setView(view) {
     stopPreview();state.activeView=view;
     document.querySelectorAll('[data-view]').forEach(button=>button.classList.toggle('active',button.dataset.view===view));
-    ['editor','library','tasks'].forEach(name=>$(`${name}View`).classList.toggle('hidden',name!==(view==='free'?'library':view)));
+    ['editor','social','library','tasks'].forEach(name=>$(`${name}View`).classList.toggle('hidden',name!==(view==='free'?'library':view)));
     if(view==='library'||view==='free'){
       state.libraryKind=view==='free'?'free_episode':'material';
       $('libraryTitle').textContent=view==='free'?'免费集':'共享素材库';
@@ -242,6 +242,7 @@
       $('uploadButton').textContent=view==='free'?'↑ 上传免费集':'↑ 上传本地素材';
       $('assetGrid').innerHTML='<div class="empty" role="status">正在加载视频…</div>';loadAssets().catch(error=>{$('assetGrid').innerHTML=`<div class="empty danger">${esc(error.message)}</div>`;toast(error.message,true);});
     }
+    if(view==='social')social.open();
     if(view==='tasks'){if(!state.tasks.length)$('taskList').innerHTML='<div class="empty" role="status">正在加载制作任务…</div>';loadTasks().catch(error=>toast(error.message,true));}
   }
   function adaptProject(project){project.dramas=projectUnits(project);return project;}
@@ -467,6 +468,7 @@
     if(!task.output||!['completed','succeeded'].includes(task.status))return {detail:'',action:''};
     const pending=state.materialUploadSubmitting.has(String(task.id));
     const upload=task.material_upload;
+    if(!upload && task.social?.auto_ingest)return {detail:'<p class="material-upload" role="status">'+(task.intake_error?esc(task.intake_error)+' · 将自动重试':'成片已完成，等待自动入库')+'</p>',action:''};
     if(!upload && !pending)return {detail:'',action:`<button class="button small" data-upload-material-task="${esc(task.id)}">上传至素材库</button>`};
     const status=pending&&!upload?'queued':upload&&upload.status;
     const label=materialUploadLabels[status]||'状态待核实';
@@ -474,6 +476,7 @@
     const message=confirmed?` · 素材 ID：${esc(upload.material_id)}`:'';
     const error=upload&&(upload.error||upload.error_message);
     const detail=`<p class="material-upload ${esc(status||'unknown_outcome')}" role="status">素材库：${esc(label)}${message}${error?` · ${esc(error)}`:''}</p>`;
+    if(confirmed&&task.social)return {detail,action:'<button class="button small" data-copy-social="'+esc(upload.material_id)+'">复制素材 ID</button>'};
     const action=!pending&&['failed','unknown_outcome'].includes(status)?`<button class="button small" data-refresh-material-task="${esc(task.id)}">刷新状态</button>`:'';
     return {detail,action};
   }
@@ -629,13 +632,13 @@
   }
   function renderTasks(){
     $('taskCount').textContent=state.tasks.length;
-    $('taskList').innerHTML=state.tasks.map(task=>{const material=materialUploadView(task),replica=replicationCardView(task);return `<article class="task-card"><div class="task-icon">▷</div><div class="task-info"><strong>${esc(task.drama_title||task.title||task.id)}</strong><p>${esc(task.id)} · ${task.created_at?new Date(expiryTime(task.created_at)).toLocaleString('zh-CN'):''}</p>${task.error_message?`<p class="danger">${esc(task.error_message)}</p>`:''}${task.output&&task.output.metadata?`<p>720 × 1280 · ${seconds(task.output.metadata.duration_ms)} 秒 · MP4</p>`:''}${material.detail}${replica.hint}</div><div><div class="task-status ${esc(task.status)}">${esc(statusLabel(task.status))}</div><p class="micro">${esc(taskProgressText(task))}</p></div><div class="task-actions">${material.action}${replica.action}${task.output?`<button class="button small" data-preview-task="${esc(task.id)}">预览</button><button class="button small" data-download-task="${esc(task.id)}">下载</button>`:''}${['failed','unknown','recovery_required'].includes(task.status)?`<button class="button small" data-resume-task="${esc(task.id)}">核实并重试</button>`:''}</div>${replica.detail}</article>`;}).join('')||'<div class="empty">还没有制作任务。完成剪辑后，点击“制作成片”。</div>';
+    $('taskList').innerHTML=state.tasks.map(task=>{const material=materialUploadView(task),replica=replicationCardView(task);return `<article class="task-card"><div class="task-icon">▷</div><div class="task-info"><strong>${esc(task.drama_title||task.title||task.id)}</strong><p>${esc(task.id)} · ${task.created_at?new Date(expiryTime(task.created_at)).toLocaleString('zh-CN'):''}</p>${task.error_message?`<p class="danger">${esc(task.error_message)}</p>`:''}${task.output&&task.output.metadata?`<p>720 × 1280 · ${seconds(task.output.metadata.duration_ms)} 秒 · MP4</p>`:''}${task.social?'<p>SQ 前贴 · '+esc(task.social.intro)+' → '+esc(task.social.body)+' · '+(task.social.variant.product==='moboreels'?'社媒moboreel':'Drama-社媒专用素材')+' · '+esc(task.social.variant.language)+'</p>':''}${material.detail}${replica.hint}</div><div><div class="task-status ${esc(task.status)}">${esc(statusLabel(task.status))}</div><p class="micro">${esc(taskProgressText(task))}</p></div><div class="task-actions">${material.action}${replica.action}${task.output?`<button class="button small" data-preview-task="${esc(task.id)}">预览</button><button class="button small" data-download-task="${esc(task.id)}">下载</button>`:''}${['failed','unknown','recovery_required'].includes(task.status)?`<button class="button small" data-resume-task="${esc(task.id)}">核实并重试</button>`:''}</div>${replica.detail}</article>`;}).join('')||'<div class="empty">还没有制作任务。完成剪辑后，点击“制作成片”。</div>';
   }
   async function uploadMaterialTask(id,variant=null){
     if(demo)return toast('模拟预览不会上传至素材库');
     const task=state.tasks.find(entry=>String(entry.id)===String(id));
     if(!task||!task.output||!['completed','succeeded'].includes(task.status)||task.material_upload||state.materialUploadSubmitting.has(String(id)))return;
-    if(task.series_code&&!variant){await openMaterialVariants(task);return;}
+    if(task.series_code&&!variant&&!task.social){await openMaterialVariants(task);return;}
     state.materialUploadSubmitting.add(String(id));renderTasks();
     try{
       const upload=item(await api(`${ROOT}/tasks/${encodeURIComponent(id)}/material-source`,{method:'POST',body:variant?{app_id:variant.app_id,content_id:variant.content_id}:{}}));
@@ -815,6 +818,7 @@
     const work=(async()=>{
       const hadRecoveries=state.probeRecoveries.size>0,intent=state.pendingAdd;
       const jobs=[(async()=>{try{if(hadRecoveries)await refreshProbeRecoveries(intent);await refreshPendingAdd(intent);}catch(error){if(pendingCurrent(intent))setCatalogStatus(`查询校验进度失败：${error.message}。稍后自动核实，也可取消等待。`,true);}})()];
+      if(state.activeView==='social')jobs.push(social.poll());
       if(state.activeView==='tasks')jobs.push(loadTasks());
       if(['library','free'].includes(state.activeView)&&(hadRecoveries||state.assets.some(asset=>['uploading','uploaded','probing'].includes(asset.status))))jobs.push(loadAssets());
       await Promise.allSettled(jobs);
@@ -826,22 +830,24 @@
   function uploadStore(){try{return JSON.parse(localStorage.getItem('ve-upload-sessions-v1')||'{}');}catch(_){return {};}}
   function storeUpload(fingerprint,value){try{const saved=uploadStore();if(value)saved[fingerprint]=value;else delete saved[fingerprint];localStorage.setItem('ve-upload-sessions-v1',JSON.stringify(saved));}catch(_){}}
   const fileFingerprint=file=>`${file.name}|${file.size}|${file.lastModified}`;
-  function renderUploads(){$('uploadList').innerHTML=Array.from(state.uploads.values()).map(upload=>`<div class="upload-item"><span class="asset-icon">↑</span><div class="upload-info"><strong>${esc(upload.file.name)}</strong><small>${esc(upload.message)} · ${bytes(upload.file.size)}</small><progress max="100" value="${upload.percent||0}"></progress></div>${!upload.done?`<button class="button small" data-cancel-upload="${esc(upload.key)}">取消</button>`:''}</div>`).join('');}
+  function renderUploads(){
+    for(const dest of ['uploadList','sqUploads'])$(dest).innerHTML=Array.from(state.uploads.values()).filter(upload=>upload.dest===dest).map(upload=>`<div class="upload-item"><span class="asset-icon">↑</span><div class="upload-info"><strong>${esc(upload.file.name)}</strong><small>${esc(upload.message)} · ${bytes(upload.file.size)}</small><progress max="100" value="${upload.percent||0}"></progress></div>${!upload.done?`<button class="button small" data-cancel-upload="${esc(upload.key)}">取消</button>`:''}</div>`).join('');}
   async function cosPut(url,headers,blob,upload,partNumber){
     return new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();upload.requests.add(xhr);xhr.open('PUT',url);xhr.withCredentials=false;Object.entries(headers||{}).forEach(([name,value])=>xhr.setRequestHeader(name,value));xhr.upload.onprogress=event=>{if(event.lengthComputable){upload.progress[partNumber]=event.loaded;upload.percent=Math.min(99,100*(upload.completedBytes+Object.values(upload.progress).reduce((a,b)=>a+b,0))/upload.file.size);renderUploads();}};xhr.onload=()=>{upload.requests.delete(xhr);if(xhr.status>=200&&xhr.status<300)resolve(xhr.getResponseHeader('ETag'));else{const error=new Error(`COS 分片上传失败 (${xhr.status})`);error.status=xhr.status;reject(error);}};xhr.onerror=()=>{upload.requests.delete(xhr);reject(new Error('COS 上传网络中断；重新选择同一文件可续传'));};xhr.onabort=()=>{upload.requests.delete(xhr);reject(new Error('上传已取消'));};xhr.timeout=10*60*1000;xhr.ontimeout=()=>{upload.requests.delete(xhr);reject(new Error('分片上传超时，重新选择文件可续传'));};xhr.send(blob);});
   }
   async function uploadFile(file,uploadContext={library_kind:state.libraryKind,resource:state.uploadResource}){
     if(demo)return toast('模拟预览不会上传文件，请在正式页面上传');if(!file.size||file.size>state.config.max_file_bytes)return toast(`${file.name}：文件应大于 0 且不超过 ${bytes(state.config.max_file_bytes)}`,true);
-    const key=fileFingerprint(file);if(state.uploads.has(key)&&!state.uploads.get(key).done)return toast('此文件正在上传');
-    const upload={key,file,requests:new Set(),progress:{},completedBytes:0,percent:0,message:'准备直传 COS…',done:false,cancelled:false};state.uploads.set(key,upload);renderUploads();
+    const sq=['preroll','social_body'].includes(uploadContext.library_kind);
+    const key=(sq?uploadContext.library_kind+'|':'')+fileFingerprint(file);if(state.uploads.has(key)&&!state.uploads.get(key).done)return toast('此文件正在上传');
+    const upload={key,file,dest:sq?'sqUploads':'uploadList',requests:new Set(),progress:{},completedBytes:0,percent:0,message:'准备直传 COS…',done:false,cancelled:false};state.uploads.set(key,upload);renderUploads();
     let saved=uploadStore()[key];
     try{
       let session;
       if(saved&&saved.id){try{session=item(await api(`${ROOT}/uploads/${encodeURIComponent(saved.id)}`));}catch(error){if(error.status!==404)throw error;}}
-      if(!session||['aborted','failed','expired'].includes(session.status)){if(state.config.intake_enabled===false&&!(saved&&saved.operation_id&&!session))throw new Error('新上传已暂停，已有上传仍可继续');const identity=saved?.resource?{library_kind:saved.library_kind,resource:saved.resource}:uploadContext;if(!identity.resource?.series_code)throw new Error('请选择上传视频的资源标签');saved={operation_id:!session&&saved&&saved.operation_id?saved.operation_id:uid(),...identity};storeUpload(key,saved);session=item(await api(`${ROOT}/uploads`,{method:'POST',body:{operation_id:saved.operation_id,name:file.name,size_bytes:file.size,content_type:file.type||'application/octet-stream',library_kind:saved.library_kind,series_code:saved.resource.series_code}}));storeUpload(key,{...saved,id:session.id});}
+      if(!session||['aborted','failed','expired'].includes(session.status)){if(state.config.intake_enabled===false&&!(saved&&saved.operation_id&&!session))throw new Error('新上传已暂停，已有上传仍可继续');const identity=saved?.resource?{library_kind:saved.library_kind,resource:saved.resource}:uploadContext;if(!sq&&!identity.resource?.series_code)throw new Error('请选择上传视频的资源标签');saved={operation_id:!session&&saved&&saved.operation_id?saved.operation_id:uid(),...identity};storeUpload(key,saved);session=item(await api(`${ROOT}/uploads`,{method:'POST',body:{operation_id:saved.operation_id,name:file.name,size_bytes:file.size,content_type:file.type||'application/octet-stream',library_kind:saved.library_kind,series_code:saved.resource.series_code||''}}));storeUpload(key,{...saved,id:session.id});}
       upload.sessionId=session.id;
       if(upload.cancelled){await api(`${ROOT}/uploads/${encodeURIComponent(session.id)}/abort`,{method:'POST',body:{}});throw new Error('上传已取消');}
-      if(['completed','ready','probing'].includes(session.status)){upload.message='文件已上传，正在媒体校验';upload.percent=100;upload.done=true;storeUpload(key,null);renderUploads();await loadAssets();return;}
+      if(['completed','ready','probing'].includes(session.status)){upload.message='文件已上传，正在媒体校验';upload.percent=100;upload.done=true;storeUpload(key,null);renderUploads();if(!sq)await loadAssets();return session.asset_id;}
       session=item(await api(`${ROOT}/uploads/${encodeURIComponent(session.id)}/reconcile`,{method:'POST',body:{}}));
       const doneParts=new Set((session.uploaded_parts||[]).map(part=>Number(part.part_number)));const partSize=session.part_size||state.config.part_size;const count=session.part_count||Math.ceil(file.size/partSize);
       upload.completedBytes=Array.from(doneParts).reduce((sum,n)=>sum+Math.min(partSize,file.size-(n-1)*partSize),0);const pending=Array.from({length:count},(_,i)=>i+1).filter(n=>!doneParts.has(n));let cursor=0;let failure;
@@ -853,7 +859,7 @@
       }};
       const outcomes=await Promise.allSettled([worker(),worker(),worker()]);const rejected=outcomes.find(result=>result.status==='rejected');if(rejected)throw rejected.reason;if(upload.cancelled)throw new Error('上传已取消');
       upload.message='全部分片已上传，正在核对 COS 对象…';renderUploads();
-      await api(`${ROOT}/uploads/${encodeURIComponent(session.id)}/complete`,{method:'POST',body:{}});storeUpload(key,null);upload.message='上传完成 · 媒体校验中';upload.percent=100;upload.done=true;renderUploads();await loadAssets();
+      await api(`${ROOT}/uploads/${encodeURIComponent(session.id)}/complete`,{method:'POST',body:{}});storeUpload(key,null);upload.message='上传完成 · 媒体校验中';upload.percent=100;upload.done=true;renderUploads();if(!sq)await loadAssets();return session.asset_id;
     }catch(error){upload.done=true;upload.message=error.message;renderUploads();if(!upload.cancelled)toast(`${file.name}：${error.message}`,true);}
   }
   async function cancelUpload(key){const upload=state.uploads.get(key);if(!upload||upload.done)return;upload.cancelled=true;upload.requests.forEach(xhr=>xhr.abort());if(upload.sessionId)await api(`${ROOT}/uploads/${encodeURIComponent(upload.sessionId)}/abort`,{method:'POST',body:{}});storeUpload(key,null);upload.done=true;upload.message='上传已取消';renderUploads();}
@@ -866,6 +872,7 @@
   }
   function bind(){
     const run=fn=>event=>{try{return Promise.resolve(fn(event)).catch(error=>toast(error.message,true));}catch(error){toast(error.message,true);return Promise.resolve();}};
+    social.bind(run);
     document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>setView(button.dataset.view)));
     document.querySelectorAll('[data-close]').forEach(button=>button.addEventListener('click',()=>{if(button.dataset.close==='dramaDialog')closeCatalogSession();$(button.dataset.close).close();}));
     $('dramaDialog').addEventListener('close',closeCatalogSession);$('dramaDialog').addEventListener('cancel',closeCatalogSession);
@@ -1018,6 +1025,249 @@
     const finish=event=>{if(!dragging||event.pointerId!==dragging.pointerId)return;overlay.releasePointerCapture?.(event.pointerId);dragging=null;state.project.schema_version=2;state.revision++;state.dirty=true;state.renderOperation=null;renderEditor();scheduleSave();};overlay.addEventListener('pointerup',finish);overlay.addEventListener('pointercancel',finish);
   }
 
+  function socialComposer(){
+    const chosen=new Map(), ops=new Map();
+    let rows=[], total=0, seq=0, mode='id', reading=0, looking=0, loading=false, sending=false;
+    let byId=null, local=null, variants=[], searchTimer, localSeq=0;
+    const main=()=>mode==='id'?byId:local;
+    const variant=()=>mode==='id'?byId?.variant:variants[$('sqVariants').value];
+    const message=(text='',error=false)=>{ $('sqMessage').textContent=text; $('sqMessage').className=error?'sq-error':'sq-success'; };
+    const label=v=>`${v.product==='moboreels'?'MoboReels':'DramaWave'} · ${v.title||v.content_id} · ${v.language.toUpperCase()} · ${v.content_id}`;
+    const duration=s=>durationOf(s)?`${seconds(durationOf(s))} 秒`:probeDisplay(s).text;
+    const pending=s=>s&&['uploading','uploaded','probing'].includes(s.status);
+    function sync(){
+      const body=main(), v=variant(), auto=$('sqAuto').checked;
+      const current=Array.from(chosen.values());
+      $('sqPicked').textContent=current.length===1?current[0].name:current.length?`${current.length} 条前贴 · 分别制作`:'未选前贴';
+      $('sqEnd').textContent=body?body.name:'未选正片';
+      $('sqMain').innerHTML=body?`<div class="sq-source"><div><strong>${esc(body.name)}</strong>
+        <small>${esc(duration(body))} · ${bytes(body.size_bytes)}${body.error_message?' · '+esc(body.error_message):''}</small></div>
+        ${body.status==='ready'?`<button class="button small" data-preview-asset="${esc(body.id)}">预览正片</button>`:''}
+        ${body.status==='failed'?`<button class="button small" data-sq-retry="${esc(body.id)}">重试校验</button>`:''}</div>`:'';
+      const ready=current.length && current.every(s=>s.status==='ready') && body?.status==='ready' && v;
+      const runtime=ready&&current.length===1?` · 约 ${seconds(durationOf(current[0])+durationOf(body))} 秒`:'';
+      $('sqDestination').textContent=v?`${label(v)}${runtime}\n入库至 ${v.product==='moboreels'?'社媒moboreel':'Drama-社媒专用素材'}`:
+        (mode==='id'?'读取素材后显示正片归属':'请选择正片对应的原剧和语言版本');
+      $('sqClear').disabled=!current.length||sending;
+      $('sqSubmit').disabled=sending||loading||!ready||state.config.intake_enabled===false;
+      $('sqSubmit').textContent=sending?'正在提交…':`${auto?'制作并入库':'仅制作，稍后手动入库'}${current.length?'（'+current.length+' 版）':''}`;
+      $('sqAuto').disabled=sending;
+    }
+    function renderGrid(){
+      $('sqGrid').innerHTML=rows.map(s=>{
+        const on=chosen.has(s.id), ok=s.status==='ready';
+        return `<article class="sq-card ${on?'is-selected':''}">
+          <button class="sq-pick" data-sq-pick="${esc(s.id)}" aria-pressed="${on}" title="${esc(s.name)}" ${!ok?'disabled':''}>
+            <span class="sq-art">${s.thumbnail_url?`<img alt="" loading="lazy" src="${esc(s.thumbnail_url)}">`:'▷'}<small>${esc(duration(s))}</small><i>${on?'✓':''}</i></span>
+            <strong>${esc(s.name)}</strong></button>
+          <div class="sq-actions">${ok?`<button class="text-button" data-preview-asset="${esc(s.id)}">预览</button>`:''}
+          ${s.status==='failed'?`<button class="text-button" data-sq-retry="${esc(s.id)}">重试校验</button>`:''}
+          ${s.library_kind==='preroll'&&s.can_manage?`<button class="text-button danger" data-sq-remove="${esc(s.id)}">移除</button>`:''}</div>
+          ${s.error_message?`<p class="micro sq-error">${esc(s.error_message)}</p>`:''}</article>`;
+      }).join('')||'<div class="empty">暂无匹配前贴，可批量上传或从共享素材库选择。</div>';
+      $('sqMore').classList.toggle('hidden',rows.length>=total);
+      sync();
+    }
+    async function list(append=false){
+      const n=++seq, q=$('sqSearch').value.trim(), scope=$('sqScope').value;
+      const offset=append?rows.length:0;
+      if(!rows.length)$('sqGrid').innerHTML='<div class="empty">正在加载前贴…</div>';
+      const response=demo?{items:state.assets.filter(s=>s.library_kind==='material'&&s.name.includes(q))}:
+        await api(`${ROOT}/social/intros?scope=${scope}&q=${encodeURIComponent(q)}&offset=${offset}`);
+      if(n!==seq)return;
+      const items=response.items||[];
+      rows=append?Array.from(new Map(rows.concat(items).map(s=>[s.id,s])).values()):items;
+      total=response.total??rows.length;
+      rememberSources(items);
+      items.forEach(s=>{if(chosen.has(s.id))chosen.set(s.id,s);});
+      renderGrid();
+    }
+    async function recent(){
+      if(demo)return;
+      const n=++localSeq;
+      const data=await api(`${ROOT}/assets?library_kind=social_body&status=all&limit=60`);
+      if(n!==localSeq)return;
+      const files=data.items||[];
+      rememberSources(files);
+      $('sqRecent').innerHTML='<option value="">选择已上传的本地正片</option>'+files.map(s=>
+        `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(duration(s))}</option>`).join('');
+      $('sqRecent').value=local?.id||'';
+      $('sqRecent').classList.toggle('hidden',!files.length);
+    }
+    function switchMode(value){
+      mode=value; message();
+      document.querySelectorAll('[data-sq-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.sqMode===mode)));
+      $('sqIdBox').classList.toggle('hidden',mode!=='id');
+      $('sqLocalBox').classList.toggle('hidden',mode!=='local');
+      if(mode==='local')recent().catch(e=>message(e.message,true));
+      sync();
+    }
+    function resetLookup(){
+      looking++; variants=[]; $('sqVariants').innerHTML='';$('sqVariants').classList.add('hidden'); message();sync();
+    }
+    async function find(){
+      const id=$('sqId').value.trim(), n=++reading;
+      byId=null; message();sync();
+      if(!/^[1-9]\d{0,18}$/.test(id))return message('请输入有效的数字素材 ID',true);
+      if(demo)return message('模拟预览不会读取真实素材');
+      $('sqRead').disabled=true;$('sqRead').textContent='正在读取…';
+      try{
+        const body=item(await api(ROOT+'/social/material',{method:'POST',body:{material_id:id}}));
+        if(n!==reading)return;
+        byId=body;rememberSources([body]);sync();
+      }catch(e){if(n===reading)message(e.message,true);}
+      finally{$('sqRead').disabled=false;$('sqRead').textContent='读取素材';}
+    }
+    async function lookup(){
+      resetLookup();
+      const n=looking, product=$('sqProduct').value, query=$('sqQuery').value.trim();
+      if(!query)return;
+      $('sqQueryBtn').disabled=true;
+      try{
+        const result=demo?{items:[{product,content_id:'demo',language:'en',title:'Her Second Life'}]}:
+          await api(`${ROOT}/social/dramas?product=${product}&q=${encodeURIComponent(query)}`);
+        if(n!==looking)return;
+        variants=result.items||[];
+        if(!variants.length)return message('未匹配到原剧，请核对产品或剧目 ID',true);
+        $('sqVariants').innerHTML='<option value="">请选择原剧与语言版本</option>'+variants.map((v,i)=>
+          `<option value="${i}">${esc(label(v))}</option>`).join('');
+        $('sqVariants').classList.remove('hidden');
+        if(variants.length===1)$('sqVariants').value='0';
+        sync();
+      }catch(e){if(n===looking)message(e.message,true);}
+      finally{$('sqQueryBtn').disabled=false;}
+    }
+    async function addBody(file){
+      if(!file||loading)return;
+      local=null;loading=true;message('正在上传本地正片…');sync();
+      $('sqChoose').disabled=true;$('sqRecent').disabled=true;
+      try{
+        const id=await uploadFile(file,{library_kind:'social_body',resource:{}});
+        if(!id)return message('正片尚未上传成功，请查看上传记录',true);
+        local=await ensureSource(id,true);message();await recent();
+      }finally{loading=false;$('sqChoose').disabled=false;$('sqRecent').disabled=false;sync();}
+    }
+    async function addIntros(files){
+      if(!files.length)return;
+      $('sqScope').value='intro'; $('sqSearch').value='';
+      $('sqAdd').disabled=true;
+      try{
+        await mapLimit(files,2,async file=>{
+          const id=await uploadFile(file,{library_kind:'preroll',resource:{}});
+          if(id && files.length===1){
+            const intro=await ensureSource(id,true);
+            if(!chosen.size&&intro.status!=='failed')chosen.set(id,intro);
+          }
+        });
+      }finally{$('sqAdd').disabled=false;await list();}
+    }
+    function operation(request){
+      const user=state.auth?.user||{};
+      const key=JSON.stringify(['sq-1',user.tenant_key,user.user_id||user.id||user.name,request]);
+      let op=ops.get(key);
+      try{op=op||sessionStorage.getItem(key);}catch(_){}
+      op=op||uid();
+      ops.set(key,op);
+      try{sessionStorage.setItem(key,op);}catch(_){}
+      return {id:op,done(){ops.delete(key);try{sessionStorage.removeItem(key);}catch(_){}}};
+    }
+    async function submit(){
+      if(demo)return toast('模拟预览不会提交制作或入库');
+      if(sending||$('sqSubmit').disabled)return;
+      const selected=Array.from(chosen.values()), v=variant();
+      const request={body_id:main().id, product:v.product, content_id:v.content_id, auto_ingest:$('sqAuto').checked};
+      const failures=[];let count=0;
+      sending=true;sync();message();
+      try{
+        for(const intro of selected){
+          const data={...request,intro_id:intro.id}, op=operation(data);
+          message(`正在提交 ${++count} / ${selected.length}…`);
+          try{
+            const t=item(await api(ROOT+'/social/render',{method:'POST',body:{...data,operation_id:op.id}}));
+            if(!t?.id)throw new Error('请在制作任务核实回执');
+            op.done();chosen.delete(intro.id);
+          }catch(e){failures.push(`${intro.name} · ${e.message}`);}
+        }
+      }finally{sending=false;renderGrid();}
+      const accepted=selected.length-failures.length;
+      if(failures.length){
+        message(`已受理 ${accepted} 版。以下前贴保留选中，重试将核实原操作。\n${failures.join('\n')}`,true);
+        if(accepted)await loadTasks();
+      }else{
+        message(`已提交 ${accepted} 版，请在制作任务中查看`);
+        if(state.activeView==='social')setView('tasks');
+        toast(`已提交 ${accepted} 版社媒素材`);
+      }
+    }
+
+    async function poll(){
+      if(state.activeView!=='social'||demo)return;
+      const ids=new Set([...rows, ...chosen.values(), main()].filter(pending).map(s=>s.id));
+      if(!ids.size)return;
+      await mapLimit(Array.from(ids),4,async id=>{
+        const source=await ensureSource(id,true);
+        if(chosen.has(id)){if(source.status==='failed')chosen.delete(id);else chosen.set(id,source);}
+        if(byId?.id===id)byId=source;
+        if(local?.id===id)local=source;
+        rows=rows.map(s=>s.id===id?source:s);
+      });
+      renderGrid();
+    }
+    function bind(run){
+      $('sqClear').onclick=()=>{chosen.clear();message();renderGrid();};
+      $('sqAdd').onclick=()=>$('sqIntros').click();
+      $('sqIntros').onchange=run(e=>{const files=Array.from(e.target.files);e.target.value='';return addIntros(files);});
+      $('sqChoose').onclick=()=>$('sqFile').click();
+      $('sqChoose').ondragover=e=>e.preventDefault();
+      $('sqChoose').ondrop=run(e=>{e.preventDefault();return addBody(e.dataTransfer.files[0]);});
+      $('sqFile').onchange=run(e=>{const file=e.target.files[0];e.target.value='';return addBody(file);});
+      $('sqRecent').onchange=e=>{local=state.sources[e.target.value];message();sync();};
+      $('sqScope').onchange=run(()=>list());
+      $('sqMore').onclick=run(()=>list(true));
+      $('sqSearch').oninput=()=>{clearTimeout(searchTimer);seq++;searchTimer=setTimeout(run(()=>list()),250);};
+      $('sqFind').onsubmit=run(e=>{e.preventDefault();return find();});
+      $('sqId').oninput=()=>{reading++;byId=null;message();sync();};
+      $('sqLookup').onsubmit=run(e=>{e.preventDefault();return lookup();});
+      $('sqProduct').onchange=()=>{$('sqQuery').placeholder=$('sqProduct').value==='moboreels'?'输入 Story ID':'剧目 ID、资源 ID 或英文剧名';$('sqQuery').value='';resetLookup();};
+      $('sqQuery').oninput=resetLookup;
+      $('sqVariants').onchange=sync;
+      $('sqAuto').onchange=sync;
+      $('sqSubmit').onclick=run(submit);
+      $('socialView').addEventListener('click',run(async event=>{
+        const b=event.target.closest('button');
+        if(!b||sending)return;
+        const d=b.dataset;
+        if(d.sqMode)switchMode(d.sqMode);
+        if(d.sqPick){
+          if(chosen.has(d.sqPick))chosen.delete(d.sqPick);
+          else chosen.set(d.sqPick,rows.find(s=>s.id===d.sqPick));
+          message();renderGrid();
+        }
+        if(d.sqRetry){
+          b.disabled=true;
+          try{
+            const result=await api(ROOT+'/catalog/probe',{method:'POST',body:{source_ids:[d.sqRetry]}});
+            const s=result.items[0];
+            if(local?.id===s.id)local=s;
+            if(byId?.id===s.id)byId=s;
+            await list();sync();
+          }finally{b.disabled=false;}
+        }
+        if(d.sqRemove&&confirm('从前贴库移除该视频？已提交的任务会保留。')){
+          await api(ROOT+'/assets/'+encodeURIComponent(d.sqRemove),{method:'DELETE',body:{}});
+          chosen.delete(d.sqRemove);await list();
+        }
+      }));
+      $('taskList').addEventListener('click',run(async e=>{
+        const button=e.target.closest('[data-copy-social]');
+        if(button){await navigator.clipboard.writeText(button.dataset.copySocial);toast('已复制社媒素材 ID');}
+      }));
+    }
+    return {bind,open:async()=>{sync();try{await list();}catch(e){$('sqGrid').innerHTML=`<div class="empty danger">${esc(e.message)}</div>`;}},
+            poll:()=>poll().catch(e=>message('媒体校验状态刷新失败，稍后自动重试。'+e.message,true))};
+  }
+  const social=socialComposer();
+
   async function init(){
     bind();
     if(demo){state.auth={authenticated:true,user:{name:'创作体验',role:'admin',tenant_key:'demo'}};$('demoBanner').classList.remove('hidden');}
@@ -1025,7 +1275,7 @@
     await global.QuickNav.render({container:'#quickNav',auth:state.auth,activeKey:'videoEditing'});global.UiTopbar.render({auth:state.auth,userCard:'#userCard',authButton:'#authButton',refreshButton:'#refreshPage'});
     if(!state.auth.authenticated){$('loginGate').classList.remove('hidden');return;}
     if(demo){$('pageRoot').classList.remove('hidden');seedDemo();state.ready=true;return;}
-    try{state.config={...state.config,...item(await api(`${ROOT}/config`))};const notices=[];if(state.config.intake_enabled===false||state.config.enabled===false)notices.push('新上传、媒体校验和制作提交已暂停；已有上传可续传，历史项目和成片仍可查看。');if(state.config.worker_configured===false)notices.push('制作服务尚未配置，暂不能提交 GPU 制作。');if(state.config.cos_configured===false)notices.push('COS 尚未配置，暂不能上传新素材。');$('configNotice').textContent=notices.join(' ');$('configNotice').classList.toggle('hidden',!notices.length);$('uploadLimits').textContent=`单个文件最大 ${bytes(state.config.max_file_bytes)} · 支持分片续传 · 视频直接进入 COS`;$('catalogStatus').textContent=`最多 ${state.config.max_dramas} 部短剧`;$('pageRoot').classList.remove('hidden');const initial=await Promise.allSettled([loadAssets(),loadProjects(),loadTasks()]);renderEditor();state.ready=true;const failed=initial.find(result=>result.status==='rejected');if(failed)toast(`部分列表暂未加载：${failed.reason.message}，仍可编辑和保存草稿`,true);}
+    try{state.config={...state.config,...item(await api(`${ROOT}/config`))};const notices=[];if(state.config.intake_enabled===false||state.config.enabled===false)notices.push('新上传、媒体校验和制作提交已暂停；已有上传可续传，历史项目和成片仍可查看。');if(state.config.worker_configured===false)notices.push('制作服务尚未配置，暂不能提交 GPU 制作。');if(state.config.cos_configured===false)notices.push('COS 尚未配置，暂不能上传新素材。');$('configNotice').textContent=notices.join(' ');$('configNotice').classList.toggle('hidden',!notices.length);$('uploadLimits').textContent=`单个文件最大 ${bytes(state.config.max_file_bytes)} · 支持分片续传 · 视频直接进入 COS`;$('catalogStatus').textContent=`最多 ${state.config.max_dramas} 部短剧`;$('pageRoot').classList.remove('hidden');const initial=await Promise.allSettled([loadAssets(),loadProjects(),loadTasks()]);renderEditor();state.ready=true;if(location.hash==='#social')setView('social');const failed=initial.find(result=>result.status==='rejected');if(failed)toast(`部分列表暂未加载：${failed.reason.message}，仍可编辑和保存草稿`,true);}
     catch(error){$('loginGate').innerHTML=`<strong>暂时无法打开视频剪辑</strong><p>${esc(error.message)}</p>`;$('loginGate').classList.remove('hidden');$('pageRoot').classList.add('hidden');}
     setInterval(pollUpdates,3000);
   }

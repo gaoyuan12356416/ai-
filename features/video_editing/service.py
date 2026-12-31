@@ -53,11 +53,14 @@ class Service:
         if not artifact or not artifact.get('key') or not self.uploads.client:
             return ''
         # All exposed private URLs point to our own dedicated COS namespace.
-        if artifact.get('bucket')!=self.uploads.bucket or not artifact['key'].startswith(self.uploads.prefix+'/'):
+        from .social import storage_domains
+        bucket=artifact.get('bucket')
+        if (bucket!=self.uploads.bucket and bucket not in storage_domains(self.uploads).values()
+                or not artifact['key'].startswith(self.uploads.prefix+'/')):
             return ''
         params={'response-content-disposition':'attachment'} if download else {}
         try:
-            return self.uploads.client.get_presigned_url(Bucket=self.uploads.bucket,Key=artifact['key'],Method='GET',Expired=900,Params=params)
+            return self.uploads.client.get_presigned_url(Bucket=bucket,Key=artifact['key'],Method='GET',Expired=900,Params=params)
         except Exception:
             return ''
 
@@ -65,6 +68,8 @@ class Service:
         row=self.store.get('source',sid,db)
         require(row and row['status']!='deleted' and (row['kind']=='episode' or row['status']=='ready' or can_manage(row,actor)),
                 'source_not_found','素材不存在或尚不可使用',404)
+        if row.get('library_kind') in ('social_body','social_id'):
+            require(can_manage(row,actor),'source_not_found','正片不存在或无权使用',404)
         if row['kind']=='episode' and self.catalog is not None and check_product:
             self.catalog.require_product(row['data'].get('app_id',''))
         if ready:
@@ -86,6 +91,10 @@ class Service:
         result.update(library_kind=d.get('library_kind','material'),series_code=d.get('series_code',''),
                       english_title=d.get('english_title',''),english_title_status=d.get('english_title_status','missing'),
                       preview_geometry=preview_geometry(d.get('metadata',{}),proxy=bool(d.get('preview'))))
+        if d.get('social_material'):
+            video=d['social_material']
+            result['material_id']=video['material_id']
+            result['variant']=video['variant']
         for k in ('app_id','content_id','episode_number','title'):
             if k in d: result[k]=d[k]
         # Shared sources expose media progress, never another owner's task payload.
@@ -103,9 +112,13 @@ class Service:
 
     def assets(self,actor,query='',status='',limit=50,offset=0,library_kind='',series_code=''):
         conditions=["kind='asset'","status<>'deleted'"]; args=[]
+        if library_kind in ('social_body','social_id'):
+            conditions.append('owner=?'); args.append(owner(actor))
         if library_kind:
-            require(library_kind in {'material','free_episode'},'library_kind_invalid','素材栏目无效')
+            require(library_kind in {'material','free_episode','social_body','social_id'},'library_kind_invalid','素材栏目无效')
             conditions.append('library_kind=?');args.append(library_kind)
+        else:
+            conditions.append("library_kind IN ('material','free_episode')")
         if series_code:
             conditions.append('series_code=?');args.append(str(series_code))
         if status=='all':
@@ -121,6 +134,9 @@ class Service:
     def mutate_asset(self,sid,actor,name=None,delete=False,series_code=None,library_kind=None):
         original=self.source(sid,actor)
         require(original['kind']=='asset' and can_manage(original,actor),'permission_denied','仅上传者或管理员可以管理素材',403)
+        if original['library_kind'] in ('preroll','social_body','social_id'):
+            require(series_code is None and library_kind is None and original['library_kind']!='social_id',
+                    'social_source_fixed','社媒素材的栏目和归属不可更改',409)
         resource=None
         if series_code is not None and not delete:
             require(self.catalog is not None,'catalog_unavailable','资源目录暂不可用',503)
@@ -377,6 +393,7 @@ class Service:
                 'batch_id':d.get('batch_id',''),'project_version_id':d.get('project_version_id',''),'output_id':d.get('output_id',''),
                 'stage':d.get('stage',row['status']),'progress':d.get('progress',0),'error_code':d.get('error_code',''),
                 'error_message':d.get('error_message',''),'output':output,
+                'social':d.get('social'), 'intake_error':d.get('intake_error',''),
                 'material_upload':self.material_source.for_task(row),
                 'material_replication':self.material_replication.for_task(row),
                 'created_at':row['created_at'],'updated_at':row['updated_at']}

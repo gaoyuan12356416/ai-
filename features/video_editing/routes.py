@@ -29,6 +29,16 @@ def handle(handler,method,app_module):
         q=lambda k,default='':query.get(k,[default])[0]
         answer=None
         if method=='GET' and path=='/config':answer={'item':service.config()}
+        elif path.startswith('/social/'):
+            from . import social
+            if method=='GET' and path=='/social/intros':
+                answer=social.intros(service,actor,q('q'),int(q('offset','0')),q('scope')=='material')
+            elif method=='GET' and path=='/social/dramas':
+                answer={'items':social.search(service,q('product'),q('q'))}
+            elif method=='POST' and path=='/social/material':
+                answer={'item':social.import_material(service,actor,body.get('material_id'))}
+            elif method=='POST' and path=='/social/render':
+                answer={'item':social.render(service,actor,body)}
         elif method=='GET' and path=='/assets':answer=service.assets(actor,q('q'),q('status'),int(q('limit','50')),int(q('offset','0')),q('library_kind'),q('series_code'))
         elif method=='GET' and path=='/uploads':
             rows,total=service.store.list('upload',"owner=? AND status NOT IN ('completed','aborted')",(owner(actor),),100)

@@ -92,14 +92,19 @@ class Uploads:
                 return row
         require(allow_create,'video_editing_intake_disabled','新剪辑上传已暂停，已有上传可继续核查',503)
         library_kind = payload.get('library_kind')
-        require(library_kind in {'material', 'free_episode'}, 'library_kind_invalid', '请选择素材库或免费集栏目')
-        code = resource_code(payload.get('series_code'))
-        require(callable(self.resource_resolver), 'resource_catalog_unavailable', '资源目录暂不可用，请稍后重试', 503)
-        resource = self.resource_resolver(code)
-        require(isinstance(resource, dict) and resource.get('series_code') == code,
-                'resource_catalog_invalid', '资源目录返回内容无效，请重新搜索选择', 503)
-        tags = {'library_kind': library_kind, 'series_code': code,
-                'english_title': str(resource.get('english_title') or '')[:255]}
+        if library_kind in ('preroll','social_body'):
+            # Cross-drama intros carry no drama attribution. The render binds the body.
+            require(not payload.get('series_code'), 'resource_invalid', '请在制作时选择正片原剧')
+            tags = {'library_kind':library_kind, 'series_code':'', 'english_title':''}
+        else:
+            require(library_kind in {'material', 'free_episode'}, 'library_kind_invalid', '请选择素材库或免费集栏目')
+            code = resource_code(payload.get('series_code'))
+            require(callable(self.resource_resolver), 'resource_catalog_unavailable', '资源目录暂不可用，请稍后重试', 503)
+            resource = self.resource_resolver(code)
+            require(isinstance(resource, dict) and resource.get('series_code') == code,
+                    'resource_catalog_invalid', '资源目录返回内容无效，请重新搜索选择', 503)
+            tags = {'library_kind': library_kind, 'series_code': code,
+                    'english_title': str(resource.get('english_title') or '')[:255]}
         with self.store.transaction() as db:
             # Another request may have initialized the same operation while
             # this request was resolving the catalog; never create a second COS upload.
