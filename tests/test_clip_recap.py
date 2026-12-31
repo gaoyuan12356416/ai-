@@ -133,6 +133,18 @@ class Timeline(TestCase):
         self.assertEqual(sum(round(c["end_ms"]*.03)-round(c["start_ms"]*.03) for c in clips),9300)
         self.assertEqual(round(recap.BASE_WPM*1.3),256)
 
+    def test_measured_pace_and_dialogue(self):
+        # A short final draft should not be stretched to fill the original budget.
+        parts = [dict(id=i, frames=300, voice=[({},0,500)], live=({},500,620)) for i in range(22)]
+        lines = {i:"word "*42 for i in range(22)}
+        total = recap.fit_pace(parts,lines,dict(voice_rate=1.30,min_seconds=300,max_seconds=320))
+        self.assertTrue(9000<=total<=9600)
+        self.assertAlmostEqual(924*1800/(total-22*120),256.1,places=1)
+        self.assertTrue(all(p["live"][1:]==(500,620) for p in parts))
+        pauses,words=recap.tighten([dict(start=0,end=200),dict(start=950,end=1200)])
+        self.assertEqual(pauses,[(340,835)])
+        self.assertEqual(words[-1]["start"],455)
+
     def test_limits(self):
         with self.assertRaises(recap.SmartError):
             recap.chapters([dict(a=0,b=300)],9300)

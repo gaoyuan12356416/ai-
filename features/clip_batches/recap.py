@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -218,6 +219,20 @@ def fit_pace(parts, lines, cfg):
     return total+live
 
 
+def spoken_lines(path, event, folder, duration):
+    # Word boundaries are often far from the ends of a burned-in subtitle.
+    # Use only a local recognition window; no transcript is sent to a publisher.
+    from ai_video_editing.language_media import transcribe
+    if not event.get("line") or not Path(os.getenv("AI_VIDEO_EDITING_WHISPER_MODEL", "")).is_file():
+        return []
+    a,b = event["sound"]
+    try:
+        result = transcribe(path, "en", ranges=[(max(0, ms(a)-3550), min(duration, ms(b)+3800))], temp_dir=folder)
+    except (ValueError, OSError, RuntimeError):
+        return []
+    return [(round(v["start"]*.03),round(v["end"]*.03),v["text"]) for v in result["cues"]]
+
+
 def sound_edges(rt, group, parts, folder):
     """Find pauses near promising dialogue, even with a loud underlying score."""
     from ai_video_editing.cloud_media import materialize
@@ -234,29 +249,43 @@ def sound_edges(rt, group, parts, folder):
                 src = dict(src, path=str(folder / (sid+".mp4")))
                 materialize(rt, src)
             files[sid] = src["path"]
-        left, right = max(0, a-50), b+50
+        sentences = spoken_lines(files[sid], e, folder, assets[sid]["duration_ms"])
+        left, right = max(0, a-76), b+76
         raw = command(["-ss", str(left/30), *local_input(files[sid]), "-t", str((right-left)/30),
                        "-vn", "-af", "highpass=f=280,lowpass=f=3800", "-ar", "12000", "-ac", "1",
                        "-f", "s16le", "pipe:1"])
         pcm = array("h", raw)
         energies = [sum(x*x for x in pcm[i:i+400]) for i in range(0, len(pcm)-399, 400)]
         def edge(point, lo, hi, direction):
+            candidates = [start if direction < 0 else end for start,end,_ in sentences]
+            marks = [x for x in candidates if lo <= x <= hi]
+            if marks:
+                anchor = min(marks, key=lambda x: abs(x-point))
+                lo,hi = max(lo,anchor-9),min(hi,anchor+9)
             # Compare a 100 ms window to nearby speech, with a slight preference
             # for leading into the line and letting the trailing word finish.
             def cost(i):
                 j = i-left
                 loud = 10*math.log10(1+sum(energies[j-1:j+2]))
+                if marks:
+                    return loud + .82*abs(i-anchor)
                 return loud + .14*abs(i-point-5*direction)
             choices = range(max(lo, left+1), min(hi+1, left+len(energies)-1))
             return min(choices, key=cost) if choices else point
         room = sum(t-s for _,s,t in p["voice"])-p["frames"]
-        first = edge(a, max(e["a"], a-min(34,room)), min(a+18, b-42), -1)
-        last = edge(b, max(first+36,b-24), min(b+41, e["b"]), 1)
+        first = edge(a, max(e["a"], a-min(48 if sentences else 34,room)), min(a+(37 if sentences else 18), b-42), -1)
+        last = edge(b, max(first+36,b-(38 if sentences else 24)), min(b+41, e["b"]), 1)
         if p["voice"][-1][0] is e:
             v, start, _ = p["voice"][-1]
             first = max(start+15, first)
             p["voice"][-1] = (v,start,first)
+        if sentences:
+            heard = " ".join(text for s,t,text in sentences if first <= (s+t)//2 <= last)
+            if heard:
+                e = dict(e, line=heard[:360])
         p["live"] = (e,first,last)
+        capacity = sum(t-s for _,s,t in p["voice"])
+        p["frames"] = min(capacity, max(90, p["frames"]+(b-a)-(last-first)))
 
 
 def tighten(words):
@@ -385,9 +414,9 @@ def plan(rt, actor, group, target, cfg, screens):
     frames = min(frames, available)
     check(frames >= cfg["min_seconds"]*30, "recap_short", "免费集内的有效剧情不足以达到时长下限")
     parts = chapters(events, frames)
-    lines = script(parts, target["title"], cfg["voice_rate"])
     with tempfile.TemporaryDirectory(prefix="recap-", dir=rt.root) as tmp:
         sound_edges(rt, group, parts, Path(tmp))
+        lines = script(parts, target["title"], cfg["voice_rate"])
         frames = fit_pace(parts, lines, cfg)
         clips, cues, encoded, actual = assemble(parts, lines, Path(tmp))
     check(actual == frames and cfg["min_seconds"]*30 <= actual <= cfg["max_seconds"]*30, "duration", "解说轨道时长不一致")
