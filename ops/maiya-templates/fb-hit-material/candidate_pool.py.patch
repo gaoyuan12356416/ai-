@@ -1,0 +1,31 @@
+--- a/features/fb_auto_posts/candidate_pool.py
++++ b/features/fb_auto_posts/candidate_pool.py
+@@ -82,5 +82,5 @@
+         raise StoreError('candidate_pool_operation_conflict', '候选池与原计划不一致', 409)
+     with runtime.store.connect() as conn:
+-        runtime.store._template_row(conn, template_id, actor)
++        template = runtime.store._template_row(conn, template_id, actor)
+         # A previous worker may have committed the run just before losing its lease.
+         existing = receipt(conn, template_id, slot, request)
+@@ -107,6 +107,13 @@
+         if pairs and (pool['kind'] != 'material' or is_mobo or 'Dramawave' not in selected(config)):
+             raise ValueError('二剪仅限 DramaWave 成片')
+-        frozen = pools.resolve(pool, resolve_one, mysql.select, mysql.schema,
+-                               (PRODUCT,) if pairs else selected(config))
++        from features.maiya_client import PRODUCT as MAIYA
++        if pool['kind'] == 'material' and selected(config) == (MAIYA,):
++            from .maiya_fb import material_pool
++            catalog = 'netshort'
++            frozen = material_pool(pool, template['created_by'])
++        else:
++            catalog = 'moboreels' if is_mobo else 'dramawave'
++            frozen = pools.resolve(pool, resolve_one, mysql.select, mysql.schema,
++                                   (PRODUCT,) if pairs else selected(config))
+         if pairs:
+             if set(pools.allowed_content(frozen)) - {c for m,c in pairs}:
+@@ -115,5 +122,4 @@
+     except ValueError as exc:
+         raise StoreError('candidate_pool_invalid', str(exc), 409) from None
+-    catalog = 'moboreels' if is_mobo else 'dramawave'
+     target = dict(pool_policy=pools.POLICY, candidate_pool=frozen, request=request,
+                   catalog=catalog, content_ids=pools.allowed_content(frozen, catalog=catalog),

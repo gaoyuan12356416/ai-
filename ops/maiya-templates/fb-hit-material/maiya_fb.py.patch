@@ -1,0 +1,70 @@
+--- a/features/fb_auto_posts/maiya_fb.py
++++ b/features/fb_auto_posts/maiya_fb.py
+@@ -7,24 +7,52 @@
+
+
++def catalog_rows(uid):
++    from .repositories import RepositoryError
++    try:
++        return api.call('fb', 'catalog', uid=uid)
++    except api.Unavailable as exc:
++        raise RepositoryError('netshort_source', str(exc), 503) from None
++
++
++def material_pool(pool, uid):
++    """Editor outputs may have no generic source ID. Use the creator's verified bindings."""
++    from features.publish_candidate_pool import POLICY
++    matches = {mid: set() for mid in pool['ids']}
++    for row in catalog_rows(uid):
++        mid, cid = str(row['material_id']), str(row['cid'] or '').strip()
++        if mid in matches and cid:
++            matches[mid].add(cid)
++    bindings = {mid: next(iter(ids)) for mid, ids in matches.items() if len(ids) == 1}
++    if not bindings:
++        raise ValueError('没有匹配的麦芽成片，请核对素材 ID、成片关联、模板归属和剧目上架状态')
++    return dict(policy=POLICY, pool=pool, maiya_bindings=bindings,
++                targets=[dict(catalog='netshort', content_ids=sorted(set(bindings.values())))],
++                skipped_candidates=[dict(id=mid, reason='未找到当前模板可用的唯一麦芽成片关联')
++                                    for mid in matches if mid not in bindings])
++
++
+ def validate(config):
+     from .repositories import RepositoryError
++    hit = config.get('hit_drama_publish') or {}
++    pool = hit.get('candidate_pool') or {}
++    bindings = pool.get('maiya_bindings')
++    material_hit = (hit.get('catalog') == 'netshort' and pool.get('pool', {}).get('kind') == 'material'
++                    and bool(bindings))
+     if (config['drama_rule'].get('resource_type_v2') or config.get('feedback_selection',{}).get('enabled')
+-            or config.get('hit_drama_publish') or config.get('hit_material_publish')):
++            or (hit and not material_hit) or config.get('hit_material_publish')):
+         raise RepositoryError('netshort_rules','麦芽不支持其他产品的剧目分类、爆剧或旧帖效果选材',409)
+     from .mobo_paid_metrics import requested
+     if requested(config):
+         raise RepositoryError('netshort_metrics','麦芽尚无投放指标，请清空消耗和 ROAS 条件',409)
++    return bindings
+
+
+ def snapshots(config,pages,repo):
+-    from .repositories import MaterialCandidate,CandidateSnapshot,RepositoryError,_https
++    from .repositories import MaterialCandidate,CandidateSnapshot,_https
+     from .languages import page_language
+     from features.social_material_effects.selection import facebook_rules
+     from .drama_limit import PagePercentiles
+-    validate(config)
+-    try:
+-        rows=api.call('fb','catalog',uid=config['_template_uid'])
+-    except api.Unavailable as exc:
+-        raise RepositoryError('netshort_source',str(exc),503) from None
++    bindings = validate(config)
++    rows = catalog_rows(config['_template_uid'])
+     current=repo.now_fn()
+     window=config.get('drama_launch_window_days',0)
+@@ -58,4 +86,7 @@
+         else:
+             candidates=social.filter_candidates(candidates,population)
++        # Keep the full percentile population, then enforce each frozen pair before allocation.
++        if bindings is not None:
++            candidates = [m for m in candidates if bindings.get(m.material_id) == m.content_id]
+         by_lang[lang]=CandidateSnapshot(tuple(candidates),(),(),page_percentiles=ranks)
+     return {p.page_id:by_lang[page_language(p.language)] for p in pages if page_language(p.language)}

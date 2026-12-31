@@ -1,0 +1,10 @@
+{
+  "features/fb_auto_posts/candidate_pool.py": [
+    "81727e7a558095e20541d2b2e7708417bd50d7186b2a4e3243e59726bcf92f8d",
+    "d07f2726ae3605dae1420c0bebac3f748b551329e0f7973a4ceec1440742abc7"
+  ],
+  "features/fb_auto_posts/maiya_fb.py": [
+    "648d9c87a76994f32a58127cb39d019d3a7f3b1c375b9500997a17acd369edf8",
+    "6f0d6a18328c4a1d3929d0c0c7ef4c6b31ae01334b3bcf6b89d45b78c36ce16b"
+  ]
+}
