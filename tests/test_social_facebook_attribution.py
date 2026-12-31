@@ -127,6 +127,24 @@ class FacebookAttributionTests(unittest.TestCase):
         self.assertTrue(all(row["publications"][0]["date"] == "2026-10-19" for row in catalog))
         self.assertTrue(all(value["freshness"] == "fresh" for value in meta.values()))
 
+    def test_web_reader_skips_verified_netshort_keeps_dramawave_and_source_errors(self):
+        # The independent attribution unit freezes the identity. The web
+        # catalog must never parse its product URL as a DramaWave campaign.
+        self.run_collect()
+        saved = self.saved()
+        evidence = json.loads(saved["evidence_json"])
+        evidence["task"]["long_url"] = "https://dms.netshortpay.com/api/base/n/key"
+        identity = dict(json.loads(saved["identity_json"]), product="netshort", excluded=True)
+        self.change("UPDATE social_facebook_identity SET evidence_json=?,identity_json=? WHERE site_id='2049'",
+                    (json.dumps(evidence), json.dumps(identity)), self.ledger)
+        self.change("UPDATE social_facebook_source SET status='partial',conflict_count=1 WHERE site_id='2049'",
+                    path=self.ledger)
+        rows, errors, meta = self.read()
+        self.assertFalse(errors)
+        self.assertEqual([row["site_id"] for row in rows], ["2310"])
+        self.assertEqual(meta["facebook:2049"]["outside_scope_count"], 1)
+        self.assertEqual(meta["facebook:2049"]["state"], "partial")
+
     def make_moboreels(self):
         saved = dict(creator=dict(user_id="creator", tenant_key="tenant-A"),
                      material=dict(material_id="55", content_id="dramA", resource_type_v2="moboreels"),

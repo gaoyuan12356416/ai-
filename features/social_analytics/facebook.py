@@ -769,9 +769,9 @@ def read_facebook(app):
                             continue
                         if identity["site_id"] != site or identity["platform"] != "facebook":
                             raise AttributionError("ledger_identity_invalid")
-                        if identity.get("product") == "moboreels":
-                            # Its frozen owner and confirmed publication remain
-                            # in the ledger. Never join a Mobo key to DW billing.
+                        if identity.get("product") in ("moboreels", "netshort"):
+                            # Other products retain their owners and receipts in
+                            # the ledger but have no DramaWave campaign to join.
                             metadata[key]["outside_scope_count"] = metadata[key].get("outside_scope_count", 0) + 1
                             continue
                         identity["publications"] = json.loads(record["publications_json"])
