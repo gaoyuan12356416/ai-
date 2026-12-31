@@ -264,7 +264,8 @@ class Handler(platform.DramaMaterialHandler):
             item=rt.asset(m[1],actor)
             if m[2] and item.get('_cos'):
                 self.send_response(307)
-                self.send_header('Location', rt.cloud.location(item, download=q('download')=='1')['url'])
+                self.send_header('Location', rt.cloud.location(item, download=q('download')=='1',
+                                                               method=verb, browser=True)['url'])
                 self.send_header('Cache-Control', 'private, no-store')
                 self.send_header('Referrer-Policy', 'no-referrer')
                 self.send_header('Content-Length', '0')
@@ -295,7 +296,7 @@ class Handler(platform.DramaMaterialHandler):
                 check(rec['item']['status']=='completed','not_ready','成片尚未就绪',409)
                 from . import output_storage
                 loc = output_storage.location(rt, m[1], rec['item']['name']+'.mp4', q('download')=='1',
-                                              self.command, preview=q('quality')!='original')
+                                              self.command, preview=q('quality')!='original', browser=True)
                 if loc:
                     self.send_response(307)
                     self.send_header('Location',loc['url'])
@@ -352,7 +353,11 @@ class Handler(platform.DramaMaterialHandler):
 def main():
     rt=Runtime(os.getenv('AI_VIDEO_EDITING_ROOT','/mnt/data-disk/ai-video-editing'))
     from .cloud_uploads import CloudUploads
-    rt.cloud = CloudUploads(rt, platform.get_cos_client(timeout=20, retry=0), platform.COS_BUCKET, platform.COS_REGION)
+    from .cos_browser import preview_client
+    client = platform.get_cos_client(timeout=20, retry=0)
+    viewer = preview_client(platform.COS_BUCKET, platform.COS_REGION,
+                            platform.COS_SECRET_ID, platform.COS_SECRET_KEY) if client else None
+    rt.cloud = CloudUploads(rt, client, platform.COS_BUCKET, platform.COS_REGION, viewer=viewer)
     from .studio import start
     start(rt)
     from .selections import start as start_selections

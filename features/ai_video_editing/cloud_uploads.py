@@ -7,7 +7,9 @@ import math
 import re
 import threading
 import time
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from .cos_browser import read_url
 
 from .runtime import Fault, MAX_BYTES, check, ident, owner, packed, public_asset
 
@@ -25,7 +27,8 @@ def status_code(exc):
 
 
 class CloudUploads:
-    def __init__(self, runtime, client, bucket, region):
+    def __init__(self, runtime, client, bucket, region, *, viewer=None):
+        self.viewer = viewer
         self.rt, self.client, self.bucket, self.region = runtime, client, bucket, region
         self._locks = [threading.RLock() for _ in range(64)]
         with runtime.db(True) as db:
@@ -217,13 +220,13 @@ class CloudUploads:
                 self.update(uid, status='complete_unknown')
                 raise Fault('complete_unknown', '文件合并结果待核对，请重新选择同一文件继续', 503) from None
 
-    def location(self, asset, download=False):
+    def location(self, asset, download=False, *, method="GET", browser=False):
         obj = asset['_cos']
         check(obj['bucket'] == self.bucket and obj['key'].startswith(PREFIX),
               'object_location_invalid', '素材存储位置无效', 409)
-        params = {'response-content-disposition': "attachment; filename*=UTF-8''" + quote(asset['name'], safe='')} if download else {}
-        return {**obj, 'sha256': asset.get('sha256', ''),
-                'url': self.client.get_presigned_url(Bucket=self.bucket, Key=obj['key'], Method='GET', Expired=3600, Params=params)}
+        url = read_url(self.client, self.viewer if browser else None, self.bucket, obj['key'],
+                       method=method, download=download, name=asset.get('name', ''), content_type='video/mp4')
+        return {**obj, 'sha256': asset.get('sha256', ''), 'url': url}
 
     def claim(self):
         self.configured()

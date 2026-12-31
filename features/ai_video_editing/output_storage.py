@@ -5,8 +5,8 @@ import logging
 import os
 from pathlib import Path
 import re
-from urllib.parse import quote
 
+from .cos_browser import read_url
 from .runtime import MAX_BYTES, check, packed, probe
 
 PREFIX = 'ai-video-editing/v1/outputs/'
@@ -187,7 +187,7 @@ def record(rt, tid):
     return json.loads(row['meta'])
 
 
-def location(rt, tid, name='', download=False, method='GET', preview=False):
+def location(rt, tid, name='', download=False, method='GET', preview=False, *, browser=False):
     meta = record(rt, tid)
     obj = (meta.get('_cos_preview') if preview and not download else None) or meta.get('_cos')
     if not obj:
@@ -195,9 +195,9 @@ def location(rt, tid, name='', download=False, method='GET', preview=False):
     digest = obj.get('sha256',meta['sha256'])
     check(obj['bucket'] == rt.cloud.bucket and obj['key'] == object_key(tid, digest),
           'output_location', '成片存储位置不符', 409)
-    params = {'response-content-disposition': "attachment; filename*=UTF-8''" + quote(name, safe='')} if download else {}
-    return {**obj, 'sha256': digest, 'url': rt.cloud.client.get_presigned_url(
-        Bucket=obj['bucket'], Key=obj['key'], Method=method, Expired=3600, Params=params)}
+    url = read_url(rt.cloud.client, rt.cloud.viewer if browser else None, obj['bucket'], obj['key'],
+                   method=method, download=download, name=name, content_type='video/mp4')
+    return {**obj, 'sha256': digest, 'url': url}
 
 
 def local_file(rt, tid):
