@@ -48,7 +48,13 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(self.request("summary","scope=report")[0],403)
         self.assertEqual(self.request("catalog","scope=report")[0],403)
         self.assertEqual(self.request("orders","scope=library")[0],403)
-        self.assertEqual(self.request("catalog","scope=library"),(200,{"list":[],"total":0}))
+        code, page = self.request("catalog","scope=library")
+        self.assertEqual(set(page.pop("boards")), {"trending","recommended","new"})
+        self.assertEqual((code,page),(200,{"list":[],"total":0}))
+        self.assertEqual(self.request("catalog?board=trending","scope=report")[0],403)
+        self.assertEqual(self.request("catalog?board=bad","scope=library")[0],400)
+        self.assertEqual(self.request("catalog?board=new","scope=library")[1]["total"],0)
+        self.assertEqual(self.request("orders?board=new","scope=report")[0],400)
         self.assertFalse(self.request("status","scope=admin")[1]["configured"])
 
     def test_mutations(self):

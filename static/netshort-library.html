@@ -6,10 +6,10 @@
   <meta name="referrer" content="same-origin">
   <title>NetShort 短剧库 · AI 自动后台</title>
   <link rel="stylesheet" href="/ui-topbar.css?v=128bb66e533b">
-  <link rel="stylesheet" href="/netshort-library.css?v=20261228b">
+  <link rel="stylesheet" href="/netshort-library.css?v=20261231a">
   <script defer src="/ui-topbar.js?v=128bb66e533b"></script>
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
-  <script defer src="/netshort-library.js?v=20261228c"></script>
+  <script defer src="/netshort-library.js?v=20261231a"></script>
 </head>
 <body>
   <div class="layout">
@@ -58,6 +58,17 @@
               <button data-kind="detail">按链接</button>
               <button data-kind="campaign">按链接和活动</button>
               <button data-kind="summary">日汇总</button>
+            </div>
+            <div id="charts" hidden>
+              <div class="row" role="group" aria-label="按官网榜单筛选" id="boardBar">
+                <strong>官网英文榜</strong>
+                <button type="button" data-board="">全部剧目</button>
+                <button type="button" data-board="trending">趋势榜 <span></span></button>
+                <button type="button" data-board="recommended">推荐榜 <span></span></button>
+                <button type="button" data-board="new">新剧榜 <span></span></button>
+                <small>已上架 / 官网总数</small>
+              </div>
+              <div id="boardState" role="status"></div>
             </div>
             <p id="note"></p>
             <div id="datePresets" class="row segments" hidden>

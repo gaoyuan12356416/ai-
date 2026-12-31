@@ -12,6 +12,7 @@ from .provider import Provider, ProviderError, normalize_link
 from .store import Store
 from .assets import Materials
 from .insights import aggregate
+from . import toplists
 
 REPORTS = ("orders", "summary", "detail", "campaign")
 SYNC = ("catalog", *REPORTS)
@@ -190,6 +191,10 @@ class Service:
                     if exc.status != 409:
                         print("NetShort scheduler", kind, exc.status, flush=True)
                 self.stop.wait(1)
+            try:
+                toplists.refresh_due(self.store, self.stop)
+            except Exception as exc:
+                print("NetShort toplist storage failed", type(exc).__name__, flush=True)
             self.stop.wait(3595)
 
     def _create(self, owner, body, actor):
@@ -274,6 +279,8 @@ class Service:
         require(output in ("", "csv") or route == "catalog" and output in ("ids", "codes"), "不支持的导出格式")
         recent = query.get("recent", "")
         require(recent in ("", "24", "168"), "请选择近 24 小时或近 7 天")
+        board = query.get("board", "")
+        require(not board or route == "catalog" and board in toplists.BOARDS, "请选择有效的官网榜单")
         scope = None if access["allReports"] else owner
         if route == "effects":
             require(start and end, "请选择统计起止日期")
@@ -283,7 +290,7 @@ class Service:
         if route == "links" and query.get("mine") == "1":
             scope = owner
         return self.store.list_rows(route, scope,
-                                    output=output, actor=owner, recent=recent, tag=query.get("tag", ""),
+                                    output=output, actor=owner, recent=recent, tag=query.get("tag", ""), board=board,
                                     code=query.get("code", ""), story=query.get("storyId", ""),
                                     refund=query.get("refund") == "1",
                                     page=page, size=size, start=start, end=end,

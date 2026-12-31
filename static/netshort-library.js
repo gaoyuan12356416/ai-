@@ -33,7 +33,8 @@
   labels.effects=[];
   const dimensionOptions=Object.entries(dims).map(([k,v])=>`<option value="${k}">${v}</option>`).join("");
   $("dimensions").innerHTML=[1,2,3].map(i=>`<label>分组 ${i}<select>${i>1?'<option value="">不分组</option>':""}${dimensionOptions}</select></label>`).join("");
-  let codeFilter="", groups=[];
+  const boardNames={trending:"趋势榜",recommended:"推荐榜",new:"新剧榜"};
+  let codeFilter="", groups=[], board="";
   const help = [
     ["oauth2/token","应用鉴权，服务端按需换取令牌。"],
     ["shortPlay/list","同步多语种短剧目录及上下架状态。"],
@@ -166,7 +167,42 @@
       else problem("状态更新失败，请刷新。"+e.message);
     }
   }
-  function selectView(k) {
+  function setBoard(value,updateHash=true){
+    board=Object.hasOwn(boardNames,value)?value:"";
+    if(updateHash) history.replaceState(null,"",board?"#catalog/"+board:"#catalog");
+    for(const b of $("boardBar").querySelectorAll("[data-board]")){
+      b.setAttribute("aria-pressed",b.dataset.board===board);
+    }
+    set("note",board?"按官网原名次排序，仅匹配英文版短剧 ID。点击剧目编号可查看同剧其他语言。"
+      :"默认按上架时间排序。上新筛选使用北京时间，点击剧目编号可查看同剧其他语言。");
+    set("boardState","");
+  }
+  function renderBoards(boards={}){
+    const warnings=[];
+    for(const [key,name] of Object.entries(boardNames)){
+      const b=$("boardBar").querySelector('[data-board="'+key+'"]');
+      const info=boards[key];
+      b.querySelector("span").textContent=info?.lastSuccessAt?info.active+"/"+info.total:"—";
+      b.title=info?.lastSuccessAt?"更新于 "+localTime(info.lastSuccessAt):"尚未同步";
+      if(info?.error && (!board || board===key)){
+        warnings.push(name+"同步失败（"+info.error+"）"+(info.lastSuccessAt?"，保留 "+localTime(info.lastSuccessAt)+" 的数据":"，暂无可用快照"));
+      }
+    }
+    const info=boards[board];
+    let detail="";
+    if(board){
+      const source=url(info?.url);
+      detail=(info?.lastSuccessAt?"更新于 "+esc(localTime(info.lastSuccessAt)):"尚未同步")
+        +"　·　每天北京时间 8 点后同步"+(source?'　<a target="_blank" rel="noopener noreferrer" href="'+esc(source)+'">官网原榜 ↗</a>':"");
+      if(info?.missing?.length){
+        detail+='<details><summary>暂未入库 '+info.missing.length+' 部</summary><ul>'
+          +info.missing.map(x=>'<li>第 '+esc(x.position)+' 名　'+esc(x.title)+'　<span>ID '+esc(x.id)+'</span></li>').join("")
+          +'</ul></details>';
+      }
+    }
+    $("boardState").innerHTML=detail+warnings.map(s=>'<div class="stale">'+esc(s)+'，稍后自动重试。</div>').join("");
+  }
+  function selectView(k,initialBoard="") {
     if(!active) return;
     kind=k;
     const tab=labels[k] && ["detail","campaign","summary"].includes(k)?"ads":k;
@@ -175,7 +211,7 @@
     $("datePresets").hidden=!report;
     $("dimensions").hidden=kind!=="effects";
     $("totals").hidden=true;
-    $("tagField").hidden=$("recentField").hidden=kind!=="catalog";
+    $("charts").hidden=$("tagField").hidden=$("recentField").hidden=kind!=="catalog";
     $("mineField").hidden=kind!=="links"||!status.allReports;
     $("refundField").hidden=kind!=="orders";
     $("copyIds").hidden=$("copyCodes").hidden=kind!=="catalog";
@@ -195,11 +231,14 @@
       :tab==="ads"?"按 UTC+0 收益日统计，分成以结算单为准。日汇总、链接和活动是同一笔收益的不同维度，请勿相加。"
       :k==="effects"?"按 UTC+0 统计订单创建日和广告收益日。仅汇总已支付订单，退款单独计数，广告只取按链接明细。空金额或缺少记录显示 —，实际分成以结算单为准。"
       :k==="links"?"同一人、同一推广目标和参数复用既有链接。待核对的请求请查原记录，避免重复创建。"
-      :"最新上架的剧目排在前面。上新筛选按来源上架时间计算，使用北京时间。点击剧目编号可查看同编号的语言版本。");
+      :"");
     $("columns").innerHTML="<tr>"+labels[k].map(s=>"<th scope='col'>"+s+"</th>").join("")+"</tr>";
     syncUI();
     $("filters").reset();
-    if(k==="catalog") $("status").value="1";
+    if(k==="catalog"){
+      $("status").value="1";
+      setBoard(initialBoard,false);
+    }
     if(report){
       const {start,end}=recentUtcWeek();
       $("start").value=start; $("end").value=end;
@@ -211,7 +250,7 @@
     const key=location.hash;
     if(status.canReport && (!status.canLibrary || ["#reports","#ads","#effects"].includes(key))) selectView(key==="#ads"?"detail":key==="#effects"?"effects":"orders");
     else if(status.canLink && key==="#links") selectView("links");
-    else selectView("catalog");
+    else selectView("catalog",key.startsWith("#catalog/")?key.slice(9):"");
   }
   function search(){
     if(!$("startField").hidden && $("start").value && $("end").value && $("start").value>$("end").value) return problem("结束日期不能早于开始日期。");
@@ -219,6 +258,7 @@
     if(kind==="effects"&&new Set(selected).size!==selected.length) return problem("请使用不同的分组维度。");
     if(kind==="effects"&&(!$("start").value||!$("end").value)) return problem("请选择分析起止日期。");
     args={};
+    if(kind==="catalog" && board) args.board=board;
     $("sameCode").hidden=!codeFilter;
     if(codeFilter){args.code=codeFilter;set("sameCode","编号 "+codeFilter+" ×");}
     if(kind==="effects"){
@@ -240,8 +280,10 @@
     if(kind==="catalog"){
       const cover=url(item.shortPlayCover);
       const live=String(item.status)==="1";
+      const tags=Object.entries(boardNames).filter(([key])=>item.toplistRanks?.[key])
+        .map(([key,label])=>'<span class="'+key+'">'+label+' 第 '+esc(item.toplistRanks[key])+' 名</span>').join("");
       cells=[
-        `<div class="row">${cover?`<img loading="lazy" referrerpolicy="no-referrer" class="cover" src="${esc(cover)}" alt="">`:""}<div class="wrap"><strong>${val(item.shortPlayName)}</strong>${item.name_cn!==item.shortPlayName?note(item.name_cn):""}<p>ID ${id}</p>${item.shortPlayLibraryRemark?button("versions","编号 "+item.shortPlayLibraryRemark):""}</div></div>`,
+        `<div class="row">${cover?`<img loading="lazy" referrerpolicy="no-referrer" class="cover" src="${esc(cover)}" alt="">`:""}<div class="wrap"><div class="rankTags">${tags}</div><strong>${val(item.shortPlayName)}</strong>${item.name_cn!==item.shortPlayName?note(item.name_cn):""}<p>ID ${id}</p>${item.shortPlayLibraryRemark?button("versions","编号 "+item.shortPlayLibraryRemark):""}</div></div>`,
         val(item.language),val(item.free_chapter_count)+" / "+val(item.totalEpisode),val(item.publiced_at||item.publishTime),
         live?pill("已上架","good"):pill("已下架"),
         '<div class="row">'+button("info","详情")+button("episodes","分集",false,!status.configured||!live)+button("materials","素材",false,!status.configured||!live)
@@ -294,7 +336,8 @@
     const seq=++listSeq;
     const empty=message=>`<tr><td class="empty" colspan="${labels[kind].length}">${esc(message)}</td></tr>`;
     $("rows").innerHTML=empty("正在载入…");
-    $("totals").hidden=$("breakdown").hidden=true; $("exportAll").disabled=true;
+    $("totals").hidden=$("breakdown").hidden=true;
+    $("copyIds").disabled=$("copyCodes").disabled=$("exportAll").disabled=true;
     $("metric").onchange=null;
     $("prev").disabled=$("next").disabled=true;
     set("summary",""); set("page",""); $("problem").hidden=true;
@@ -305,6 +348,7 @@
       const last=Math.max(1,Math.ceil(data.total/size));
       if(page>last){page=last; return list();}
       rows=data.list;
+      if(kind==="catalog") renderBoards(data.boards);
       $("exportAll").disabled=!data.total;
       $("copyIds").disabled=$("copyCodes").disabled=!data.total;
       set("bulkNote",kind==="catalog"?"复制与导出覆盖全部匹配记录。剧目编号由 NetShort 提供，多语言版本可共用。":"导出当前筛选的所有页");
@@ -647,6 +691,12 @@
   window.addEventListener("keydown",e=>{ if(e.key==="Escape") drawer(false); });
   $("authButton").onclick=()=>UiTopbar.handleAuthAction({auth});
   $("filters").onsubmit=e=>{e.preventDefault();search();};
+  $("boardBar").onclick=e=>{
+    const b=e.target.closest("[data-board]");
+    if(!b||kind!=="catalog") return;
+    setBoard(b.dataset.board);
+    search();
+  };
   $("filters").oninput=()=>{
     $("copyIds").disabled=$("copyCodes").disabled=$("exportAll").disabled=true;
     set("bulkNote","筛选条件已更改，请先查询。");
@@ -675,7 +725,10 @@
     a.href="/api/netshort/"+kind+"?"+new URLSearchParams({...args,output:"csv"});
     a.download="netshort-"+kind+".csv";a.click();
   };
-  $("clear").onclick=()=>selectView(kind);
+  $("clear").onclick=()=>{
+    if(kind==="catalog") setBoard("");
+    selectView(kind);
+  };
   $("size").onchange=()=>{page=1; list();};
   $("prev").onclick=()=>{if(page>1){page--; list();}};
   $("next").onclick=()=>{page++; list();};
@@ -700,7 +753,7 @@
     const item=rows[Number(b.closest("tr").dataset.index)];
     const action=b.dataset.do;
     if(action==="versions"){
-      codeFilter=item.shortPlayLibraryRemark;$("filters").reset();$("status").value="1";search();
+      codeFilter=item.shortPlayLibraryRemark;setBoard("");$("filters").reset();$("status").value="1";search();
     }
     else if(action==="create") promote(item);
     else if(action==="viewLink") viewLink(item);

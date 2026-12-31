@@ -116,7 +116,8 @@ def aggregate(store, owner, *, current, name, dims, start, end, q, page, size, e
 COLUMNS = {
     "catalog": dict(shortPlayId="短剧 ID", shortPlayLibraryRemark="剧目编号", shortPlayName="剧名", name_cn="中文名",
                     language="语言", status="上架状态", free_chapter_count="免费集数", totalEpisode="总集数",
-                    publiced_at="来源上架时间", tags="标签"),
+                    publiced_at="来源上架时间", tags="标签", trendingRank="官网趋势榜名次",
+                    recommendedRank="官网推荐榜名次", newRank="官网新剧榜名次"),
     "links": dict(linkId="链接 ID", shortPlayId="短剧 ID", channelNo="渠道号", subChannel="子媒体",
                   subId="子账号", customExt="备注", createdBy="建链人", linkType="链接类型", state="状态",
                   createdAt="创建时间 UTC", requestId="请求编号", linkUrl="推广长链", shortLinkUrl="推广短链",

@@ -8,8 +8,12 @@ const home = "https://ai.test/netshort-library.html";
 const ID = "2151234567891234567";
 const fixture = {
   shortPlayId: ID, shortPlayName:"夜色之后", name_cn:"夜色之后", language:"en_US",
-  totalEpisode:68,free_chapter_count:8,status:1,publiced_at:"2026-11-30", shortPlayCover:"javascript:alert(1)",shortPlayLibraryRemark:"N003"
+  totalEpisode:68,free_chapter_count:8,status:1,publiced_at:"2026-11-30", shortPlayCover:"javascript:alert(1)",shortPlayLibraryRemark:"N003",
+  toplistRanks:{trending:2,new:1}
 };
+const chart={total:2,active:1,missing:[{position:1,id:"2120000000000000000",title:"<img src=x>"}],
+  url:"https://netshort.com/toplist/trending-short-dramas",lastSuccessAt:"2026-12-31T00:15:00Z"};
+const boards={trending:chart,new:{...chart,missing:[],active:2},recommended:{...chart,error:"官网返回 HTTP 403"}};
 const mockStatus = {
   canLibrary:true,canReport:true,allReports:true,canLink:true,canManage:true,
   configured:true,channels:["CH-1"],environment:"test",catalog:{total:2,active:1,languages:["en_US","es_ES"]},
@@ -23,6 +27,7 @@ async function run(browser) {
   const errors=[], calls=[], links=[];
   await page.addInitScript(()=>{
     window.saved=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async s=>{window.copied=s;}}});
     window.showDirectoryPicker=async()=>({
       getDirectoryHandle:async name=>({
         getFileHandle:async file=>({
@@ -45,8 +50,11 @@ async function run(browser) {
       const payload=req.postDataJSON();
       calls.push({name,payload,query:Object.fromEntries(url.searchParams)});
       if(name==="status") return reply(status);
+      if(name==="catalog" && url.searchParams.get("output")==="csv")
+        return route.fulfill({headers:{"Content-Disposition":"attachment; filename=chart.csv"},body:"shortPlayId\n"+ID});
       if(name==="catalog" && url.searchParams.get("output")==="ids")return reply({ids:[ID],total:1});
-      if(name==="catalog") return reply({list:[links.length?{...fixture,myLinks:1}:fixture,{...fixture,shortPlayName:"<img src=x onerror=alert()>",status:0}],total:23});
+      if(name==="catalog" && url.searchParams.get("board")) return reply({boards,list:[fixture],total:1});
+      if(name==="catalog") return reply({boards,list:[links.length?{...fixture,myLinks:1}:fixture,{...fixture,shortPlayName:"<img src=x onerror=alert()>",status:0}],total:23});
       if(name==="effects"){
         const stats={paid:2,refunded:1,paidUsd:"65.50",afterFeeUsd:null,adUsd:"1.125"};
         return reply({list:[{story:"夜色之后",source:"fb",...stats}],total:1,summary:stats,
@@ -87,6 +95,28 @@ async function run(browser) {
   assert.equal(await page.locator("#rows img").count(),0);
   assert.equal(await page.locator("#rows tr:nth-child(2) [data-do=create]").isDisabled(),true);
   await shots("library");
+  await click('[data-board="trending"]'); await see("1 / 1");
+  assert.equal(calls.at(-1).query.board,"trending");
+  assert.equal(new URL(page.url()).hash,"#catalog/trending");
+  await see("趋势榜 第 2 名"); await see("新剧榜 第 1 名");
+  await click("#boardState summary"); assert.match(await text("#boardState"),/2120000000000000000/);
+  assert.equal(await page.locator("#boardState img").count(),0);
+  await shots("board");
+  await page.reload();await see("1 / 1");assert.equal(calls.at(-1).query.board,"trending");
+  await click('[data-board="recommended"]');await see("1 / 1");
+  assert.match(await text("#boardState"),/403.*保留/);
+  await click('[data-board="new"]');await see("1 / 1");
+  assert.equal(calls.at(-1).query.board,"new");
+  await page.selectOption("#recent","24");await click("#filters .primary");await see("1 / 1");
+  assert.equal(calls.at(-1).query.board,"new");assert.equal(calls.at(-1).query.recent,"24");
+  await click("#copyIds");await page.waitForFunction(id=>window.copied===id,ID);
+  assert.equal(calls.at(-1).query.board,"new");assert.equal(calls.at(-1).query.output,"ids");
+  const [download]=await Promise.all([page.waitForEvent("download"),click("#exportAll")]);
+  assert.equal(new URL(download.url()).searchParams.get("board"),"new");
+  assert.equal(new URL(download.url()).searchParams.get("recent"),"24");
+  assert.equal(new URL(download.url()).searchParams.get("output"),"csv");
+  await click("#clear");await see("1 / 2");
+  assert.equal(calls.at(-1).query.board,undefined);
   await click("[data-do=versions]");await see("编号 N003 ×");await see("1 / 2");
   assert.equal(calls.at(-1).query.code,"N003");
   await click("#sameCode");await see("1 / 2");
@@ -103,7 +133,10 @@ async function run(browser) {
   await click("[data-story=episodes]"); await page.getByText("地址不可用").waitFor();
   assert.equal(await page.locator("#resources a").count(),1);
   await click("#checkAll");assert.equal(await page.locator("[data-pick]:checked").count(),1);
-  await click("[data-preview]");assert.equal(await page.locator("#preview video").count(),1);
+  // The mock blocks all CDN requests. Check the media request and the expected fallback
+  // instead of racing the error handler that replaces the video element.
+  await Promise.all([page.waitForRequest("https://cdn.test/1.mp4"),click("[data-preview]")]);
+  await see("无法预览，请尝试打开原地址或刷新素材。");
   assert.equal(await page.locator("#savePick").count(),0);
   await click("[data-story=materials]"); await see("视频 1");
   await click("[data-preview='0']");await click("#nextPreview");
@@ -191,6 +224,7 @@ async function run(browser) {
   status.canReport=true;
   await page.goto(home+"?role=report#reports");await see("0.00");
   assert(await page.locator("[data-view=catalog]").isHidden());
+  assert(await page.locator("#charts").isHidden());
   assert(await page.locator("[data-view=effects]").isVisible());
   assert(await page.locator("#action").isHidden());
   await click("[data-view=ads]");await see("1.22");

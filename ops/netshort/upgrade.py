@@ -18,10 +18,10 @@ BACKUP = BASE / "deployments" / SRC.name
 UNIT = Path("/etc/systemd/system/netshort-cps.service")
 NAME = UNIT.name
 ROOTS = [Path("/root/drama_material_service/static"), Path("/usr/share/nginx/html")]
-PRIOR = {"js":"4b6885648cdfba83b116b1a6a77b93d0846c4870735eb305ff964911f32d4a5b",
-         "css":"33c77c87295f7f5f5878152bb2ee46afe614b7240c665591c5108e68528270ca",
-         "html":"db2af3f69ab424381850b1a6e3ee7ca753982c2e75fb422cdb38dfe3e32023f8"}
-PREVIOUS = "1e6c9940a46ab9525108c6bb995f43c1cff283e8"
+PRIOR = {"js":"858cba20536f4a9fe75230312b666efe681c62158eab5f3997e885317878cc26",
+         "css":"26c7e9d9fdace7d41f6472d0644968b724c59c0a62f1fef2b3ce7405ca5db664",
+         "html":"590a3951b2def33d82b23dc73bf2e9907f2da3d4d611dd0ab49baa621ed93e79"}
+PREVIOUS = "b21da7aea81d8835b8c9e8c214f5be08fe0ad95c"
 
 
 def guard(ok, reason):

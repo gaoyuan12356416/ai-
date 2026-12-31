@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from .insights import COLUMNS, csv_download
+from .toplists import catalog_boards
 import json
 from pathlib import Path
 import sqlite3
@@ -75,6 +76,10 @@ class Store:
                     status DESC, coalesce(json_extract(data,'$.publiced_at'),json_extract(data,'$.publishTime'),'') DESC,
                     story_id DESC, language);
                 CREATE INDEX IF NOT EXISTS ns_catalog_code ON catalog(json_extract(data,'$.shortPlayLibraryRemark'));
+                CREATE TABLE IF NOT EXISTS toplist_snapshots (
+                    board TEXT NOT NULL, day TEXT NOT NULL, attempted_at TEXT NOT NULL,
+                    items TEXT, error TEXT NOT NULL, PRIMARY KEY(board, day)
+                );
                 CREATE TABLE IF NOT EXISTS links (
                     owner TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,
                     day TEXT NOT NULL, status TEXT NOT NULL, link_id TEXT,
@@ -279,7 +284,7 @@ class Store:
 
     def list_rows(self, kind, owner=None, *, page=1, size=30, start="", end="", q="",
                   language="", status="", link_id="", recent="", tag="", code="", story="", actor=None,
-                  output="", refund=False):
+                  output="", refund=False, board=""):
         if kind not in ("catalog", "links", "orders", *_ADS):
             raise ValueError("未知列表")
         if page < 1 or size < 1:
@@ -340,23 +345,46 @@ class Store:
         clause = " WHERE " + " AND ".join(where) if where else ""
         order = {"catalog": "status DESC," + published + " DESC,story_id DESC,language",
                  "links": "rowid DESC"}.get(kind, day+" DESC,rowid")
-        tail = " FROM " + table + clause + " ORDER BY " + order
+
+        def selection(db):
+            # The badge, rank order, total and exports use the very same snapshot.
+            db.execute("BEGIN")
+            boards, ranks = catalog_boards(db) if kind == "catalog" else ({}, {})
+            source, sort, params = table, order, args
+            if board:
+                positions = {sid: hits[board] for sid, hits in ranks.items() if board in hits}
+                # Iterate the small list first, then use the catalog primary key for each ID.
+                source = "json_each(?) AS ranked CROSS JOIN catalog ON story_id=ranked.key AND language='en_US'"
+                sort, params = "ranked.value", [_json(positions), *args]
+            return " FROM " + source + clause, " ORDER BY " + sort, params, boards, ranks
+
+        def row_ranks(row, ranks):
+            return ranks.get(row["shortPlayId"], {}) if row.get("language") == "en_US" else {}
+
         if output == "csv":
             def export_rows():
                 with self._connect() as db:
-                    for entry in db.execute("SELECT data" + tail, args):
-                        yield json.loads(entry[0])
+                    source, sort, params, _, ranks = selection(db)
+                    for entry in db.execute("SELECT data" + source + sort, params):
+                        row = json.loads(entry[0])
+                        if kind == "catalog":
+                            for name, position in row_ranks(row, ranks).items():
+                                row[name+"Rank"] = position
+                        yield row
             return csv_download(kind, COLUMNS[kind], export_rows())
-        if kind == "catalog" and output in ("ids", "codes"):
-            col = "story_id" if output == "ids" else "json_extract(data,'$.shortPlayLibraryRemark')"
-            with self._connect() as db:
-                ids = list(dict.fromkeys(str(r[0]) for r in db.execute("SELECT " + col + tail, args) if r[0]))
-            return {"ids": ids, "total": len(ids)}
         with self._connect() as db:
-            db.execute("BEGIN")  # Count and page must use the same snapshot.
-            total = db.execute("SELECT COUNT(*) FROM " + table + clause, args).fetchone()[0]
-            rows = [json.loads(r[0]) for r in db.execute("SELECT data" + tail +
-                    " LIMIT ? OFFSET ?", (*args, size, (page - 1) * size))]
+            source, sort, params, boards, ranks = selection(db)
+            if kind == "catalog" and output in ("ids", "codes"):
+                col = "story_id" if output == "ids" else "json_extract(data,'$.shortPlayLibraryRemark')"
+                ids = dict.fromkeys(str(r[0]) for r in db.execute("SELECT " + col + source + sort, params) if r[0])
+                return {"ids": list(ids), "total": len(ids)}
+            total = db.execute("SELECT COUNT(*)" + source, params).fetchone()[0]
+            rows = [json.loads(r[0]) for r in db.execute("SELECT data" + source + sort +
+                    " LIMIT ? OFFSET ?", (*params, size, (page - 1) * size))]
+            if kind == "catalog":
+                for row in rows:
+                    if hits := row_ranks(row, ranks):
+                        row["toplistRanks"] = hits
             if kind == "catalog" and rows and actor:
                 ids = [r["shortPlayId"] for r in rows]
                 sql = """SELECT json_extract(data,'$.shortPlayId'),count(*) FROM links WHERE owner=?
@@ -366,4 +394,7 @@ class Store:
                 for row in rows:
                     if row["shortPlayId"] in counts:
                         row["myLinks"] = counts[row["shortPlayId"]]
-        return {"list": rows, "total": total}
+        result = {"list": rows, "total": total}
+        if kind == "catalog":
+            result["boards"] = boards
+        return result

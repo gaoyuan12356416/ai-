@@ -45,6 +45,24 @@ section>.bar:first-child {padding-block:0; border-bottom:1px solid var(--line)}
 .tabs button[aria-pressed=true] {color:var(--blue); border-bottom-color:var(--blue)}
 #action {margin:8px 0}
 .tools {padding:17px 21px; display:grid; gap:13px}
+#charts {min-width:0; padding:11px 14px; background:#f5f8fe; border:1px solid #dce6f7; border-radius:10px}
+#boardBar {gap:7px}
+#boardBar strong {font-size:13px; margin-right:5px}
+#boardBar button {min-height:32px; padding:5px 11px; gap:6px; border-color:#dbe4f2}
+#boardBar button[aria-pressed=true] {background:var(--blue); color:white; border-color:var(--blue)}
+#boardBar span {font-size:12px; opacity:.9; font-variant-numeric:tabular-nums}
+#boardBar small {color:var(--soft); margin-left:4px}
+#boardState:not(:empty) {margin-top:8px; font-size:12px; color:#4f6381; overflow-wrap:anywhere}
+#boardState .stale {color:#94450d; font-weight:550}
+#boardState details {margin-top:5px}
+#boardState summary {cursor:pointer; color:var(--blue); width:fit-content}
+#boardState ul {margin:7px 0 0; padding:0; list-style:none; display:grid; gap:4px}
+#boardState li span {color:var(--soft); display:inline-block}
+.rankTags {display:flex; gap:4px; flex-wrap:wrap; margin-bottom:4px}
+.rankTags:empty {display:none}
+.rankTags span {font-size:12px; padding:1px 7px; background:#e6f0ff; color:#144fae; border-radius:5px; font-weight:600}
+.rankTags .new {color:#006957; background:#e1f5f0}
+.rankTags .recommended {color:#7341ae; background:#f2ebff}
 #syncState.failed {color:#a02e24}
 #syncState.running {color:var(--blue)}
 #adTabs,.segments {gap:5px}
@@ -158,6 +176,10 @@ dd {overflow-wrap:anywhere}
   section>.bar:first-child {gap:0}
   #action {width:100%; margin-bottom:13px}
   #filters {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
+  #charts {padding:10px}
+  #boardBar {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px}
+  #boardBar small {grid-row:1; grid-column:2; text-align:right; margin:0}
+  #boardBar button {padding-inline:4px}
   #queryField {grid-column:1/-1; max-width:none}
   #language,#status {min-width:0}
   #summary {min-width:85px}
