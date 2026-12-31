@@ -46,7 +46,7 @@
   const optionRequests = new Map();
   let entryApplied = false, entryFiltersEdited = false;
   let platformMetadata = {}, metricApplicability = {};
-  const refreshControls = window.bindReportRefresh?.({api:API, allowed:() => allowed, denied, reload:async () => {
+  const refreshControls = window.bindReportRefresh?.({api:API, allowed:() => allowed, denied, showWait:true, reload:async () => {
     if (busy) return null;
     const generation = epoch;
     await Promise.allSettled(optionRequests.values());
@@ -60,6 +60,11 @@
   }}) || (() => {});
 
   function isPublicationMetric(key) { return ['published_count','post_count','repost_count','links'].includes(key); }
+  // Effect coverage may be delayed even when publication receipts are available.
+  // Only dates beyond the entire snapshot are known to have no receipt coverage.
+  function notSynced(day = report.meta.start) {
+    return report.meta.data_source === 'ads_ai_hourly_warehouse' && day > report.meta.range_end;
+  }
   function platformLabel(value) {
     return report?.platform_metadata?.[value]?.label || report?.quality?.platforms?.[value]?.label
       || platformMetadata[value]?.label || options.platform?.find(item => item.value === value)?.label || String(value);
@@ -407,17 +412,20 @@
     }).join('');
   }
   function renderKpis() {
+    const pending = notSynced();
     $('#kpi-grid').innerHTML = kpiKeys.map(key => {
       const complete = ['clicks','views'].includes(key)
         ? (report.quality.complete_except_iaa ?? report.quality.complete) : report.quality.complete;
-      const partial = complete === false && !isPublicationMetric(key);
-      return `<article class="kpi-card" style="--metric-color:${metrics[key].color}"><span class="kpi-label"><i aria-hidden="true"></i>${metrics[key].label}${partial ? '<em class="partial-badge">不完整</em>' : ''}</span><strong class="kpi-value" data-metric="${key}">${format(report.totals[key],key)}</strong><span class="kpi-hint">${metrics[key].hint}</span></article>`;
+      const partial = isPublicationMetric(key) ? notSynced(report.meta.end) : complete === false;
+      const badge = pending ? '未同步' : partial ? '不完整' : '';
+      return `<article class="kpi-card" style="--metric-color:${metrics[key].color}"><span class="kpi-label"><i aria-hidden="true"></i>${metrics[key].label}${badge ? '<em class="partial-badge">' + badge + '</em>' : ''}</span><strong class="kpi-value" data-metric="${key}">${pending ? '—' : format(report.totals[key],key)}</strong><span class="kpi-hint">${metrics[key].hint}</span></article>`;
     }).join('');
   }
   function emptyChart(title,detail = '') { return `<div class="chart-empty"><strong>${esc(title)}</strong>${detail ? `<span>${esc(detail)}</span>` : ''}</div>`; }
   function renderTrend() {
     if (!report) return;
-    const key = $('#trend-metric').value, points = report.trend;
+    const key = $('#trend-metric').value;
+    const points = report.trend.map(row => notSynced(row.date) ? {...row, [key]:null} : row);
     if (!appliesTo(null,key)) {
       $('#trend-chart').innerHTML = emptyChart('该指标不适用于所选渠道','发布情况请查看「成功发布数」');
       $('#trend-caption').textContent = ''; return;
@@ -488,7 +496,11 @@
   function renderTable() {
     const groups = report.group_by,displayGroups = groups.flatMap(key => key === 'drama' ? [key,'drama_english_name'] : [key]),columns = [...displayGroups,...tableMetricKeys,...unitMetricKeys];
     const sort = applied.get('sort'),direction = applied.get('direction');
-    $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ') + ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条';
+    const pending = notSynced();
+    const emptyText = pending ? '所选日期尚未同步。当前报表截至 ' + report.meta.range_end + '（UTC），抓取完成后可查看明细。'
+      : '当前条件下没有可归属的数据，请调整日期或筛选条件。';
+    $('#table-description').textContent = '分组：' + groups.map(group => dimensions[group]).join(' × ')
+      + (pending ? '' : ' · 点击列标题排序 · 期内生成链接 ' + format(report.totals.links) + ' 条');
     renderPublicationWindow();
     // Older cached HTML can load this script before it includes the cost note.
     let unitMetricNote = $('#unit-metric-note');
@@ -504,7 +516,7 @@
       if (key === 'drama_english_name') return `<td class="dimension-cell"><strong>${esc(row.drama_english_name || ({ambiguous:'英文名待核实',unavailable:'英文名暂不可用'}[row.drama_english_status]) || '暂无英文名')}</strong></td>`;
       const value = row[key],label = row[key + '_label'] || value || '未标记';
       return `<td class="dimension-cell"><strong>${esc(label)}</strong>${['drama','channel'].includes(key) ? `<small>${key === 'drama' ? '剧 ID：' : '账号/频道/主页 ID：'}${esc(value || '—')}</small>` : ''}</td>`;
-    }).join('') + tableMetricKeys.map(key => `<td class="number-column">${metricDisplay(row,key)}</td>`).join('') + unitMetricKeys.map(key => `<td class="number-column unit-metric-cell" title="${esc(key === 'cost_per_publish' ? row.cost_note || '成本数据暂不可用' : metrics[key].hint)}">${metricDisplay(row,key)}${key === 'cost_per_publish' && row.published_count ? `<small>${esc(row.cost_status_label || '无法估算')}</small>` : ''}</td>`).join('') + '</tr>').join('') : `<tr><td colspan="${columns.length}" class="empty-table">当前条件下没有可归属的数据，请调整日期或筛选条件。</td></tr>`;
+    }).join('') + tableMetricKeys.map(key => `<td class="number-column">${metricDisplay(row,key)}</td>`).join('') + unitMetricKeys.map(key => `<td class="number-column unit-metric-cell" title="${esc(key === 'cost_per_publish' ? row.cost_note || '成本数据暂不可用' : metrics[key].hint)}">${metricDisplay(row,key)}${key === 'cost_per_publish' && row.published_count ? `<small>${esc(row.cost_status_label || '无法估算')}</small>` : ''}</td>`).join('') + '</tr>').join('') : `<tr><td colspan="${columns.length}" class="empty-table">${esc(emptyText)}</td></tr>`;
     const {page,pages,total} = report.pagination;
     $('#page-summary').textContent = '共 ' + format(total) + ' 组' + (report.rows.length ? ' · 本页 ' + report.rows.length + ' 组' : '');
     $('#page-number').textContent = pages > 0 ? page + ' / ' + pages : '0 / 0';

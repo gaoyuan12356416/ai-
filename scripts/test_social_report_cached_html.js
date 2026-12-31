@@ -13,6 +13,8 @@ const renderer = script.slice(0, setupEnd) + `
   globalThis.renderFixture = value => {
     report = value;
     applied = new URLSearchParams('sort=clicks&direction=desc');
+    renderKpis();
+    if (value.trend) renderTrend();
     renderTable();
   };
 })();`;
@@ -59,4 +61,25 @@ legacy.render({...fixture, rows: [], pagination: {page: 1, pages: 0, total: 0}})
 assert.equal(legacy.inserted.length, 1, 'Refreshing must reuse the recovered note');
 assert.match(legacy.nodes.get('#report-body').innerHTML, /当前条件下没有可归属的数据/);
 assert.equal(current.inserted.length, 0);
-console.log(JSON.stringify({passed: true, currentHtml: true, cachedHtml: true, repeatRender: true, emptyRows: true}));
+const today = '2026-12-31', yesterday = '2026-12-30';
+const pending = {...fixture, rows: [], totals: {published_count: 0, links: 0},
+  quality: {complete: false, missing_dates: [today]},
+  meta: {data_source: 'ads_ai_hourly_warehouse', start: today, end: today, range_end: yesterday},
+  trend: [{date: today, published_count: 0}]};
+legacy.nodes.get('#trend-metric').value = 'published_count';
+legacy.render(pending);
+const kpis = () => legacy.nodes.get('#kpi-grid').innerHTML;
+assert.match(kpis(), /data-metric="published_count">—/);
+assert.match(kpis(), /data-metric="links">—/);
+assert.match(legacy.nodes.get('#report-body').innerHTML, /未同步.*2026-12-30/);
+assert.match(legacy.nodes.get('#trend-chart').innerHTML, /暂无可展示的趋势/);
+legacy.render({...pending, meta: {...pending.meta, start: yesterday}, totals: {published_count: 3},
+  trend: [{date: yesterday, published_count: 3}, ...pending.trend]});
+assert.match(kpis(), /成功发布数.*?不完整.*?data-metric="published_count">3/);
+assert.equal(legacy.nodes.get('#trend-chart').innerHTML.match(/class="trend-dot/g).length, 1);
+// Inside a verified snapshot, missing effects do not invalidate a real zero from the publication log.
+legacy.render({...pending, meta: {...pending.meta, range_end: today}});
+assert.match(kpis(), /data-metric="published_count">0/);
+assert.match(legacy.nodes.get('#report-body').innerHTML, /当前条件下没有可归属的数据/);
+console.log(JSON.stringify({passed: true, currentHtml: true, cachedHtml: true, repeatRender: true, emptyRows: true,
+  pendingDay: true, partialRange: true, confirmedZero: true}));

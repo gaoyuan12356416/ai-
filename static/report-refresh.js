@@ -1,5 +1,5 @@
 /* The collection outlives this HTTP request. Resume polling if the tab reloads. */
-window.bindReportRefresh = function ({api, allowed, reload, denied}) {
+window.bindReportRefresh = function ({api, allowed, reload, denied, showWait = false}) {
   const button = document.getElementById('fetch-report-data');
   const note = document.getElementById('fetch-report-status');
   if (!button || !note) return () => {};
@@ -34,9 +34,15 @@ window.bindReportRefresh = function ({api, allowed, reload, denied}) {
       show('正在联系采集服务…');
       let result = after === null ? await request(key, 'POST') : {state:'running', after};
       if (result.state === 'running') sessionStorage.setItem(key, result.after);
+      const waitingSince = Date.now();
       let failures = 0;
       while (result.state === 'running') {
-        if (!failures) show('正在从数据源抓取，完成后将自动更新报表。');
+        if (!failures) {
+          const seconds = Math.max(0, Math.floor((Date.now() - waitingSince) / 1000));
+          const elapsed = Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+          show(showWait ? '后台正在抓取，已等待 ' + elapsed + '。完成后会自动刷新，无需重复点击。'
+            : '正在从数据源抓取，完成后将自动更新报表。');
+        }
         await pause(5000);
         try {
           result = await request(key + '?after=' + encodeURIComponent(result.after), 'GET');
