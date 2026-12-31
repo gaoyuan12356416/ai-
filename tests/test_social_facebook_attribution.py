@@ -203,6 +203,57 @@ class FacebookAttributionTests(unittest.TestCase):
         with fb.readonly(self.source) as conn:
             self.assertEqual(sum(1 for _ in fb.iter_rows(conn, "fb_auto_task", "id")), 250002)
 
+    def make_netshort(self):
+        saved = dict(provider="netshort", creator=dict(user_id="creator", tenant_key=""),
+                     material=dict(material_id="55", content_id="dramA", resource_type_v2="netshort"),
+                     link=dict(link_id="1234567890", page_id="999",
+                               short_url="https://ai.yingliangads.com/n/ABCDefgh12345678",
+                               target_url="https://dms.netshortpay.com/api/base/n/Key_12"))
+        self.change("ALTER TABLE fb_auto_task ADD COLUMN moboreels_json TEXT DEFAULT '{}'")
+        self.change("UPDATE fb_auto_task SET moboreels_json=?,long_url=?,short_url=?",
+                    (json.dumps(saved), saved["link"]["target_url"], saved["link"]["short_url"]))
+        return saved
+
+    def test_netshort_rechecks_unresolved_receipt_and_preserves_owner_and_post(self):
+        self.make_netshort()
+        with patch.object(fb, "identity_netshort", side_effect=fb.AttributionError("source_identity_mismatch")):
+            self.assertEqual(self.run_collect()["status"], "partial")
+        before = self.saved()
+        self.assertEqual(before["status"], "unresolved")
+        self.assertNotEqual(before["publications_json"], "[]")
+        self.assertEqual(self.run_collect(LATER)["status"], "complete")
+        after = self.saved()
+        item = json.loads(after["identity_json"])
+        self.assertEqual((item["owner"], item["tenant"], item["product"]), ("creator", "tenant-A", "netshort"))
+        self.assertTrue(item["excluded"])
+        self.assertEqual(before["publications_json"], after["publications_json"])
+        rows, errors, meta = self.read(LATER)
+        self.assertFalse(errors)
+        self.assertEqual([row["site_id"] for row in rows], ["2310"])
+        self.assertEqual(meta["facebook:2049"]["outside_scope_count"], 1)
+        self.change("UPDATE fb_auto_publish_ledger SET unknown_outcome=1")
+        self.assertEqual(self.run_collect(LATER)["status"], "partial")
+        self.assertEqual(self.saved()["publications_json"], after["publications_json"])
+
+    def test_netshort_requires_frozen_product_creator_page_material_and_both_links(self):
+        saved = self.make_netshort()
+        for section, key, value in (("creator", "user_id", "editor"), ("creator", "tenant_key", "other"),
+                                    ("material", "resource_type_v2", "moboreels"),
+                                    ("material", "material_id", "other"), ("material", "content_id", "other"),
+                                    ("link", "page_id", "other"), ("link", "link_id", ""),
+                                    ("link", "short_url", "other"), ("link", "target_url", "other")):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(saved)
+                changed[section][key] = value
+                self.change("UPDATE fb_auto_task SET moboreels_json=?", (json.dumps(changed),))
+                self.assertEqual(self.run_collect()["status"], "partial")
+                self.assertEqual(self.saved()["status"], "unresolved")
+        saved["link"]["target_url"] += "?af_c_id=1"
+        self.change("UPDATE fb_auto_task SET moboreels_json=?,long_url=?",
+                    (json.dumps(saved), saved["link"]["target_url"]))
+        self.assertEqual(self.run_collect()["status"], "partial")
+        self.assertEqual(self.saved()["error_code"], "netshort_link_identity_invalid")
+
     def make_moboreels(self):
         saved = dict(creator=dict(user_id="creator", tenant_key="tenant-A"),
                      material=dict(material_id="55", content_id="dramA", resource_type_v2="moboreels"),

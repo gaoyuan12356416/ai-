@@ -446,7 +446,7 @@ def identity_old(record, users):
     creator = same(template["created_by"], version["created_by"])
     same(template["created_at_utc"], version["created_at_utc"])
     if "netshort" in evidence:
-        raise AttributionError("netshort_identity_unverified")
+        return identity_netshort(record, users, creator)
     if "moboreels" in evidence:
         return identity_moboreels(record, users, creator)
     fields = parse_link(task["long_url"], "2049", task["id"])
@@ -466,6 +466,30 @@ def identity_old(record, users):
     # a fallback that maps arbitrary unresolved FB traffic to 郜远.
     owner["sub_user_id"] = str(template.get("owner_user_id") or "")
     return _base("2049", record, fields, owner, "auto_template")
+
+
+def identity_netshort(record, users, creator):
+    """Check the native FB template receipt before excluding its non-DW link."""
+    task, saved = record["evidence"]["task"], record["evidence"]["netshort"]
+    actor, material, link = (obj(saved[key]) for key in ("creator", "material", "link"))
+    same(actor["user_id"], creator)
+    same(material["resource_type_v2"], "netshort")
+    same(material["material_id"], task["material_id"])
+    same(material["content_id"], task["content_id"])
+    page = same(link["page_id"], task["page_id"])
+    target = same(link["target_url"], task["long_url"])
+    short = same(link["short_url"], task["short_url"])
+    link_id = required(link["link_id"])
+    if (not re.fullmatch(r"https://dms\.netshortpay\.com/api/base/n/[A-Za-z0-9_-]+", target)
+            or not re.fullmatch(r"https://ai\.yingliangads\.com/n/[A-Za-z0-9_-]{16}", short)
+            or not re.fullmatch(r"[1-9][0-9]*", link_id)):
+        raise AttributionError("netshort_link_identity_invalid")
+    owner = user_identity(users, creator, actor.get("tenant_key") or None)
+    return dict(platform="facebook", site_id="2049", product="netshort",
+                excluded=True, exclusion_reason="outside_dramawave_report_scope",
+                key=["netshort:" + link_id, ""], link_id="facebook:netshort:" + record["record_id"],
+                channel="facebook:" + page, drama=task["content_id"],
+                date=day(task["created_at_utc"]), link_type="auto_template", **owner)
 
 
 def identity_moboreels(record, users, creator, *, site="2049", link_type="auto_template"):
