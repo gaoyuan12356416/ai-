@@ -511,6 +511,8 @@ legend { font-weight: 650; margin-bottom: 12px; font-size: 16px; padding: 0; }
 .chart-picker .check:has(:checked) { color: var(--blue); border-color: #85aaf2; }
 .chart-picker input[type=number] { width: 76px; padding: 5px 8px; }
 .chart-picker .chart-quantity { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-left: auto; }
+#templateSelection .field input { width: 100%; padding: 8px 12px; }
+#templateSelection #autoSource legend { display: none; }
 .chart-stats { padding: 10px 12px; border-radius: 9px; background: #f3f7fe; font-size: 14px; }
 #preview .rank-column { min-width: 105px; }
 #preview .rank-column .badge { display: block; width: fit-content; margin: 2px 0; white-space: nowrap; }

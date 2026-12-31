@@ -42,20 +42,64 @@ def run(browser, width):
         page.route("**/*",route)
         page.goto("https://test.invalid/clip-batches.html#templates")
         page.click('[data-action="edit"]')
-        page.click('#templateBoards [data-source="boards"]')
+        page.check('#autoSchedule')
         page.click('#save')
         page.get_by_text('请至少选择一个麦芽官网榜单。').wait_for()
         for key in ("trending","recommended"):
             page.check(f'#templateBoards input[value="{key}"]')
         page.fill('#templateBoards input[type=number]',"2")
+        page.uncheck('#autoSchedule')
+        assert page.locator('#templateBoards [data-source="boards"]').get_attribute('aria-pressed') == 'true'
+        page.click('#templateBoards [data-source="manual"]')
+        assert page.locator('#templateBoards [data-settings]').is_hidden()
+        page.click('#templateBoards [data-source="boards"]')
+        assert page.locator('#templateBoards input:checked').count() == 2
+        page.locator('#templateSelection').scroll_into_view_if_needed()
         check_panel("editor")
         page.click("#save")
         page.get_by_text("趋势榜、推荐榜 · 每剧 2 条").wait_for()
         assert fixture.call("/templates")["items"][0]["boards"]==["trending","recommended"]
+        page.click('[data-action="edit"]')
+        page.check('#autoSchedule')
+        panel = page.locator('#templateSelection')
+        assert panel.locator('#autoKindSelect').input_value() == 'boards'
+        assert panel.locator('[data-source]:visible').count() == 0
+        assert panel.locator('#templateBoards input:checked').count() == 2
+        panel.locator('#autoLimit').fill('3')
+        panel.locator('#autoKindSelect').select_option('resource')
+        assert page.locator('#templateBoards').is_hidden() and page.locator('#autoLimit').is_hidden()
+        assert panel.locator('#autoRows').is_visible()
+        panel.locator('#autoKindSelect').select_option('boards')
+        page.uncheck('#autoSchedule')
+        assert panel.locator('#autoLimit').is_hidden() and panel.locator('[data-source="boards"]').is_visible()
+        page.check('#autoSchedule')
+        panel.scroll_into_view_if_needed()
+        check_panel('templateSelection')
+        page.click('#save')
+        page.get_by_text("趋势榜、推荐榜 · 每剧 2 条 · 定时每次最多 3 部").wait_for()
+        saved = fixture.call("/templates")["items"][0]
+        assert saved["boards"] == ["trending","recommended"] and saved["board_count"] == 2
+        assert saved["recut"]["kind"] == "boards" and saved["recut"]["daily"] == 3
+        assert saved["recut"]["scheduled"]
+        page.click('[data-action="edit"]')
+        assert page.input_value('#autoLimit') == "3"
+        page.select_option('#autoKindSelect','resource')
+        page.fill('#autoRows', 'N003 4')
+        page.click('#save')
+        page.locator('#editor').wait_for(state='hidden')
+        mixed = fixture.call("/templates")["items"][0]
+        assert mixed["boards"] == saved["boards"] and mixed["board_count"] == 2
+        assert mixed["recut"]["kind"] == "resource" and mixed["recut"]["rows"] == [dict(id="N003",count=4)]
         page.click('[data-action="copy"]')
+        assert not page.is_checked('#autoSchedule')
         assert page.locator("#templateBoards input:checked").count()==2
         page.select_option("#product","1479")
         assert page.locator("#templateBoards").is_hidden()
+        page.check('#autoSchedule')
+        assert page.input_value('#autoKindSelect') == "rank" and page.locator('#autoSource').is_visible()
+        page.select_option("#product","3731")
+        assert panel.locator('#autoKindSelect').input_value() == 'boards'
+        assert panel.locator('#templateBoards input:checked').count() == 2
         page.keyboard.press("Escape")
         page.click('[data-action="order"]')
         assert page.locator("#rows").is_hidden()

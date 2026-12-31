@@ -182,7 +182,9 @@
       <dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(t.recut.daily,t.max_materials??Infinity)} 部</dd>
       <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(timeRange(t))} · 每剧 1 条</dd>
       ${autoDetails(t,button)}`;
-    return `${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
+    const byBoard=t.recut?.scheduled && t.recut.kind==='boards';
+    const byId=t.recut?.scheduled && t.recut.source==='catalog' && !byBoard;
+    return `${t.boards?.length ? `<dt>${byId?'手动发起默认榜单':'选剧'}</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条${byBoard?' · 定时每次最多 '+esc(t.recut.daily)+' 部':''}</dd>` : ''}
       <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
       <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
       ${t.daily ? `<dt>独立计划</dt><dd>${esc(t.schedule)}</dd>` : autoDetails(t,button)}`;
@@ -592,7 +594,7 @@
   function chartPicker(el, template) {
     const order = el.id === 'orderBoards';
     const selected = template?.boards || [];
-    el.innerHTML = `<div class="row"><strong>${order?'本次选剧':'默认选剧'}</strong>
+    el.innerHTML = `<div class="row" data-switch><strong>${order?'本次选剧':'选剧方式'}</strong>
         <div role="group" class="languages" aria-label="选剧方式">
           <button type="button" data-source="manual">手动填 ID</button>
           <button type="button" data-source="boards">按榜单选剧</button>
@@ -603,7 +605,7 @@
             value="${key}" ${selected.includes(key)?'checked':''}>${name}</label>`).join('')}
           <label class="chart-quantity">每剧制作<input type="number" step="1" min="1" value="${esc(template?.board_count || 1)}">条</label>
         </div>
-        <small>可多选，同剧跨榜只算一次。按英文榜单选剧，再按剧目编号匹配目标语言。${order?'预览后可逐剧调整。':'发起时可临时更换榜单。'}</small>
+        <small>按英文榜单选剧，跨榜去重后按剧目编号匹配目标语言。${order?'预览后可逐剧调整。':'<span data-priority hidden>定时优先选本模板近 7 天未制作的剧。</span>手动发起可临时改选。'}</small>
       </div>`;
     const choose = useBoards => {
       el.querySelector('[data-settings]').hidden = !useBoards;
@@ -617,14 +619,19 @@
     };
     for (const b of el.querySelectorAll('[data-source]')) b.onclick=()=>choose(b.dataset.source==='boards');
     if (order) el.oninput=resetPreview;
+    else el.oninput=()=>choose(true);
     choose(selected.length > 0);
   }
   function chartValues(el) {
-    if (el.hidden || el.querySelector('[data-settings]').hidden) return null;
+    if (el.hidden && el.id==='orderBoards') return null;
+    if (el.querySelector('[data-settings]').hidden) return null;
     const boards = Array.from(el.querySelectorAll('input:checked'),x=>x.value);
     const count = el.querySelector('input[type=number]').valueAsNumber;
-    if (!boards.length) throw new Error('请至少选择一个麦芽官网榜单。');
-    if (!Number.isSafeInteger(count) || count<1) throw new Error('每剧制作条数应为正整数。');
+    const error=!boards.length ? '请至少选择一个麦芽官网榜单。' :
+      !Number.isSafeInteger(count) || count<1 ? '每剧制作条数应为正整数。' : '';
+    // A scheduled ID list may retain valid manual defaults, but never requires them.
+    if (error && el.hidden) return null;
+    if (error) throw new Error(error);
     return {boards,board_count:count};
   }
   function chartSummary(info) {
@@ -668,8 +675,10 @@
       opt.disabled = opt.value === 'netshort' || (highlight && !pairs.some(p => p.catalog === opt.value));
     }
     $('nsHint').hidden = !ns || romance;
-    $('templateBoards').hidden = !ns;
-    $('templateBoards').querySelector('input[type=number]').disabled = !ns || $('templateBoards').querySelector('[data-settings]').hidden;
+    $('templateSelection').hidden = !ns;
+    // Keep the same form controls and values when switching products.
+    if (ns) $('templateBoards').before($('autoSource'));
+    else $('autoTiming').after($('autoSource'));
     $('episodes').disabled = ns || highlight;
     $('intake').disabled = ns || highlight || romance;
     for (const opt of $('style').options) {
@@ -1231,9 +1240,9 @@
   }
   function autoDetails(t,button) {
     const p=t.recut, next=t.schedule_today?.next_at, last=t.latest;
-    const source=p?.source==='catalog' && p.scheduled ?
+    const source=p?.source==='catalog' && p.scheduled && p.kind!=='boards' ?
       (p.kind==='rank' ? (t.catalog==='moboreels'?'Mobo 推荐榜':'DramaWave 付费 TOP100')+' · 最多 '+p.daily+' 部' :
-       p.kind==='boards' ? '麦芽官网榜单 · 最多 '+p.daily+' 部' : '指定 '+(p.rows||[]).length+' 个 ID') : '';
+       '指定 '+(p.rows||[]).length+' 个 ID') : '';
     return `<dt>自动执行</dt><dd><span>${esc(planSummary(t))}</span> ${t.can_edit!==false&&!autoRomance(t)?button('plan','设置','link'):''}</dd>
       ${source?'<dt>自动选剧</dt><dd>'+esc(source)+'</dd>':''}
       ${next?'<dt>下次执行</dt><dd>'+esc(next)+(t.schedule_today.remaining.length>1?
@@ -1326,13 +1335,23 @@
       if (p.kind && [...kind.options].some(o=>o.value===p.kind)) kind.value=p.kind;
     }
     const listed=['boards','rank'].includes(kind.value);
+    const charts=$('templateBoards');
+    const settings=charts.querySelector('[data-settings]');
+    const useBoards=ns && on && kind.value==='boards';
+    charts.hidden=!ns || (on && !useBoards);
+    charts.querySelector('[data-switch]').hidden=on;
+    charts.querySelector('[data-priority]').hidden=!useBoards;
+    settings.hidden=!useBoards && !charts.querySelector('[data-source="boards"][aria-pressed="true"]');
+    charts.querySelector('input[type=number]').disabled=charts.hidden || settings.hidden;
+    kind.parentElement.classList.toggle('full',!ns);
     $('autoSource').hidden=$('autoSource').disabled=!on;
     $('autoRows').parentElement.hidden=listed;
     $('autoRows').required=!listed;
     $('autoLimit').disabled=$('autoLimit').parentElement.hidden=!listed;
     $('autoCopies').parentElement.hidden=$('autoCopies').disabled=kind.value==='boards';
-    $('autoSourceHint').textContent=listed ? (ns?'使用上方勾选的官网榜单和每剧条数。':'按所选剧库和语种匹配。')+
-      '优先近 7 天本模板未制作的剧，每次均受单次剪辑上限约束。' : '每次使用这份清单。手动发起可以另外选剧。';
+    $('autoSourceHint').hidden=useBoards;
+    $('autoSourceHint').textContent=listed ? '按所选剧库和语种匹配。优先近 7 天本模板未制作的剧，每次均受单次剪辑上限约束。' :
+      '定时执行使用这份清单。手动发起时可另外选剧。';
   }
   function sourceValues() {
     const p=timingValues('auto'), kind=$('autoKindSelect').value;
@@ -1344,8 +1363,6 @@
         rows.push({id,count:Number(n??copies)});
       }
     }
-    if (p.scheduled && kind==='boards' && !chartValues($('templateBoards')).boards?.length)
-      throw new Error('请在上方勾选麦芽官网榜单，或改为指定 ID。');
     return {...p,kind,rows,copies,daily:Number($('autoLimit').value)||1,
       keep:!!state.edit?.recut||p.scheduled};
   }
