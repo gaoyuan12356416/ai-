@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 
-from ai_video_editing.runtime import check,owner,packed
+from ai_video_editing.runtime import Fault,check,owner,packed
 from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule, recap_board
 from .store import TZ, normalize
 
@@ -52,6 +52,7 @@ def preview(store,actor,data):
         return recut_channels.plan(config,owner(actor),now,*history(store,owner(actor),config,now))
     result=recut_rank.rank(config,now,*history(store,owner(actor),config,now))
     result.pop('reserves',None)
+    result['picks'] = result['picks'][:config.get('max_materials')]
     return result
 
 
@@ -155,7 +156,7 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None,slot=1,scheduled_at='
                 continue
             items.append(dict(key=v['key'],count=1))
             accepted.append(r)
-            if len(accepted)>=p['daily']:break
+            if len(accepted)>=min(p['daily'],cfg.get('max_materials',p['daily'])):break
     info.update(picks=accepted,skipped=omitted)
     if accepted:
         return store.create(actor,dict(operation_id=recut_schedule.operation_id(cfg['id'],info),
@@ -229,30 +230,90 @@ def stage(store,bid,label,error=''):
                    (label,error,time.time(),bid,label,error))
 
 
-def record(store,key,state,result):
+def record(store,key,state,result,channel=None):
+    if channel:
+        result['channel'] = channel
     with store.db(True) as db:
         db.execute("update recut_delivery set state=?,result=?,updated=? where op=?",
                    (state,packed(result),time.time(),key))
+
+
+def recap_stage(store, bid, *, from_receipt=False):
+    """A receipt for one lane must not declare the entire batch published."""
+    with store.db() as db:
+        if from_receipt:
+            current = db.execute("select stage from recut_run where bid=?", (bid,)).fetchone()[0]
+            if current in ('停止交接', '交接待重试', '制作入库中', '制作中'):
+                return
+        orders = deliveries(db, bid)
+    states = {d['state'] for d in orders}
+    if not states:
+        return
+    if states & {'核对中', '发布待核对'}:
+        label = '发布待核对'
+    elif states & {'已提交', '发布处理中'}:
+        label = '发布处理中'
+    elif len(states) == 1:
+        label = states.pop()
+    elif any(d.get('published') for d in orders):
+        label = '部分发布'
+    else:
+        label = '无成功帖'
+    errors = dict.fromkeys(d['channel'].upper() + ' · ' + d['error'] for d in orders if d.get('error'))
+    stage(store, bid, label, '；'.join(errors))
 
 
 def handoff(store,row):
     cfg=json.loads(row['config'])
     current=json.loads(row['current'])
     bid=row['bid']
-    who=row['owner']
     p=cfg['recut']
-    platform=store.sources.cat.platform
-    lane,tid=p['channel'],p['template']
     paid=p['source']==recut_rank.PAID
     assignments={v['mid']:v for v in json.loads(row['info'])['picks']} if paid else None
     recap=cfg.get('style')==recap_board.STYLE
     pairs,pending,bad=eligible(store,bid,assignments,product=cfg['product_id']) if recap else eligible(store,bid,assignments)
+    if not p.get('targets'):
+        return handoff_target(store,row,cfg,current,pairs,pending,bad)
+    if not current['enabled'] or current['version'] != cfg['version']:
+        stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
+        return
+    if not pairs:
+        stage(store,bid,'制作入库中' if pending else '未取得有效入库回执')
+        return
+    errors = []
+    for target in p['targets']:
+        try:
+            handoff_target(store,row,recap_board.for_target(cfg,target),current,pairs,pending,bad)
+        except Exception as exc:
+            errors.append(target['channel'].upper()+' · '+reason(exc))
+    if errors:
+        stage(store,bid,'交接待重试','；'.join(errors))
+    elif pending:
+        stage(store,bid,'制作入库中')
+    else:
+        recap_stage(store,bid)
+
+
+def handoff_target(store,row,cfg,current,pairs,pending,bad):
+    who,bid=row['owner'],row['bid']
+    p=cfg['recut']
+    platform=store.sources.cat.platform
+    lane,tid=p['channel'],p['template']
+    paid=p['source']==recut_rank.PAID
+    recap=cfg.get('style')==recap_board.STYLE
+    multi = bool(p.get('targets'))
     if not lane:
         stage(store,bid,'制作中' if pending else ('入库完成' if not bad else '部分未入库'))
         return
+    def previous(db):
+        sql = 'select pairs from recut_delivery where bid=?'
+        args = (bid,)
+        if multi:
+            sql += " and json_extract(result,'$.channel')=?"
+            args = (bid,lane)
+        return [q for r in db.execute(sql,args) for q in json.loads(r[0])]
     with store.db() as db:
-        orders=db.execute('select * from recut_delivery where bid=?',(bid,)).fetchall()
-    prior=[q for r in orders for q in json.loads(r['pairs'])]
+        prior=previous(db)
     sent={q[0] for q in prior}
     ready=[q for q in pairs if q[0] not in sent]
     if paid:
@@ -269,9 +330,15 @@ def handoff(store,row):
         return
     # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
     if not paid and not recap and pending and time.time()-row['updated']<3600:return
-    a=pub.actor_for(platform,who,lane)
     version=cfg['destination']['version']
-    check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
+    skipped = ''
+    try:
+        a=pub.actor_for(platform,who,lane)
+        check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
+    except Fault as exc:
+        if not multi or exc.status not in (403,404,409):
+            raise
+        skipped = reason(exc)
     if cfg.get('edit_mode')=='parent_v1' and lane=='x':
         try:
             if pub.register_durations(store,bid,ready)!=len(ready):
@@ -284,31 +351,42 @@ def handoff(store,row):
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
         if (not live['enabled'] and not once) or live['version']!=cfg['version']:return
         if recap:
-            booked = {q[0] for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])}
+            booked = {q[0] for q in previous(db)}
             if any(q[0] in booked for q in ready):
                 return
         if paid:
             # Recheck in the same transaction even when the ready subset has changed.
-            prior=[q for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])]
+            prior=previous(db)
             if db.execute('select info from recut_run where bid=?',(bid,)).fetchone()[0]!=row['info']:return
             if recut_channels.unclaimed(ready,prior,per_channel)!=ready:return
         # Persist the exact intent before any network call. No time-based unlock, including after a crash.
+        intent = dict(channel=lane) if multi else {}
+        if skipped:
+            intent['error'] = skipped
         if not db.execute("""insert or ignore into recut_delivery(op,bid,pairs,state,result,updated)
-                values(?,?,?,'核对中','{}',?)""",(key,bid,packed(ready),time.time())).rowcount:return
+                values(?,?,?,?,?,?)""",(key,bid,packed(ready),'已跳过' if skipped else '核对中',
+                                       packed(intent),time.time())).rowcount:return
+    if skipped:
+        return
+    channel = lane if multi else None
     try:
         result=pub.submit(platform,a,lane,tid,version,key,ready)
         record(store,key,'已提交',dict(plan=result.get('due_slot_id') or result.get('submission_id') or result.get('run_id'),
-                    run=result.get('run_id') or '',published=0))
-        stage(store,bid,'发布已提交')
+                    run=result.get('run_id') or '',published=0),channel)
+        if not multi:stage(store,bid,'发布已提交')
     except Exception as exc:
         certain=getattr(exc,'status',None) in (400,401,403,404,409,422)
-        record(store,key,'提交被拒' if certain else '核对中',dict(error=reason(exc)))
-        stage(store,bid,'提交被拒' if certain else '发布待核对',reason(exc))
+        record(store,key,'提交被拒' if certain else '核对中',dict(error=reason(exc)),channel)
+        if not multi:stage(store,bid,'提交被拒' if certain else '发布待核对',reason(exc))
 
 
 def reconcile(store,row):
     cfg=json.loads(row['config'])
     p=cfg['recut']
+    channel = None
+    if p.get('targets'):
+        channel = json.loads(row['result'])['channel']
+        p = next(v for v in p['targets'] if v['channel']==channel)
     rec=pub.receipt(p['channel'],p['template'],row['op'],json.loads(row['pairs']),row['owner'])
     if not rec:return
     state=rec.pop('state')
@@ -323,8 +401,11 @@ def reconcile(store,row):
         label='发布失败'
     else:
         label='无成功帖'
-    record(store,row['op'],label,dict(rec,native=state))
-    stage(store,row['bid'],label,rec.get('error',''))
+    record(store,row['op'],label,dict(rec,native=state),channel)
+    if channel:
+        recap_stage(store,row['bid'],from_receipt=True)
+    else:
+        stage(store,row['bid'],label,rec.get('error',''))
 
 
 def run(store,stop):
@@ -348,8 +429,11 @@ def run(store,stop):
                       and g.error='母片内容需要人工核实，未交接发布'
                       and json_extract(r.info,'$.reserves') is not null) or exists (
                       select 1 from targets g join outputs o on g.id=o.target join ai_youtube_final_material m on m.task_id=o.id
-                      where g.batch=r.bid and m.state='ready' and not exists
-                      (select 1 from recut_delivery d,json_each(d.pairs) j where d.bid=r.bid and json_extract(j.value,'$[0]')=cast(m.material_id as text))))""").fetchall()
+                      where g.batch=r.bid and m.state='ready' and
+                      (select count(distinct coalesce(json_extract(d.result,'$.channel'),''))
+                       from recut_delivery d,json_each(d.pairs) j where d.bid=r.bid
+                       and json_extract(j.value,'$[0]')=cast(m.material_id as text))
+                      < coalesce(json_array_length(b.config,'$.recut.targets'),1)))""").fetchall()
                 follow=db.execute("""select d.*,b.owner,b.config from recut_delivery d join batches b on b.id=d.bid
                     where d.state in ('已提交','核对中','发布处理中','发布待核对') and d.updated<=?""",(time.time()-40,)).fetchall()
             for row in pending:

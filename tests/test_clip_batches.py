@@ -78,6 +78,31 @@ class Batches(unittest.TestCase):
         )
         return result["items"]
 
+    def test_limit_counts_final_versions_across_languages_and_rejects_before_acceptance(self):
+        self.draft(max_materials=5, distribution="each", mode="variant", variants=3)
+        for item, n in zip(self.req["items"], [2, 1, 2, 1]):
+            item["count"] = n
+        with self.assertRaisesRegex(Fault, "5 条"):
+            self.call("/batches", dict(self.req, max_materials=99))
+        with self.store.db() as db:
+            for table in ("batches", "targets"):
+                self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0], 0)
+        self.req["items"].pop()
+        bid = self.call("/batches", self.req)["id"]
+        self.assertEqual(self.call("/batches/"+bid)["total"], 5)
+        self.assertEqual(self.call("/batches", self.req)["id"], bid)
+
+    def test_limit_edit_copy_and_clear(self):
+        for value in (0, -1, 1.5, True, "5"):
+            with self.assertRaises(Fault):
+                self.call("/templates", dict(self.cfg, max_materials=value))
+        cfg = self.call("/templates", dict(self.cfg, max_materials=5))
+        old_client = dict(self.cfg, id=cfg["id"], version=1, name="Edited")
+        updated = self.call("/templates", old_client)
+        self.assertEqual(updated["max_materials"],5)
+        cleared = self.call("/templates", dict(updated, max_materials=None))
+        self.assertNotIn("max_materials",cleared)
+
     def test_closed_before_start_excluded_from_work_and_shortage(self):
         self.draft()
         bid = self.call("/batches", self.req)["id"]

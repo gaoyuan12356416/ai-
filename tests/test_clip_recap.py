@@ -38,8 +38,9 @@ class Recaps(TestCase):
         def entries(cat, day):
             return ("today", {"A":["zA"],"B":["zB"],"none":["none"]}, {"A":2,"B":80} if cat=="dramawave" else {})
         for mod, name, fn in [(boards, "board", entries), (pub, "actor_for", lambda *args: self.actor),
-                              (pub, "templates", lambda *args, **kw: [dict(id="55", name="Mobo X" if kw.get("mobo")
-                               else "DW FB", version=5, minimum=300, maximum=314, active=True)])]:
+                              (pub, "templates", lambda platform,who,lane,**kw: [dict(id="55",
+                               name=("Mobo " if kw.get("mobo") else "DW ")+lane.upper(),
+                               version=5, minimum=300, maximum=314, active=True)])]:
             tool = mock.patch.object(mod, name, fn)
             tool.start()
             self.addCleanup(tool.stop)
@@ -81,8 +82,47 @@ class Recaps(TestCase):
         recut.due(self.store, datetime.now(TZ).replace(hour=23,minute=59))
         self.assertEqual(self.call("/batches")["items"], [])
 
-    def delivery(self, cat, lane):
-        cfg, bid = self.order(cat, lane)
+    def multiple(self, cat="dramawave", *, scheduled=False):
+        lanes = ["fb", "x"] + ([] if cat == "moboreels" else ["tt"])
+        return dict(template(cat), max_materials=1, destination_versions={lane:5 for lane in lanes},
+                    recut=dict(daily=2, scheduled=scheduled,
+                               targets=[dict(channel=lane, template="55") for lane in lanes]))
+
+    def test_multiple_bindings_versions_and_durations(self):
+        data = self.multiple()
+        targets = data["recut"]["targets"]
+        for change in (dict(recut=dict(targets=targets[:1]*2)),
+                       dict(destination_versions=dict(fb=5, x=4, tt=5)),
+                       dict(destination_versions=dict(fb=5, x=5)),
+                       dict(catalog="moboreels", product_id=3642)):
+            with self.assertRaises(runtime.Fault):
+                self.call("/templates",dict(data, **change))
+        def destination(platform,who,cfg):
+            lane = cfg["recut"]["channel"]
+            return dict(id="55", name=lane, version=5, minimum=306 if lane=="x" else 300,
+                        maximum=312 if lane=="tt" else 320)
+        with mock.patch.object(pub,"resolve",side_effect=destination):
+            saved = self.call("/templates", data)
+            snap = self.call("/preview",dict(template_id=saved["id"],version=1))
+            self.assertEqual(snap["board_summary"]["selected"],1)
+            req = dict(token=snap["token"],operation_id="a",items=[dict(key=i["key"],count=1) for i in snap["items"]])
+            with self.assertRaisesRegex(runtime.Fault,"上限"):
+                self.call("/batches",req)
+            req["items"].pop()
+            bid = self.call("/batches",req)["id"]
+            batch = self.call("/batches/"+bid)
+            self.assertEqual((batch["template"]["min_seconds"], batch["template"]["max_seconds"]),(306,312))
+            self.assertEqual(saved["max_seconds"],320)
+            with self.assertRaises(runtime.Fault):
+                self.call("/templates",dict(template("dramawave"), id=saved["id"], version=1))
+            cleared = self.call("/templates",dict(saved,recut=dict(targets=[])))
+            self.assertFalse(cleared.get("destinations") or cleared["recut"]["channel"])
+        with mock.patch.object(pub,"resolve",side_effect=[dict(version=5,maximum=305),
+                                                           dict(version=5,minimum=306),dict(version=5)]):
+            with self.assertRaisesRegex(runtime.Fault,"共同"):
+                self.call("/templates",data)
+
+    def ready_row(self, cfg, bid, state="ready"):
         with self.store.db(True) as db:
             row = db.execute("""select r.*,b.config,b.owner,t.config as current from recut_run r join batches b
                              on b.id=r.bid join templates t on t.id=r.template where r.bid=?""",(bid,)).fetchone()
@@ -91,11 +131,81 @@ class Recaps(TestCase):
             db.execute("update targets set done=1")
             db.execute("insert into outputs(id,target,output,intake) values('o',?,?,'sent')",
                        (target,runtime.packed(dict(status="ready",script="s"))))
-            snap=dict(drama=dict(product=cat,content_id=cid,language="en",product_id=cfg["product_id"]),
+            snap=dict(drama=dict(product=cfg["catalog"],content_id=cid,language="en",product_id=cfg["product_id"]),
                       request=dict(app_id=cfg["product_id"],content_id=cid))
             db.execute("""insert into ai_youtube_final_material(task_id,owner,version,sha256,snapshot,state,
-                          material_id,receipt_id,created) values('o','a',1,'sha',?,'unknown','889','r',0)""",
-                       (runtime.packed(snap),))
+                          material_id,receipt_id,created) values('o','a',1,'sha',?,?,'889','r',0)""",
+                       (runtime.packed(snap),state))
+        return row, cid
+
+    def multi_run(self, cat):
+        cfg = self.call("/templates", self.multiple(cat,scheduled=True))
+        with mock.patch.object(recut.recut_schedule,"times",return_value=[(1,"00:00")]):
+            recut.due(self.store,datetime.now(TZ))
+        batch, = self.call("/batches")["items"]
+        self.assertEqual(batch["total"],1)
+        row,_ = self.ready_row(cfg,batch["id"])
+        return row
+
+    def cycle(self):
+        stop = mock.Mock()
+        stop.is_set.side_effect = lambda: stop.wait.called
+        with mock.patch.object(recut,'due'), mock.patch.object(recut.LOG,'exception',side_effect=AssertionError):
+            recut.run(self.store,stop)
+
+    def test_multi_partial_restart_and_receipts_do_not_resubmit_unknown(self):
+        row = self.multi_run("dramawave")
+        bid = row["bid"]
+        # The owner stops between the first uncertain request and the next lane.
+        with mock.patch.object(pub,"submit",side_effect=TimeoutError()) as send:
+            cfg = json.loads(row["config"])
+            first = boards.for_target(cfg,cfg["recut"]["targets"][0])
+            recut.handoff_target(self.store,row,first,cfg,[["889","A"]],0,0)
+            recut.stage(self.store,bid,"发布待核对")
+            self.store = Store(self.store.path,self.store.sources)
+            send.side_effect = [dict(run_id="X"),runtime.Fault("reject","拒绝",422)]
+            self.cycle()
+            self.cycle()
+            self.assertEqual([c.args[2] for c in send.call_args_list],["fb","x","tt"])
+            self.assertEqual(len({c.args[5] for c in send.call_args_list}),3)
+            self.assertTrue(all(c.args[6]==[["889","A"]] for c in send.call_args_list))
+        def receipt(lane, tid, key, pairs, who):
+            self.assertEqual(tid,"55")
+            self.assertEqual(key, next(c.args[5] for c in send.call_args_list if c.args[2]==lane))
+            if lane=="fb":
+                return None
+            return dict(state="completed",published=1,unknown=0)
+        with self.store.db(True) as db:
+            db.execute("UPDATE recut_delivery SET updated=0")
+        with mock.patch.object(pub,"receipt",side_effect=receipt) as read, mock.patch.object(pub,"submit") as resend:
+            self.cycle()
+            self.assertEqual({c.args[0] for c in read.call_args_list},{"fb","x"})
+            resend.assert_not_called()
+        status=self.call("/batches/"+bid)["automation"]
+        self.assertEqual(status["stage"],"发布待核对")
+        self.assertEqual({d["channel"]:d["state"] for d in status["deliveries"]},
+                         {"fb":"核对中","x":"已发布","tt":"提交被拒"})
+
+    def test_one_stale_mobo_binding_does_not_block_other_platform(self):
+        row = self.multi_run("moboreels")
+        with mock.patch.object(pub,"resolve",side_effect=[dict(version=6),dict(version=5)]), \
+             mock.patch.object(pub,"submit",return_value=dict(run_id="X")) as send:
+            for _ in range(2):
+                recut.handoff(self.store,row)
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(send.call_args.args[2],"x")
+            self.assertTrue(send.call_args.args[5].startswith("moborecap_"))
+        with self.store.db(True) as db:
+            db.execute("UPDATE recut_delivery SET updated=0")
+        with mock.patch.object(pub,"receipt",return_value=dict(state="completed",published=1,unknown=0)):
+            self.cycle()
+        status = self.call("/batches/"+row['bid'])["automation"]
+        self.assertEqual(status["stage"],"部分发布")
+        self.assertIn("FB",status["error"])
+
+    def delivery(self, cat, lane):
+        cfg, bid = self.order(cat, lane)
+        row, cid = self.ready_row(cfg, bid, "unknown")
         with mock.patch.object(pub,"submit",side_effect=TimeoutError()) as submit:
             recut.handoff(self.store,row)
             submit.assert_not_called()

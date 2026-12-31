@@ -76,7 +76,8 @@ def summarize(info):
     return info
 
 
-def allocate(data, cooling, generated, unavailable=(), *, per_channel=1, needs=None, exclude=None):
+def allocate(data, cooling, generated, unavailable=(), *, per_channel=1, needs=None, exclude=None,
+             max_materials=None, existing=()):
     """Add slots in revenue order. Augment through earlier slots only to increase coverage."""
     channels = {a['id']:dict(a) for a in data['channels']}
     rows = {}
@@ -137,21 +138,34 @@ def allocate(data, cooling, generated, unavailable=(), *, per_channel=1, needs=N
     # Give every eligible channel a first choice before filling later places.
     # There is at most one edge per (account, mother), even across rounds.
     possible={a:min(demand[a],limits[a]) for a in channels}
+    # Only an augmenting path's root adds a cut. Moving assignments and
+    # giving the same cut to another channel consume no additional slots.
+    selected = set(existing)
+    candidates = rows
     for level in range(1, max(possible.values(),default=0)+1):
         need=sum(max(0,min(level,possible[a])-len(assigned[a])) for a in channels)
-        for mid in rows:
+        for mid in candidates:
             if not need:
                 break
+            if max_materials and len(selected) >= max_materials and mid not in selected:
+                continue
             while remaining[mid] and need and augment(mid,level):
+                selected.add(mid)
                 remaining[mid]-=1
                 need-=1
+        if max_materials and len(selected) >= max_materials:
+            candidates = [m for m in candidates if m in selected and remaining[m]]
+            if not candidates:
+                break
     for aid,a in channels.items():
         values=[dict(mid=m,rank=i) for i,m in enumerate(choices[aid],1) if m in assigned[aid]]
         for v in values:
             rows[v['mid']]['accounts'].append(aid)
         if not values and not a['reason']:
             a['reason']='符合条件的成片已达频道上限'
-        set_picks(a,values,demand[aid])
+        limited = max_materials and len(selected) >= max_materials and any(
+            m not in selected and remaining[m] for m in choices[aid])
+        set_picks(a,values,demand[aid], '已达单次剪辑素材上限' if limited else '')
     picks = [v for v in rows.values() if v['accounts']]
     for v in picks:
         v['maximum'] = min(channels[aid]['maximum'] for aid in v['accounts'])
@@ -163,7 +177,8 @@ def plan(cfg,who,day,cooling,generated):
     data=inputs(cfg,who,day)
     data['catalog_count']=len({r['mid'] for r in data['candidates']})
     data['matched_materials']=len({m for a in data['channels'] for m in a['options']})
-    return allocate(data,cooling,generated,per_channel=cfg['recut'].get('per_channel',1))
+    return allocate(data,cooling,generated,per_channel=cfg['recut'].get('per_channel',1),
+                    max_materials=cfg.get('max_materials'))
 
 
 def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=None,slot=1,scheduled_at=''):
@@ -174,7 +189,8 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
         data['manual'] = True
     omitted = set()
     while True:
-        info = allocate(data,cooling,generated,omitted,per_channel=cfg['recut'].get('per_channel',1))
+        info = allocate(data,cooling,generated,omitted,per_channel=cfg['recut'].get('per_channel',1),
+                        max_materials=cfg.get('max_materials'))
         info.update(day=day.isoformat(),skipped=sorted(omitted),slot=slot,scheduled_at=scheduled_at)
         if cfg.get('edit_mode')=='parent_v1':
             info['edit_mode']='parent_v1'

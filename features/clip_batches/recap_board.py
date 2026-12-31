@@ -31,10 +31,39 @@ def normalize(data, cfg):
     check(type(p["scheduled"]) is bool and isinstance(p["time"], str)
           and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", p["time"]), "time", "请设置北京时间")
     channels = ("fb", "x") if catalog == "moboreels" else ("fb", "x", "tt")
-    check((p["channel"] == p["template"] == "") or
-          (p["channel"] in channels and isinstance(p["template"], str)
-           and re.fullmatch(r"[1-9][0-9]{0,17}", p["template"])), "destination", "请选择对应产品的发布模板")
+    # Keep the original storage-only and single-platform snapshots readable.
+    targets = raw.get("targets", [])
+    check(isinstance(targets, list) and len(targets) <= len(channels), "destination", "请检查发布平台")
+    if p["channel"] != "" or p["template"] != "":
+        check("targets" not in raw, "destination", "请勿同时提交两套发布平台设置")
+        targets = [p.copy()]
+    selected = {}
+    for item in targets:
+        check(isinstance(item, dict) and item.get("channel") in channels and
+              isinstance(item.get("template"), str) and re.fullmatch(r"[1-9][0-9]{0,17}", item["template"]),
+              "destination", "请选择对应产品的发布模板")
+        check(item["channel"] not in selected, "destination", "每个平台只能关联一个发布模板")
+        selected[item["channel"]] = item["template"]
+    if len(selected) == 1:
+        p["channel"], p["template"] = next(iter(selected.items()))
+    elif selected:
+        p["targets"] = [dict(channel=k, template=v) for k, v in selected.items()]
     cfg.update(recut=p, voice_rate=1.30, default_count=1)
+
+
+def for_target(cfg, target):
+    """Project one frozen binding into the same contract as a single-platform order."""
+    return dict(cfg, recut=dict(cfg["recut"], **target),
+                destination=cfg.get("destinations", {}).get(target["channel"]))
+
+
+def shared_duration(cfg):
+    low, high = cfg["min_seconds"], cfg["max_seconds"]
+    for dest in cfg["destinations"].values():
+        low = max(low, int(dest.get("minimum") or 0))
+        high = min(high, int(dest.get("maximum") or 1800))
+    check(low <= high, "duration", "所选平台没有共同可用的成片时长，请调整时长或发布模板", 409)
+    return low, high
 
 
 def board(catalog, day):
@@ -90,7 +119,8 @@ def preview(store, cfg, day):
             store.sources._allocate([best], key, 0, False)
             best.update(rank=ranks.get(key), recent=key in recent)
             choices.append(best)
-    for v in sorted(choices, key=lambda x: x["recent"])[:cfg["recut"]["daily"]]:
+    count = min(cfg["recut"]["daily"], cfg.get("max_materials", 100))
+    for v in sorted(choices, key=lambda x: x["recent"])[:count]:
         v["count"] = 1
     return choices, dict(day=day.isoformat(), fetched_at=stamp, total=len(ids), available=len(choices),
                          source=cfg["recut"]["source"], selected=sum(v["count"] for v in choices))

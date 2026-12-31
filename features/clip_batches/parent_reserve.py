@@ -18,7 +18,7 @@ def freeze(data, cooling, generated, omitted):
     return dict(candidates=pool, channels=data['channels'], capacity=data['capacity'])
 
 
-def replacements(info, failed, sealed, unavailable):
+def replacements(info, failed, sealed, unavailable, max_materials=None):
     pool = info['reserves']
     active = {p['mid']:p for p in info['picks']}
     missing = Counter(a for m in failed for a in active[m]['accounts'])
@@ -36,7 +36,8 @@ def replacements(info, failed, sealed, unavailable):
     data = dict(pool,channels=targets,available=available)
     existing={(a,mid) for mid,v in active.items() for a in v['accounts']}
     return channels.allocate(data,dict(mid=set(),rid=set()),set(),unavailable,
-                             per_channel=info.get('per_channel',1),needs=missing,exclude=existing)
+          per_channel=info.get('per_channel',1),needs=missing,exclude=existing,
+          max_materials=max_materials, existing=active.keys() - failed.keys())
 
 
 def refill(store, row):
@@ -73,7 +74,7 @@ def refill(store, row):
                        and (v['mid'] in generated or v['mid'] in cooling['mid']
                             or (v['language'],v['rid']) in cooling['rid']))
     while True:
-        nxt = replacements(info, failed, sealed, unavailable)
+        nxt = replacements(info, failed, sealed, unavailable, cfg.get('max_materials'))
         additions = [p for p in nxt['picks'] if p['mid'] not in live]
         valid = {}
         if additions:

@@ -105,6 +105,14 @@
     } catch (_) { return ''; }
   }
 
+  function materialLimit(id) {
+    const input = $(id);
+    if (!input.value && !input.validity.badInput) return null;
+    const n = input.valueAsNumber;
+    if (!Number.isSafeInteger(n) || n < 1) throw new Error('单次剪辑素材上限请填写正整数，或留空不限制。');
+    return n;
+  }
+  const limitBadge = t => t.max_materials ? badge('单次最多 '+t.max_materials+' 条','blue') : '';
   function templateCard(t, index) {
     const active = t.enabled == null ? badge('调度待核对', 'amber') : t.enabled ? badge('已启用', 'green') : badge('已停用');
     const version = t.daily ? '原计划 · 只读' : `版本 ${t.version}`;
@@ -120,7 +128,7 @@
     return `<article class="card ${t.daily ? 'daily' : ''}">
       <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
       <div class="tags">${badge('产品 ' + (t.product_name || t.product_id), 'blue')}${badge('剧库 ' + catalogNames[t.catalog])}
-        ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}</div>
+        ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}${limitBadge(t)}</div>
       <dl>
         ${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
         <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
@@ -494,6 +502,7 @@
     $('languages').innerHTML = languages.map(l => `<button type="button" data-lang="${esc(l.id)}"
       aria-pressed="${!!t?.languages?.includes(l.id)}">${esc(l.name)}</button>`).join('');
     $('name').value = t ? t.name + (copy ? ' 副本' : '') : '';
+    $('maxMaterials').value = t?.max_materials ?? '';
     if (t) {
       $('product').value = t.product_id;
       $('catalog').value = t.catalog;
@@ -518,7 +527,7 @@
     if ($('minSeconds').valueAsNumber > $('maxSeconds').valueAsNumber) throw new Error('最短时长不能超过最长时长。');
     return {
       ...(state.edit ? {id: state.edit.id, version: state.edit.version} : {}),
-      name: $('name').value.trim(), product_id: p.id, catalog: $('catalog').value,
+      name: $('name').value.trim(), product_id: p.id, catalog: $('catalog').value, max_materials: materialLimit('maxMaterials'),
       ...(p.id===3731 ? chartValues($('templateBoards')) : {}),
       free_only: $('episodes').value === 'free', distribution: $('distribution').value,
       languages: [...$('languages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
@@ -536,6 +545,8 @@
     $('resolve').classList.add('primary');
     $('submit').hidden = true;
     $('quantity').textContent = '';
+    $('quantity').classList.remove('error');
+    $('fitLimit').hidden = true;
     message('orderError','');
     if (state.order?.catalog === 'netshort') {
       $('rows').placeholder = $('kind').value === 'drama' ? '1808055875428081665  1' : 'N003  1';
@@ -564,7 +575,7 @@
     $('kind').value = dw ? 'auto' : 'drama';
     $('orderMin').value = t.min_seconds / 60;
     $('orderMax').value = t.max_seconds / 60;
-    $('orderCount').value = t.default_count || 5;
+    $('orderCount').value = Math.min(t.default_count || 5, t.max_materials ?? Infinity);
     $('rowsLabel').textContent = highlight ? '剧 ID 或素材 ID 和制作条数' : dw ? '剧 ID 或资源 ID' : 'ID 和制作条数';
     $('pasteHint').textContent = highlight ?
       '每行一个 ID，空格后填该剧条数，省略则用上方默认值。可混填剧 ID 和素材 ID。素材会追溯到原剧，同一剧目版本的条数会合并。' : dw ? '每行填一个 ID。单独指定条数时，在 ID 后加空格和数字，例如 38296 3。' :
@@ -579,7 +590,7 @@
       $('pasteHint').textContent = '请选择对应类型，每行填写短剧 ID 或剧目编号，空格后填条数。请粘贴原始 19 位 ID，避免表格自动取整。';
     }
     $('rows').value = '';
-    $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t, !dw)}
+    $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t, !dw)}${limitBadge(t)}
       <small>${highlight ? '按每部剧的总条数制作' : t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配'} · ${t.languages?.length ? t.languages.map(x=>esc(language(x))).join('、') : '全部语言'}</small>`;
     resetPreview();
     $('order').showModal();
@@ -620,13 +631,22 @@
     return items;
   }
   function updateQuantity() {
+    $('fitLimit').hidden = true;
     try {
       const items = readItems(), sum = items.reduce((a,b)=>a+b.count,0);
+      const limit = state.order.max_materials;
+      if (limit && sum > limit) {
+        $('fitLimit').textContent = '按顺序保留前 '+limit+' 条';
+        $('fitLimit').hidden = false;
+        throw new Error(`合计 ${sum} 条，单次上限 ${limit} 条，请减少 ${sum-limit} 条。`);
+      }
       const diff = sum - state.preview.initial;
       $('quantity').textContent = `${items.length} 个版本，共 ${sum} 条${diff ? '（调整 '+(diff>0 ? '+' : '')+diff+' 条）' : ''}`;
+      $('quantity').classList.remove('error');
       $('submit').disabled = false;
     } catch (err) {
       $('quantity').textContent = err.message;
+      $('quantity').classList.add('error');
       $('submit').disabled = true;
     }
   }
@@ -754,7 +774,7 @@
   const cutFields = {
     window:'统计天数', mature:'收入成熟天数 N', posts:'最低发帖数', paid:'最低有收入账号数',
     pages:'主选最低覆盖账号数', revenue:'最低总收入（美元）', floor:'剔除头部后每帖下限（美元）',
-    multiple:'剔除头部后均收倍数', daily:'每次最多制作条数', trials:'其中最多探索条数',
+    multiple:'剔除头部后均收倍数', daily:'每次计划制作条数', trials:'其中最多探索条数',
     parent_days:'同一母素材间隔（天）', resource_days:'同剧资源间隔（天）',
     hook_score:'AI 开场最低分', overlap:'与历史正文重合低于（%）'
   };
@@ -765,8 +785,8 @@
     const when = random ? '每天随机 '+p.runs_per_day+' 次' : '每天 '+p.time;
     return `<article class="card daily">
       <div class="bar"><h3>${esc(t.name)}</h3>${t.enabled ? badge('定时已开启','green') : badge('定时已关闭')}</div>
-      <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(paid?'跟随频道语言':language(t.languages[0]))}</div>
-      <dl><dt>自动制作</dt><dd>${esc(when)}（北京）· 每次${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+p.daily+' 条'} · ${esc(timeRange(t))}</dd>
+      <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(paid?'跟随频道语言':language(t.languages[0]))}${limitBadge(t)}</div>
+      <dl><dt>自动制作</dt><dd>${esc(when)}（北京）· 每次${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+Math.min(p.daily,t.max_materials??Infinity)+' 条'} · ${esc(timeRange(t))}</dd>
       ${random && plan?.next_at ? `<dt>下次计划</dt><dd>${esc(plan.next_at)}${plan.remaining.length>1?`<details><summary>今天剩余 ${plan.remaining.length} 次</summary>${esc(plan.remaining.join('、'))}</details>`:''}</dd>`:''}
       <dt>选材条件</dt><dd>${paid?'近 3 天投放 D0 总收入 TOP · 同收入看 X 播放量':(p.source === 'facebook' ? 'FB' : 'X')+' 近 '+p.window+' 天 · 至少 '+p.paid+' 个有收入账号 · 主选覆盖 ≥ '+p.pages+' 个账号'}</dd>
       <dt>爆款发布</dt><dd>${p.channel ? esc(p.channel.toUpperCase()+' · '+t.destination.name+(paid?' · '+t.destination.accounts+' 个频道':'')) : '仅制作入库，未选发布模板'}</dd>
@@ -780,16 +800,17 @@
   function cutProgress(b) {
     const a = b.automation;
     if (!a?.stage) return '';
-    const dest = b.template.destination;
+    const destination = b.template.style === 'story_recap' ? recapDestination(b.template) :
+      b.template.destination ? b.template.recut.channel.toUpperCase()+' · '+b.template.destination.name : '仅入库';
     const t = a.totals;
-    const receipts = a.deliveries.map(d=>`<small>${esc(d.state)} · 成片 ${d.count} 条 · 匹配 ${d.matched??'—'} 条 · 已确认 ${d.published??0} 帖 · 待核对 ${d.unknown??'—'} · 任务 ${esc(d.run || d.plan || '待回执')}</small>${note(d.error)}`).join('');
+    const receipts = a.deliveries.map(d=>`<small>${d.channel ? esc(platformNames[d.channel])+' · ' : ''}${esc(d.state)} · 成片 ${d.count} 条 · 匹配 ${d.matched??'—'} 条 · 已确认 ${d.published??0} 帖 · 待核对 ${d.unknown??'—'} · 任务 ${esc(d.run || d.plan || (['已跳过','提交被拒'].includes(d.state)?'未提交':'待回执'))}</small>${note(d.error)}`).join('');
     const summary = t ? `<div class="stack">
       <strong>扫描 ${t.scanned?.toLocaleString('zh-CN')??'—'} 条 · 制作完成 ${b.finished} 条 · 入库 ${b.stored} 条</strong>
       <strong>已发布 ${t.published_materials??'待核对'} 条不同成片 · 确认 ${t.posts} / ${t.requested??t.channels} 帖 · 覆盖 ${t.covered??t.posts} / ${t.channels} 个频道${t.filled!=null?' · 达标 '+t.filled+' 个频道':''}</strong>
       ${t.failed || t.unknown ? `<small>未发出 ${t.failed} 帖 · 结果待核对 ${t.unknown} 帖</small>` : ''}
       ${receipts ? `<details><summary>查看 ${a.deliveries.length} 次投稿回执</summary><div class="stack">${receipts}</div></details>` : ''}
       </div>` : receipts;
-    return `<div class="stack"><strong>${esc(dest ? b.template.recut.channel.toUpperCase()+' · '+dest.name : '仅入库')} · ${esc(a.stage)}</strong>
+    return `<div class="stack"><strong>${esc(destination)} · ${esc(a.stage)}</strong>
       ${b.template.recut_time ? `<small>计划时间 ${esc(b.template.recut_day)} ${esc(b.template.recut_time)}（北京）· 第 ${b.template.recut_slot} 次</small>` : ''}
       ${note(a.error)}${summary}
       ${a.selection?.board ? `<small>${boardLabel(b.template)} · ${esc(a.selection.board.day)} · ${a.selection.picks.map(p=>esc(p.title)).join('、')}</small>` : a.selection?.channels ? channelResult(a.selection,false) : a.selection?.picks?.length ? `<small>母素材 ${a.selection.picks.map(v=>esc(v.mid)).join('、')} · 统计 ${esc(a.selection.start)} 至 ${esc(a.selection.end)}</small>` : ''}</div>`;
@@ -909,6 +930,7 @@
     $('cutScheduleMode').value = p.schedule_mode ?? 'fixed';
     $('cutRuns').value = p.runs_per_day ?? 1;
     $('cutPerChannel').value = p.per_channel??1;
+    $('cutMaxMaterials').value = t?.max_materials ?? '';
     $('cutSource').value = t ? p.source : 'paid_top';
     $('cutEnabled').checked = !copy && !!t?.enabled;
     const field = key=>{
@@ -942,6 +964,7 @@
     }
     return {id:editingCut?.id,version:editingCut?.version,name:$('cutName').value,style:'dw_recut',
       product_id:3214,catalog:'dramawave',mode:'independent',intake:'auto',variants:1,
+      max_materials:materialLimit('cutMaxMaterials'),
       free_only:false,distribution:'total',languages:paid?[]:[$('cutLang').value],recut,
       min_seconds:paid?0:Number($('cutMin').value)*60,max_seconds:Number($('cutMax').value)*60,
       enabled:$('cutEnabled').checked,destination_version:destinations.find(t=>t.id===recut.template)?.version};
@@ -993,17 +1016,20 @@
     };
   }
 
-  let recapEdit, recapRequest = 0, recapTargets = [], previewRecap;
+  let recapEdit, previewRecap;
+  const platformNames = {fb:'Facebook', x:'X', tt:'TikTok'};
+  const recapBindings = p => p.targets || (p.channel ? [{channel:p.channel,template:p.template}] : []);
   const isMoboRecap = () => $('rcProduct').value === '3642';
   const boardLabel = t => t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
-  const recapDestination = t => t.destination ? t.recut.channel.toUpperCase()+' · '+t.destination.name : '仅入库';
+  const recapDestination = t => recapBindings(t.recut).map(({channel})=>
+    platformNames[channel]+' · '+(t.destinations?.[channel] || t.destination).name).join('、') || '仅入库';
 
   function recapCard(t, button, active) {
     const p=t.recut, last=t.latest;
     return `<article class="card">
       <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
-      <div class="tags">${badge('英语剧情解说 · 1.3×','blue')}${badge('免费集')}${badge('自动入库')}</div>
-      <dl><dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${p.daily} 部</dd>
+      <div class="tags">${badge('英语剧情解说 · 1.3×','blue')}${badge('免费集')}${badge('自动入库')}${limitBadge(t)}</div>
+      <dl><dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(p.daily,t.max_materials??Infinity)} 部</dd>
         <dt>时长</dt><dd>${t.min_seconds}–${t.max_seconds} 秒 · 每剧 1 条</dd>
         <dt>定时制作</dt><dd>${p.scheduled ? '每天 '+esc(p.time)+'（北京）'+(t.enabled?'':' · 暂停') : '关闭'}</dd>
         <dt>入库后</dt><dd>${esc(recapDestination(t))}</dd>
@@ -1015,52 +1041,70 @@
       </article>`;
   }
 
-  function recapHint() {
-    const dest=recapTargets.find(v=>v.id===$('rcDest').value);
-    if (!dest) {
-      $('rcHint').textContent = $('rcLane').value ? '选定目标后，正式入库的成片将自动提交给该模板。' : '只制作并入库，不向平台提交。';
-      return;
-    }
-    const range=(dest.minimum||0)+'–'+(dest.maximum||'不限')+' 秒';
-    $('rcHint').textContent = '入库后按发布模板的账号、语言和频控提交。时长范围 '+range+
-      (dest.limits?.length?'，还需满足 '+dest.limits.join('、'):'')+'。'+
-      (dest.active?'':'目标自身定时已关闭，关联后仍会发起单次发布。');
+  function selectedLanes() {
+    return [...$('rcLanes').querySelectorAll('input:checked')].map(el=>el.value);
   }
 
-  async function recapLanes(saved='') {
-    const seq=++recapRequest, lane=$('rcLane').value, select=$('rcDest');
-    recapTargets=[];
-    $('rcDestField').hidden=!lane;
-    select.required=!!lane;
-    select.disabled=!lane;
-    select.innerHTML='<option value="">读取中…</option>';
+  function recapHint() {
+    const lanes=selectedLanes();
+    $('rcClear').hidden=$('rcDestFields').hidden=!lanes.length;
+    $('rcHint').textContent=lanes.length
+      ? '同一成片入库后，分别按各平台模板的账号、语言和频控自动提交。'
+      : '仅入库 · 不勾选平台时，只制作并入库。';
+  }
+
+  async function setRecapLane(lane, checked, saved='') {
+    const box=$('rcField-'+lane);
+    box.replaceChildren();
+    box.hidden=!checked;
     message('recapError','');
     recapHint();
-    if (!lane) return;
+    if (!checked) return;
+    box.innerHTML=`<label class="field">${platformNames[lane]} 发布模板
+      <select required id="rcDest-${lane}"><option value="">读取中…</option></select></label>
+      <small role="status"></small>`;
+    const select=box.querySelector('select'), hint=box.querySelector('small');
     try {
       const {items}=await api((isMoboRecap()?'/mobo-publish-targets/':'/publish-targets/')+lane);
-      if (seq!==recapRequest) return;
-      recapTargets=items;
-      select.innerHTML='<option value="">'+(items.length?'选择自动发布模板':'没有匹配产品的可用模板')+'</option>'+
-        items.map(v=>`<option value="${esc(v.id)}">${esc(v.name)} · v${esc(v.version)}</option>`).join('');
+      // A product change or deselection detaches this lane's original controls.
+      if (!select.isConnected) return;
+      select.innerHTML=choices([['',items.length?'选择自动发布模板':'没有匹配产品的可用模板'],
+        ...items.map(v=>[v.id, v.name+' · v'+v.version])]);
       select.value=saved;
-      if (saved && !select.value) message('recapError','原关联不可用，请重新选择或改为仅入库。');
-      recapHint();
-    } catch(err) {
-      if (seq===recapRequest) {
-        select.innerHTML='<option value="">读取失败</option>';
-        message('recapError',err.message);
+      select.onchange=()=>{
+        const dest=items.find(v=>v.id===select.value);
+        select.dataset.version=dest?.version??'';
+        hint.className='';
+        hint.textContent=dest ? '时长 '+(dest.minimum||0)+'–'+(dest.maximum||'不限')+' 秒'+
+          (dest.limits?.length?'，还需满足 '+dest.limits.join('、'):'')+'。'+
+          (dest.active?'':'目标自身定时已关闭，关联后仍会发起单次发布。') : '';
+      };
+      select.onchange();
+      if (!items.length || (saved && !select.value)) {
+        hint.className='error';
+        hint.textContent=items.length ? '原关联不可用，请重新选择或取消勾选此平台。' :
+          '请先为当前产品配置 '+platformNames[lane]+' 发布模板，或取消勾选此平台。';
       }
+    } catch (err) {
+      select.innerHTML=choices([['','读取失败']]);
+      hint.className='error';
+      hint.textContent=err.message+'，可重新勾选此平台重试。';
     }
   }
 
   function recapProduct(p={}) {
     $('rcSource').textContent=(isMoboRecap()?'当天推荐资源去重，优先榜上的英文版本。':'按当天付费名次匹配英文剧集。')+
-      '优先近 7 天本模板未制作的剧，手动预览时可改选。';
-    $('rcLane').innerHTML='<option value="">仅入库</option><option value="fb">Facebook</option><option value="x">X</option>'+
-      (isMoboRecap()?'':'<option value="tt">TikTok</option>');
-    $('rcLane').value=p.channel||'';
-    return recapLanes(p.template);
+      '优先近 7 天本模板未制作的剧。每剧 1 条，手动和定时制作均受单次上限约束。';
+    const lanes=isMoboRecap()?['fb','x']:['fb','x','tt'];
+    $('rcLanes').innerHTML=lanes.map(lane=>`<label class="check"><input type="checkbox"
+      value="${lane}" id="rcLane-${lane}">${platformNames[lane]}</label>`).join('');
+    $('rcDestFields').innerHTML=lanes.map(lane=>`<div class="stack full" id="rcField-${lane}" hidden></div>`).join('');
+    message('recapError','');
+    for (const {channel,template} of recapBindings(p)) {
+      $('rcLane-'+channel).checked=true;
+      setRecapLane(channel,true,template);
+    }
+    recapHint();
   }
 
   async function editRecap(t,copy=false) {
@@ -1074,6 +1118,7 @@
     $('rcProduct').innerHTML=options.map(o=>`<option value="${o.id}">${boardLabel(o)}</option>`).join('');
     $('rcProduct').value=String(t?.product_id||options[0].id);
     $('rcLimit').value=p.daily||1;
+    $('rcMaxMaterials').value=t?.max_materials??'';
     $('rcMin').value=t?.min_seconds||300;
     $('rcMax').value=t?.max_seconds||320;
     $('rcEnabled').checked=t?.enabled??true;
@@ -1082,13 +1127,15 @@
     $('rcTime').disabled=!$('rcSchedule').checked;
     $('recap').showModal();
     $('recap').scrollTop=0;
-    await recapProduct(copy?{}:p);
+    recapProduct(copy?{}:p);
   }
 
   function recapCount() {
     const n=$('rqList').querySelectorAll('input:checked').length;
-    $('rqCount').textContent='已选 '+n+' 部 · 共 '+n+' 条';
-    $('rqStart').disabled=!n;
+    const limit=previewRecap?.t.max_materials;
+    $('rqCount').textContent='已选 '+n+' 部 · 共 '+n+' 条'+(limit?' · 单次最多 '+limit+' 条':'');
+    for (const el of $('rqList').querySelectorAll('input')) el.disabled=!!limit && n>=limit && !el.checked;
+    $('rqStart').disabled=!n || (!!limit && n>limit);
   }
 
   async function selectRecap(t) {
@@ -1098,7 +1145,7 @@
     $('rqMeta').textContent='正在核对榜单、语言版本与可用免费集…';
     $('rqList').replaceChildren();
     $('rqFind').value='';
-    $('rqStart').textContent=t.destination?'确认制作并自动发布':'确认制作并入库';
+    $('rqStart').textContent=recapBindings(t.recut).length?'确认制作并自动发布':'确认制作并入库';
     message('recapOrderError','');
     recapCount();
     dialog.showModal();
@@ -1126,20 +1173,25 @@
   function bindRecap() {
     $('newRecap').onclick=e=>run(e.currentTarget,()=>editRecap(null));
     $('rcProduct').onchange=()=>recapProduct();
-    $('rcLane').onchange=()=>recapLanes();
-    $('rcDest').onchange=recapHint;
+    $('rcLanes').onchange=e=>setRecapLane(e.target.value,e.target.checked);
+    $('rcClear').onclick=()=>recapProduct();
     $('rcSchedule').onchange=()=>$('rcTime').disabled=!$('rcSchedule').checked;
     $('recapForm').onsubmit=e=>{
       e.preventDefault();
       run($('rcSave'),async()=>{
-        const lane=$('rcLane').value,dest=recapTargets.find(v=>v.id===$('rcDest').value);
-        if (lane && !dest) throw new Error('请选择发布模板。');
+        const destination_versions={};
+        const targets=selectedLanes().map(channel=>{
+          const select=$('rcDest-'+channel);
+          if (!select.value || !select.dataset.version) throw new Error('请选择 '+platformNames[channel]+' 发布模板。');
+          destination_versions[channel]=Number(select.dataset.version);
+          return {channel,template:select.value};
+        });
         const t=await api('/templates',{id:recapEdit?.id, version:recapEdit?.version, name:$('rcName').value.trim(),
           style:'story_recap', catalog:isMoboRecap()?'moboreels':'dramawave', product_id:Number($('rcProduct').value),
           free_only:true,distribution:'total',mode:'independent',languages:['en'],intake:'auto',enabled:$('rcEnabled').checked,
           min_seconds:Number($('rcMin').value),max_seconds:Number($('rcMax').value),
-          recut:{daily:Number($('rcLimit').value),scheduled:$('rcSchedule').checked,time:$('rcTime').value||'11:30',
-            channel:lane,template:dest?.id||''},destination_version:dest?.version});
+          max_materials:materialLimit('rcMaxMaterials'),destination_versions,
+          recut:{daily:Number($('rcLimit').value),scheduled:$('rcSchedule').checked,time:$('rcTime').value||'11:30',targets}});
         $('recap').close();
         await loadData();
         toast('解说模板已保存。入库后 · '+recapDestination(t));
@@ -1213,6 +1265,15 @@
     $('rows').oninput = $('kind').onchange = resetPreview;
     for (const key of ['orderMin','orderMax','orderCount']) $(key).oninput = resetPreview;
     $('preview').oninput = updateQuantity;
+    $('fitLimit').onclick = ()=>{
+      let left = state.order.max_materials;
+      for (const field of $('preview').querySelectorAll('[data-count]')) {
+        const count = Math.min(left, field.valueAsNumber);
+        field.value = count;
+        left -= count;
+      }
+      updateQuantity();
+    };
     $('resolve').onclick = () => run($('resolve'), preview);
     $('submit').onclick = () => run($('submit'), submitPreview);
     $('recover').onclick = () => run($('recover'), ()=>submit(state.pending[0]));

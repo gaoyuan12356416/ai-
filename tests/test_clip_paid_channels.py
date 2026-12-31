@@ -58,6 +58,21 @@ class ChannelPlan(unittest.TestCase):
         self.cooling['rid']={('en','resource11'),('en','resource13')}
         self.assertEqual({v['mid'] for v in ch.allocate(data,self.cooling,{'10'})['picks']},{'12','13'})
         self.assertEqual(ch.allocate(data,self.cooling,{'10'},['13'])['matched'],1)
+    def test_material_limit_counts_cuts_once_and_keeps_replacements_within_budget(self):
+        from clip_batches import parent_reserve as reserve
+        data = dict(options(),capacity=2)
+        cfg=dict(self.cfg,max_materials=2)
+        with patch.object(ch,'inputs',return_value=data):
+            result=recut.preview(self.store,self.actor,cfg)
+        self.assertEqual([p['mid'] for p in result['picks']],['13','10'])
+        self.assertEqual(result['placements'],3)
+        # A shared failed parent has two distinct fallbacks but only one free slot.
+        data['channels'][1]['options'].append('12')
+        result['reserves']=reserve.freeze(data,self.cooling,set(),set())
+        nxt=reserve.replacements(result,{'10':{}},set(),set(),2)
+        self.assertEqual([p['mid'] for p in nxt['picks']],['11'])
+        self.assertEqual(nxt['placements'],1)
+
     def test_customize_count_and_no_downgrade_on_shortage(self):
         self.assertEqual(normalize(self.cfg)['recut']['per_channel'],1)
         for bad in (0,-1,True,1.5,'2',None):
@@ -78,11 +93,17 @@ class ChannelPlan(unittest.TestCase):
         self.assertTrue(all(a['reason'] for a in r['channels']))
 
     def test_random_rounds_reopen_database_and_refill_from_uncool_materials(self):
+        self.check_random_rounds(2, None)
+
+    def test_capped_random_rounds_count_each_execution_independently(self):
+        self.check_random_rounds(3, 2)
+
+    def check_random_rounds(self, per_channel, cap):
         from clip_batches import recut_schedule as sch, parent_reserve
         mids = [str(i) for i in range(10, 18)]
         pool = dict(channels=[target('a',*mids)],candidates=[item(mid,100-int(mid)) for mid in mids],capacity=5)
-        cfg = self.store.save(self.actor,dict(self.cfg,enabled=True,recut=dict(
-            self.cfg['recut'],per_channel=2,schedule_mode='random',runs_per_day=3)))
+        cfg = self.store.save(self.actor,dict(self.cfg,enabled=True,max_materials=cap,recut=dict(
+            self.cfg['recut'],per_channel=per_channel,schedule_mode='random',runs_per_day=3)))
         def preview(cfg,kind,rows,**kwargs):
             return [dict(id=r['id'],key='k'+r['id'],content_id='show'+r['id'],language='en',
                          episodes=[1],title='show',source_key='s'+r['id'],count=1,catalog='dramawave',error='') for r in rows]

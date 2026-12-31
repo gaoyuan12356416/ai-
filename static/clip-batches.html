@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-motion1"></script>
+  <script defer src="/clip-batches.js?v=20261231-multi-limit1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -153,6 +153,7 @@
         <fieldset class="grid"><legend>自动选剧</legend>
           <label class="field">产品与榜单<select id="rcProduct" required></select></label>
           <label class="field">每次选剧数<input id="rcLimit" type="number" min="1" max="100" required></label>
+          <label class="field full">单次剪辑素材上限（条）<input id="rcMaxMaterials" type="number" min="1" step="1" inputmode="numeric" placeholder="留空不限制"></label>
           <div class="meta full" id="rcSource"></div>
           <label class="check"><input id="rcSchedule" type="checkbox">每天自动制作</label>
           <label class="field">制作时间（北京时间）<input id="rcTime" type="time" required></label>
@@ -163,9 +164,13 @@
           <div class="meta full">从免费集串联一条主线，保留原速对白，按解说时间配英文字幕。每剧 1 条，检查通过后自动入库。</div>
         </fieldset>
         <fieldset class="grid"><legend>成片入库后</legend>
-          <label class="field">发布平台<select id="rcLane"></select></label>
-          <label class="field" id="rcDestField">关联自动发布模板<select id="rcDest"></select></label>
-          <div id="rcHint" role="status" class="meta full"></div>
+          <div class="chart-picker stack full">
+            <span id="rcLaneLabel">发布平台（可多选）</span>
+            <div class="row" id="rcLanes" role="group" aria-labelledby="rcLaneLabel"></div>
+          </div>
+          <div class="actions full"><span id="rcHint" role="status" class="meta"></span>
+            <button class="link" type="button" id="rcClear" hidden>改为仅入库</button></div>
+          <div class="grid full" id="rcDestFields" hidden></div>
         </fieldset>
         <label class="check"><input id="rcEnabled" type="checkbox">启用剪辑模板</label>
       </div>
@@ -199,6 +204,8 @@
           <label class="field" hidden>每天执行次数<input id="cutRuns" type="number" required disabled min="1" max="1440" step="1" value="1" inputmode="numeric"></label>
           <div class="meta full" id="cutRandomHint" hidden>按北京时间均分全天，每段随机执行一次。今天只在剩余时间安排未执行的次数，每分钟最多一次。保存开启后可在模板卡片查看时间。</div>
           <label class="check full"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
+          <label class="field full">单次剪辑素材上限（条）<input id="cutMaxMaterials" type="number" min="1" step="1" inputmode="numeric" placeholder="留空不限制">
+            <small>每次执行单独计算。同一成片分配到多个频道只计 1 条。</small></label>
           <label class="field">选材方式<select id="cutSource"><option value="paid_top">投放收入 TOP · 按频道选材</option><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
           <label class="field" id="cutLangField">素材语言<select id="cutLang" required></select></label>
           <div class="field" id="cutAutoLang" hidden>素材语言<strong>跟随各频道设置</strong></div>
@@ -261,6 +268,8 @@
           <label class="field">资源 ID 的数量分配<select id="distribution">
             <option value="total">按资源总量分配</option><option value="each">每种语言各做指定数量</option>
           </select></label>
+          <label class="field full">单次剪辑素材上限（条）<input id="maxMaterials" type="number" min="1" step="1" inputmode="numeric" placeholder="留空不限制">
+            <small>每次发起剪辑时，合计所有剧目、语言和版本的成片条数。</small></label>
           <div class="field full">
             <div class="bar"><span>目标语言</span><button class="link" id="allLanguages" type="button">清空选择</button></div>
             <div id="languages" class="languages" role="group" aria-label="目标语言"></div>
@@ -339,6 +348,7 @@
     <div class="dialog-foot">
       <div class="error" id="orderError" role="alert"></div>
       <span id="quantity" aria-live="polite"></span>
+      <button type="button" id="fitLimit" hidden></button>
       <button type="button" id="resolve" class="primary">预览分配</button>
       <button type="button" id="submit" hidden class="primary">确认制作</button>
     </div>

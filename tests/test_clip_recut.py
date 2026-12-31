@@ -119,6 +119,18 @@ class Recut(unittest.TestCase):
         with self.assertRaises(Fault):
             self.store.save(dict(self.actor,user_id='new-owner',admin=True),saved)
 
+    def test_preview_and_automatic_selection_obey_the_same_limit(self):
+        params = dict(self.config, enabled=True, max_materials=1, recut=dict(daily=3))
+        self.selection["picks"].append(dict(mid='8',cid='d',rid='other'))
+        self.store.sources.preview.return_value.append(dict(
+            self.store.sources.preview.return_value[0],id='8',content_id='d',key='k2'))
+        self.assertEqual(len(recut.preview(self.store,self.actor,params)['picks']),1)
+        cfg=self.store.save(self.actor,params)
+        recut.due(self.store,self.when)
+        with self.store.db() as db:
+            self.assertEqual(recut.latest(db,cfg['id'])['picks'],1)
+            self.assertEqual(db.execute("select count(*) from targets").fetchone()[0],1)
+
     def test_ranking(self):
         rows=[('9','b','one','Single',50000),('8','a','p','Missing',None)]
         for i in range(3):

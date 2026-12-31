@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ai_video_editing import youtube_material
-from ai_video_editing.runtime import check, packed, owner
+from ai_video_editing.runtime import Fault, check, packed, owner
 from .sources import LANGUAGE_NAMES, PRODUCTS
 from . import netshort, recut_rank, recut_schedule, recap_board
 
@@ -51,6 +51,11 @@ def normalize(data):
         )
     }
     config["name"] = str(data.get("name") or "").strip()
+    limit = data.get("max_materials")
+    if limit is not None:
+        check(type(limit) is int and 0 < limit <= 9007199254740991,
+              "max_materials", "单次剪辑素材上限请填写正整数，或留空不限制")
+        config["max_materials"] = limit
     check(
         0 < len(config["name"]) <= 100 and type(config["product_id"]) is int,
         "template",
@@ -222,6 +227,11 @@ class Store:
                         "config"
                     ]
                 )
+            # A page opened before the upgrade must not silently drop a saved cap or extra platforms.
+            if "max_materials" not in data and "max_materials" in prior:
+                config["max_materials"] = prior["max_materials"]
+            if prior.get("recut", {}).get("targets"):
+                check("targets" in data.get("recut", {}), "destination", "模板已关联多个平台，请刷新页面后再编辑", 409)
             if not config["enabled"] and all(prior.get(k) == v for k, v in config.items() if k != "enabled"):
                 product = dict(name=prior["product_name"])
             else:
@@ -235,13 +245,29 @@ class Store:
                       "owner","请复制到本账号后设置自动发布",403)
         if "recut" in config:
             p=config["recut"]
-            if p["channel"]:
+            if p.get("targets") or p["channel"]:
                 from . import recut_publish
+                versions = data.get("destination_versions", {})
+                check(isinstance(versions, dict), "destination_changed", "请检查发布模板版本")
                 if tid and not config["enabled"] and p=={k:prior["recut"].get(k,recut_rank.DEFAULT.get(k)) for k in p}:
-                    config["destination"]=prior.get("destination", {})
+                    key = "destinations" if p.get("targets") else "destination"
+                    config[key] = prior[key]
+                elif p.get("targets"):
+                    config["destinations"] = {}
+                    for target in p["targets"]:
+                        lane = target["channel"]
+                        try:
+                            dest = recut_publish.resolve(self.sources.cat.platform, owner(actor),
+                                                         recap_board.for_target(config, target))
+                        except Fault as exc:
+                            raise Fault(exc.code, f"{lane.upper()} · {exc.message}", exc.status) from exc
+                        check(type(versions.get(lane)) is int and versions[lane] == dest["version"], "destination_changed",
+                              f"{lane.upper()} 发布模板版本已更新，请重新选择后保存", 409)
+                        config["destinations"][lane] = dest
+                    recap_board.shared_duration(config)
                 else:
                     config["destination"]=recut_publish.resolve(self.sources.cat.platform,owner(actor),config)
-                    check(data.get("destination_version")==config["destination"]["version"],
+                    check(versions.get(p["channel"], data.get("destination_version"))==config["destination"]["version"],
                           "destination_changed","发布模板版本已更新，请重新选择后保存",409)
         with self.db(True) as db:
             if tid:
@@ -310,6 +336,10 @@ class Store:
                 from .recut_publish import resolve
                 check(resolve(self.sources.cat.platform, owner(actor), config)["version"] == config["destination"]["version"],
                       "destination_changed", "发布模板已更新，请重新关联", 409)
+            elif config.get("destinations"):
+                # Render once for the saved intersection. Each platform is revalidated
+                # independently at handoff so one stale binding cannot stop the others.
+                config["min_seconds"], config["max_seconds"] = recap_board.shared_duration(config)
         if "recut" in config and config.get("destination"):
             # Match the version selected on the schedule; leave the editable duration untouched.
             dest = config["destination"]
@@ -414,6 +444,8 @@ class Store:
                 (bid, who, packed(actor), packed(config), now(), op, digest, token),
             )
             seen = set()
+            total = 0
+            limit = config.get("max_materials")
             for v in items:
                 check(
                     isinstance(v, dict) and type(v.get("count")) is int and v["count"] >= 0,
@@ -422,6 +454,9 @@ class Store:
                 )
                 if v["count"] == 0:
                     continue
+                total += v["count"]
+                check(not limit or total <= limit, "max_materials",
+                      f"单次剪辑素材上限为 {limit} 条，请调整各剧和语言的制作条数", 422)
                 row = valid.pop(v.get("key"), None)
                 check(row, "invalid_target", "请勿重复选择或添加未预览的剧目")
                 signature = (row["content_id"], row["language"])
