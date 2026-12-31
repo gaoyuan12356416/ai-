@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import subprocess
+import threading
 import time
 import fb_scope
 from fb_targets import TARGETS,owner
@@ -35,6 +36,55 @@ class Credentials(dict):
     delegate=None
     actor=None
     verified_at=0
+    group=None
+
+class GrantGroup:
+    """One verified operator in one database read. Consume each Page token once."""
+    def __init__(self,pages):
+        self.pages=tuple(pages)
+        self.lock=threading.Lock()
+        self.results=None
+        self.failure=None
+
+    def page(self,worker,actor):
+        with self.lock:
+            if self.failure:
+                code,limited=self.failure
+                worker.limited=limited
+                raise Fault(code)
+            if self.results is None:
+                try:
+                    if worker.api("me",fields="id").get("id")!=actor.graph:
+                        raise Fault("operator_mismatch")
+                    try:
+                        self.results=worker.api("",ids=",".join(self.pages),fields="id,access_token")
+                    except Fault as e:
+                        # An inaccessible Page can invalidate an otherwise valid group.
+                        if worker.limited or e.code not in ("http_400:10","http_400:100","http_400:33","http_400:200"):
+                            raise
+                        self.results={}
+                except Fault as e:
+                    self.failure=(e.code,worker.limited)
+                    raise
+            result=self.results.pop(worker.account,None)
+        if not isinstance(result,dict) or not result.get("access_token"):
+            return worker.api(worker.account,fields="id,access_token")
+        worker.grouped=result.get("id")==worker.account
+        return result
+
+def scan_credentials(pages):
+    # Group only current, confirmed, enabled grants, never other credentials,
+    # ad scans, restore requests or subsequent batches.
+    batch=credentials_many(pages)
+    groups={}
+    for page,c in batch.items():
+        if c.delegate:
+            groups.setdefault((c.actor,c.delegate),[]).append(page)
+    for group in groups.values():
+        if len(group)<2:continue
+        shared=GrantGroup(group)
+        for page in group:batch[page].group=shared
+    return batch
 
 def inventory():
     return fb_scope.receipts(),0
@@ -132,6 +182,7 @@ def fbcomment(t,post):
 class Facebook(Monitor):
     limited=False
     missing_content=False
+    grouped=False
 
     def observe(self,response,**kwargs):
         # Only retain signal flags. Do not store API messages or headers.
@@ -164,8 +215,11 @@ class Facebook(Monitor):
         self.client.headers["Authorization"]="Bearer "+self.creds.delegate
         self.creds.delegate=None
         try:
-            if self.api("me",fields="id").get("id")!=actor.graph:return False
-            j=self.api(self.account,fields="id,access_token")
+            if self.creds.group:
+                j=self.creds.group.page(self,actor)
+            else:
+                if self.api("me",fields="id").get("id")!=actor.graph:return False
+                j=self.api(self.account,fields="id,access_token")
             if j.get("id")!=self.account or not j.get("access_token"):return False
             self.creds[self.grant_key]=j['access_token']
             return True

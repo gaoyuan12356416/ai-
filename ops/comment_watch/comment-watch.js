@@ -8,6 +8,29 @@ let selected,pollTimer;
 let auth={},state,dirty=false;
 function node(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
 function date(t){return t?new Date(t*1000).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"尚未完成"}
+function readIssue(lane,code){
+ if(lane==="fb"){
+  if(code==="missing_pages_read_user_content")return "缺少评论读取权限";
+  if(code==="no_page_authorization")return "无可用主页授权";
+  if(code==="http_400:10"||code==="http_403:10")return "平台拒绝读取，需核对主页访问权限";
+  if(/^http_\d+:4$/.test(code))return "Meta 应用限流";
+  if(code==="limited"||/^http_429:|^http_\d+:(17|32|613|80001)$/.test(code))return "Meta 限流";
+ }
+ if(code==="youtube.force-ssl")return "缺少 youtube.force-ssl 评论权限";
+ if(/^(ConnectionError|ConnectTimeout|ReadTimeout|ChunkedEncodingError)$/.test(code))return "连接中断或超时";
+ if(/^http_50[0234]:/.test(code))return "平台服务暂时异常";
+ return code
+}
+function errorCounts(lane,v){
+ const counts=new Map();
+ for(const [code,count] of Object.entries(v.errors||{})){
+  const label=readIssue(lane,code);
+  counts.set(label,(counts.get(label)||0)+count)
+ }
+ const rest=(v.visited||0)-(v.ok||0)-[...counts.values()].reduce((sum,n)=>sum+n,0);
+ if(rest>0)counts.set("其他异常",rest);
+ return counts
+}
 async function api(path,body){
  const res=await fetch("/api/comment-watch/"+path,{credentials:"same-origin",cache:"no-store",...(body?{method:"POST",headers:{"Content-Type":"application/json","X-Comment-Watch":"1"},body:JSON.stringify(body)}:{})});
  const data=await res.json();if(!res.ok)throw Error(data.error||"读取失败");return data
@@ -115,7 +138,10 @@ function renderRows(){
  for(const [lane,v] of Object.entries(state.lanes)){
   if(filter&&lane!==filter)continue;
   for(const r of v.rows||[])all.push({...r,lane});
-  for(const r of v.problems||[])errors.append(node("p",[labels[lane],r.account,r.error,date(r.at)].join(" · ")));
+  for(const r of v.problems||[]){
+   const why=readIssue(lane,r.error);
+   errors.append(node("p",[labels[lane],r.account,why===r.error?why:why+" ("+r.error+")",date(r.at)].join(" · ")))
+  }
  }
  el("summary").textContent="账号异常样本（"+errors.childElementCount+"）";
  for(const r of all.sort((a,b)=>b.updated-a.updated).slice(0,80)){
@@ -164,17 +190,22 @@ function draw(){
    const s=v.ai_scope;
    box.append(node("p","AI 发布回执已匹配 "+(s.posts+s.waiting_posts).toLocaleString("zh-CN")+" 个帖子 ID"+(s.waiting_posts?"，其中 "+s.waiting_posts.toLocaleString("zh-CN")+" 个待账号授权":"")));
    if(v.visited)box.append(node("p","各账号最近一次已查评论区合计 "+s.checked.toLocaleString("zh-CN")+" 帖"));
-   if(v.errors?.["youtube.force-ssl"])box.append(node("p",v.errors["youtube.force-ssl"]+" 个频道缺少评论权限"));
    if(s.unresolved)box.append(node("p","另有 "+s.unresolved+" 条原回执缺帖子 ID"+(s.resolved?"，巡检回查已补到 "+s.resolved+" 帖":"，仅按原发布编号回查")));
    if(s.disabled)box.append(node("p",s.disabled+" 个视频已关闭评论"));
   }
   if(lane==="fb"&&v.cycle){
-   const r=v.cycle,e=v.errors||{};
+   const r=v.cycle;
    if(v.ai_scope)box.append(node("p","仅巡检 AI 后台发布的帖子 · 发布回执 "+v.ai_scope.receipts.toLocaleString("zh-CN")+" 条 · 已核实存活 "+v.ai_scope.posts.toLocaleString("zh-CN")+" 帖"));
    box.append(node("p","近 15 分钟已检查 "+r.checked+" / "+v.accounts+" 个主页，成功 "+r.successful+" 个"));
    box.append(node("p","在查 "+v.running+" · 并发上限 "+r.cap+" · 本次启动后限流 "+r.limits+" 次"));
-   if(e.missing_pages_read_user_content)box.append(node("p",e.missing_pages_read_user_content+" 个主页缺少评论读取权限"));
-   if(e.no_page_authorization)box.append(node("p",e.no_page_authorization+" 个主页无可用发布授权"));
+   if(r.grouped)box.append(node("p","本次启动后批量读取主页授权信息 "+r.grouped.toLocaleString("zh-CN")+" 页次"));
+  }
+  if(errors){
+   const unit=lane==="fb"?"个主页":lane==="youtube"?"个频道":"个账号";
+   for(const [label,count] of errorCounts(lane,v))box.append(node("p",label+" · "+count+" "+unit));
+   if(lane==="youtube"&&state.admin){
+    for(const p of v.problems||[])if(p.error==="youtube.force-ssl")box.append(node("small","待重新授权的频道 "+p.account))
+   }
   }
   box.append(node("p","待核实 "+((n.pending||0)+(n.accepted||0))+" · 处置失败 "+(n.failed||0)));
   if(lane==="fb"&&v.heartbeat){
@@ -200,20 +231,22 @@ function draw(){
     if(Object.keys(a.unavailable||{}).length)box.append(node("p","接收账号暂不可用 "+Object.keys(a.unavailable).join("、")));
     if(v.ai_scope)box.append(node("p","授权后已补扫 "+(v.ai_scope.rescanned||0)+" 个主页 · "+(v.ai_scope.rescan_posts||0).toLocaleString("zh-CN")+" 帖 · "+(v.ai_scope.rescan_comments||0).toLocaleString("zh-CN")+" 条评论和回复"));
    }
-   box.append(node("p","已验证可读 "+(n.granted||0)+" · 待授权 "+waiting+" · 等待资产 "+(n.outside||0)));
+   box.append(node("p","共享队列累计验证可读 "+(n.granted||0)+" · 待授权 "+waiting+" · 等待资产 "+(n.outside||0)));
    if(n.pending||n.review||n.resolved||n.revoked)box.append(node("p","待回查 "+((n.pending||0)+(n.review||0))+" · 已恢复或跳过 "+((n.resolved||0)+(n.revoked||0))));
    if(a.next&&a.phase!=="complete")box.append(node("p",(a.phase==="cooldown"?"最早试授权 ":"下次检查 ")+date(a.next)));
-   if(a.reason&&a.phase!=="cooldown")box.append(node("p","上次检查异常 "+a.reason));
+   if(a.reason)box.append(node("p","上次授权检查异常 · "+(/^graph_\d+_4_/.test(a.reason)?"Meta 应用限流（代码 4）":a.reason)));
   }
   if(v.sweep){
    const h=v.sweep,j=h.counts,sum=Object.values(j).reduce((s,v)=>s+v,0);
    box.append(node("hr",""),node("strong","原范围历史补扫 · 已扫完 "+h.posts.toLocaleString("zh-CN")+" 个帖子"));
    box.append(node("p","已扫帖子内 "+h.comments.toLocaleString("zh-CN")+" 条评论和回复"));
    box.append(node("p","账号完成 "+(j.done||0)+" / "+sum+" · 部分完成 "+(j.partial||0)+" · 异常 "+(j.error||0)));
-   box.append(node("p","排队 "+(j.queued||0)+" · 处理中 "+(j.running||0)+" · 等待额度 "+(j.quota||0)));
+   if(j.queued||j.running||j.quota)box.append(node("p","排队 "+(j.queued||0)+" · 处理中 "+(j.running||0)+" · 等待额度 "+(j.quota||0)));
+   else box.append(node("small","历史结果截至 "+date(h.updated)+"，与当前巡检分别统计。"));
   }
   if(v.waiting&&lane==="tt"){
-   box.append(node("p",v.waiting+" 个账号缺少评论权限。普通发布授权无需重做。"))
+   const a=node("a",v.waiting+" 个账号待补评论权限 ↗");a.href="/tt-accounts.html#comment-auth";
+   box.append(a,node("p","请由原授权人选择“授权发布和评论”。仅发布可沿用原授权。"))
   }else if(v.waiting){
    const a=node("a",v.waiting+" 个账号待重新授权 ↗");a.href=lane==="x"?"/x-accounts.html":"/tt-accounts.html";box.append(a)
   }

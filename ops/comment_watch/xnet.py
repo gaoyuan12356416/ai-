@@ -74,6 +74,19 @@ def parse(t):
         next((k["id"] for k in t.get("referenced_tweets",[]) if k["type"]=="replied_to"),""),False,tuple(links),b.get("text",""))
 
 class X(ScopedMonitor):
+    def read(self,path,**opts):
+        # Retry an interrupted GET once. Use the same cursor, time window and
+        # app-wide search budget. Never repeat a preflight POST or moderation PUT.
+        for attempt in range(2):
+            if path=="tweets/search/recent":pace_search()
+            try:return self.request(API+path,**opts)
+            except Fault as e:
+                if (attempt or e.uncertain or
+                        (e.code not in ("ConnectionError","ConnectTimeout","ReadTimeout","ChunkedEncodingError")
+                         and not e.code.startswith(("http_500:","http_502:","http_503:","http_504:")))):
+                    raise
+                time.sleep(1)
+
     def preflight(self):
         if os.geteuid()==0:raise Fault("service_identity")
         sys.path.insert(1,"/opt/x-post-automation/current") if "/opt/x-post-automation/current" not in sys.path else None
@@ -92,7 +105,7 @@ class X(ScopedMonitor):
             row=db.execute("select scopes_json from x_authorized_account where id=? and x_user_id=? and status='active' and deleted_at='' and publish_approved=1",(self.account,self.info)).fetchone()
         if not row or MOD not in json.loads(row[0]):raise Fault("reauthorize")
         self.client.headers["Authorization"]="Bearer "+token
-        if self.request(API+"users/me")["data"]["id"]!=self.info:raise Fault("identity")
+        if self.read("users/me")["data"]["id"]!=self.info:raise Fault("identity")
 
     def authorize(self):
         self.preflight()
@@ -100,7 +113,7 @@ class X(ScopedMonitor):
 
     def lookup(self,c):
         if not c.id.isdecimal() or not c.post.isdecimal():raise Fault("bad_id")
-        data=self.request(API+"tweets",params={"ids":c.id+","+c.post,"tweet.fields":FIELDS})
+        data=self.read("tweets",params={"ids":c.id+","+c.post,"tweet.fields":FIELDS})
         rows={i["id"]:i for i in data.get("data",[])}
         if not rows.get(c.id) or not rows.get(c.post):return None
         fresh=parse(rows[c.id])
@@ -156,8 +169,7 @@ class X(ScopedMonitor):
             if since>=end:continue
             query="("+" OR ".join("conversation_id:"+rid for rid in group)+") is:reply"
             try:
-                pace_search()
-                j=self.request(API+"tweets/search/recent",params={"query":query,
+                j=self.read("tweets/search/recent",params={"query":query,
                     "start_time":iso(since),"end_time":iso(end),"max_results":100,
                     "tweet.fields":FIELDS,"next_token":token})
                 if j.get("errors"):raise Fault("partial_search")

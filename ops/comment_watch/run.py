@@ -28,7 +28,7 @@ def execute(cls,lane,account,info,dry,video_ids=None):
             if dry:info=None
         worker.info=info
         answer=worker.process()
-        if lane=="fb":answer["limited"]=worker.limited
+        if lane=="fb":answer.update(limited=worker.limited,grouped=worker.grouped)
         return answer
     except Exception as e:
         return {"account":account,"error":reason(e)}
@@ -43,6 +43,7 @@ class FacebookPace:
         self.reduced=now-60
         self.credit=8.
         self.hits=0
+        self.grouped=0
 
     def throttle(self,now):
         self.hits+=1
@@ -74,7 +75,7 @@ class PageBatches:
             ready=sorted((x for x in items if x not in running and x not in self.pending
                           and due.get(x,0)<=now+15),key=lambda x:due.get(x,0))[:size]
             if ready and (len(ready)==size or due.get(ready[0],0)<=now+6):
-                fetch=pool.submit(facebook.credentials_many,ready)
+                fetch=pool.submit(facebook.scan_credentials,ready)
                 self.pending.update((x,(fetch,now)) for x in ready)
         batch=[x for x,(f,t) in self.pending.items() if f.done() and due.get(x,0)<=now][:slots]
         return {x:self.pending.pop(x)[0] for x in batch}
@@ -107,7 +108,7 @@ def status(lane,db,items,waiting,global_error,running,pace=None):
         rescans=[json.loads(r["position"]) for r in rows if '"rescan_done"' in r['position']]
         detail["ai_scope"].update(rescanned=len(rescans),rescan_posts=sum(p["rescan_posts"] for p in rescans),
             rescan_comments=sum(p["rescan_comments"] for p in rescans))
-        detail["cycle"]=dict(period=OPTIONS[lane][3],cap=pace.cap,maximum=pace.maximum,limits=pace.hits,
+        detail["cycle"]=dict(period=OPTIONS[lane][3],cap=pace.cap,maximum=pace.maximum,limits=pace.hits,grouped=pace.grouped,
             checked=sum(t["last"]>=now-900 for t in rows),
             successful=sum((t["ok"] or 0)>=now-900 for t in rows),
             oldest=min((t["last"] for t in rows),default=0))
@@ -170,6 +171,7 @@ def run(lane,dry):
                 answer=running.pop(account).result()
                 due[account]=next_due(lane,period,started.pop(account),now,answer.get("error"))
                 if pace and answer.get("limited"):pace.throttle(time.monotonic())
+                if pace and answer.get("grouped"):pace.grouped+=1
                 if 'records' not in answer:fault=answer['error']
             slots=pace.budget(time.monotonic(),len(running)) if pace else parallel-len(running)
             if not stop.is_set() and (slots or pace):
