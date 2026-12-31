@@ -98,6 +98,32 @@ class BoardBatch(unittest.TestCase):
         self.assertNotIn("board_summary",manual)
         self.assertNotIn("boards",self.call("/templates",dict(edited,boards=[])))
 
+    def test_highlight_opening_is_scoped_to_the_verified_order(self):
+        from clip_batches import engine, dw_highlight
+        tpl = self.call("/templates", TEMPLATE)
+        req = dict(template_id=tpl["id"],version=1,kind="boards",boards=["recommended"],
+                   board_count=2,highlight_opening=True,min_seconds=300,max_seconds=1200)
+        for bad in [dict(min_seconds=299),dict(max_seconds=1201),dict(min_seconds=600,max_seconds=500)]:
+            with self.assertRaises(Fault):
+                self.call("/preview", dict(req,**bad))
+        p = self.call("/preview",req)
+        bid = self.call("/batches",dict(token=p["token"],operation_id="flash",
+                         items=[dict(key=x["key"],count=2) for x in p["items"]]))["id"]
+        batch = self.call("/batches/"+bid)
+        config = batch["template"]
+        self.assertEqual((batch["total"],config["min_seconds"],config["max_seconds"]),(4,300,1200))
+        self.assertEqual((config["free_only"],config["intake"],config["product_id"]),(True,"auto",3731))
+        self.assertIs(engine._strategy(config),dw_highlight)
+        saved = self.call("/templates")["items"][0]
+        self.assertEqual(saved["min_seconds"],600)
+        self.assertIsNone(engine._strategy(saved))
+        for bad in [dict(style="hook",min_seconds=30,max_seconds=60),
+                    dict(product_id=1479,catalog="dramawave")]:
+            other = self.call("/templates",dict(TEMPLATE,**bad))
+            with self.assertRaises(Fault) as caught:
+                self.call("/preview",dict(req,template_id=other["id"]))
+            self.assertEqual(caught.exception.code,"highlight")
+
     def test_language_distribution_and_last_good(self):
         self.snapshot("recommended", [], "2027-01-01")
         for dist,counts in (("each",[3,3]),("total",[2,1])):

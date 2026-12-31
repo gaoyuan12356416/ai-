@@ -61,7 +61,7 @@ class BatchEngineTest(unittest.TestCase):
 
     def complete_imports(self, duration=20000, missing=None):
         with self.rt.db(True) as db:
-            rows = db.execute("SELECT * FROM catalog_imports WHERE status='queued'").fetchall()
+            rows = db.execute("SELECT * FROM catalog_imports WHERE status IN ('queued','ns_queued')").fetchall()
             for row in rows:
                 n = row["episode"]
                 if n == missing:
@@ -177,6 +177,30 @@ class BatchEngineTest(unittest.TestCase):
                                    (target["key"],)))
         self.assertEqual([i[1] for i in rows if i[0] == self.who],list(range(17,25)))
         self.assertEqual([i[1] for i in rows if i[0] == rtm.owner(other)],[50,55])
+
+    def test_two_netshort_flashbacks_use_separate_continuous_stories(self):
+        self.target.update(catalog="netshort", key=catalog.source_key(["1001","en_US","LA01"]),
+                           count=2, episodes=list(range(1,9)))
+        self.cfg.update(style="long", catalog="netshort", highlight_opening=True,
+                        min_seconds=300, max_seconds=1200)
+        state = self.advance(duration=80000)
+
+        def screen(rt, actor, src, key, prompt, chooser):
+            self.assertEqual(key,"netshort_highlight")
+            self.assertIn("NetShort", prompt)
+            hook = dict(start_ms=36000,end_ms=40000,score=95,reason="对峙")
+            return dict(body_ok=True, stamp=src["asset"]["sha256"],
+                        hooks=[hook] if src["episode"] in (3,7) else [])
+
+        with patch.dict(os.environ,CLIP_SCREEN_WORKERS="8"), patch.object(
+                engine.dw_romance, "inspect_episode", side_effect=screen):
+            state = self.step(state)["state"]
+            outputs = self.step(state)["outputs"]
+            self.assertEqual(outputs,self.step(state)["outputs"])
+        self.assertEqual(len({o["opening_hash"] for o in outputs}),2)
+        self.assertEqual([o["duration_ms"] for o in outputs],[324000,324000])
+        self.assertEqual(sorted([[s[0] for s in o["body_frames"]] for o in outputs]),
+                         [[1,2,3,4],[5,6,7,8]])
 
     def test_highlight_searches_all_pages_and_replays_exact_outputs(self):
         self.dw_config(3, 32, 600, 1800)

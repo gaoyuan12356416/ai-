@@ -281,6 +281,19 @@ class Store:
                                     manual_recut=scheduled and manual_recut)
         check(config["style"] != recut_rank.STYLE or scheduled, "scheduled", "每日二剪按选材计划运行")
         self.sources.product(actor, config["product_id"])
+        # An on-demand NetShort cut can use a flash-forward without changing
+        # the saved long-form template or enabling any posting schedule.
+        if data.get("highlight_opening") is True:
+            check(config["catalog"] == "netshort" and config["product_id"] == netshort.PRODUCT
+                  and config["style"] == "long" and config["mode"] == "independent"
+                  and config["free_only"] and config["intake"] == "auto",
+                  "highlight", "请使用麦芽独立连贯剧情模板")
+            low = data.get("min_seconds", config["min_seconds"])
+            high = data.get("max_seconds", config["max_seconds"])
+            check(type(low) is int and type(high) is int and 300 <= low <= high <= 1200,
+                  "duration", "请填写 300 到 1200 秒内的时长范围")
+            config.update(highlight_opening=True, min_seconds=low, max_seconds=high,
+                          name=config["name"] + " · 爆点前置")
         if config["style"] == recut_rank.STYLE and config.get("destination"):
             # Match the version selected on the schedule; leave the editable duration untouched.
             dest = config["destination"]

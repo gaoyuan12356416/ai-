@@ -20,6 +20,9 @@ score 为整数，95到100表示第一眼即懂的强反转或高风险悬念，
 
 
 def screen(rt, actor, source):
+    if (source.get("identity") or ("",))[0] == "netshort":
+        return social.inspect_episode(rt, actor, source, "netshort_highlight",
+                                      PROMPT.replace("DramaWave", "NetShort"), highlights)
     return social.inspect_episode(rt, actor, source, STYLE, PROMPT, highlights)
 
 
@@ -128,6 +131,30 @@ def windows(sources, original, screens, config, preferred):
                     yield score, stamp, opener, start, end, original, offsets
 
 
+def _pair(choices):
+    # Score both cuts together. Taking the best single hook first can consume
+    # the entire free story and leave no second independent timeline.
+    best, pair = float("-inf"), None
+    for i, (quality, stamp, opener, start, end, original, offsets) in enumerate(choices):
+        if quality * 2 <= best:
+            break
+        for other, key, hook, a, b, story, clock in choices[i + 1:]:
+            if quality + other <= best:
+                break
+            if key == stamp:
+                continue
+            # Windows from distinct continuous runs have no common episodes.
+            shared = max(0, min(end,b) - max(start,a)) / min(end-start,b-a) if story is original else 0
+            if shared >= 0.8:
+                continue
+            score = quality + other - 32 * shared - 5 * (opener["episode"] == hook["episode"])
+            if score > best:
+                best = score
+                pair = ([opener, *social.slice_story(original, offsets, start, end)],
+                        [hook, *social.slice_story(story, clock, a, b)])
+    return pair
+
+
 def options(rt, actor, group, config, state, count):
     screens = state["screens"]
     eligible = [s for s in group if screens[str(s["episode"])]["body_ok"] is True]
@@ -141,6 +168,11 @@ def options(rt, actor, group, config, state, count):
             choices.extend(windows(sources, original, screens, config, preferred))
     choices.sort(key=lambda item: -item[0])
     prior_items = state["items"] + state.get("recut_history", [])
+    if config.get("highlight_opening") and count == 2 and not prior_items:
+        pair = _pair(choices)
+        if pair:
+            yield from pair
+            return
     used = {item["opening_hash"] for item in prior_items}
     previous = [item["body_frames"] for item in prior_items]
     while choices:

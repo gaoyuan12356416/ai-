@@ -32,6 +32,12 @@ FULL_SERIES = {dw_romance.STYLE: dw_romance, dw_highlight.STYLE: dw_highlight, "
 LOG = logging.getLogger(__name__)
 
 
+def _strategy(config):
+    if config.get("highlight_opening") and config.get("catalog") == "netshort":
+        return dw_highlight
+    return FULL_SERIES.get(config["style"])
+
+
 def fill_import_slots(rt, actor, target, episodes):
     """Use free places for a started full-series target, in episode order.
 
@@ -170,7 +176,7 @@ def _plan(rt, actor, group, target, config, state):
     remaining = target["count"] - len(state["items"])
     variants = 1 if config["mode"] == "independent" else config["variants"]
     needed = (remaining + variants - 1) // variants
-    strategy = FULL_SERIES.get(config["style"])
+    strategy = _strategy(config)
     if not group or (not strategy and sum(s["duration_ms"] for s in group) < config["min_seconds"] * 1000):
         return []
     hashes = {s["source_id"]: s["asset"]["sha256"] for s in group}
@@ -360,7 +366,7 @@ class Engine:
                 problems.append(f"通过筛选的亲密戏开场 {hooks} 个，满足时长且正文不同的剪法还缺 {short} 条")
                 if failed_reviews:
                     problems.append(f"{failed_reviews} 段开场复核失败，未采用")
-            elif config["style"] in (dw_highlight.STYLE, "dw_recut"):
+            elif _strategy(config) is dw_highlight:
                 hooks = sum(len(s["hooks"]) for s in state.get("screens", {}).values())
                 problems.append(f"找到 {hooks} 个高光开场，满足时长、剧情连续且正文不同的剪法还缺 {short} 条")
             else:
@@ -391,7 +397,7 @@ class Engine:
     def _advance(self, actor, config, target, episodes, state):
         rt = self.rt
         start = state["offset"]
-        strategy = FULL_SERIES.get(config["style"])
+        strategy = _strategy(config)
         width = 12 if config["style"] == "long" or strategy else 6
         end = min(start + width, len(episodes))
         page = episodes[start:end]
