@@ -239,6 +239,49 @@ class XCatalogTests(unittest.TestCase):
         self.assertEqual(result["totals"]["repost_count"], 1)
         self.assertEqual(result["all_rows"][0]["owner_label"], "郜远")
 
+    def test_netshort_needs_frozen_material_and_matching_auto_post_receipt(self):
+        self.insert(1)
+        self.insert(2)
+        with closing(sqlite3.connect(self.path)) as c, c:
+            c.executescript("""
+                ALTER TABLE x_post_queue ADD COLUMN tag TEXT;
+                ALTER TABLE x_post_queue ADD COLUMN material_id TEXT;
+                ALTER TABLE x_post_queue ADD COLUMN content_id TEXT;
+                ALTER TABLE x_post_queue ADD COLUMN manual_run_id INTEGER;
+                ALTER TABLE x_post_publish_log ADD COLUMN account_id INTEGER;
+                ALTER TABLE x_post_publish_log ADD COLUMN short_url TEXT;
+                ALTER TABLE x_post_publish_log ADD COLUMN post_text TEXT;
+                CREATE TABLE x_post_manual_run(id INTEGER PRIMARY KEY, trigger_source TEXT, external_task_key TEXT);
+                CREATE TABLE story_copy_receipt(task_key TEXT PRIMARY KEY, endpoint TEXT, reason TEXT,
+                                                final_text TEXT, short_url TEXT);
+                UPDATE x_post_queue SET tag='NetShort',material_id='81',content_id='42',manual_run_id=9 WHERE id=2;
+                UPDATE x_post_publish_log SET long_url='https://dms.netshortpay.com/api/base/n/AbcDE12',
+                    short_url='https://ai.yingliangads.com/n/ABCDefgh12345678',account_id=7,
+                    post_text='Watch https://ai.yingliangads.com/n/ABCDefgh12345678' WHERE id=2;
+                INSERT INTO x_post_manual_run VALUES(9,'auto_template','x-auto-task-123');
+                INSERT INTO story_copy_receipt SELECT 'tag:auto:123','x_tag_auto','netshort_ai',
+                    post_text,short_url FROM x_post_publish_log WHERE id=2;
+            """)
+            context = json.loads(c.execute("SELECT context_json FROM x_post_link_attribution WHERE log_id=2").fetchone()[0])
+            context.update(tag="NetShort", material_id="81", link_type="auto_template")
+            c.execute("UPDATE x_post_link_attribution SET context_json=? WHERE log_id=2", (json.dumps(context),))
+        catalog = adapters.read_x(self.path)
+        self.assertEqual([row["key"][0] for row in catalog], ["1"])
+        self.assertEqual(catalog[0]["publications"][0]["id"], "x:post:1")
+        original = self.path.read_bytes()
+        for change in ("UPDATE x_post_queue SET material_id='83' WHERE id=2",
+                       "UPDATE x_post_manual_run SET external_task_key='x-auto-task-124'",
+                       "UPDATE story_copy_receipt SET reason='other'",
+                       "UPDATE story_copy_receipt SET short_url='other'",
+                       "UPDATE x_post_publish_log SET long_url=long_url||'?af_c_id=2' WHERE id=2",
+                       "DELETE FROM story_copy_receipt"):
+            with self.subTest(change=change):
+                self.path.write_bytes(original)
+                with closing(sqlite3.connect(self.path)) as c, c:
+                    c.execute(change)
+                with self.assertRaises(report.ReportError):
+                    adapters.read_x(self.path)
+
     def test_profile_ledger_adds_effects_and_unique_successes(self):
         import shutil
         self.insert(1)

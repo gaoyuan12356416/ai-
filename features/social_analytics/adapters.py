@@ -211,6 +211,34 @@ def read_youtube(path):
     return catalog
 
 
+def _verified_x_netshort(connection, record, context):
+    """NetShort auto posts share the X log but have no DramaWave 2116 campaign."""
+    if (not re.fullmatch(r"https://dms\.netshortpay\.com/api/base/n/[\w-]+",
+                         record["long_url"], re.ASCII)
+            or context.get("tag") != "NetShort" or context.get("link_type") != "auto_template"
+            or str(context.get("af_c_id")) != str(record["queue_id"])
+            or not context.get("material_id") or not context.get("content_id")):
+        return False
+    # Match the publisher's frozen task and its original preparation receipt.
+    # The hostname or a user-selected tag alone cannot establish the product.
+    proof = connection.execute("""
+        SELECT l.short_url,m.external_task_key
+        FROM x_post_publish_log l
+        JOIN x_post_queue q ON q.id=l.queue_id AND q.account_id=l.account_id
+        JOIN x_post_manual_run m ON m.id=q.manual_run_id AND m.trigger_source='auto_template'
+        JOIN story_copy_receipt r ON r.task_key='tag:auto:' || substr(m.external_task_key,length('x-auto-task-')+1)
+            AND r.endpoint='x_tag_auto'
+            AND r.reason IN ('netshort_ai','netshort_draft')
+            AND r.short_url=l.short_url AND r.final_text=l.post_text
+        WHERE l.id=? AND q.id=? AND q.tag='NetShort' AND q.material_id=? AND q.content_id=?
+          AND instr(l.post_text,l.short_url)>0
+        """, (record["log_id"], record["queue_id"], str(context["material_id"]),
+              str(context["content_id"]))).fetchone()
+    return bool(proof and re.fullmatch(r"x-auto-task-[0-9]+", proof["external_task_key"] or "")
+                and re.fullmatch(r"https://ai\.yingliangads\.com/n/[a-zA-Z0-9_-]{16}",
+                                 proof["short_url"] or ""))
+
+
 def read_x(path):
     with snapshot(path) as connection:
         records = rows(connection, """
@@ -231,6 +259,10 @@ def read_x(path):
             """).fetchone()[0]
         if missing:
             raise ReportError("X 历史链接归属尚未迁移完整，本次不按零统计", 503)
+        return _x_catalog(connection, records)
+
+
+def _x_catalog(connection, records):
     catalog = []
     for record in records:
         context = json.loads(record["context_json"])
@@ -241,6 +273,8 @@ def read_x(path):
             # reach this unpublished URL yet.
             continue
         key = link_key(record["long_url"], "2116")
+        if not key and _verified_x_netshort(connection, record, context):
+            continue
         if not key or key[0] != str(context.get("af_c_id") or "") or key[0] != str(record["queue_id"]):
             raise ReportError("X 冻结归因与发布链接不一致，待核实", 503)
         facts = []
