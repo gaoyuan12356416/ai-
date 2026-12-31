@@ -6,7 +6,7 @@
   <meta name="referrer" content="same-origin">
   <title>AI 投放素材剪辑 · AI 后台</title>
   <link rel="stylesheet" href="/ui-topbar.css">
-  <link rel="stylesheet" href="/clip-batches.css?v=20261231-execution">
+  <link rel="stylesheet" href="/clip-batches.css?v=20261231-selection">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
   <script defer src="/clip-batches.js?v=20261231-highlight-free1"></script>
@@ -294,7 +294,9 @@
           <small class="full" id="nsHint" hidden>麦芽仅导入免费集。检查通过后自动入库，关联发布模板后才会自动发布。</small>
           <small class="full" id="romanceProductHint" hidden>剧库跟随所选产品。优先选择抱起、换位或主动拉近等有明确回应的动作，单纯热吻仅作备选。成片需人工审核。</small>
           <small class="full" id="highlightProductHint" hidden>先放同一段剧情中的 3–5 秒高光，再从前因开始连续播放。剧库跟随入库产品。</small>
-          <div class="chart-picker full" id="templateBoards" hidden></div>
+          <div class="chart-picker full" id="templateSelection" hidden>
+            <div id="templateBoards" hidden></div>
+          </div>
           <label class="field">剧集范围<select id="episodes">
             <option value="free">仅免费集</option><option value="all">全部可用集</option>
           </select></label>
@@ -325,7 +327,7 @@
             <div class="duration"><input required type="number" id="minSeconds" min="1" aria-label="最短时长（秒）"><span>至</span><input required type="number" id="maxSeconds" min="1" aria-label="最长时长（秒）"></div>
           </div>
           <small id="highlightDuration" class="full" hidden>时长可留空，按可用剧情剪辑。也可只填一端，或两端填相同秒数指定时长。关联发布时还会匹配所选发布模板的时长。</small>
-          <label id="countField" class="field full" hidden>每个 ID 默认制作条数
+          <label id="countField" class="field full" hidden>手动填 ID 时每个 ID 的默认制作条数
             <input id="defaultCount" type="number" min="1" step="1" value="5">
           </label>
           <label class="field full">入库方式<select id="intake">
@@ -337,7 +339,7 @@
         <fieldset class="grid" id="autoSource" hidden>
           <legend>自动选剧</legend>
           <label class="field full">选剧方式<select id="autoKindSelect"></select></label>
-          <label class="field">每次最多选几部<input id="autoLimit" type="number" min="1" step="1" value="1" required></label>
+          <label class="field">定时选剧上限（部/次）<input id="autoLimit" type="number" min="1" step="1" value="1" required></label>
           <label class="field">每剧默认条数<input id="autoCopies" type="number" min="1" step="1" value="1" required></label>
           <label class="field full" hidden>指定 ID 和条数<textarea id="autoRows" rows="4" placeholder="每行一个 ID，可在空格后填条数"></textarea></label>
           <small class="full" id="autoSourceHint"></small>
