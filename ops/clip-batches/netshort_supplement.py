@@ -1,7 +1,7 @@
 """Feed extra reviewed openings to a completed NetShort order that is short of cuts.
 
-Operate in the same actor and runtime as the order. The batch coordinator alone
-renders, polls and submits materials. Never replace a previous task or receipt.
+Operate in the same actor and runtime as the order. Use the native render queue
+and let the coordinator submit materials. Never replace a previous task or receipt.
 """
 import json
 
@@ -11,7 +11,7 @@ from clip_batches import engine, netshort
 from clip_batches.processing import editor_actor
 
 
-def supplement(store, rt, actor, bid, target_id, reviews, *, apply=False):
+def supplement(store, rt, actor, bid, target_id, reviews, *, apply=False, timing=None):
     actor = netshort.authorize(store.sources, actor)
     private = editor_actor(actor)
     with store.db() as db:
@@ -71,22 +71,46 @@ def supplement(store, rt, actor, bid, target_id, reviews, *, apply=False):
                 if all(a >= v["end_ms"] or b <= v["start_ms"] for v in screen["hooks"]):
                     screen["hooks"].append(h)
 
-    plan = engine._plan(rt,private,group,t,cfg,s)
+    params = cfg
+    if timing:
+        seconds = timing["seconds"]
+        check(len(s["items"]) == 1 and type(seconds) is int
+              and cfg["min_seconds"] <= seconds <= cfg["max_seconds"],
+              "duration", "补剪时长不在本批范围内")
+        params = dict(cfg, min_seconds=seconds, max_seconds=seconds)
+    plan = engine._plan(rt,private,group,t,params,s)
     if not plan:
         return {"added": 0}
+    if timing:
+        first = plan[0][1]["body_frames"][0]
+        check(first[:2] == [timing["episode"],story_long.frame(timing["start_ms"])],
+              "scene", "与复看的场景入点不一致")
     check(len(s["items"])+len(plan) <= t["count"], "count", "超过目标数")
     details = [ref["segments"] for unit,ref in plan]
     if not apply:
         return {"preview": details}
     # Repeat only the last planning page with fresh evidence. Prior receipts,
     # checkpoints, episode verdicts and completed items all stay in place.
-    s["offset"] = ((len(t["episodes"])-1)//12)*12
-    s["attempt"] += 1
     with store.db(True) as db:
-        changed = db.execute("""UPDATE targets SET state=?, stage='AI 选段 · 补充高光',done=0,next_at=0
+        if timing:
+            # Preserve the reviewed cut point. Record the native rendering
+            # receipt with an idempotency key scoped to this missing slot.
+            check(db.execute("SELECT 1 FROM targets WHERE id=? AND done=1 AND state=? AND target=?",
+                             (target_id,row["state"],row["target"])).fetchone(),
+                  "conflict","原剪辑进度已变化")
+            ticket = dict(operation_id=engine._digest([target_id,"timed",len(s["items"])]),
+                          identity=engine._digest([s["identity"],plan[0][1]["script"]]))
+            receipt = engine._render(rt,private,ticket,plan,t["episodes"],s)
+            s["items"].extend(receipt["items"])
+            stage = "渲染中 1/2"
+        else:
+            s["offset"] = ((len(t["episodes"])-1)//12)*12
+            s["attempt"] += 1
+            stage = "AI 选段 · 补充高光"
+        changed = db.execute("""UPDATE targets SET state=?, stage=?,done=0,next_at=0
                             WHERE id=? AND batch=? AND done=1 AND retry=0 AND state=? AND target=?
                             AND EXISTS(SELECT 1 FROM batches WHERE id=? AND owner=? AND config=?)""",
-                             (packed(s), target_id, bid, row["state"], row["target"],
+                             (packed(s), stage, target_id, bid, row["state"], row["target"],
                               bid,owner(actor),row["config"])).rowcount
         check(changed == 1,"conflict","批次进度变化，请核对最新结果")
     return {"added": len(plan), "planned": details}

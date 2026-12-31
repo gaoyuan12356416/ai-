@@ -89,3 +89,21 @@ class Replan(unittest.TestCase):
             self.state["screens"]["2"]["body_ok"]=False
             db.execute("update targets set state=?",(packed(self.state),))
         self.assertEqual(self.call()["added"],0)
+
+    def test_timed_cut_matches_scene_and_preserves_previous_delivery(self):
+        args = self.store,self.rt,self.actor,"b","t",[self.review]
+        timing = dict(seconds=340,episode=1,start_ms=24000)
+        with patch.object(engine, "_render",return_value=dict(items=[dict(task_id="new")])) as render:
+            with self.assertRaises(Fault):
+                supplement(*args,timing=dict(timing,start_ms=23500),apply=True)
+            with self.assertRaises(Fault):
+                supplement(*args,timing=dict(timing,seconds=290),apply=True)
+            self.assertEqual(len(supplement(*args,timing=timing)["preview"]),1)
+            render.assert_not_called()
+            self.assertEqual(supplement(*args,timing=timing,apply=True)["added"],1)
+            self.assertEqual(supplement(*args,timing=timing,apply=True)["added"],0)
+            render.assert_called_once()
+        with self.store.db() as db:
+            row=db.execute("select * from targets where id='t'").fetchone()
+            self.assertEqual([r["task_id"] for r in json.loads(row["state"])["items"]],["old","new"])
+            self.assertEqual(row["done"],0)
