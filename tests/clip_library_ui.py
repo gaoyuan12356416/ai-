@@ -16,7 +16,7 @@ def run(browser, width):
     account = dict(user_id="user1", tenant_key="test", is_admin=True)
     templates = [
         dict(id=f"tpl_{i:08}", name=f"模板 {i}", owner="小林", version=3, can_edit=True,
-             updated_at="2026-12-30 12:00:00", style="hook", mode="independent",
+             updated_at="2026-12-30 12:00:00", style="dw_highlight", default_count=1, mode="independent",
              min_seconds=60, max_seconds=180, enabled=True, intake="auto", languages=["en"],
              product_id=1479, catalog="dramawave", product_name="剧集")
         for i in range(53)
@@ -114,7 +114,7 @@ def run(browser, width):
     expect(rows).to_have_count(2)
     page.click('[data-scope="moboreels"]')
     page.select_option("#ownerFilter","小陈")
-    page.select_option("#styleFilter","hook")
+    page.select_option("#styleFilter","dw_highlight")
     page.select_option("#productFilter","3642")
     page.select_option("#filter","on")
     expect(rows).to_have_count(1)

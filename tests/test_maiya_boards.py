@@ -98,12 +98,35 @@ class BoardBatch(unittest.TestCase):
         self.assertNotIn("board_summary",manual)
         self.assertNotIn("boards",self.call("/templates",dict(edited,boards=[])))
 
+    def test_netshort_highlight_is_saveable_with_chart_or_manual_inputs(self):
+        from clip_batches import engine, dw_highlight
+        for i, (low,high) in enumerate([(None,None),(None,20),(3,None),(75,75),(2700,6000)]):
+            spec=dict(TEMPLATE,style="dw_highlight", min_seconds=low, max_seconds=high,
+                      boards=["recommended"], board_count=1)
+            tpl=self.call("/templates",spec)
+            self.assertEqual(tpl["product_id"],3731)
+            self.assertTrue(tpl["free_only"])
+            self.assertIs(engine._strategy(tpl),dw_highlight)
+            req=dict(template_id=tpl["id"],version=tpl["version"])
+            p=self.call("/preview",req)
+            self.assertTrue(p["items"])
+            self.assertEqual(p["items"][0]["episodes"],8)
+            draft=self.call("/preview",dict(req,kind="drama",rows=[dict(id=IDS[0],count=1)]))
+            self.assertEqual(draft["items"][0]["content_id"],IDS[0])
+            bid=self.call("/batches",dict(token=draft["token"],operation_id="direct"+str(i),
+                          items=[dict(key=draft["items"][0]["key"],count=1)]))["id"]
+            current=self.call("/batches/"+bid)["template"]
+            self.assertEqual((current["min_seconds"],current["max_seconds"]),(low,high))
+            self.assertEqual(current["style"],"dw_highlight")
+        with self.assertRaises(Fault):
+            self.call("/templates",dict(spec, free_only=False))
+
     def test_highlight_opening_is_scoped_to_the_verified_order(self):
         from clip_batches import engine, dw_highlight
         tpl = self.call("/templates", TEMPLATE)
         req = dict(template_id=tpl["id"],version=1,kind="boards",boards=["recommended"],
                    board_count=2,highlight_opening=True,min_seconds=300,max_seconds=1200)
-        for bad in [dict(min_seconds=299),dict(max_seconds=1201),dict(min_seconds=600,max_seconds=500)]:
+        for bad in [dict(min_seconds=-1),dict(max_seconds=0),dict(min_seconds=600,max_seconds=500)]:
             with self.assertRaises(Fault):
                 self.call("/preview", dict(req,**bad))
         p = self.call("/preview",req)

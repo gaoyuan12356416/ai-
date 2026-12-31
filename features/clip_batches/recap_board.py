@@ -40,11 +40,15 @@ def for_target(cfg, target):
 
 def shared_duration(cfg):
     low, high = cfg["min_seconds"], cfg["max_seconds"]
-    for dest in cfg["destinations"].values():
-        if cfg.get("edit_mode")!="parent_v1":
-            low = max(low, int(dest.get("minimum") or 0))
-        high = min(high, int(dest.get("maximum") or 1800))
-    check(low <= high, "duration", "所选平台没有共同可用的成片时长，请调整时长或发布模板", 409)
+    destinations = cfg.get("destinations") or {"single": cfg["destination"]}
+    for dest in destinations.values():
+        if cfg.get("edit_mode") != "parent_v1" and dest.get("minimum"):
+            low = max(low or 0, int(dest["minimum"]))
+        if dest.get("maximum"):
+            ceiling = int(dest["maximum"])
+            high = min(high, ceiling) if high is not None else ceiling
+    check(high is None or low is None or low <= high, "duration",
+          "所选平台没有共同可用的成片时长，请调整时长或发布模板", 409)
     return low, high
 
 

@@ -119,8 +119,9 @@ def resolve(platform, who, cfg):
     check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
     if p.get('source')=='romance_catalog':
         check(t.get('capacity')==1, 'capacity', '自动亲密戏单条素材在各平台限一个账号', 409)
-    check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and
-          (not t['maximum'] or int(t['maximum'])>=cfg['min_seconds']),
+    check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or cfg['max_seconds'] is None
+           or int(t['minimum'])<=cfg['max_seconds']) and
+          (not t['maximum'] or int(t['maximum'])>=(cfg['min_seconds'] or 0)),
           'duration','制作时长与发布模板没有交集，请调整时长或目标模板',409)
     return t
 

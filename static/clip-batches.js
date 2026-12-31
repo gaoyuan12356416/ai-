@@ -16,12 +16,11 @@
   const rankBadges = ranks => Object.entries(ranks || {}).filter(([key])=>boardNames[key])
     .map(([key,pos])=>badge(boardNames[key]+' 第 '+pos+' 名','blue')).join(' ');
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
-  const styleNames = {story_recap:'剧情解说', dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
+  const styleNames = {story_recap:'剧情解说', dw_recut: '每日二剪', hook: '爆点引流（历史批次）', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 · 开头 3–5 秒'};
   const styleName = t => t.style === 'story_recap' && t.voice_rate
     ? '剧情解说 · 旁白 ' + t.voice_rate + '× · 画面原速' : styleNames[t.style];
   const isHighlight = t => t?.style === 'dw_highlight';
   const social = t => t?.style === 'dw_romance' || isHighlight(t);
-  const highlightProducts = () => state.options.products.filter(p => p.id === 3214 || p.id === 3642);
   const statuses = {
     running: ['制作中', 'blue'], pending: ['等待中', ''], ready: ['已完成', 'green'],
     partial: ['部分完成', 'amber'], failed: ['失败', 'red'], review: ['待审核', 'amber']
@@ -78,6 +77,11 @@
     return state.options?.languages.find(l => l.id === code)?.name || code || '语言未知';
   }
   function timeRange(t) {
+    if (isHighlight(t)) {
+      if (t.min_seconds == null) return t.max_seconds == null ? '时长不限' : '最长 '+t.max_seconds+' 秒';
+      if (t.max_seconds == null) return '最短 '+t.min_seconds+' 秒';
+    }
+    if (isHighlight(t) && t.min_seconds===t.max_seconds && t.min_seconds%60) return t.min_seconds+' 秒';
     if (t?.edit_mode === 'parent_v1') return '原片顺剪 · 跟随母片，最长 '+Math.floor(t.max_seconds/60)+' 分'+(t.max_seconds%60 ? (t.max_seconds%60)+' 秒':'钟');
     if ((social(t) || t?.style === "dw_recut") && t.min_seconds % 60 === 0 && t.max_seconds % 60 === 0) {
       return (t.min_seconds === t.max_seconds ? t.min_seconds / 60 : `${t.min_seconds/60}–${t.max_seconds/60}`) + ' 分钟';
@@ -183,7 +187,7 @@
       <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(timeRange(t))} · 每剧 1 条</dd>
       ${autoDetails(t,button)}`;
     return `${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
-      <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
+      <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定 · ${t.distribution === 'each' ? '资源按语言分配' : '按资源总量分配'}` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
       <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
       ${t.daily ? `<dt>独立计划</dt><dd>${esc(t.schedule)}</dd>` : autoDetails(t,button)}`;
   }
@@ -556,34 +560,44 @@
     const longer = $('style').value === 'long';
     const highlight = $('style').value === 'dw_highlight';
     const isSocial = social({style: $('style').value});
-    $('distribution').disabled = highlight;
-    if (highlight) {
-      $('episodes').value = 'all';
-      $('distribution').value = 'total';
-    }
     $('countField').hidden = !isSocial;
     $('defaultCount').disabled = !isSocial;
-    $('defaultCount').value = t?.default_count ?? 5;
-    $('mode').disabled = isSocial;
-    if (isSocial) {
+    $('defaultCount').value = t?.default_count ?? (highlight ? 1 : 5);
+    const romance = $('style').value === 'dw_romance';
+    $('mode').disabled = romance;
+    if (romance) {
       $('mode').value = 'independent';
       $('intake').value = 'review';
-      if (!t) {
-        if (highlight) selectHighlightProduct();
-        if (!$('languages').querySelector('[aria-pressed=true]')) {
-          $('languages').querySelectorAll('[data-lang]').forEach(b =>
-            b.setAttribute('aria-pressed', String(highlight ? ['en','ja','ko'].includes(b.dataset.lang) : b.dataset.lang === 'en')));
-        }
+      if (!t && !$('languages').querySelector('[aria-pressed=true]')) {
+        $('languages').querySelectorAll('[data-lang]').forEach(b =>
+          b.setAttribute('aria-pressed', String(b.dataset.lang === 'en')));
         languageHint();
       }
       refreshMode();
     }
+    $('highlightDuration').hidden = !highlight;
     for (const key of ['minSeconds','maxSeconds']) {
-      $(key).min = highlight || longer ? 600 : isSocial ? 60 : 10;
-      $(key).max = isSocial ? 1800 : longer ? 1200 : 600;
+      const input=$(key);
+      input.min = highlight ? 1 : longer ? 600 : 60;
+      input.required = !highlight;
+      input.placeholder = highlight ? '不限' : '';
+      if (highlight) input.removeAttribute('max');
+      else input.max = longer ? 1200 : 1800;
     }
-    $('minSeconds').value = t?.min_seconds ?? (longer || isSocial ? 600 : 60);
-    $('maxSeconds').value = t?.max_seconds ?? (isSocial ? 1800 : longer ? 1200 : 180);
+    $('minSeconds').value = t?.min_seconds ?? (highlight ? '' : 600);
+    $('maxSeconds').value = t?.max_seconds ?? (highlight ? '' : longer ? 1200 : 1800);
+  }
+  function highlightSeconds(minField,maxField) {
+    const values = [minField,maxField].map(key => {
+      const el=$(key);
+      if (el.validity.badInput || (el.value && (!Number.isSafeInteger(el.valueAsNumber) || el.valueAsNumber < 1)))
+        throw new Error('请填写正整数秒数，或留空不限。');
+      return el.value ? el.valueAsNumber : null;
+    });
+    const [min_seconds,max_seconds]=values;
+    if (min_seconds!=null && max_seconds!=null && min_seconds>max_seconds)
+      throw new Error('最短时长不能超过最长时长。');
+    return {min_seconds,max_seconds};
   }
   function languageHint() {
     const count = $('languages').querySelectorAll('[aria-pressed=true]').length;
@@ -610,13 +624,15 @@
       el.querySelector('input[type=number]').disabled = !useBoards;
       for (const b of el.querySelectorAll('[data-source]'))
         b.setAttribute('aria-pressed', String((b.dataset.source==='boards')===useBoards));
+      if (!order) message('editorError','');
       if (order) {
+        $('orderCount').parentElement.hidden = useBoards;
         $('kind').parentElement.hidden = $('rows').parentElement.hidden = useBoards;
         resetPreview();
       }
     };
     for (const b of el.querySelectorAll('[data-source]')) b.onclick=()=>choose(b.dataset.source==='boards');
-    if (order) el.oninput=resetPreview;
+    el.oninput = order ? resetPreview : ()=>message('editorError','');
     choose(selected.length > 0);
   }
   function chartValues(el) {
@@ -637,43 +653,40 @@
     return `<div class="stack chart-stats"><strong>合并后 ${esc(info.unique)} 部在架 · 去重 ${esc(info.duplicates)} 次 · 跳过未入库或下架 ${esc(info.unavailable)} 项</strong>${lines}</div>`;
   }
   function selectHighlightProduct() {
-    const pairs = highlightProducts();
-    const match = pairs.find(p => p.catalog === $('catalog').value) ||
-      (!$('product').value && pairs.length === 1 ? pairs[0] : null);
-    $('product').value = match?.id ?? '';
-    if (match) $('catalog').value = match.catalog;
+    const products=state.options.products;
+    const current=products.find(p=>p.id===Number($('product').value));
+    const catalog=$('catalog').value;
+    if(current?.catalog===catalog) return;
+    const matches=products.filter(p=>p.catalog===catalog);
+    $('product').value = matches.length===1 ? matches[0].id : '';
   }
   function syncProductOptions() {
     const highlight = $('style').value === 'dw_highlight';
     const romance = $('style').value === 'dw_romance';
-    const pairs = highlightProducts();
+    const products = state.options.products;
     $('highlightProductHint').hidden = !highlight;
     $('romanceProductHint').hidden = !romance;
-    if (romance) {
-      const products = state.options.products;
+    if (romance || highlight) {
       const current = products.find(p => p.id === Number($('product').value));
       if (current) $('catalog').value = current.catalog;
       else if (products.length === 1) {
         $('product').value = products[0].id;
         $('catalog').value = products[0].catalog;
       }
-      $('intake').value = 'review';
+      if (romance) $('intake').value = 'review';
     }
     const ns = $('product').value === '3731';
-    $('catalog').disabled = ns || romance;
-    for (const opt of $('product').options) {
-      opt.disabled = highlight && !!opt.value && !pairs.some(p => p.id === Number(opt.value));
-    }
+    $('catalog').disabled = romance || (ns && !highlight);
     for (const opt of $('catalog').options) {
-      opt.disabled = opt.value === 'netshort' || (highlight && !pairs.some(p => p.catalog === opt.value));
+      opt.disabled = highlight ? !products.some(p => p.catalog===opt.value) : opt.value==='netshort';
     }
     $('nsHint').hidden = !ns || romance;
     $('templateBoards').hidden = !ns;
     $('templateBoards').querySelector('input[type=number]').disabled = !ns || $('templateBoards').querySelector('[data-settings]').hidden;
-    $('episodes').disabled = ns || highlight;
-    $('intake').disabled = ns || highlight || romance;
+    $('episodes').disabled = ns;
+    $('intake').disabled = ns || romance;
     for (const opt of $('style').options) {
-      if (opt.value === 'dw_highlight') opt.disabled = ns || !pairs.length;
+      if (opt.value === 'dw_highlight') opt.disabled = !products.length;
       if (opt.value === 'dw_romance') opt.disabled = !state.options.products.length;
     }
     if (ns) {
@@ -747,7 +760,8 @@
       languages: [...$('languages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
       mode: $('mode').value, variants: $('variants').valueAsNumber, style: $('style').value,
       ...(social({style: $('style').value}) ? {default_count: $('defaultCount').valueAsNumber} : {}),
-      min_seconds: $('minSeconds').valueAsNumber, max_seconds: $('maxSeconds').valueAsNumber,
+      ...($('style').value==='dw_highlight' ? highlightSeconds('minSeconds','maxSeconds') :
+        {min_seconds: $('minSeconds').valueAsNumber, max_seconds: $('maxSeconds').valueAsNumber}),
       intake: $('intake').value, enabled: $('enabled').checked, recut:{...sourceValues(),targets}, destination_versions
     };
   }
@@ -780,22 +794,32 @@
   function openOrder(t) {
     state.order = t;
     const dw = social(t), highlight = isHighlight(t);
-    $('highlightHint').hidden = $('materialKind').hidden = !highlight;
-    $('materialKind').disabled = !highlight;
+    const ns = t.catalog === 'netshort';
+    $('highlightHint').hidden = !highlight;
+    $('materialKind').hidden = $('materialKind').disabled = !highlight || ns;
     $('romanceHint').hidden = highlight;
     $('autoKind').textContent = highlight ? '自动识别剧 ID 或素材 ID' : '自动识别剧 ID 或资源 ID';
-    $('orderMin').min = $('orderMax').min = highlight ? 10 : 1;
-    $('dwOrder').hidden = $('autoKind').hidden = !dw;
-    $('kind').value = dw ? 'auto' : 'drama';
-    $('orderMin').value = t.min_seconds / 60;
-    $('orderMax').value = t.max_seconds / 60;
+    $('orderTimeLabel').textContent = highlight ? '每条时长（秒）' : '每条时长（分钟）';
+    for (const [name,v] of [['orderMin',t.min_seconds],['orderMax',t.max_seconds]]) {
+      const el=$(name);
+      el.min=1;
+      el.step=highlight?'1':'any';
+      el.placeholder=highlight?'不限':'';
+      el.setAttribute('aria-label',(name==='orderMin'?'本次最短':'本次最长')+(highlight?'秒数':'分钟数'));
+      if (highlight) el.removeAttribute('max');
+      else el.max=30;
+      el.value=highlight ? (v??'') : v/60;
+    }
+    $('dwOrder').hidden = !dw;
+    $('autoKind').hidden = $('autoKind').disabled = !dw || (highlight && ns);
+    $('kind').value = $('autoKind').disabled ? 'drama' : 'auto';
     $('orderCount').value = Math.min(t.default_count || 5, t.max_materials ?? Infinity);
     $('rowsLabel').textContent = highlight ? '剧 ID 或素材 ID 和制作条数' : dw ? '剧 ID 或资源 ID' : 'ID 和制作条数';
     $('pasteHint').textContent = highlight ?
       '每行一个 ID，空格后填该剧条数，省略则用上方默认值。可混填剧 ID 和素材 ID。素材会追溯到原剧，同一剧目版本的条数会合并。' : dw ? '每行填一个 ID。单独指定条数时，在 ID 后加空格和数字，例如 38296 3。' :
       '每行一个 ID 和对应条数，支持用空格、逗号或制表符分隔。可直接粘贴表格中的两列。';
-    const ns = t.catalog === 'netshort';
     $('orderBoards').hidden = !ns;
+    $('orderCount').parentElement.hidden = false;
     $('kind').parentElement.hidden = $('rows').parentElement.hidden = false;
     if (ns) chartPicker($('orderBoards'), t);
     $('kind').querySelector('[value=resource]').textContent = ns ? '麦芽剧目编号 · 匹配语言版本' : '资源 ID · 关联语言版本';
@@ -805,7 +829,7 @@
     }
     $('rows').value = '';
     $('orderConfig').innerHTML = `<strong>${esc(t.name)}</strong>${rules(t, !dw)}${limitBadge(t)}
-      <small>${highlight ? '按每部剧的总条数制作' : t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配'} · ${t.languages?.length ? t.languages.map(x=>esc(language(x))).join('、') : '全部语言'}</small>`;
+      <small>${t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配'} · ${t.languages?.length ? t.languages.map(x=>esc(language(x))).join('、') : '全部语言'}</small>`;
     resetPreview();
     const publish=recapBindings(t.recut).length;
     if(publish) $('orderConfig').insertAdjacentHTML('beforeend','<strong>入库后自动发布 · '+esc(recapDestination(t))+'</strong>');
@@ -875,9 +899,11 @@
     const {id: template_id, version} = state.order;
     const kind = charts ? 'boards' : $('kind').value;
     const timing = {};
-    if (social(state.order)) {
+    if (isHighlight(state.order)) {
+      Object.assign(timing,highlightSeconds('orderMin','orderMax'));
+    } else if (social(state.order)) {
       const a = $('orderMin').valueAsNumber, b = $('orderMax').valueAsNumber;
-      const min = isHighlight(state.order) ? 10 : 1;
+      const min = 1;
       if (!(min <= a && a <= b && b <= 30)) throw new Error(`请填写 ${min}–30 分钟内的有效时长范围。`);
       timing.min_seconds = Math.round(a*60);
       timing.max_seconds = Math.round(b*60);
@@ -905,7 +931,7 @@
     }).join('');
     state.preview = valid.length && result.token ? {token:result.token, initial:valid.reduce((sum,t)=>sum+t.count,0)} : null;
     $('preview').innerHTML = `<div class="stack"><h3>核对制作数量${social(state.order) ? ' · 每条 ' + timeRange({...state.order, ...timing}) : ''}</h3>
-      <small>可调整各版本条数，填 0 则跳过。${isHighlight(state.order) ? '请核对原剧和语言，制作前会复核全部可用集。' : '制作前会复核每集片源和免费范围。'}</small>
+      <small>可调整各版本条数，填 0 则跳过。${state.order.free_only ? '制作前会复核每集片源和免费范围。' : '请核对原剧和语言，制作前会复核全部可用集。'}</small>
       ${note(warnings.join('\n'))}
       ${chartSummary(result.board_summary)}
       <table><thead><tr><th>${charts?'来源榜单':'输入 ID'}</th><th>剧名与剧 ID</th><th>语言</th><th>候选集数</th><th>制作条数</th></tr></thead>
@@ -1322,7 +1348,7 @@
     if (reset || !kind.options.length) {
       const label=$('catalog').value==='moboreels'?'Mobo 当日推荐剧':'DramaWave 当日付费 TOP100';
       kind.innerHTML=choices([ns?['boards','麦芽官网榜单']:['rank',label],
-        ['drama','指定剧 ID'],['resource',ns?'指定剧目编号':'指定资源 ID'],...(highlight?[['material','指定素材 ID']]:[])]);
+        ['drama','指定剧 ID'],['resource',ns?'指定剧目编号':'指定资源 ID'],...(highlight&&!ns?[['material','指定素材 ID']]:[])]);
       if (p.kind && [...kind.options].some(o=>o.value===p.kind)) kind.value=p.kind;
     }
     const listed=['boards','rank'].includes(kind.value);

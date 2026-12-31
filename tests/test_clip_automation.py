@@ -57,13 +57,31 @@ class Plans(unittest.TestCase):
         batches=self.call('/batches')['items']
         self.assertEqual(len(batches),8)
         self.assertEqual({(b['template']['style'],b['template']['recut_time']) for b in batches},
-                         {(s,t) for s in ('hook','long','dw_highlight','dw_romance') for t in ('07:30','19:00')})
+                         {(s,t) for s in ('long','dw_highlight','dw_romance') for t in ('07:30','19:00')})
         for b in batches:
             self.assertEqual(b['automation']['stage'],'制作中')
         for cfg in self.call('/templates')['items']:
             self.call('/templates',dict(cfg,recut=dict(cfg['recut'],scheduled=False)))
         recut.due(self.store,self.at+timedelta(days=1))
         self.assertEqual(len(self.call('/batches')['items']),8)
+
+    def test_unbounded_highlight_respects_only_explicit_publisher_durations(self):
+        data=self.bind(regular('hook',1479))
+        data.update(min_seconds=None,max_seconds=None)
+        with patch.object(pub, 'templates',return_value=[
+                 dict(id=k,version=int(k),name=k,minimum=None,maximum=None) for k in ('11','22')]):
+            cfg=self.call('/templates',data)
+            self.assertEqual(recap_board.shared_duration(cfg),(None,None))
+            self.assertEqual(recap_board.shared_duration(dict(cfg,min_seconds=3000)),(3000,None))
+            recut.due(self.store,self.at)
+            b,=self.call('/batches')['items']
+            self.assertEqual((b['template']['min_seconds'],b['template']['max_seconds']),(None,None))
+        cfg=self.call('/templates',data)
+        self.assertEqual(recap_board.shared_duration(cfg),(60,1200))
+        self.assertEqual(recap_board.shared_duration(dict(destination=dict(minimum=45),min_seconds=None,
+                                                          max_seconds=None)),(45,None))
+        with self.assertRaises(Fault):
+            self.call('/templates',dict(data,min_seconds=1201))
 
     def test_bound_manual_plan_is_independent_and_unknown_is_not_resent(self):
         data=self.bind(regular('hook',1479))

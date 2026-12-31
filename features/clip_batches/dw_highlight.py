@@ -84,6 +84,10 @@ def composition(spans, language):
     labels = {"ja": ("その少し前", "本編を見る"), "ko": ("잠시 전", "전체 이야기 보기")}
     for cue, label in zip(data["cues"], labels.get(language, ())):
         cue["text"] = label
+    earlier, cta = data["cues"]
+    if earlier["end"] > cta["start"]:
+        # A short cut may only have room for the flashback label.
+        data["cues"] = [earlier]
     return data
 
 
@@ -107,9 +111,17 @@ def windows(sources, original, screens, config, preferred):
                 continue
             opener = dict(segment, **hook)
             stamp = opening_key(screen["stamp"], opener)
-            low, high = (config[k] * 30 - length for k in ("min_seconds", "max_seconds"))
+            low = (config["min_seconds"] or 0) * 30 - length
+            ceiling = config["max_seconds"]
+            high = offsets[-1] if ceiling is None else ceiling * 30 - length
             position = offsets[i] + story_long.frame(a) - story_long.frame(segment["start_ms"])
-            latest = position - 30 * 30
+            # Preserve the setup when it fits. For a short selection, leave
+            # room for the same shot to play out again inside the story.
+            setup = 30 * 30
+            if config.get("style") == STYLE or config.get("highlight_opening"):
+                if config["min_seconds"] is None or config["min_seconds"] < 600:
+                    setup = max(1, min(setup, position, (high - length) // 2))
+            latest = position - setup
             if latest < 0:
                 continue
             # Episode boundaries keep the setup and fallout intact. Exact or
@@ -160,8 +172,10 @@ def _pair(choices):
 def options(rt, actor, group, config, state, count):
     screens = state["screens"]
     eligible = [s for s in group if screens[str(s["episode"])]["body_ok"] is True]
-    preferred = min(config["max_seconds"] * 30,
-                    max(config["min_seconds"] * 30, sum(story_long.frame(s["duration_ms"]) for s in eligible) / count))
+    preferred = max((config["min_seconds"] or 0) * 30,
+                    sum(story_long.frame(s["duration_ms"]) for s in eligible) / count)
+    if config["max_seconds"] is not None:
+        preferred = min(config["max_seconds"] * 30, preferred)
     choices = []
     for _, pairs in groupby(enumerate(eligible), key=lambda pair: pair[1]["episode"] - pair[0]):
         sources = [s for _, s in pairs]

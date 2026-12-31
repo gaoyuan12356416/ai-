@@ -193,7 +193,8 @@ def _plan(rt, actor, group, target, config, state):
     selected = []
     for spans in options:
         duration = story_long.output_ms(spans)
-        if not config["min_seconds"] * 1000 <= duration <= config["max_seconds"] * 1000:
+        if duration < (config["min_seconds"] or 0) * 1000 or (
+                config["max_seconds"] is not None and duration > config["max_seconds"] * 1000):
             continue
         signature = _fingerprint(spans, hashes)
         if signature in used:
@@ -535,7 +536,7 @@ class Engine:
         # A long timeline may span more than two import pages, e.g. thirty
         # 20-second episodes. Keep enough earlier sources across these seams.
         candidates = [ep for ep in state["carry"] + page if str(ep) not in state["skipped"]]
-        if config["style"] == "long" and candidates:
+        if config["style"] == "long" and not config.get("highlight_opening") and candidates:
             duration = 0
             for n, ep in enumerate(reversed(candidates), 1):
                 duration += state["jobs"].get(str(ep), {}).get("duration", 0)

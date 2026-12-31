@@ -32,7 +32,22 @@ def access(actor, row):
     return row
 
 
+def highlight_template(cfg):
+    # Only templates and unsubmitted previews use this alias. Historical batch
+    # configs are part of the engine checkpoint and keep their original style.
+    if cfg.get("style") == "hook":
+        return dict(cfg, style="dw_highlight", default_count=cfg.get("default_count", 1))
+    return cfg
+
+
+def highlight_duration(low, high):
+    check(all(n is None or (type(n) is int and n > 0) for n in (low, high))
+          and (low is None or high is None or low <= high),
+          "duration", "时长可留空或填正整数秒，最短时长不能超过最长时长")
+
+
 def normalize(data):
+    data = highlight_template(data)
     config = {
         k: data.get(k)
         for k in (
@@ -64,7 +79,7 @@ def normalize(data):
     for k, options in [
         ("catalog", ("dramawave", "moboreels", "netshort")),
         ("distribution", ("total", "each")),
-        ("style", ("hook", "long", "dw_romance", "dw_highlight", recut_rank.STYLE, recap_board.STYLE)),
+        ("style", ("long", "dw_romance", "dw_highlight", recut_rank.STYLE, recap_board.STYLE)),
         ("mode", ("independent", "variant", "mixed")),
         ("intake", ("auto", "review")),
     ]:
@@ -79,8 +94,8 @@ def normalize(data):
               "product", "麦芽剧库必须对应麦芽社媒素材产品 3731")
         check(config["free_only"], "config", "麦芽只取免费集")
         if config["style"] != "dw_romance":
-            check(config["intake"] == "auto" and config["style"] in ("hook", "long"),
-                  "config", "麦芽爆点引流和连贯剧情通过检查后自动入库")
+            check(config["intake"] == "auto" and config["style"] in ("dw_highlight", "long"),
+                  "config", "麦芽剧情高光前置和连贯剧情通过检查后自动入库")
     if "boards" in data and data["boards"] != []:
         check(config["catalog"] == "netshort", "boards", "官网榜单仅适用于麦芽剧库")
         config.update(netshort.chart_settings(data["boards"], data.get("board_count", 1)))
@@ -98,35 +113,23 @@ def normalize(data):
         "variants",
         "每套剪法支持 1 到 5 个版本",
     )
-    low, high = (600, 1200) if config["style"] == "long" else (10, 600)
+    low, high = 600, 1200
     if config["style"] in ("dw_romance", "dw_highlight"):
         highlight = config["style"] == "dw_highlight"
-        name = "剧情高光前置" if highlight else "亲密戏前置"
-        pair = (config["product_id"], config["catalog"])
-        check(
-            pair in ((3214, "dramawave"), (3642, "moboreels")) if highlight
-            else PRODUCTS.get(config["product_id"]) == config["catalog"],
-            "product", "剧情高光前置请选择对应剧库的 DramaWave 或 MoboReels 社媒产品"
-            if highlight else "亲密戏前置的来源剧库须与所选产品匹配",
-        )
-        if romance_daily.active(data):
-            romance_daily.normalize(data, config)
-        else:
-            check(
-                config["mode"] == "independent" and config["intake"] == "review",
-                "config", f"{name}使用独立剪辑，成片需人工审核",
-            )
-        if highlight:
-            check(
-                not config["free_only"] and config["distribution"] == "total",
-                "config", "剧情高光前置从全部可用集选段，按每部剧的总条数制作",
-            )
+        check(PRODUCTS.get(config["product_id"]) == config["catalog"], "product",
+              "请使用与入库产品对应的剧库")
+        if not highlight:
+            if romance_daily.active(data):
+                romance_daily.normalize(data, config)
+            else:
+                check(config["mode"] == "independent" and config["intake"] == "review",
+                      "config", "亲密戏前置使用独立剪辑，成片需人工审核")
         config["default_count"] = data.get("default_count", 5)
         check(
             type(config["default_count"]) is int and config["default_count"] > 0,
             "count", "默认制作条数须为正整数",
         )
-        low, high = (600 if highlight else 60), 1800
+        low, high = 60, 1800
     if config["style"] == recut_rank.STYLE:
         recut_rank.normalize(data, config)
         low, high = 600, 1800
@@ -138,11 +141,11 @@ def normalize(data):
         recap_board.normalize(data, config)
         low, high = 180, 420
     a, b = config["min_seconds"], config["max_seconds"]
-    check(
-        type(a) is int and type(b) is int and low <= a <= b <= high,
-        "duration",
-        f"请填写 {low} 到 {high} 秒内的时长范围",
-    )
+    if config["style"] == "dw_highlight":
+        highlight_duration(a, b)
+    else:
+        check(type(a) is int and type(b) is int and low <= a <= b <= high,
+              "duration", f"请填写 {low} 到 {high} 秒内的时长范围")
     automation.normalize(config, data)
     return config
 
@@ -200,6 +203,13 @@ class Store:
             """)
         with self.db(True) as db:
             recut_schedule.setup(db)
+            # Preserve the plan version and schedule slots for outstanding
+            # deliveries. Never migrate batches, targets, or receipts.
+            old = db.execute("""SELECT id,config FROM templates WHERE json_extract(config,'$.style')='hook'
+                                AND json_extract(config,'$.deleted_at') IS NULL""").fetchall()
+            for row in old:
+                cfg = highlight_template(json.loads(row["config"]))
+                db.execute("UPDATE templates SET config=? WHERE id=?", (packed(cfg), row["id"]))
 
     @contextmanager
     def db(self, write=False):
@@ -358,10 +368,9 @@ class Store:
                   "highlight", "请使用麦芽独立连贯剧情模板")
             low = data.get("min_seconds", config["min_seconds"])
             high = data.get("max_seconds", config["max_seconds"])
-            check(type(low) is int and type(high) is int and 300 <= low <= high <= 1200,
-                  "duration", "请填写 300 到 1200 秒内的时长范围")
+            highlight_duration(low, high)
             config.update(highlight_opening=True, min_seconds=low, max_seconds=high,
-                          name=config["name"] + " · 爆点前置")
+                          name=config["name"] + " · 剧情高光前置")
         if config["style"] in ("dw_romance", "dw_highlight"):
             for field in ("min_seconds", "max_seconds"):
                 if field in data:
@@ -371,19 +380,16 @@ class Store:
             with self.db() as db:
                 check(db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0]
                       == owner(actor), "owner", "请复制到本人账号后发起制作", 403)
-            if config.get("destinations"):
-                config["min_seconds"],config["max_seconds"]=recap_board.shared_duration(config)
-                normalize(config)
-            elif config.get("destination"):
+            if config.get("destination") and not config.get("destinations") and config["style"] != recut_rank.STYLE:
                 from .recut_publish import resolve
-                dest=config["destination"]
-                if config["style"]!=recut_rank.STYLE:
-                    check(resolve(self.sources.cat.platform, owner(actor), config)["version"] == dest["version"],
-                          "destination_changed", "发布模板已更新，请重新关联", 409)
-                if config.get("edit_mode") != "parent_v1":
-                    config["min_seconds"] = max(config["min_seconds"], int(dest.get("minimum") or 0))
-                config["max_seconds"] = min(config["max_seconds"], int(dest.get("maximum") or 1800))
-                normalize(config)
+                check(resolve(self.sources.cat.platform, owner(actor), config)["version"] == config["destination"]["version"],
+                      "destination_changed", "发布模板已更新，请重新关联", 409)
+            if config.get("destinations") or config.get("destination"):
+                config["min_seconds"], config["max_seconds"] = recap_board.shared_duration(config)
+                if config.get("highlight_opening"):
+                    highlight_duration(config["min_seconds"], config["max_seconds"])
+                else:
+                    normalize(config)
         kind = data.get("kind")
         if romance_daily.active(config):
             check(scheduled, "scheduled", "自动亲密戏按计划选剧，请使用独立手动模板试剪")
@@ -452,7 +458,7 @@ class Store:
                 return dict(id=old["id"])
             draft = db.execute("SELECT * FROM drafts WHERE token=? AND owner=?", (token, who)).fetchone()
             check(draft and draft["expires"] > time.time(), "expired", "请重新预览剧集范围和数量", 409)
-            config = json.loads(draft["template"])
+            config = highlight_template(json.loads(draft["template"]))
             if config["catalog"] == "netshort":
                 self.sources.product(actor, 3731)
             once = bool(recut and recut.get('manual') is True)

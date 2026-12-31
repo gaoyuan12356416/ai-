@@ -280,8 +280,9 @@ class Sources:
         return items, summary
 
     def preview(self, config, kind, rows, *, actor=None):
-        highlight = config.get("style") in ("dw_highlight", "dw_recut")
-        auto = kind == "auto" and (highlight or config.get("style") == "dw_romance")
+        # NetShort accepts a play ID or a series number, never a DW/Mobo ad material.
+        highlight = config.get("style") in ("dw_highlight", "dw_recut") and config["catalog"] != "netshort"
+        auto = kind == "auto" and config.get("style") in ("dw_highlight", "dw_recut", "dw_romance")
         material = kind == "material" and highlight
         check(
             (auto or material or kind in ("resource", "drama")) and isinstance(rows, list) and rows,

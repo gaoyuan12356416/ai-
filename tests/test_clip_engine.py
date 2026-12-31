@@ -178,6 +178,27 @@ class BatchEngineTest(unittest.TestCase):
         self.assertEqual([i[1] for i in rows if i[0] == self.who],list(range(17,25)))
         self.assertEqual([i[1] for i in rows if i[0] == rtm.owner(other)],[50,55])
 
+    def test_netshort_highlight_short_exact_and_unbounded(self):
+        self.target.update(catalog="netshort", key=catalog.source_key(["1001","en_US","LA01"]),
+                           count=1, episodes=[1])
+        self.cfg.update(style="dw_highlight", catalog="netshort", min_seconds=12, max_seconds=12)
+        state = self.advance(duration=80000)
+        def screen(rt, actor, src, key, prompt, chooser):
+            self.assertEqual(key,"netshort_highlight")
+            return dict(body_ok=True,stamp=src["asset"]["sha256"],
+                        hooks=[dict(start_ms=10000,end_ms=14000,score=95,reason="对峙")])
+        with patch.object(engine.dw_romance, "inspect_episode", side_effect=screen):
+            state = self.step(state)["state"]
+            out,=self.step(state)["outputs"]
+        self.assertEqual((out["duration_ms"],out["opening_ms"]),(12000,4000))
+        sources=[dict(duration_ms=2400000,candidates=[],episode=1)]
+        screens={"1":dict(stamp="v",hooks=[dict(start_ms=2100000,end_ms=2104000,score=94)])}
+        spans=[dict(start_ms=0,end_ms=2400000,episode=1,source_id="a")]
+        for low, high in [(None,None),(2200,None),(None,2404),(2404,2404)]:
+            opts=engine.dw_highlight.windows(sources,spans,screens,dict(self.cfg,min_seconds=low,max_seconds=high),72120)
+            result=next(opts)
+            self.assertEqual((result[3],result[4]),(0,72000))
+
     def test_two_netshort_flashbacks_use_separate_continuous_stories(self):
         self.target.update(catalog="netshort", key=catalog.source_key(["1001","en_US","LA01"]),
                            count=2, episodes=list(range(1,9)))
@@ -538,7 +559,7 @@ class BatchEngineTest(unittest.TestCase):
             cat=cat,
             product=lambda a, pid: dict(id=pid, name="MoboReels"),
             verify_range=lambda c, t: t["episodes"],
-            preview=lambda *_: [dict(self.target, key="alias", source_key=self.target["key"], error="")],
+            preview=lambda *_, **kwargs: [dict(self.target, key="alias", source_key=self.target["key"], error="")],
         )
         store = Store(self.rt.root / "test.sqlite", sources)
         io = Mock()
@@ -571,6 +592,15 @@ class BatchEngineTest(unittest.TestCase):
         data = dict(token=pre["token"], operation_id="dry-submit", items=[dict(key="alias", count=3)])
         batch = store.create(self.login, data)
         self.assertEqual(store.create(self.login, data), batch)
+        # Simulate a pre-upgrade batch and its paired template. The latter
+        # upgrades on restart, but a running job must keep the original planner.
+        legacy=dict(config,style="hook")
+        legacy.pop("default_count",None)
+        with store.db(True) as db:
+            db.execute("UPDATE batches SET config=?", (rtm.packed(legacy),))
+            db.execute("UPDATE templates SET config=?", (rtm.packed(legacy),))
+        Store(store.path,sources)
+        self.assertEqual(store.templates(self.login)[0]["style"],"dw_highlight")
 
         def tick():
             with store.db(True) as db:

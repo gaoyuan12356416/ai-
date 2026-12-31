@@ -38,7 +38,7 @@ def selection(cfg, raw):
     elif kind=='rank':
         check(cfg['catalog'] in ('moboreels','dramawave'),'ranking','请选择当前产品可用的榜单')
     else:
-        check(kind in ('resource','drama') or (kind=='material' and cfg['style']=='dw_highlight'),
+        check(kind in ('resource','drama') or (kind=='material' and cfg['style']=='dw_highlight' and cfg['catalog']!='netshort'),
               'input','请选择自动选剧方式')
         rows=raw.get('rows',[])
         check(isinstance(rows,list) and (rows or not raw.get('scheduled')), 'input','请填写自动制作的 ID 和数量')

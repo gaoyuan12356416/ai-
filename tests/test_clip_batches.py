@@ -178,6 +178,31 @@ class Batches(unittest.TestCase):
         with self.assertRaises(Fault):
             self.call("/templates", dict(spec, product_id=2373, catalog="moboreels"))
 
+    def test_highlight_replaces_only_templates_and_new_orders(self):
+        from clip_batches import engine
+        self.draft(mode="mixed", variants=2, distribution="each", max_materials=999)
+        self.assertEqual(self.tpl["style"], "dw_highlight")
+        old = {k:v for k,v in self.tpl.items() if k!="default_count"}
+        old["style"]="hook"
+        with self.store.db(True) as db:
+            raw=packed(old)
+            db.execute("update templates set config=?", (raw,))
+            db.execute("update drafts set template=?", (raw,))
+            db.execute("insert into batches values(?,?,?,?,?,?,?,?)",
+                       ("past","actor","{}",raw,"2026","op","digest","token"))
+        Store(self.store.path, self.src)
+        Store(self.store.path, self.src)
+        saved, = self.call("/templates")["items"]
+        self.assertEqual(saved, dict(old, style="dw_highlight",default_count=1))
+        with self.store.db() as db:
+            self.assertEqual(db.execute("select config from batches where id='past'").fetchone()[0],raw)
+        self.assertIsNone(engine._strategy(old))
+        bid = self.call("/batches", self.req)["id"]
+        actual = self.call("/batches/"+bid)["template"]
+        self.assertIs(engine._strategy(actual),engine.dw_highlight)
+        self.assertEqual((actual["mode"],actual["variants"],actual["min_seconds"],actual["max_seconds"]),
+                         ("mixed",2,30,180))
+
     def test_mobo_highlight_keeps_product_and_resolves_only_its_own_materials(self):
         products = [dict(id=3642, name="社媒moboreel", catalog="moboreels")]
         self.src.products = lambda actor: products
@@ -220,8 +245,8 @@ class Batches(unittest.TestCase):
         template = self.call("/templates", spec)
         self.assertTrue(template["enabled"])
         self.assertEqual(5, template["default_count"])
-        for invalid in (dict(min_seconds=599), dict(max_seconds=1801), dict(free_only=True),
-                        dict(distribution="each"), dict(mode="mixed"), dict(intake="auto")):
+        for invalid in (dict(min_seconds=-1), dict(max_seconds=0), dict(min_seconds=1810),
+                        dict(max_seconds=2.5), dict(min_seconds=True)):
             with self.assertRaises(Fault):
                 self.call("/templates", dict(spec, **invalid))
         self.src.cat.query = Mock(return_value=[
@@ -243,7 +268,7 @@ class Batches(unittest.TestCase):
         self.assertTrue(invalid["error"])
         self.assertTrue(all("source_key" not in item for item in draft["items"]))
         with self.assertRaises(Fault):
-            self.call("/preview", dict(req, min_seconds=599))
+            self.call("/preview", dict(req, min_seconds=1801))
         detail = self.call("/preview", dict(req, kind="material", rows=[dict(id="14", count=3)]))
         self.assertEqual("C", detail["items"][0]["content_id"])
         body = dict(token=draft["token"], operation_id="op_highlight",
