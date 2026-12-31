@@ -99,6 +99,14 @@ class RomanceTest(unittest.TestCase):
         self.assertEqual("draw", dw.movement(dict(reason="两人换了角度，他转向颈侧亲吻。")))
         self.assertEqual("kiss", dw.movement(dict(reason="女子手搭在肩颈，两人持续拥吻。")))
 
+    def test_smile_after_an_active_pull_is_not_a_smile_only_scene(self):
+        row = dict(self.row, movement="draw", reason="女子握住男子的领带向自己方向牵拉，男子随她迈步，抬眼对她微笑。")
+        with patch.object(dw.story_edges, "boundaries", return_value={}), patch.object(
+                dw.story_edges, "snap", return_value=(0, 99999, [])):
+            self.assertEqual("draw", dw.opening(None, None, self.asset, row, 64, 300)["movement"])
+            still = dict(row, reason="她碰了碰他的领带，他微笑着看她。")
+            self.assertIsNone(dw.opening(None, None, self.asset, still, 64, 300))
+
     def test_close_events_make_three_distinct_stories_and_legacy_stamp_stays_used(self):
         self.add(19, 40000)
         self.add(19, 65000, beat="interrupted")
