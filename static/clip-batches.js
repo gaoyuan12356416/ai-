@@ -1405,6 +1405,23 @@
     platformNames[x.channel]+' · '+destName(t,x)).join('、') || '仅入库';
 
   let romanceEdit;
+  function romanceProduct(){
+    return state.options.products.find(p=>p.id===Number($('romanceProduct').value));
+  }
+  function setRomanceProduct(initial=false){
+    const product=romanceProduct(), episodes=$('romanceEpisodes');
+    const original=product?.id===romanceEdit.product_id;
+    const fixed=state.options.romance_free_only.includes(product?.id);
+    episodes.disabled=fixed||!product;
+    if (fixed||!product) episodes.value='free';
+    else if (original) episodes.value=romanceEdit.free_only?'free':'all';
+    // Each product has its own publish templates, even when two products share a catalog.
+    const saved=initial&&original&&romanceEdit.id ? recapBindings(romanceEdit.recut) : [];
+    publishPicker('romance',product?.id,saved);
+    const hint=!product?'原产品已不可用，请选择有权限的素材产品。':
+      !initial?'切换产品后请重新选择发布模板，留空则仅入库。已开始的批次不会改投。':'';
+    message('romanceSwitchHint',hint);
+  }
   function romanceLanguageHint(){
     const count=$('romanceLanguages').querySelectorAll('[aria-pressed=true]').length;
     const publish=$('romancePublish').querySelector('input:checked');
@@ -1417,7 +1434,9 @@
     $('romanceChanges').textContent=changed.map(el=>platformNames[el.dataset.target]+' #'+el.value+
       ' 从 v'+el.dataset.prior+' 更新到 v'+el.dataset.version).join('、')+
       (changed.length?'。保存会使用新版账号范围和规则。':'');
-    $('romanceSave').textContent=changed.length?'保存并更新关联':'保存模板';
+    const intakeOnly=romanceEdit.id && !$('romancePublish').querySelector('input:checked') &&
+      (romanceProduct()?.id!==romanceEdit.product_id || recapBindings(romanceEdit.recut).length);
+    $('romanceSave').textContent=changed.length?'保存并更新关联':intakeOnly?'保存并仅入库':'保存模板';
     romanceLanguageHint();
   }
   async function editRomance(t,copy=false,plan=false){
@@ -1426,9 +1445,9 @@
     $('romanceForm').reset();
     $('romanceTitle').textContent=copy?'复制剪辑任务模板':'编辑剪辑任务模板';
     $('romanceName').value=t.name+(copy?' 副本':'');
-    $('romanceProduct').textContent=(t.product_name||t.product_id)+' · '+catalogNames[t.catalog];
-    $('romanceEpisodes').value=t.free_only?'free':'all';
-    $('romanceEpisodes').disabled=t.product_id===2373;
+    $('romanceProduct').innerHTML=choices([['','请选择素材产品'],...opts.products.map(v=>
+      [v.id,v.name+' · '+catalogNames[v.catalog]+'（'+v.id+'）'])]);
+    $('romanceProduct').value=opts.products.some(v=>v.id===t.product_id)?t.product_id:'';
     $('romanceTotal').value=t.max_materials??p.daily;
     $('romanceCopies').value=p.copies??t.default_count??1;
     $('romanceMin').value=t.min_seconds;
@@ -1438,7 +1457,7 @@
       .map(l=>`<button type="button" data-lang="${esc(l.id)}" aria-pressed="${!!t.languages?.includes(l.id)}">${esc(l.name)}</button>`).join('');
     message('romanceEditorError','');
     timing('romance',p,!copy&&p.scheduled);
-    publishPicker('romance',t.product_id,copy?[]:recapBindings(p));
+    setRomanceProduct(true);
     $('romanceEditor').showModal();
     $('romanceEditor').scrollTop=0;
     if(plan) $('romanceTiming').scrollIntoView({block:'center'});
@@ -1446,13 +1465,15 @@
   }
   function romancePayload(){
     const t=romanceEdit,total=materialLimit('romanceTotal'),copies=materialLimit('romanceCopies');
+    const product=romanceProduct();
+    if (!product) throw new Error('请选择素材产品。');
     const name=$('romanceName').value.trim(),low=$('romanceMin').valueAsNumber,high=$('romanceMax').valueAsNumber;
     if (!name) throw new Error('请输入模板名称。');
     if (!total||!copies) throw new Error('请填写每次制作条数和每剧最多条数。');
     if (low>high) throw new Error('最短时长不能超过最长时长。');
     const {targets,destination_versions}=publishValues('romance');
     return {
-      ...(t.id?{id:t.id,version:t.version}:{}), name,product_id:t.product_id,catalog:t.catalog,
+      ...(t.id?{id:t.id,version:t.version}:{}), name,product_id:product.id,catalog:product.catalog,
       style:t.style,mode:t.mode,intake:t.intake,distribution:t.distribution,variants:t.variants,
       free_only:$('romanceEpisodes').value==='free',enabled:$('romanceEnabled').checked,
       min_seconds:low,max_seconds:high,default_count:copies,max_materials:total,
@@ -1810,6 +1831,7 @@
         else await editTemplate(t, action === 'copy');
       });
     };
+    $('romanceProduct').onchange=()=>setRomanceProduct();
     $('romanceLanguages').onclick=e=>{
       const btn=e.target.closest('[data-lang]');
       if(btn) btn.setAttribute('aria-pressed',String(btn.getAttribute('aria-pressed')!=='true'));

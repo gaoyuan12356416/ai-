@@ -91,6 +91,25 @@ class Library:
     def __init__(self, path, provider):
         self.path, self.provider = path, provider
 
+    def recent(self, languages):
+        """Read the on-shelf catalog by locale, including smaller language pools."""
+        rows = []
+        try:
+            with closing(sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True, timeout=4)) as db:
+                db.execute('BEGIN')
+                for locale, (lang, _) in LOCALES.items():
+                    if lang not in languages:
+                        continue
+                    for sid, raw in db.execute("""SELECT story_id,data FROM catalog WHERE status=1 AND language=?
+                        ORDER BY coalesce(json_extract(data,'$.publiced_at'),json_extract(data,'$.publishTime'),'') DESC,
+                                 story_id DESC LIMIT 300""", (locale,)):
+                        row = project(json.loads(raw))
+                        if row and row['cid'] == str(sid) and row['locale'] == locale:
+                            rows.append(row)
+        except (sqlite3.Error, OSError, ValueError):
+            raise Fault('netshort_catalog', '麦芽目录暂时不可用，请稍后再试', 503) from None
+        return rows
+
     def chart_pool(self, boards, languages):
         """Take one read snapshot. A named series can be on several charts, never sum its quota."""
         pool, snapshots = {}, []

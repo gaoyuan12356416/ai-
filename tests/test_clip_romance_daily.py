@@ -1,5 +1,6 @@
 """End-to-end isolated schedule, intake review and two independent delivery ledgers."""
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ from unittest import TestCase, mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'features'))
 from ai_video_editing import runtime
-from clip_batches import recut, recut_publish as pub, romance_daily as daily, romance_review
+from clip_batches import netshort, recut, recut_publish as pub, romance_daily as daily, romance_review
 from clip_batches.sources import Sources
 from clip_batches.store import Store, TZ, normalize
 
@@ -52,6 +53,47 @@ class TestDaily(TestCase):
             self.store.save(self.actor,dict(cfg,destination_versions=dict(x=1,fb=2)))
         with self.assertRaises(runtime.Fault):
             self.store.save(self.actor,dict(plan(2373),recut=dict(plan(2373)['recut'],targets=[dict(channel='tt',template='55')])))
+
+    def test_switch_product_checks_mapping_rights_and_frozen_batches(self):
+        cfg = self.store.save(self.actor,plan(2373))
+        for pid in (3642,3360,3214,1479,3731,2373):
+            raw = dict(plan(pid),id=cfg['id'],version=cfg['version'],free_only=True)
+            other = 'moboreels' if raw['catalog']=='dramawave' else 'dramawave'
+            with self.assertRaises(runtime.Fault):
+                self.store.save(self.actor,dict(raw,catalog=other))
+            with mock.patch.object(self.store.sources,'products',return_value=[]),self.assertRaises(runtime.Fault):
+                self.store.save(self.actor,raw)
+            old,cfg = cfg,self.store.save(self.actor,raw)
+            self.assertEqual((cfg['product_id'],cfg['catalog']),(pid,daily.PRODUCTS[pid]))
+            self.assertFalse(daily.matches(cfg,old))
+            self.assertFalse(daily.matches(cfg,old,dict(channel='fb',template='55')))
+        with self.assertRaises(runtime.Fault):
+            normalize(dict(plan(3731),free_only=False))
+
+    def test_switched_netshort_uses_its_localized_free_catalog_and_permissions(self):
+        path = self.store.path.parent/'netshort.sqlite3'
+        conn = sqlite3.connect(path)
+        conn.execute('create table catalog(story_id text,language text,status int,data text)')
+        for i,(lang,status,free) in enumerate([('en_US',1,3),('es_ES',1,3),('en_US',0,2),('en_US',1,1)],1):
+            r=dict(language=lang,shortPlayId=str(i),shortPlayLibraryRemark='NS'+str(i),status=status,
+                   free_chapter_count=free,shortPlayName='Forbidden love')
+            conn.execute('insert into catalog values(?,?,?,?)',(str(i),lang,status,json.dumps(r)))
+        conn.commit()
+        conn.close()
+        prior=self.store.save(self.actor,plan(2373))
+        cfg=self.store.save(self.actor,dict(plan(3731),id=prior['id'],version=prior['version'],free_only=True,
+            languages=['en'],recut=dict(source=daily.SOURCE,scheduled=True,time='11:05',targets=[])))
+        with mock.patch.object(netshort,'authorize',side_effect=runtime.Fault('perm','denied',403)), self.assertRaises(runtime.Fault):
+            daily.scheduled(self.store,self.actor,cfg,self.today,1,'11:05')
+        with mock.patch.object(netshort,'authorize',return_value=self.actor) as auth, mock.patch.object(
+                netshort,'library',return_value=netshort.Library(path,None)):
+            bid=daily.scheduled(self.store,self.actor,cfg,self.today,1,'11:05')['id']
+            auth.assert_called_once()
+            with self.store.db() as db:
+                targets=[json.loads(v[0]) for v in db.execute('select target from targets where batch=?',(bid,))]
+            self.assertEqual([(v['catalog'],v['input_id'],v['content_id'],v['episodes']) for v in targets],
+                             [('netshort','NS1','1',[1,2,3])])
+            self.assertEqual(daily.choose(self.store,cfg,self.today,'11:45')[0],[])
 
     def edit(self, old, **changes):
         req = dict(old, destination_versions=dict(x=2,fb=2,tt=2))

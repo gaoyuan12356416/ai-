@@ -63,6 +63,16 @@ def run(browser, width):
         page.goto("https://test.invalid/clip-batches.html#templates")
         expect(page.locator('.card')).to_have_count(2)
         dialog=page.locator('#romanceEditor')
+        row=page.locator('.card').filter(has_text='MoboShort')
+        row.locator('[data-action=edit]').click()
+        expect(page.locator('#romanceProduct')).to_have_value('2373')
+        expect(page.locator('#romanceEpisodes')).to_be_disabled()
+        page.select_option('#romanceProduct','3214')
+        expect(page.locator('#romanceEpisodes')).to_be_enabled()
+        expect(page.locator('#romancePublish input:checked')).to_have_count(0)
+        expect(page.locator('#romanceSave')).to_have_text('保存并仅入库')
+        page.click('#romanceEditor [data-close]')
+        assert not writes
         for i,product in enumerate(['MoboShort','DramaWave']):
             row=page.locator('.card').filter(has_text=product)
             row.locator('[data-action=edit]').click()
@@ -115,7 +125,48 @@ def run(browser, width):
             expect(page.locator('#romanceSchedule')).not_to_be_checked()
             page.click('#romanceEditor .close')
         assert len(writes)==4 and not errors,errors
-        print('Two saved and reopened, random and store only checked',width)
+        src.products=lambda a:[dict(id=i,catalog=cat,name=name) for i,cat,name in [
+            (2373,'moboreels','MoboShort'),(3214,'dramawave','DramaWave'),(1479,'dramawave','DW'),
+            (3360,'moboreels','MoboReels'),(3642,'moboreels','社媒moboreel'),(3731,'netshort','麦芽社媒素材')]]
+        page.reload()
+        row=page.locator('.card').filter(has_text='MoboShort')
+        row.locator('[data-action=edit]').click()
+        expect(page.locator('#romanceProduct option')).to_have_count(7)
+        page.fill('#romanceName','产品切换 A')
+        for pid in ('3360','3642','1479','3214'):
+            page.select_option('#romanceProduct',pid)
+            expect(page.locator('#romanceEpisodes')).to_be_enabled()
+            expect(page.locator('#romanceLane-tt')).to_have_count(int(pid in ('1479','3214')))
+        page.select_option('#romanceEpisodes','all')
+        page.locator('#romanceLane-tt').check()
+        page.locator('#romanceDest-tt-55').check()
+        page.click('#romanceSave')
+        expect(dialog).not_to_be_visible()
+        assert (writes[-1]['product_id'],writes[-1]['catalog'],writes[-1]['free_only'])==(3214,'dramawave',False)
+        assert writes[-1]['recut']['channel']=='tt' and writes[-1]['max_materials']==5
+        row=page.locator('.card').filter(has_text='产品切换 A')
+        row.locator('[data-action=edit]').click()
+        expect(page.locator('#romanceProduct')).to_have_value('3214')
+        expect(page.locator('#romanceDest-tt-55')).to_be_checked()
+        page.select_option('#romanceProduct','3731')
+        expect(page.locator('#romanceLane-tt')).to_have_count(0)
+        expect(page.locator('#romancePublish input:checked')).to_have_count(0)
+        expect(page.locator('#romanceEpisodes')).to_be_disabled()
+        expect(page.locator('#romanceEpisodes')).to_have_value('free')
+        assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        page.click('#romanceSave')
+        expect(dialog).not_to_be_visible()
+        assert writes[-1]['catalog']=='netshort' and writes[-1]['free_only'] and not writes[-1].get('destination')
+        assert writes[-1]['recut']['source']=='romance_catalog' and writes[-1]['recut']['runs_per_day']==4
+        row.locator('[data-action=copy]').click()
+        expect(page.locator('#romanceProduct')).to_have_value('3731')
+        page.select_option('#romanceProduct','3642')
+        page.click('#romanceSave')
+        expect(dialog).not_to_be_visible()
+        assert writes[-1]['product_id']==3642 and writes[-1]['catalog']=='moboreels'
+        assert writes[-1]['id']!=writes[-2]['id'] and not writes[-1]['recut']['scheduled']
+        assert len(writes)==7 and not errors,errors
+        print('Products, catalogs, targets, timing, copy, cancellation and reopen checked',width)
         page.close()
 
 

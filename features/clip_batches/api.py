@@ -26,9 +26,10 @@ def api(store, actor, verb, path, body):
         if path.startswith("/publish-targets/"):
             return dict(items=recut_publish.templates(store.sources.cat.platform, owner(actor), path[len("/publish-targets/"):]))
         if path == "/options":
-            from .romance_daily import SUPPORTED
+            from .romance_daily import FREE_ONLY, SUPPORTED
             return dict(
                 products=store.sources.products(actor), romance_languages=sorted(SUPPORTED),
+                romance_free_only=sorted(FREE_ONLY),
                 admin=admin, recut_defaults=recut_rank.DEFAULT, recut_limits=recut_rank.LIMITS,
                 languages=[dict(id=k, name=v) for k, v in LANGUAGE_NAMES.items()],
             )

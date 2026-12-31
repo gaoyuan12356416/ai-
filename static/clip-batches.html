@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-selection">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-romance-editor1"></script>
+  <script defer src="/clip-batches.js?v=20261231-romance-product1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -287,10 +287,11 @@
         <label class="field">模板名称<input id="romanceName" required maxlength="100" autocomplete="off"></label>
         <fieldset class="grid">
           <legend>自动选剧与制作数量</legend>
-          <div class="field"><span>素材产品 · 来源剧库</span><strong id="romanceProduct"></strong></div>
+          <label class="field">素材产品 · 来源剧库<select id="romanceProduct" required></select></label>
           <label class="field">剧集范围<select id="romanceEpisodes">
             <option value="free">仅免费集</option><option value="all">全部可用集</option>
           </select></label>
+          <small class="full" id="romanceSwitchHint" role="status" hidden></small>
           <label class="field">每次制作条数<input id="romanceTotal" required type="number" min="1" step="1" inputmode="numeric"></label>
           <label class="field">每剧最多条数<input id="romanceCopies" required type="number" min="1" step="1" inputmode="numeric"></label>
           <small class="full">各语言合计按每次目标制作。同剧多条使用不同片段，7 天内不重复选剧。</small>

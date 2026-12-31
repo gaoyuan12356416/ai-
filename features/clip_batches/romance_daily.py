@@ -9,10 +9,11 @@ import subprocess
 
 from ai_video_editing.catalog import LANGUAGES, literal
 from ai_video_editing.runtime import check, Fault
-from . import automation, recut_publish as pub, romance_languages
+from . import automation, netshort, recut_publish as pub, romance_languages
+from .sources import PRODUCTS
 
 SOURCE = 'romance_catalog'
-PRODUCTS = {2373: 'moboreels', 3214: 'dramawave'}
+FREE_ONLY = {2373, netshort.PRODUCT}
 SUPPORTED = {'en', 'ja', 'ko', 'de', 'es', 'pt', 'fr', 'zh-tw', 'zh-cn', 'zh', 'pl'}
 
 
@@ -22,8 +23,8 @@ def active(cfg):
 
 def normalize(data, cfg):
     raw = data['recut']
-    check(PRODUCTS.get(cfg['product_id']) == cfg['catalog'] and
-          (cfg['product_id'] != 2373 or cfg['free_only']), 'product', 'MoboShort 仅限免费集，DramaWave 使用社媒产品')
+    check(PRODUCTS.get(cfg['product_id']) == cfg['catalog'], 'product', '请使用与入库产品对应的剧库')
+    check(cfg['product_id'] not in FREE_ONLY or cfg['free_only'], 'product', '该产品仅支持免费集')
     check(cfg['intake'] == 'auto' and cfg['mode'] == 'independent' and cfg['distribution'] == 'total'
           and cfg['max_seconds'] in range(60, 181),
           'config', '自动亲密戏使用独立剪辑，成片 60–180 秒，自动复核后入库')
@@ -134,6 +135,10 @@ def ranked(rows, day, blocked):
 
 
 def catalog_rows(sources, cfg, languages):
+    if cfg['catalog'] == 'netshort':
+        return [dict(cid=r['cid'], rid=r['series_code'], lang=r['language'], title=r['title'],
+                     tags=r['tags'], intro=r['description'][:500])
+                for r in netshort.library().recent(languages) if r['free'] >= 2]
     cat, schema = sources.cat, sources.db.database
     if cfg['catalog'] == 'moboreels':
         langs = [str(k) for k,v in LANGUAGES.items() if v in languages]
@@ -201,15 +206,16 @@ def choose(store, cfg, day, at):
     with store.db() as db:
         current=inventory(db,cfg['id'],day.isoformat(),at)
         blocked={v[0] for v in db.execute("""SELECT DISTINCT json_extract(t.target,'$.input_id')
-            FROM recut_run r JOIN targets t ON t.batch=r.bid WHERE r.template=? AND r.day>=?""",
-            (cfg['id'],(day-timedelta(days=7)).isoformat()))}
+            FROM recut_run r JOIN targets t ON t.batch=r.bid WHERE r.template=? AND r.day>=?
+            AND json_extract(t.target,'$.catalog')=?""",
+            (cfg['id'],(day-timedelta(days=7)).isoformat(),cfg['catalog']))}
     left = remaining(current,cfg['recut']['daily'])
     copies = cfg['recut'].get('copies',1)
     needed = (left+copies-1)//copies
     taken=Counter()
     for r in current:
         taken[r['lang']] += r['reserved']
-    pool=ranked(catalog_rows(store.sources,cfg,langs),day,blocked if cfg['catalog']=='dramawave' else set())
+    pool=ranked(catalog_rows(store.sources,cfg,langs),day,set() if cfg['catalog']=='moboreels' else blocked)
     choices=[]
     for lang in langs:
         seen=set()
@@ -235,7 +241,10 @@ def choose(store, cfg, day, at):
         choices.sort(key=lambda r:(taken[r['lang']],-coverage[r['lang']],r['lang']))
         r=choices.pop(0)
         if r['rid'] in blocked:continue
-        versions=store.sources._versions(dict(cfg,languages=[r['lang']]),data.get(r['cid'],[]))
+        rows=data.get(r['cid'],[])
+        if cfg['catalog']=='netshort':
+            rows=[v for v in rows if v['series_code']==r['rid']]
+        versions=store.sources._versions(dict(cfg,languages=[r['lang']]),rows)
         pick=next((v for v in versions if not v['error'] and len(v['episodes'])>=2),None)
         if not pick or pick['language']!=r['lang']:continue
         pick['episodes']=pick['episodes'][:12]
@@ -251,6 +260,8 @@ def choose(store, cfg, day, at):
 
 def scheduled(store, actor, cfg, day, slot, at):
     from . import recut_schedule
+    if cfg['catalog']=='netshort':
+        actor=netshort.authorize(store.sources,actor)
     view = store.preview(actor, {"template_id": cfg["id"], "version": cfg["version"], "scheduled_at": at}, scheduled=True)
     items = [dict(key=v["key"], count=v["count"]) for v in view["items"] if v["count"]]
     check(view["board_summary"]["day"] == day.isoformat(), "day", "选剧日期已变更", 503)
