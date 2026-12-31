@@ -12,6 +12,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 if ROOT not in (Path('/mnt/data-disk/x-manual-turns-01a2cb52'),
+                Path('/mnt/data-disk/x-manual-turns-01a2cb52/rollback-582a6cc6'),
                 Path('/mnt/data-disk/social-repair-20261231-01a2cae2'),
                 Path('/mnt/data-disk/social-repair-20261231-01a2cae2/fair'),
                 Path('/mnt/data-disk/social-repair-20261231-01a2cae2/language')):
