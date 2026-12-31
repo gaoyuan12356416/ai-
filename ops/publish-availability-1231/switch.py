@@ -11,7 +11,8 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-if ROOT not in (Path('/mnt/data-disk/social-repair-20261231-01a2cae2'),
+if ROOT not in (Path('/mnt/data-disk/x-manual-turns-01a2cb52'),
+                Path('/mnt/data-disk/social-repair-20261231-01a2cae2'),
                 Path('/mnt/data-disk/social-repair-20261231-01a2cae2/fair')):
     raise RuntimeError('run the verified script from the appropriate evidence directory')
 A = ROOT / 'evidence'

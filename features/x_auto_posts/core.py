@@ -2548,7 +2548,7 @@ class XAutoPostStore:
                     )
                     from . import prelaunch_turns
                     fresh_turn = prelaunch_turns.preferred(conn, current_dt)
-                    turn_order, turn_args = prelaunch_turns.order(fresh_turn)
+                    turn_order, turn_args = prelaunch_turns.order(fresh_turn, conn, current)
                     fairness_order += turn_order
                 candidates = conn.execute(
                     """
