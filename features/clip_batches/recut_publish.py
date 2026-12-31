@@ -73,7 +73,9 @@ def templates(platform, who, lane, *, mobo=False):
         products = {str(p).casefold() for p in cfg.get('material_products', ['Dramawave'])}
         if ('社媒moboreel' if mobo else 'dramawave') not in products or (mobo and lane=='tt'):
             continue
-        incompatible = '{{url}}' if mobo else '{{m_url}}'
+        # X resolves {{url}} from the material product. Only Facebook uses
+        # a dedicated Mobo macro. Do not treat the X link as a DramaWave URL.
+        incompatible = '{{url}}' if mobo and lane == 'fb' else '{{m_url}}'
         if any(incompatible in str(cfg.get(k,'')) for k in ('message_template','body_template','caption_template')):
             continue
         rule=cfg.get('material_rule') or {}

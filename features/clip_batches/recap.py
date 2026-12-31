@@ -1,4 +1,5 @@
 """Build one continuous, evidence-grounded English recap on a 30 fps timeline."""
+from array import array
 import base64
 import io
 import json
@@ -12,7 +13,7 @@ import wave
 from ai_video_editing import composition, speech, story_scenes
 from ai_video_editing.runtime import packed, check
 from ai_video_editing.smart_common import SmartError, require
-from ai_video_editing.smart_media import command
+from ai_video_editing.smart_media import command, local_input
 from . import dw_romance
 from .recap_board import STYLE
 
@@ -188,6 +189,90 @@ English words, without filler. Return only the corrected lines in the same JSON 
     raise SmartError("recap_script", "解说文案未能与镜头时长对齐，请重试该剧", 502)
 
 
+def fit_pace(parts, lines, cfg):
+    # Fit the *actual* number of words, preserving the original sound windows.
+    # Correct for small differences between the requested and written length.
+    live = sum(p["live"][2]-p["live"][1] for p in parts if p["live"])
+    counts = [len(lines[p["id"]].split()) for p in parts]
+    desired = round(sum(counts)*1800/(BASE_WPM*cfg["voice_rate"]))
+    limits = [sum(end-begin for _,begin,end in p["voice"]) for p in parts]
+    total = min(sum(limits), cfg["max_seconds"]*30-live, max(cfg["min_seconds"]*30-live, desired))
+    need = total
+    remaining = list(range(len(parts)))
+    while remaining:
+        # Reallocate the excess when one paragraph is already using all its footage.
+        denominator = sum(counts[i] for i in remaining)
+        full = [i for i in remaining if limits[i]*denominator <= need*counts[i]]
+        if not full:
+            used = pos = 0
+            for i in remaining:
+                pos += counts[i]
+                top = round(need*pos/denominator)
+                parts[i]["frames"] = top-used
+                used = top
+            break
+        for i in full:
+            parts[i]["frames"] = limits[i]
+            need -= limits[i]
+            remaining.remove(i)
+    return total+live
+
+
+def sound_edges(rt, group, parts, folder):
+    """Find pauses near promising dialogue, even with a loud underlying score."""
+    from ai_video_editing.cloud_media import materialize
+    assets = {s["source_id"]: s["asset"] for s in group}
+    files = {}
+    for p in parts:
+        if not p["live"]:
+            continue
+        e, a, b = p["live"]
+        sid = e["source_id"]
+        if sid not in files:
+            src = assets[sid]
+            if src.get("_cos") and not Path(src["path"]).is_file():
+                src = dict(src, path=str(folder / (sid+".mp4")))
+                materialize(rt, src)
+            files[sid] = src["path"]
+        left, right = max(0, a-50), b+50
+        raw = command(["-ss", str(left/30), *local_input(files[sid]), "-t", str((right-left)/30),
+                       "-vn", "-af", "highpass=f=280,lowpass=f=3800", "-ar", "12000", "-ac", "1",
+                       "-f", "s16le", "pipe:1"])
+        pcm = array("h", raw)
+        energies = [sum(x*x for x in pcm[i:i+400]) for i in range(0, len(pcm)-399, 400)]
+        def edge(point, lo, hi, direction):
+            # Compare a 100 ms window to nearby speech, with a slight preference
+            # for leading into the line and letting the trailing word finish.
+            def cost(i):
+                j = i-left
+                loud = 10*math.log10(1+sum(energies[j-1:j+2]))
+                return loud + .14*abs(i-point-5*direction)
+            choices = range(max(lo, left+1), min(hi+1, left+len(energies)-1))
+            return min(choices, key=cost) if choices else point
+        room = sum(t-s for _,s,t in p["voice"])-p["frames"]
+        first = edge(a, max(e["a"], a-min(34,room)), min(a+18, b-42), -1)
+        last = edge(b, max(first+36,b-24), min(b+41, e["b"]), 1)
+        if p["voice"][-1][0] is e:
+            v, start, _ = p["voice"][-1]
+            first = max(start+15, first)
+            p["voice"][-1] = (v,start,first)
+        p["live"] = (e,first,last)
+
+
+def tighten(words):
+    """Remove only the centers of long TTS pauses. Keep plosives and breaths."""
+    gaps, offset, end = [], 0, 0
+    aligned = []
+    for w in words:
+        if end and w["start"]-end > 320:
+            a, b = end+140, w["start"]-115
+            gaps.append((a,b))
+            offset += b-a
+        aligned.append(dict(w, start=w["start"]-offset, end=w["end"]-offset))
+        end = w["end"]
+    return gaps, aligned
+
+
 def captions(text, words, start, length, factor, trim):
     """Keep the punctuation of the script and the timing of the spoken words."""
     parts = text.split()
@@ -223,14 +308,17 @@ def voice(text, start, frames, folder):
                              input=json.dumps(payload).encode(), capture_output=True, timeout=60, check=True)
         words = json.loads(run.stdout)
         trim = max(0, words[0]["start"]-65)
-        stop = words[-1]["end"]+110
+        gaps, words = tighten(words)
+        stop = words[-1]["end"]+155
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
         raise SmartError("speech_failed", "英语配音或词时间暂不可用，保留本剧待重试", 503) from None
     duration = frames / 30
     factor = (stop-trim)/(duration*1000)
-    require(.67 <= factor <= 1.65, "speech_fit", "旁白与镜头时长不符，未截断句尾", 502)
+    require(.55 <= factor <= 1.65, "speech_fit", "旁白与镜头时长不符，未截断句尾", 502)
+    skip = "+".join(f"between(t,{a/1000},{b/1000})" for a,b in gaps)
+    compact = f"asetnsamples=n=120:p=0,aselect='not({skip})',asetpts=N/SR/TB," if gaps else ""
     audio = command(["-i", str(target), "-af",
-                     f"atrim=start={trim/1000}:end={stop/1000},asetpts=PTS-STARTPTS,"
+                     compact+f"atrim=start={trim/1000}:end={stop/1000},asetpts=PTS-STARTPTS,"
                      f"apad=pad_dur=0.14,atempo={factor:.7f},loudnorm=I=-15.5:TP=-1.8:LRA=9,"
                      f"afade=t=in:d=0.006,afade=t=out:st={duration-.028}:d=0.028",
                      "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"], timeout=35)
@@ -299,8 +387,10 @@ def plan(rt, actor, group, target, cfg, screens):
     parts = chapters(events, frames)
     lines = script(parts, target["title"], cfg["voice_rate"])
     with tempfile.TemporaryDirectory(prefix="recap-", dir=rt.root) as tmp:
+        sound_edges(rt, group, parts, Path(tmp))
+        frames = fit_pace(parts, lines, cfg)
         clips, cues, encoded, actual = assemble(parts, lines, Path(tmp))
-    check(actual == frames, "duration", "解说轨道时长不一致")
+    check(actual == frames and cfg["min_seconds"]*30 <= actual <= cfg["max_seconds"]*30, "duration", "解说轨道时长不一致")
     audio_id = composition.store_audio(rt, actor, encoded)
     unit = dict(id="cb_1", title=target["title"][:140]+" · English recap", series_code=group[0]["series_code"],
                 clips=clips, composition=dict(speech_id=audio_id, cues=cues, original_volume=.90,

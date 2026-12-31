@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-mobo-highlight"></script>
+  <script defer src="/clip-batches.js?v=20261231-voice130"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -55,6 +55,7 @@
           </div>
           <div class="actions">
             <span class="meta" id="resultCount"></span>
+            <button id="newRecap" type="button" hidden>＋ 剧情解说</button>
             <button id="createRecut" type="button" hidden>＋ 每日二剪</button>
             <button class="primary" id="create" type="button">＋ 新建模板</button>
             <a class="button" href="#templates" id="returnTemplates" hidden>从模板发起剪辑</a>
@@ -141,6 +142,47 @@
       <button type="button" data-close>关闭</button>
       <button type="button" class="primary" id="nsSave" disabled>保存草稿</button>
     </div>
+  </dialog>
+
+  <dialog id="recap" aria-labelledby="recapTitle">
+    <form id="recapForm">
+      <div class="dialog-head"><h2 id="recapTitle">英语剧情解说</h2>
+        <button type="button" data-close aria-label="关闭" class="close">×</button></div>
+      <div class="dialog-body">
+        <label class="field">模板名称<input id="rcName" required maxlength="100" autocomplete="off"></label>
+        <fieldset class="grid"><legend>自动选剧</legend>
+          <label class="field">产品与榜单<select id="rcProduct" required></select></label>
+          <label class="field">每次选剧数<input id="rcLimit" type="number" min="1" max="100" required></label>
+          <div class="meta full" id="rcSource"></div>
+          <label class="check"><input id="rcSchedule" type="checkbox">每天自动制作</label>
+          <label class="field">制作时间（北京时间）<input id="rcTime" type="time" required></label>
+        </fieldset>
+        <fieldset class="grid"><legend>英文男声 · 语速提高 30%</legend>
+          <label class="field">最短时长（秒）<input id="rcMin" type="number" min="180" max="420" required></label>
+          <label class="field">最长时长（秒）<input id="rcMax" type="number" min="180" max="420" required></label>
+          <div class="meta full">从免费集串联一条主线，保留原速对白，按解说时间配英文字幕。每剧 1 条，检查通过后自动入库。</div>
+        </fieldset>
+        <fieldset class="grid"><legend>成片入库后</legend>
+          <label class="field">发布平台<select id="rcLane"></select></label>
+          <label class="field" id="rcDestField">关联自动发布模板<select id="rcDest"></select></label>
+          <div id="rcHint" role="status" class="meta full"></div>
+        </fieldset>
+        <label class="check"><input id="rcEnabled" type="checkbox">启用剪辑模板</label>
+      </div>
+      <div class="dialog-foot"><div class="error" role="alert" id="recapError"></div>
+        <button type="button" data-close>取消</button><button class="primary" type="submit" id="rcSave">保存模板</button></div>
+    </form>
+  </dialog>
+  <dialog id="recapOrder" aria-labelledby="rqTitle">
+    <div class="dialog-head"><h2 id="rqTitle">预览选剧</h2><button type="button" data-close aria-label="关闭" class="close">×</button></div>
+    <div class="dialog-body">
+      <div id="rqMeta" class="stack" aria-live="polite"></div>
+      <div class="bar"><input type="search" id="rqFind" placeholder="搜索剧名或 ID" aria-label="搜索剧名或 ID">
+        <div class="actions"><button id="rqDefault" type="button">恢复自动选择</button><button id="rqClear" type="button">清空</button></div></div>
+      <div class="stack" id="rqList"></div>
+    </div>
+    <div class="dialog-foot"><div class="error" role="alert" id="recapOrderError"></div>
+      <span id="rqCount"></span><button type="button" class="primary" id="rqStart">确认制作</button></div>
   </dialog>
 
   <dialog id="recut" aria-labelledby="recutTitle">

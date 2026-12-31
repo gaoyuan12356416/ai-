@@ -16,7 +16,7 @@
   const rankBadges = ranks => Object.entries(ranks || {}).filter(([key])=>boardNames[key])
     .map(([key,pos])=>badge(boardNames[key]+' 第 '+pos+' 名','blue')).join(' ');
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
-  const styleNames = {dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
+  const styleNames = {story_recap:'剧情解说 · 1.3×', dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
   const isHighlight = t => t?.style === 'dw_highlight';
   const social = t => t?.style === 'dw_romance' || isHighlight(t);
   const highlightProducts = () => state.options.products.filter(p => p.id === 3214 || p.id === 3642);
@@ -111,6 +111,7 @@
     const lang = t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
     const button = (action, label, cls = '') =>
       `<button type="button" data-action="${action}" data-index="${index}" class="${cls}">${label}</button>`;
+    if (t.style === 'story_recap') return recapCard(t, button, active);
     if (t.style === 'dw_recut') return recutCard(t, button);
     const dailyLink = t.latest_id ? `<a href="${link(t.latest_id)}" class="button">查看最近批次</a>` : '<a href="#tasks">查看制作任务</a>';
     const actions = t.daily ? dailyLink : t.can_edit === false ? '' :
@@ -316,7 +317,7 @@
     $('resultCount').textContent = '';
     $('live').hidden = isTemplates;
     $('updated').textContent = '正在读取…';
-    $('create').hidden = $('createRecut').hidden = !isTemplates;
+    $('create').hidden = $('newRecap').hidden = $('createRecut').hidden = !isTemplates;
     $('returnTemplates').hidden = isTemplates;
     $('list').hidden = !!state.batchId;
     $('detail').hidden = !state.batchId;
@@ -702,6 +703,7 @@
       if (!result.id) throw new Error('未取得有效批次编号');
       pendingOrder(order,true);
       $('order').close();
+      $('recapOrder').close();
       location.hash = link(result.id);
       toast('剪辑任务已创建。');
     } catch (err) {
@@ -710,6 +712,7 @@
         throw err;
       }
       $('order').close();
+      $('recapOrder').close();
       throw new Error(err.message + '。请按原请求重试，避免重复制作。');
     }
   }
@@ -782,7 +785,7 @@
     return `<div class="stack"><strong>${esc(dest ? b.template.recut.channel.toUpperCase()+' · '+dest.name : '仅入库')} · ${esc(a.stage)}</strong>
       ${b.template.recut_time ? `<small>计划时间 ${esc(b.template.recut_day)} ${esc(b.template.recut_time)}（北京）· 第 ${b.template.recut_slot} 次</small>` : ''}
       ${note(a.error)}${summary}
-      ${a.selection?.channels ? channelResult(a.selection,false) : a.selection?.picks?.length ? `<small>母素材 ${a.selection.picks.map(v=>esc(v.mid)).join('、')} · 统计 ${esc(a.selection.start)} 至 ${esc(a.selection.end)}</small>` : ''}</div>`;
+      ${a.selection?.board ? `<small>${boardLabel(b.template)} · ${esc(a.selection.board.day)} · ${a.selection.picks.map(p=>esc(p.title)).join('、')}</small>` : a.selection?.channels ? channelResult(a.selection,false) : a.selection?.picks?.length ? `<small>母素材 ${a.selection.picks.map(v=>esc(v.mid)).join('、')} · 统计 ${esc(a.selection.start)} 至 ${esc(a.selection.end)}</small>` : ''}</div>`;
   }
 
   function channelResult(a, preview) {
@@ -983,7 +986,177 @@
     };
   }
 
+  let recapEdit, recapRequest = 0, recapTargets = [], previewRecap;
+  const isMoboRecap = () => $('rcProduct').value === '3642';
+  const boardLabel = t => t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
+  const recapDestination = t => t.destination ? t.recut.channel.toUpperCase()+' · '+t.destination.name : '仅入库';
+
+  function recapCard(t, button, active) {
+    const p=t.recut, last=t.latest;
+    return `<article class="card">
+      <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
+      <div class="tags">${badge('英语剧情解说 · 1.3×','blue')}${badge('免费集')}${badge('自动入库')}</div>
+      <dl><dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${p.daily} 部</dd>
+        <dt>时长</dt><dd>${t.min_seconds}–${t.max_seconds} 秒 · 每剧 1 条</dd>
+        <dt>定时制作</dt><dd>${p.scheduled ? '每天 '+esc(p.time)+'（北京）'+(t.enabled?'':' · 暂停') : '关闭'}</dd>
+        <dt>入库后</dt><dd>${esc(recapDestination(t))}</dd>
+        <dt>创建人</dt><dd>${esc(t.owner)}</dd></dl>
+      ${last?.stage ? '<small>'+esc(last.day)+' · '+esc(last.stage)+note(last.error)+'</small>' : ''}
+      <footer>${t.can_edit ? button('edit','编辑计划') : ''}${button('copy','复制')}
+        ${last?.batch ? '<a href="'+link(last.batch)+'">最近批次</a>' : ''}
+        ${t.enabled && t.can_edit ? button('selectRecap','预览选剧','primary') : ''}</footer>
+      </article>`;
+  }
+
+  function recapHint() {
+    const dest=recapTargets.find(v=>v.id===$('rcDest').value);
+    if (!dest) {
+      $('rcHint').textContent = $('rcLane').value ? '选定目标后，正式入库的成片将自动提交给该模板。' : '只制作并入库，不向平台提交。';
+      return;
+    }
+    const range=(dest.minimum||0)+'–'+(dest.maximum||'不限')+' 秒';
+    $('rcHint').textContent = '入库后按发布模板的账号、语言和频控提交。时长范围 '+range+
+      (dest.limits?.length?'，还需满足 '+dest.limits.join('、'):'')+'。'+
+      (dest.active?'':'目标自身定时已关闭，关联后仍会发起单次发布。');
+  }
+
+  async function recapLanes(saved='') {
+    const seq=++recapRequest, lane=$('rcLane').value, select=$('rcDest');
+    recapTargets=[];
+    $('rcDestField').hidden=!lane;
+    select.required=!!lane;
+    select.disabled=!lane;
+    select.innerHTML='<option value="">读取中…</option>';
+    message('recapError','');
+    recapHint();
+    if (!lane) return;
+    try {
+      const {items}=await api((isMoboRecap()?'/mobo-publish-targets/':'/publish-targets/')+lane);
+      if (seq!==recapRequest) return;
+      recapTargets=items;
+      select.innerHTML='<option value="">'+(items.length?'选择自动发布模板':'没有匹配产品的可用模板')+'</option>'+
+        items.map(v=>`<option value="${esc(v.id)}">${esc(v.name)} · v${esc(v.version)}</option>`).join('');
+      select.value=saved;
+      if (saved && !select.value) message('recapError','原关联不可用，请重新选择或改为仅入库。');
+      recapHint();
+    } catch(err) {
+      if (seq===recapRequest) {
+        select.innerHTML='<option value="">读取失败</option>';
+        message('recapError',err.message);
+      }
+    }
+  }
+
+  function recapProduct(p={}) {
+    $('rcSource').textContent=(isMoboRecap()?'当天推荐资源去重，优先榜上的英文版本。':'按当天付费名次匹配英文剧集。')+
+      '优先近 7 天本模板未制作的剧，手动预览时可改选。';
+    $('rcLane').innerHTML='<option value="">仅入库</option><option value="fb">Facebook</option><option value="x">X</option>'+
+      (isMoboRecap()?'':'<option value="tt">TikTok</option>');
+    $('rcLane').value=p.channel||'';
+    return recapLanes(p.template);
+  }
+
+  async function editRecap(t,copy=false) {
+    const {products}=await loadOptions();
+    const options=products.filter(p=>[3214,3642].includes(p.id));
+    if (!options.length) throw new Error('没有可用的 MoboReels 或 DramaWave 社媒产品权限。');
+    recapEdit=copy?null:t;
+    const p=t?.recut||{};
+    $('recapTitle').textContent=(recapEdit?'编辑':'新建')+'英语剧情解说';
+    $('rcName').value=t?t.name+(copy?' · 副本':''):'';
+    $('rcProduct').innerHTML=options.map(o=>`<option value="${o.id}">${boardLabel(o)}</option>`).join('');
+    $('rcProduct').value=String(t?.product_id||options[0].id);
+    $('rcLimit').value=p.daily||1;
+    $('rcMin').value=t?.min_seconds||300;
+    $('rcMax').value=t?.max_seconds||320;
+    $('rcEnabled').checked=t?.enabled??true;
+    $('rcSchedule').checked=!copy&&!!p.scheduled;
+    $('rcTime').value=p.time||'11:30';
+    $('rcTime').disabled=!$('rcSchedule').checked;
+    $('recap').showModal();
+    $('recap').scrollTop=0;
+    await recapProduct(copy?{}:p);
+  }
+
+  function recapCount() {
+    const n=$('rqList').querySelectorAll('input:checked').length;
+    $('rqCount').textContent='已选 '+n+' 部 · 共 '+n+' 条';
+    $('rqStart').disabled=!n;
+  }
+
+  async function selectRecap(t) {
+    const dialog=$('recapOrder');
+    previewRecap=null;
+    $('rqTitle').textContent=boardLabel(t);
+    $('rqMeta').textContent='正在核对榜单、语言版本与可用免费集…';
+    $('rqList').replaceChildren();
+    $('rqFind').value='';
+    $('rqStart').textContent=t.destination?'确认制作并自动发布':'确认制作并入库';
+    message('recapOrderError','');
+    recapCount();
+    dialog.showModal();
+    dialog.scrollTop=0;
+    try {
+      const res=await api('/preview',{template_id:t.id,version:t.version});
+      if (!dialog.open) return;
+      previewRecap={t,res};
+      const s=res.board_summary;
+      $('rqMeta').innerHTML=`<strong>${esc(s.day)} · 榜内 ${s.total} 部 · 可选 ${s.available} 部</strong>
+        <small>默认选 ${s.selected} 部，优先近 7 天未制作的剧。勾选可改选，每剧 1 条。</small>
+        <small>入库后 · ${esc(recapDestination(t))}</small>`;
+      $('rqList').innerHTML=res.items.map((v,i)=>`<label class="check">
+        <input type="checkbox" data-i="${i}" ${v.count?'checked':''}>
+        <span>${v.rank?badge('第 '+v.rank+' 名','blue'):''} ${esc(v.title)}
+        <small>${esc(v.content_id)} · 免费 ${v.episodes} 集${v.recent?' · 近期已选':''}</small></span>
+        </label>`).join('')||empty('暂无可用英文剧目','请在榜单或片源更新后再试。');
+      recapCount();
+    } catch(e) {
+      $('rqMeta').textContent='选剧未完成';
+      message('recapOrderError',e.message);
+    }
+  }
+
+  function bindRecap() {
+    $('newRecap').onclick=e=>run(e.currentTarget,()=>editRecap(null));
+    $('rcProduct').onchange=()=>recapProduct();
+    $('rcLane').onchange=()=>recapLanes();
+    $('rcDest').onchange=recapHint;
+    $('rcSchedule').onchange=()=>$('rcTime').disabled=!$('rcSchedule').checked;
+    $('recapForm').onsubmit=e=>{
+      e.preventDefault();
+      run($('rcSave'),async()=>{
+        const lane=$('rcLane').value,dest=recapTargets.find(v=>v.id===$('rcDest').value);
+        if (lane && !dest) throw new Error('请选择发布模板。');
+        const t=await api('/templates',{id:recapEdit?.id, version:recapEdit?.version, name:$('rcName').value.trim(),
+          style:'story_recap', catalog:isMoboRecap()?'moboreels':'dramawave', product_id:Number($('rcProduct').value),
+          free_only:true,distribution:'total',mode:'independent',languages:['en'],intake:'auto',enabled:$('rcEnabled').checked,
+          min_seconds:Number($('rcMin').value),max_seconds:Number($('rcMax').value),
+          recut:{daily:Number($('rcLimit').value),scheduled:$('rcSchedule').checked,time:$('rcTime').value||'11:30',
+            channel:lane,template:dest?.id||''},destination_version:dest?.version});
+        $('recap').close();
+        await loadData();
+        toast('解说模板已保存。入库后 · '+recapDestination(t));
+      });
+    };
+    $('rqFind').oninput=()=>{
+      const term=$('rqFind').value.trim().toLowerCase();
+      for(const label of $('rqList').querySelectorAll('label')) label.hidden=!label.textContent.toLowerCase().includes(term);
+    };
+    $('rqList').onchange=recapCount;
+    for (const id of ['rqDefault','rqClear']) $(id).onclick=()=>{
+      $('rqList').querySelectorAll('input').forEach(v=>v.checked=id==='rqDefault'&&!!previewRecap.res.items[v.dataset.i].count);
+      recapCount();
+    };
+    $('rqStart').onclick=()=>run($('rqStart'),async()=>{
+      const {t,res}=previewRecap;
+      const items=[...$('rqList').querySelectorAll('input:checked')].map(v=>({key:res.items[v.dataset.i].key,count:1}));
+      if (!items.length) throw new Error('请勾选至少一部剧。');
+      await submit({name:t.name,request:{token:res.token,operation_id:crypto.randomUUID(),items}});
+    });
+  }
+
   function bindTemplates() {
+    bindRecap();
     bindCuts();
     $('create').onclick = e => run(e.currentTarget, ()=>editTemplate(null, false));
     $('entries').onclick = e => {
@@ -993,6 +1166,8 @@
       if (!t || t.daily) return;
       const action = button.dataset.action;
       if (action === 'order') return openOrder(t);
+      if (t.style === 'story_recap') return run(button, () => action === 'selectRecap' ?
+        selectRecap(t) : editRecap(t, action === 'copy'));
       run(button, async () => {
         if (action === 'toggle') {
           await api('/templates', {...t, enabled: !t.enabled});
