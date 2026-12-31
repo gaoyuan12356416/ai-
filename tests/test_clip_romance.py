@@ -107,6 +107,27 @@ class RomanceTest(unittest.TestCase):
             still = dict(row, reason="她碰了碰他的领带，他微笑着看她。")
             self.assertIsNone(dw.opening(None, None, self.asset, still, 64, 300))
 
+    def test_early_reciprocal_action_can_lead_the_next_cleared_episode(self):
+        self.cfg.update(min_seconds=60, max_seconds=145)
+        self.src = self.src[:3]
+        self.add(1, 4800, score=4)
+        early = self.screens["1"]["hooks"][0]
+        early.update(movement="draw", reason="她抓住他衬衫衣襟并向两侧拉开，他搂住她的腰并低头靠近。")
+        self.assertEqual("draw", dw.movement(early))
+        self.add(2, 30000, score=5, beat="sustained")
+        unit, ref = self.plan(count=1)[0]
+        self.assertEqual("1", unit["clips"][0]["source_id"])
+        self.assertEqual("LATER", unit["composition"]["cues"][0]["text"])
+        self.assertEqual([2, 0], ref["body_frames"][0][:2])
+        self.screens["2"]["hooks"].clear()
+        early["reviewed"] = False
+        self.assertEqual([], self.plan())
+        early["reviewed"] = True
+        self.screens["2"]["body_ok"] = False
+        self.assertEqual([], self.plan())
+        self.src.pop(1)
+        self.assertEqual([], self.plan())
+
     def test_close_events_make_three_distinct_stories_and_legacy_stamp_stays_used(self):
         self.add(19, 40000)
         self.add(19, 65000, beat="interrupted")

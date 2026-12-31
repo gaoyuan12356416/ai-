@@ -45,7 +45,7 @@ def inspect_episode(rt, actor, source, style, instructions, select):
     prompt = instructions + runtime.packed(dict(cells=count, frame_interval_ms=step, evidence=evidence))
     key = story_scenes.digest(prompt, story_scenes.model_config(), asset["sha256"], duration)
     if style == STYLE:
-        key = story_scenes.digest(key, DETAIL_PROMPT, ACTION.pattern, "motion-2")
+        key = story_scenes.digest(key, DETAIL_PROMPT, ACTION.pattern, SHIFT.pattern, DRAW.pattern)
     saved = story_receipts.cached(rt, actor, style, key)
     if saved is not None:
         return saved
@@ -179,8 +179,8 @@ SHIFT = re.compile(
 )
 DRAW = re.compile(
     r"拉近|拉向|揽入|拉回|拽近|勾近|揽近|拽向|拉到身前|贴近.{0,4}颈|(?:吻|贴|埋|靠|转向|抚).{0,5}(?:颈侧|脖颈|颈窝|肩头|锁骨|耳侧)"
-    r"|手.{0,6}(?:腰|背|肩|颈).{0,4}(?:滑|移|沿)|(?:扯|拉|攥|拽|松开|解开|掀起).{0,6}(?:衣领|外套|上衣|领带|领口|毛衣)"
-    r"|(?:衣领|领口|领带|外套|腰带).{0,10}(?:牵拉|拉扯|扯向|拽向|牵引|往回拉|拉到|拉至|拉过|拉开|扯开)"
+    r"|手.{0,6}(?:腰|背|肩|颈).{0,4}(?:滑|移|沿)|(?:扯|拉|攥|拽|松开|解开|掀起).{0,6}(?:衣领|衣襟|外套|上衣|领带|领口|毛衣)"
+    r"|(?:衣领|衣襟|领口|领带|外套|腰带).{0,10}(?:牵拉|拉扯|扯向|拽向|牵引|往回拉|拉到|拉至|拉过|拉开|扯开)"
     r"|(?:环腰|揽腰|搂腰|搂住.{0,3}腰).{0,6}(?:贴近|贴紧|收紧|靠近)"
 )
 
@@ -392,6 +392,12 @@ def windows(sources, original, clock, events, config, preferred):
         lead = min(30 * 30, low // 5)
         latest = 0 if later else position - lead
         if latest < 0:
+            # A strong event right at the start cannot be used as a flashback.
+            # Resume at the very next cleared episode in this continuous run.
+            if (ep == first_ep and len(original) > 1 and opener.get("reviewed")
+                    and movement(opener) != "kiss" and offsets[-1] - offsets[1] >= low):
+                next_clock = clock + story_long.frame(sources[0]["duration_ms"])
+                yield from windows(sources[1:], original[1:], next_clock, [(at, opener, stamp)], config, preferred)
             continue
         for j in range(len(original)):
             if offsets[j] >= latest + high:
