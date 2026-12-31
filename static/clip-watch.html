@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>三榜素材预览 · 剪辑后台</title>
+<style>
+:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:#162f36;background:#f4f7f7;font-variant-numeric:tabular-nums;--accent:#006856;--muted:#526a70;--rule:#dce6e6}
+*{box-sizing:border-box}
+body{margin:0}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;white-space:nowrap;border-radius:7px}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #33b995;outline-offset:2px}
+button:hover{background:#e3efeb}
+button:disabled{cursor:default;opacity:.5}
+button,header a{transition:background .15s}
+main,header{width:min(1150px,94%);margin:0 auto}
+header{margin:30px auto 18px}
+.meta,.toolbar,.filters,.actions,.line,.legend,.titlebar{display:flex;align-items:center;gap:10px}
+.meta,.legend,.titlebar,.toolbar{justify-content:space-between}
+.meta{font-size:13px;color:var(--muted);font-weight:600;letter-spacing:.4px}
+.titlebar{align-items:end;flex-wrap:wrap;margin:18px 0 6px}
+h1{font-size:29px;letter-spacing:-.5px;margin:0;color:#113d3b}
+h1 small{font-size:16px;color:#3d6264;letter-spacing:0;margin-left:14px;font-weight:500}
+#search{border:1px solid #ccdad9;padding:10px 14px;border-radius:8px;min-width:244px;background:white;font-size:14px}
+p{font-size:13px;color:var(--muted);line-height:1.8;margin:7px 0}
+.toolbar{padding:11px 0 9px;background:#f4f7f7;position:sticky;top:0;z-index:1;flex-wrap:wrap;box-shadow:0 4px 8px -8px #324f4b66}
+.filters,.actions{gap:5px;flex-wrap:wrap}
+.tab,.actions button{font-size:14px;font-weight:600;padding:10px 13px}
+.tab small{font-weight:500;margin-left:7px;opacity:.85}
+.tab.on{color:#00604b;background:#d1eee4}
+.actions button{color:#005e4d;border:1px solid #bad4cb;background:#fff}
+.actions #copyAll{background:var(--accent);border-color:var(--accent);color:white}
+.actions button:hover,.actions #copyAll:hover{background:#094c41;color:white}
+.legend{font-size:12px;margin:7px 0 11px;color:var(--muted)}
+.legend b{font-weight:600;color:#32595a}
+#list,details{background:white;border:1px solid var(--rule);border-radius:13px;overflow:hidden}
+article{display:grid;grid-template-columns:70px minmax(185px,1.4fr) minmax(242px,1fr) minmax(242px,1fr);gap:14px;align-items:center;padding:17px 21px}
+article+article,li{border-top:1px solid #e7eeee}
+article:hover{background:#fbfdfc}
+.rank{font-size:12px;text-align:center;display:inline-flex;flex-direction:column;align-items:center;gap:3px;width:58px;padding:6px 0;border-radius:8px;font-weight:500;line-height:1.25}
+.rank b{font-size:17px}
+.recommended{background:#e8f0ff;color:#2e57a2}
+.trending{background:#fbece1;color:#94440e}
+.new{background:#e5f4ef;color:#06624e}
+h2{margin:0;font-size:16px;line-height:1.36;color:#162f36;overflow-wrap:anywhere}
+.code{font:12px Consolas,monospace;color:#5c7379;margin-top:6px}
+.cut{padding-left:15px;border-left:1px solid #e4eeed}
+.line{gap:6px}
+.mid{display:flex;gap:6px;padding:4px 5px;align-items:center;font:bold 19px/1.2 Consolas,monospace;color:#006856}
+.mid svg{stroke:#45847b;stroke-width:1.5;fill:none}
+.variant{font-size:12px;font-weight:700;background:#eef3f4;border-radius:4px;padding:3px 6px;color:#496565}
+.line a{font-size:13px;margin-left:auto;white-space:nowrap}
+.time{font-size:12px;margin-top:6px;color:var(--muted)}
+.na{color:#728883;text-align:center}
+details{margin:18px 0 8px;padding:0 21px}
+summary{font-weight:600;font-size:15px;cursor:pointer;padding:17px 0}
+ul{margin:0;padding:0}
+li{list-style:none;display:flex;align-items:center;gap:17px;padding:11px 0;font-size:14px}
+li .rank{flex-direction:row;gap:6px;justify-content:center;min-width:86px}
+li .rank b{font-size:13px}
+footer{font-size:12px;color:var(--muted);padding:14px 0 50px}
+#toast{position:fixed;bottom:26px;margin:auto;left:0;right:0;width:max-content;background:#133d36;color:white;padding:12px 22px;border-radius:10px;box-shadow:0 4px 20px #233f3755;z-index:4;font-size:14px}
+dialog{border:1px solid #bad4cb;border-radius:12px}
+dialog textarea{display:block;width:260px;height:220px;margin:12px 0;padding:12px}
+dialog button{background:#d1eee4;padding:8px 15px}
+#empty{padding:19px;text-align:center}
+[hidden]{display:none!important}
+@media(max-width:970px){.toolbar{justify-content:start;gap:8px}
+article{grid-template-columns:62px 1fr 1fr;padding:16px}
+.title{grid-column:span 2}
+.cut:nth-child(3){grid-column:2}
+.cut{padding:0;border:0}
+.line a{margin-left:6px}
+.tab,.actions button{padding:8px 11px}}
+@media(max-width:640px){header{margin-top:21px}
+.meta{font-size:11px}
+h1{font-size:23px}
+h1 small{font-size:14px;margin-left:6px}
+#search{width:100%}
+.toolbar{padding:8px 0}
+.filters,.actions{gap:3px;justify-content:space-between;width:100%}
+.tab,.actions button{padding:8px 6px;font-size:12px;flex:1}
+.tab small{margin-left:3px}
+.legend{font-size:11px;align-items:start;gap:20px}
+.legend span:last-child{text-align:right}
+article{grid-template-columns:55px 1fr;padding:16px 14px;gap:12px}
+.rank{width:52px}
+.title{grid-column:2}
+h2{font-size:15px}
+.cut,.cut:nth-child(3){grid-column:1/-1;border-top:1px dashed #dde8e7;padding:10px 2px 0}
+.line a{margin-left:auto}
+.time{margin-top:2px}
+.na{display:none}
+details{padding:0 12px}}
+@media(max-width:640px){.legend{display:block;line-height:1.65}
+.legend b{display:none}
+.legend span:last-child{text-align:left;font-size:11px}}
+.line a{display:inline-flex;align-items:center;gap:5px;border-radius:7px;background:#e5f4ef;padding:7px 10px;font-weight:600}
+.line a:hover{background:#ceede2;text-decoration:none}
+.line a:before{content:"";border-left:8px solid currentColor;border-top:5px solid transparent;border-bottom:5px solid transparent}
+#gate{padding:36px 16px;margin:50px auto;text-align:center;width:min(94%,520px);background:#fff;border:1px solid var(--rule);border-radius:14px}
+#gate h1{font-size:21px}
+#gate p{font-size:15px;margin:12px auto}
+#gate a{display:inline-block;color:white;background:var(--accent);padding:10px 18px;border-radius:7px}
+body:has(#viewer[open]){overflow:hidden}
+#viewer{width:min(94%,540px);padding:0;border:0;background:#102322;color:#fff;box-shadow:0 18px 60px #02111060;max-height:96vh;max-height:96dvh}
+#viewer::backdrop{background:#041412bd}
+#viewer button{background:#22403d;color:#fff;padding:8px 12px;line-height:1.4;font-size:14px}
+#viewer button:hover:not(:disabled){background:#32635b}
+#viewer button[aria-pressed=true]{background:#b6f2dc;color:#003d32;font-weight:700}
+.viewerHead,.viewerFoot,#editions,.viewerInfo{display:flex;gap:7px;align-items:center}
+.viewerHead,.viewerFoot{justify-content:space-between;padding:12px 15px}
+#movieTitle{color:#fff;font-size:16px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#viewer #dismiss{font-size:24px;line-height:1;width:36px;height:36px;padding:0;flex:none}
+#stage{position:relative;background:black}
+video{display:block;width:100%;height:min(68vh,780px);height:min(calc(95dvh - 195px),780px);min-height:128px;object-fit:contain}
+#mediaError{position:absolute;inset:0;background:#091212f2;display:grid;align-content:center;justify-items:center;gap:10px;font-size:14px;padding:10px;text-align:center}
+#mediaError a{color:#bbf1e1;text-decoration:underline}
+.viewerInfo{padding:10px 15px 0;justify-content:space-between;font-size:13px;color:#d2e6df;flex-wrap:wrap}
+#viewer #copyId{color:#b6f2dc;font:600 15px Consolas,monospace;background:transparent;padding:3px}
+#progress{font-variant-numeric:tabular-nums;font-size:12px;color:#b6d0cd;white-space:nowrap}
+.viewerFoot{gap:5px}
+@media(max-width:480px){
+  #viewer{width:98%;max-width:100%}
+  #viewer button{padding:8px 10px}
+  .viewerHead,.viewerFoot,.viewerInfo{padding-left:10px;padding-right:10px}
+  .viewerInfo{font-size:12px}
+  #progress{display:none}
+  #viewer #copyId{font-size:14px}
+}
+@media(max-height:480px) and (orientation:landscape){
+  #viewer{width:min(95%,830px)}
+  #viewer[open]{display:grid;grid-template-columns:minmax(150px,1fr) minmax(320px,1fr);grid-template-rows:1fr auto 1fr}
+  #stage{grid-area:1/1/4/2}
+  video{height:94vh;height:94dvh}
+  .viewerHead{align-items:flex-start}
+  .viewerFoot{align-self:end}
+  #progress{display:none}
+}
+</style>
+</head>
+<body>
+<section id="gate" role="status">
+  <h1>三榜素材预览</h1>
+  <p id="message">正在读取剪辑批次…</p>
+  <a id="gateAction" hidden></a>
+</section>
+<header hidden>
+  <div class="meta"><span id="meta"></span><a id="batchLink" target="_blank" rel="noopener noreferrer">打开剪辑批次 ↗</a></div>
+  <div class="titlebar">
+    <h1>三榜素材预览<small id="total"></small></h1>
+    <input id="search" type="search" placeholder="搜索剧名、剧目编号或素材 ID" aria-label="搜索剧名、剧目编号或素材 ID">
+  </div>
+  <p>点击“试看”在线播放，在播放器中切换同剧 A、B 版。点击素材 ID 即可复制。</p>
+</header>
+<main hidden>
+  <div class="toolbar">
+    <div class="filters"></div>
+    <div class="actions">
+      <button data-copy="A">复制 A 版</button>
+      <button data-copy="B">复制 B 版</button>
+      <button data-copy="all" id="copyAll">复制全部 ID</button>
+    </div>
+  </div>
+  <div class="legend"><b id="count"></b><span>批量复制仅含当前结果，每行一个 ID</span></div>
+  <div id="list"><p id="empty" hidden>没有符合条件的素材，请更换关键词或榜单。</p></div>
+  <footer>只显示本批次已入库的素材。试看和复制不会触发发布。</footer>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="manual"><b>请复制以下素材 ID</b><textarea readonly></textarea><button>关闭</button></dialog>
+<dialog id="viewer" aria-labelledby="movieTitle">
+  <div class="viewerHead">
+    <h2 id="movieTitle"></h2>
+    <button id="dismiss" aria-label="关闭预览" autofocus>×</button>
+  </div>
+  <div id="stage">
+    <video controls playsinline preload="metadata" controlslist="nodownload" aria-label="素材预览"></video>
+    <div id="mediaError" role="alert" hidden>
+      <span>暂时无法播放，请重试或重新登录剪辑后台。</span>
+      <button id="retry">重新加载</button><a id="signIn">重新登录</a>
+    </div>
+  </div>
+  <div class="viewerInfo"><button id="copyId" title="复制素材 ID"></button><span id="cutInfo"></span></div>
+  <div class="viewerFoot">
+    <button id="previous">上一条</button>
+    <div id="editions" aria-label="同剧版本"></div>
+    <span id="progress"></span>
+    <button id="next">下一条</button>
+  </div>
+</dialog>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s));
+let board="all",timer;
+function matches(ver){return all('article:not([hidden]) .mid').filter(el=>ver==='all'||el.dataset.cut===ver).map(el=>el.dataset.id)}
+function show(){
+ const q=$('#search').value.trim().toLowerCase();
+ const list=all('article');
+ list.forEach(row=>row.hidden=(board!=='all'&&row.dataset.board!==board)||!row.textContent.toLowerCase().includes(q));
+ let count=list.filter(row=>!row.hidden).length,n=matches('all').length;
+ $('#empty').hidden=count!==0;
+ $('#count').textContent=count+' 部 · '+n+' 条';
+ $('#copyAll').textContent='复制 '+n+' 条 ID';
+ all('[data-copy]').forEach(btn=>btn.disabled=matches(btn.dataset.copy).length===0);
+}
+async function copy(ids){
+ if(!ids.length)return;
+ const value=ids.join('\n');
+ try{ await navigator.clipboard.writeText(value); }
+ catch{
+   const d=$('#manual'),area=$('#manual textarea');
+   area.value=value; d.showModal(); area.select();
+   let done=false;
+   try{done=document.execCommand('copy')}catch{}
+   if(!done)return;
+   d.close();
+ }
+ const toast=$('#toast');clearTimeout(timer);
+ toast.textContent=ids.length===1?'已复制 '+ids[0]:'已复制 '+ids.length+' 个素材 ID';
+ toast.hidden=false;timer=setTimeout(()=>toast.hidden=true,1900);
+}
+const params = new URLSearchParams(location.search);
+const batch = params.get('batch');
+const boardNames = {recommended:'推荐榜', trending:'趋势榜', new:'新剧榜'};
+const films = new Map();
+const viewer = $('#viewer'), video = $('video');
+let active = null;
+
+function element(tag, className, label) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (label != null) node.textContent = label;
+  return node;
+}
+
+function viewUrl(id) {
+  const url = new URL(location.pathname, location.origin);
+  url.searchParams.set('batch', batch);
+  if (id) url.searchParams.set('id', id);
+  return url.pathname + url.search;
+}
+
+function loginUrl() {
+  return '/api/auth/feishu/login?next=' + encodeURIComponent(location.pathname + location.search);
+}
+
+function gate(message, label, href) {
+  $('#message').textContent = message;
+  const a = $('#gateAction');
+  a.textContent = label;
+  a.href = href;
+  a.hidden = false;
+}
+
+function describe(o) {
+  const secs = Math.round(o.duration_ms / 1000);
+  const parts = [Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0')];
+  const hook = /前置\s*·\s*第(\d+)集/.exec(o.segments);
+  if (hook) parts.push('第 ' + hook[1] + ' 集爆点');
+  const frames = o.body_frames;
+  if (frames?.length) parts.push('正文 ' + frames[0][0] + '–' + frames[frames.length - 1][0] + ' 集');
+  return parts.join(' · ');
+}
+
+function addCut(article, output, index, title, siblings) {
+  const id = String(output.material_id);
+  const edition = String.fromCharCode(65 + index);
+  const info = describe(output);
+  const item = {id, title, edition, info, siblings, src:'/api/clip-batches/media/' + output.id};
+  films.set(id, item);
+  siblings.push(item);
+  const cut = element('div', 'cut'), line = element('div', 'line');
+  const copyButton = element('button', 'mid', id);
+  copyButton.dataset.id = id;
+  copyButton.dataset.cut = edition;
+  copyButton.title = '复制素材 ID ' + id;
+  copyButton.onclick = () => copy([id]);
+  const play = element('a', '', '试看');
+  play.href = viewUrl(id);
+  play.setAttribute('aria-label', '试看 ' + title + ' ' + edition + ' 版 ' + id);
+  play.onclick = event => {
+    if (event.ctrlKey || event.shiftKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    watch(item);
+  };
+  line.append(element('span', 'variant', edition), copyButton, play);
+  cut.append(line, element('div', 'time', info));
+  article.append(cut);
+}
+
+function render(data) {
+  const rows = document.createDocumentFragment();
+  const tabs = $('.filters');
+  const counts = {all:0};
+  const boards = Object.keys(boardNames);
+  for (const key of boards) {
+    const targets = data.targets.filter(t => boards.find(k => t.ranks?.[k]) === key)
+      .sort((a,b) => a.ranks[key] - b.ranks[key]);
+    counts[key] = 0;
+    for (const target of targets) {
+      const outputs = (target.outputs || []).filter(o => o.status === 'ready' && o.intake === 'stored'
+        && /^\d+$/.test(o.material_id) && /^at_[a-f0-9]{32}$/.test(o.id));
+      if (!outputs.length) continue;
+      const row = element('article');
+      row.dataset.board = key;
+      const rank = element('div', 'rank ' + key, boardNames[key]);
+      rank.append(element('b', '', String(target.ranks[key]).padStart(2, '0')));
+      const title = element('div', 'title');
+      title.append(element('h2', '', target.title), element('div', 'code', target.input_id));
+      row.append(rank, title);
+      const siblings = [];
+      outputs.forEach((o,i) => addCut(row, o, i, target.title, siblings));
+      rows.append(row);
+      counts[key] += outputs.length;
+      counts.all += outputs.length;
+    }
+  }
+  if (!films.size) return gate('本批次还没有可预览的三榜素材。', '查看剪辑批次', $('#batchLink').href);
+  for (const [key,n] of Object.entries(counts)) {
+    const tab = element('button', key === 'all' ? 'tab on' : 'tab', boardNames[key] || '全部');
+    tab.setAttribute('aria-pressed', String(key === 'all'));
+    tab.dataset.board = key;
+    tab.append(element('small', '', n));
+    tab.onclick = () => {
+      board = key;
+      for (const b of all('.tab')) {
+        b.classList.toggle('on', b === tab);
+        b.setAttribute('aria-pressed', String(b === tab));
+      }
+      show();
+    };
+    tabs.append(tab);
+  }
+  $('#total').textContent = rows.childElementCount + ' 部剧 · ' + counts.all + ' 条';
+  const date = String(data.created_at || '').slice(0,10).replaceAll('-', '.');
+  const language = data.targets.every(t => t.language === 'en') ? ' · 英语' : '';
+  $('#meta').textContent = '社媒素材　/　' + date + language;
+  $('#list').prepend(rows);
+  $('#gate').hidden = true;
+  $('header').hidden = $('main').hidden = false;
+  show();
+  const id = params.get('id');
+  if (films.has(id)) watch(films.get(id));
+  else if (id) $('header p').textContent = '此素材不在当前可预览的清单内，请从下方选择。';
+}
+
+function watch(item) {
+  active = item;
+  history.replaceState(null, '', viewUrl(item.id));
+  $('#signIn').href = loginUrl();
+  $('#movieTitle').textContent = item.title;
+  $('#cutInfo').textContent = item.info;
+  $('#copyId').textContent = 'ID ' + item.id;
+  $('#editions').replaceChildren(...item.siblings.map(sibling => {
+    const button = element('button', '', sibling.edition + ' 版');
+    button.setAttribute('aria-pressed', String(sibling === item));
+    button.onclick = () => { if (sibling !== active) watch(sibling); };
+    return button;
+  }));
+  const ids = matches('all'), index = ids.indexOf(item.id);
+  $('#progress').textContent = (index + 1) + ' / ' + ids.length;
+  $('#previous').disabled = index < 1;
+  $('#next').disabled = index + 1 >= ids.length;
+  $('#previous').onclick = () => watch(films.get(ids[index - 1]));
+  $('#next').onclick = () => watch(films.get(ids[index + 1]));
+  if (!viewer.open) viewer.showModal();
+  $('#mediaError').hidden = true;
+  video.src = item.src;
+  video.play().catch(error => {
+    // A direct link may open in a tab before the browser allows audio.
+    if (active === item && error.name === 'NotAllowedError') {
+      video.muted = true;
+      video.play().catch(() => {}); // Native controls remain usable.
+    }
+  });
+}
+
+$('#dismiss').onclick = () => viewer.close();
+viewer.onclick = e => {
+  if (e.target !== viewer) return;
+  const r = viewer.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) viewer.close();
+};
+viewer.onclose = () => {
+  active = null;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  history.replaceState(null, '', viewUrl());
+};
+video.onerror = () => { if (active && video.error) $('#mediaError').hidden = false; };
+$('#retry').onclick = () => watch(active);
+$('#copyId').onclick = async () => {
+  const item = active;
+  await copy([item.id]);
+  if (active === item && !$('#manual').open) $('#copyId').textContent = '已复制 ' + item.id;
+};
+$('#manual button').onclick = () => $('#manual').close();
+all('[data-copy]').forEach(btn => btn.onclick = () => copy(matches(btn.dataset.copy)));
+$('#search').oninput = show;
+
+async function load() {
+  if (!/^cb_[a-f0-9]{32}$/.test(batch)) {
+    return gate('请从素材清单打开有效的预览链接。', '打开剪辑后台', '/clip-batches.html');
+  }
+  $('#batchLink').href = '/clip-batches.html#task/' + batch;
+  try {
+    const res = await fetch('/api/clip-batches/batches/' + batch, {
+      credentials:'same-origin', cache:'no-store', headers:{Accept:'application/json'}
+    });
+    if (res.status === 401) return gate('请登录剪辑后台，登录后会返回当前预览。', '飞书登录', loginUrl());
+    if (res.status === 403 || res.status === 404) {
+      return gate('当前账号无法查看此批次，或批次不存在。', '打开剪辑后台', '/clip-batches.html');
+    }
+    if (!res.ok) throw new Error('batch');
+    const data = await res.json();
+    if (data.id !== batch || !Array.isArray(data.targets)) throw new Error('format');
+    render(data);
+  } catch {
+    gate('暂时未能读取素材清单，请重试。', '重新加载', location.href);
+  }
+}
+load();
+</script>
+</body>
+</html>
