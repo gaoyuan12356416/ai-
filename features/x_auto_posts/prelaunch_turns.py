@@ -1,4 +1,4 @@
-"""Keep a first selection turn available for today's unbound prelaunch slots.
+"""Share selection turns between prelaunch, due manual work and rechecks.
 
 Run in the claim transaction. This only orders already-admissible work. No
 release, entitlement, reservation, account or receipt checks are replaced.
@@ -13,10 +13,12 @@ NEW = 9_000_000_000_003
 def preferred(conn, current_dt):
     # Alternate with the unmodified ordering. Receipt/prepare turns do not reset
     # the cursor. All runners and process restarts share committed audit events.
-    last = conn.execute("""SELECT from_status FROM
-        (SELECT id,from_status,event_type FROM x_auto_event ORDER BY id DESC LIMIT 256)
-        WHERE event_type='task_claimed_selection' ORDER BY id DESC LIMIT 1""").fetchone()
-    if last and last[0] == "pending":
+    last = conn.execute("""SELECT e.from_status,t.trigger_priority FROM
+        (SELECT id,task_id,from_status,event_type FROM x_auto_event ORDER BY id DESC LIMIT 256) e
+        JOIN x_auto_task t ON t.id=e.task_id
+        WHERE e.event_type='task_claimed_selection' ORDER BY e.id DESC LIMIT 1""").fetchone()
+    # Manual first selections use the ordinary turn, not a prelaunch turn.
+    if last and last[0] == "pending" and last[1] == 1:
         return ()
     day = daily.local_day(current_dt)
     rows = conn.execute("""SELECT r.id,r.blacklist_snapshot_json
@@ -73,9 +75,35 @@ def next_language(choices, counts, recent):
     return min(choices, key=rank)[0]
 
 
-def order(turn):
-    if not turn:
+def ordinary_order(conn, current):
+    # Automatic rechecks precede all pending work in the original status
+    # ordering. With a continuous retry backlog, share those turns with due
+    # manual requests. Only committed selection claims advance this cursor.
+    if not conn.execute("""SELECT 1 FROM x_auto_task WHERE status='pending'
+            AND trigger_priority=0 AND scheduled_at_utc<=? LIMIT 1""", (current,)).fetchone():
         return '', ()
+    last = conn.execute("""SELECT t.trigger_priority FROM (
+            SELECT id,task_id,from_status,event_type FROM x_auto_event ORDER BY id DESC LIMIT 256
+        ) e JOIN x_auto_task t ON t.id=e.task_id
+        WHERE e.event_type='task_claimed_selection' AND (
+            (e.from_status='pending' AND t.trigger_priority=0) OR
+            (e.from_status='retry_wait' AND t.trigger_priority=1))
+        ORDER BY e.id DESC LIMIT 1""").fetchone()
+    if last and last[0] == 0:
+        return '', ()
+    return ("""CASE
+        WHEN status NOT IN ('pending','retry_wait') OR
+             (status='retry_wait' AND (claim_phase<>'selection' OR trigger_priority=0
+              OR material_id<>'' OR execution_queue_id IS NOT NULL OR unknown_outcome=1)) THEN 0
+        WHEN status='pending' AND trigger_priority=0 AND scheduled_at_utc<=?
+             AND selected_at_utc='' AND material_id='' AND execution_queue_id IS NULL
+             AND unknown_outcome=0 THEN 1
+        ELSE 2 END, """, (current,))
+
+
+def order(turn, conn, current):
+    if not turn:
+        return ordinary_order(conn, current)
     runs, language = turn
     marks = ','.join('?' for _ in runs)
     # Existing receipt alternation stays first, followed by bound and recovery

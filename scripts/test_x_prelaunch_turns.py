@@ -90,6 +90,54 @@ class Turns(unittest.TestCase):
             c.execute("UPDATE x_auto_task SET next_attempt_at_utc='2026-08-12T00:00:00+00:00' WHERE status='retry_wait'")
         self.assertIsNone(self.claim())
 
+    def manual(self, n=2, *, keep_fresh=False):
+        # Separate manual run with the same template. Original prelaunch
+        # inventory, retries and future release dates remain unchanged.
+        with self.store._transaction() as c:
+            if not keep_fresh:
+                c.execute("UPDATE x_auto_task SET status='canceled' WHERE status='pending'")
+            c.execute("""INSERT INTO x_auto_run
+                (run_key,template_id,template_version,config_sha256,trigger_type,
+                 scheduled_at_utc,shanghai_date,publish_time,status,
+                 created_by_user_id,created_by_name,created_at,updated_at)
+                SELECT 'manual-test',template_id,template_version,config_sha256,'manual',
+                 scheduled_at_utc,shanghai_date,publish_time,'queued',
+                 created_by_user_id,created_by_name,created_at,updated_at FROM x_auto_run LIMIT 1""")
+            run = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+            for index in range(n):
+                c.execute("""INSERT INTO x_auto_task(run_id,template_id,template_version,
+                    account_id,trigger_priority,scheduled_at_utc,language,created_at,updated_at)
+                    SELECT ?,template_id,template_version,?,0,?,'en',created_at,updated_at
+                    FROM x_auto_task LIMIT 1""", (run, str(index+100), self.now.isoformat()))
+            return [r[0] for r in c.execute("SELECT id FROM x_auto_task WHERE run_id=? ORDER BY id", (run,))]
+
+    def test_due_manual_and_selection_rechecks_take_turns(self):
+        a,b = self.manual()
+        self.assertEqual([self.claim().task.id for _ in range(4)], [a,self.ids[0],b,self.ids[1]])
+
+    def test_keep_prelaunch_and_recheck_opportunities(self):
+        a,b = self.manual(keep_fresh=True)
+        self.assertEqual([self.claim().task.id for _ in range(6)],
+                         [self.ids[3], a, self.ids[2], self.ids[0], b, self.ids[1]])
+
+    def test_no_manual_promotion_through_future_time_or_guard(self):
+        a,b = self.manual()
+        with self.store._transaction() as c:
+            c.execute("UPDATE x_auto_task SET scheduled_at_utc='2026-08-12T00:00:00+00:00' WHERE id=?", (a,))
+        self.assertEqual(self.claim(candidate_guard=lambda i:i!=b).task.id, self.ids[0])
+        self.assertEqual(self.claim().task.id, b)
+        self.assertEqual(self.claim().task.id, self.ids[1])
+        self.assertIsNone(self.claim())
+
+    def test_bound_prepare_and_receipt_stay_ahead_of_manual(self):
+        a, = self.manual(1)
+        with self.store._transaction() as c:
+            c.execute("UPDATE x_auto_task SET claim_phase='reconcile',unknown_outcome=1 WHERE id=?", (self.ids[0],))
+            c.execute("UPDATE x_auto_task SET claim_phase='prepare',material_id='35' WHERE id=?", (self.ids[1],))
+        self.assertEqual(self.claim().claim_phase, 'reconcile')
+        self.assertEqual(self.claim().claim_phase, 'prepare')
+        self.assertEqual(self.claim().task.id, a)
+
 
 if __name__ == '__main__':
     unittest.main()

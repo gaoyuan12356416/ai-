@@ -2548,7 +2548,7 @@ class XAutoPostStore:
                     )
                     from . import prelaunch_accounts, prelaunch_turns
                     fresh_turn = prelaunch_turns.preferred(conn, current_dt)
-                    turn_order, turn_args = prelaunch_turns.order(fresh_turn)
+                    turn_order, turn_args = prelaunch_turns.order(fresh_turn, conn, current)
                     account_order, account_args = prelaunch_accounts.order(
                         conn, prelaunch_turns.NEW, target_daily.local_day(current_dt), current_dt)
                     fairness_order += account_order + turn_order
