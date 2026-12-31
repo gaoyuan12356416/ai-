@@ -59,7 +59,7 @@ def switch(folder, action):
     assert LINK.resolve() == Path('/proc', pid, 'cwd').resolve() == old
     before, after = (folder / (action + '-schedulers-' + when + '.json') for when in ('before', 'after'))
     run(sys.executable, HEALTH, 'snapshot', '--lane', 'fb', '--output', before)
-    assert json.loads(before.read_text())['ok'], 'inspect scheduler baseline'
+    run(sys.executable, HEALTH, 'check', '--lane', 'fb', '--output', folder / (action + '-health-before.json'))
     # Avoid gating incoming connections during a long plan. The existing helper
     # gates only FB requests and confirms idle handler stacks before restart.
     deadline = time.monotonic() + 300
