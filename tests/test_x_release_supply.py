@@ -128,3 +128,58 @@ class Allocation(TestCase):
                 selection_snapshot=first.selection,series_code='S-C2')
         self.assertEqual(failure.exception.code,'x_dw_coverage_changed')
         self.assertIsNone(self.store.get_task_reservation(task.id))
+
+    def test_four_runs_share_one_hold_and_keep_the_existing_binding(self):
+        original = self.store.get_task(self.tasks[0].id)
+        other = [self.run_slot('peer-'+str(i),'auto') for i in range(3)]
+        extra = [self.task(run,str(103+i)) for i,run in enumerate(other)]
+        self.source.materials['C1'].extend(material(str(i),'C1') for i in (103,104,105))
+        for left, (run,task) in enumerate([(self.run,self.tasks[-1]), (other[0],extra[0]),
+                                          (other[1],extra[1]), (self.run,self.tasks[1])]):
+            self.choose(run,task)
+            snapshot = self.store.get_task(task.id).selection['release_coverage']
+            self.assertEqual((snapshot['shared_slots'],snapshot['held_slots']), (5-left,1))
+            self.assertFalse(snapshot['final_hour_fallback'])
+        with self.assertRaises(coverage.WaitForRelease):
+            self.choose(other[-1],extra[-1])
+        self.source.materials['C2'] = [material('201','C2')]
+        self.choose(other[-1],extra[-1])
+        self.assertEqual(self.store.get_task(extra[-1].id).material_id,'201')
+        self.assertEqual(self.store.get_task(original.id), original)
+
+    def test_last_spare_disappears_between_ranking_and_grant(self):
+        self.choose(self.run,self.tasks[1])
+        previous = self.store.get_task(self.tasks[1].id)
+        with self.assertRaises(dw.fixture.XAutoPostStoreError) as changed:
+            self.store.reserve_material(self.tasks[-1].id,material_id='103',content_id='C1',
+                selection_snapshot=previous.selection,series_code='S-C1')
+        self.assertEqual(changed.exception.code,'x_dw_coverage_changed')
+        self.assertIsNone(self.store.get_task_reservation(self.tasks[-1].id))
+
+    def test_other_language_manual_and_receipt_slots_cannot_fund_a_repeat(self):
+        manual = self.run_slot('foreign','manual')
+        self.task(manual,'107')
+        with self.store._transaction() as c:
+            c.execute("UPDATE x_auto_task SET language='ja' WHERE id=?", (self.tasks[-1].id,))
+        with self.assertRaises(coverage.WaitForRelease):
+            self.choose(self.run,self.tasks[1])
+        with self.store._transaction() as c:
+            c.execute("UPDATE x_auto_task SET language='en',status='retry_wait',claim_phase='reconcile' "
+                      "WHERE id=?", (self.tasks[-1].id,))
+        with self.assertRaises(coverage.WaitForRelease):
+            self.choose(self.run,self.tasks[1])
+
+    def test_same_content_at_another_release_still_needs_coverage(self):
+        with self.store._reader() as c:
+            done, prior, free = accounts.shared_slots(c, self.run.id,'en',{'C1':self.anchor+9000})
+        self.assertEqual((done,prior,free), (set(),set(),[t.id for t in self.tasks[1:]]))
+
+    def test_hold_repeats_before_first_turn_of_a_later_account(self):
+        other = self.run_slot('other-batch','auto')
+        repeat = self.task(other,'100')
+        empty = self.task(other,'103')
+        with self.store._reader() as c:
+            done, prior, free = accounts.shared_slots(c,other.id,'en',{'C1':self.anchor+7200})
+        self.assertEqual((done,prior,free[-1]),(set(),{'C1'},repeat.id))
+        self.choose(other,empty)
+        self.assertEqual(self.store.get_task(empty.id).material_id,'102')

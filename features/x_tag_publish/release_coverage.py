@@ -1,4 +1,4 @@
-"""Cover new DramaWave IDs before using the same run's spare slots for repeats."""
+"""Cover new DramaWave IDs before using spare slots for repeats."""
 from datetime import datetime, timedelta, timezone
 
 from features.x_auto_posts.repositories import canonical_language
@@ -112,25 +112,26 @@ def ordered(store, request, ranked, rows, blocked, context):
         wanted = {cid: at for cid, at in wanted.items() if at > now}
     with store._reader() as conn:
         if all_slots:
-            from features.x_auto_posts.prelaunch_accounts import preference
+            from features.x_auto_posts.prelaunch_accounts import preference, shared_slots
             priority = preference(conn, request, run.shanghai_date)
-        peers = conn.execute("""
-            SELECT id,language,status,content_id FROM x_auto_task WHERE run_id=?
-            ORDER BY id""", (request.run_id,)).fetchall()
-        prior = {r[0] for r in conn.execute("""
-            SELECT DISTINCT t.content_id FROM x_auto_run cur
-            JOIN x_auto_run r ON r.template_id=cur.template_id AND r.shanghai_date=cur.shanghai_date
-            JOIN x_auto_task t ON t.run_id=r.id
-            WHERE cur.id=? AND r.id<>cur.id AND r.trigger_type='auto'
-              AND t.content_id<>'' AND t.status NOT IN ('failed','canceled','skipped','no_candidate')
-            """, (request.run_id,))}
-    done = {cid for _,_,status,cid in peers if cid and status not in
-            ('failed','canceled','skipped','no_candidate')}
-    free = [tid for tid,lang,status,cid in peers if not cid and lang and
-            status in ('pending','selecting','retry_wait') and canonical_language(lang) == language]
+            done, prior, free = shared_slots(conn, request.run_id, language, wanted)
+        else:
+            peers = conn.execute("""
+                SELECT id,language,status,content_id FROM x_auto_task WHERE run_id=?
+                ORDER BY id""", (request.run_id,)).fetchall()
+            prior = {r[0] for r in conn.execute("""
+                SELECT DISTINCT t.content_id FROM x_auto_run cur
+                JOIN x_auto_run r ON r.template_id=cur.template_id AND r.shanghai_date=cur.shanghai_date
+                JOIN x_auto_task t ON t.run_id=r.id
+                WHERE cur.id=? AND r.id<>cur.id AND r.trigger_type='auto'
+                  AND t.content_id<>'' AND t.status NOT IN ('failed','canceled','skipped','no_candidate')
+                """, (request.run_id,))}
+            done = {cid for _,_,status,cid in peers if cid and status not in
+                    ('failed','canceled','skipped','no_candidate')}
+            free = [tid for tid,lang,status,cid in peers if not cid and lang and
+                    status in ('pending','selecting','retry_wait') and canonical_language(lang) == language]
     missing = wanted.keys() - done
     active = {cid for cid in missing if now < wanted[cid] + DAY}
-    reserved = bool(active) and request.task_id in free[-len(active):]
     # When there are fewer accounts than dramas, the second run should
     # keep its last slots for IDs that have not had a single chance today.
     new_today = active - prior
@@ -139,7 +140,10 @@ def ordered(store, request, ranked, rows, blocked, context):
                                catalog_ids=sorted(wanted), missing=sorted(missing),
                                new_today=sorted(new_today), slots_left=len(free))
     if all_slots:
-        context['coverage']['before_release'] = True
+        context['coverage'].update(before_release=True, shared_slots=len(free),
+                                   held_slots=min(len(new_today), len(free)), release_times=wanted)
+        if request.task_id not in free:
+            raise WaitForRelease(deadline, request.now, wanted, all_slots=True)
     # Preserve portrait order within a priority, including deterministic ties.
     choices = [row for row in ranked if row.content_id in wanted and
                now <= wanted[row.content_id]+DAY]
@@ -147,8 +151,9 @@ def ordered(store, request, ranked, rows, blocked, context):
     if all_slots:
         # Only an imminent protected release can yield its otherwise idle
         # slot, and only to a title with the same language and release time.
-        protected = new_today if protect_new else active if reserved else ()
-        imminent = {wanted[cid] for cid in protected if wanted[cid] - now <= FALLBACK_SECONDS}
+        # Each unseen title consumes one shared slot, regardless of how many
+        # runs are still missing it. A blank task can serve any new title.
+        imminent = {wanted[cid] for cid in new_today if wanted[cid] - now <= FALLBACK_SECONDS}
         primary, spare = [], []
         for row in choices:
             cid = row.content_id
@@ -156,8 +161,8 @@ def ordered(store, request, ranked, rows, blocked, context):
             count, defer = priority(at)
             if defer:
                 continue
-            if (reserved and cid in done) or (protect_new and cid in prior):
-                if at in imminent:
+            if protect_new and cid not in new_today:
+                if at in imminent and len(free) > sum(wanted[k] != at for k in new_today):
                     spare.append((count, row))
             else:
                 primary.append((count, row))
@@ -167,6 +172,7 @@ def ordered(store, request, ranked, rows, blocked, context):
                     already_at_release=count, final_hour_fallback=fallback)
                 yield row
     else:
+        reserved = bool(active) and request.task_id in free[-len(active):]
         for row in choices:
             if reserved and row.content_id in done:
                 break

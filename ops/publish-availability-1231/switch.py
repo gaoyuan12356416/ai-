@@ -13,9 +13,11 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 if ROOT not in (Path('/mnt/data-disk/x-manual-turns-01a2cb52'),
                 Path('/mnt/data-disk/x-manual-turns-01a2cb52/rollback-582a6cc6'),
+                Path('/mnt/data-disk/x-manual-turns-01a2cb52/rollback-56ec3301'),
                 Path('/mnt/data-disk/social-repair-20261231-01a2cae2'),
                 Path('/mnt/data-disk/social-repair-20261231-01a2cae2/fair'),
-                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/language')):
+                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/language'),
+                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/shared')):
     raise RuntimeError('run the verified script from the appropriate evidence directory')
 A = ROOT / 'evidence'
 HEALTH = '/opt/publish-scheduler-health/current/scripts/publish_scheduler_health.py'
@@ -116,6 +118,8 @@ def verify(lane):
         skip=['core.py','prelaunch_turns.py'] if lane=='x' else ['pub_native.py','supply.py','test_ttp_supply.py']
         if lane=='x' and ROOT.name=='language':
             skip=['core.py','prelaunch_accounts.py','selection.py','release_coverage.py']
+        if lane=='x' and ROOT.name=='shared':
+            skip=['core.py','prelaunch_accounts.py','release_coverage.py']
         run('diff','-qr','--exclude=__pycache__',*['--exclude='+k for k in skip],old,new)
     assert (A/('auto-before.sqlite3' if lane=='x' else 'before-release.sqlite3')).stat().st_size>0
 
@@ -138,6 +142,17 @@ def switch_x(action,folder):
             with contextlib.closing(sqlite3.connect('file:'+XDB+'?mode=ro',uri=True)) as c:
                 floor=c.execute('SELECT max(id) FROM x_auto_event').fetchone()[0]
                 (folder/'floor').write_text(str(floor))
+                if ROOT.name=='shared':
+                    c.row_factory=sqlite3.Row
+                    frozen = {str(r['id']):dict(r) for r in c.execute("""
+                        SELECT id,account_id,run_id,language,template_id,material_id,content_id,
+                               scheduled_at_utc,execution_run_id,execution_queue_id,body_sha256,
+                               selected_at_utc,reserved_at_utc,
+                               json_extract(selection_json,'$.hit_publish_timing.release_at_utc') rel,
+                               json_extract(selection_json,'$.release_coverage.shared_slots') shared
+                        FROM x_auto_task WHERE status='ready'""")}
+                    (folder/'ready.json').write_text(json.dumps(frozen,sort_keys=True))
+                    log('ready tasks at boundary',len(frozen))
             with overrides({unit:'KillMode=mixed\nTimeoutStopSec=infinity'}):
                 assert prop(unit,'KillMode')=='mixed'
                 point(link,before,after)
