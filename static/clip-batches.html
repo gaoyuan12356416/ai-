@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-selection">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-romance-editor1"></script>
+  <script defer src="/clip-batches.js?v=20261231-recap-language1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -192,7 +192,7 @@
 
   <dialog id="recap" aria-labelledby="recapTitle">
     <form id="recapForm">
-      <div class="dialog-head"><h2 id="recapTitle">英语剧情解说</h2>
+      <div class="dialog-head"><h2 id="recapTitle">剧情解说</h2>
         <button type="button" data-close aria-label="关闭" class="close">×</button></div>
       <div class="dialog-body">
         <label class="field">模板名称<input id="rcName" required maxlength="100" autocomplete="off"></label>
@@ -203,10 +203,11 @@
           <div class="meta full" id="rcSource"></div>
         </fieldset>
         <fieldset class="grid" id="rcTiming"></fieldset>
-        <fieldset class="grid"><legend>英文男声 · 旁白语速提高 15%</legend>
-          <label class="field">最短时长（秒）<input id="rcMin" type="number" min="180" max="420" required></label>
-          <label class="field">最长时长（秒）<input id="rcMax" type="number" min="180" max="420" required></label>
-          <div class="meta full">从免费集串联一条主线，画面和原声对白保持原速，英文字幕跟随旁白。每剧 1 条，检查通过后自动入库。</div>
+        <fieldset class="grid"><legend>自动配音 · 旁白语速提高 15%</legend>
+          <label class="field">最短时长（秒）<input id="rcMin" type="number" min="1" step="1" placeholder="留空不限"></label>
+          <label class="field">最长时长（秒）<input id="rcMax" type="number" min="1" step="1" placeholder="留空不限"></label>
+          <div class="meta full">旁白和字幕跟随剧集语言，按剧情视角选择男声或女声。画面和原声对白保持原速。每剧 1 条，检查通过后自动入库。</div>
+          <div class="meta full">时长可单独设置或都留空。留空时按免费集可用剧情剪辑，关联发布模板后还需满足其时长要求。</div>
         </fieldset>
         <fieldset class="grid" id="rcPublish"></fieldset>
         <label class="check"><input id="rcEnabled" type="checkbox">启用剪辑模板</label>
@@ -219,7 +220,7 @@
     <div class="dialog-head"><h2 id="rqTitle">预览选剧</h2><button type="button" data-close aria-label="关闭" class="close">×</button></div>
     <div class="dialog-body">
       <div id="rqMeta" class="stack" aria-live="polite"></div>
-      <div class="bar"><input type="search" id="rqFind" placeholder="搜索剧名或 ID" aria-label="搜索剧名或 ID">
+      <div class="bar"><input type="search" id="rqFind" placeholder="搜索剧名、语言或 ID" aria-label="搜索剧名、语言或 ID">
         <div class="actions"><button id="rqDefault" type="button">恢复自动选择</button><button id="rqClear" type="button">清空</button></div></div>
       <div class="stack" id="rqList"></div>
     </div>

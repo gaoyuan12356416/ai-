@@ -123,11 +123,24 @@ def store_audio(rt, actor, encoded):
     )
     aid = ident("ag")
     (rt.root / "audio" / (aid + ".wav")).write_bytes(raw)
+    return _record_audio(rt, actor, aid, hashlib.sha256(raw).hexdigest())
+
+
+def store_generated_audio(rt, actor, track):
+    """Move a private, locally synthesized WAV into the store without a base64 upload."""
+    setup(rt)
+    digest = hashlib.sha256()
+    with track.open("rb") as src:
+        for block in iter(lambda: src.read(1024**2), b""):
+            digest.update(block)
+    aid = ident("ag")
+    track.replace(rt.root / "audio" / (aid + ".wav"))
+    return _record_audio(rt, actor, aid, digest.hexdigest())
+
+
+def _record_audio(rt, actor, aid, digest):
     with rt.db(True) as db:
-        db.execute(
-            "INSERT INTO studio_audio VALUES(?,?,?)",
-            (aid, owner(actor), hashlib.sha256(raw).hexdigest()),
-        )
+        db.execute("INSERT INTO studio_audio VALUES(?,?,?)", (aid, owner(actor), digest))
     return aid
 
 

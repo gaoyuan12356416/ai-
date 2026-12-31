@@ -1,4 +1,4 @@
-"""English story recaps share the producer's frozen board and the publisher's receipts."""
+"""Story recaps share the producer's frozen board and the publisher's receipts."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
@@ -7,6 +7,7 @@ import sqlite3
 
 from ai_video_editing.runtime import Fault, check
 from . import recut_schedule
+from .recap_voice import PROFILES
 
 STYLE = "story_recap"
 VOICE_RATE = 1.15
@@ -20,14 +21,15 @@ def normalize(data, cfg):
     catalog = cfg["catalog"]
     check(catalog in PRODUCTS and PRODUCTS[catalog][0] == cfg["product_id"],
           "product", "剧情解说请选 MoboReels 或 DramaWave 社媒产品")
-    check(cfg["free_only"] and cfg["languages"] == ["en"] and cfg["distribution"] == "total"
+    check(cfg["free_only"] and cfg["distribution"] == "total"
           and cfg["mode"] == "independent" and cfg["intake"] == "auto",
-          "config", "英语剧情解说使用免费集，每剧独立制作，检查通过后自动入库")
+          "config", "剧情解说使用免费集，每剧独立制作，检查通过后自动入库")
     raw = data.get("recut", {})
     check(isinstance(raw, dict), "config", "请检查选剧与发布设置")
     p = dict(source=PRODUCTS[catalog][1], daily=raw.get("daily", 1))
     check(type(p["daily"]) is int and 1 <= p["daily"] <= 100, "count", "每次选剧数为 1–100 部")
-    cfg.update(recut=p, voice_rate=VOICE_RATE, default_count=1)
+    # Older editors always submitted ["en"]. The selected episode version owns the language.
+    cfg.update(recut=p, languages=[], voice_rate=VOICE_RATE, default_count=1)
 
 
 def for_target(cfg, target):
@@ -52,7 +54,7 @@ def shared_duration(cfg):
     return low, high
 
 
-def board(catalog, day, languages=("en",)):
+def board(catalog, day, languages=(), *, ranked_languages=None):
     date = day.isoformat()
     if catalog == "moboreels":
         # The existing project-2 producer verifies pagination, freshness and resource IDs.
@@ -74,18 +76,22 @@ def board(catalog, day, languages=("en",)):
     for item in sorted(json.loads(row[1])["list"], key=lambda x: x["rank"]):
         if item["date"] == date and (not wanted or code(item["language_code"]) in wanted) and 1 <= item["rank"] <= 100:
             ranks.setdefault(item["series_key"], item["rank"])
+            if ranked_languages is not None:
+                ranked_languages.setdefault(item["series_key"], code(item["language_code"]))
     return row[0], {key: [key] for key in ranks}, ranks
 
 
-def preview(store, cfg, day):
+def preview(store, cfg, day, *, scheduled=False):
+    ranked_languages = {}
+    cfg = dict(cfg, languages=[])
     try:
-        stamp, preferred, ranks = board(cfg["catalog"], day)
+        stamp, preferred, ranks = board(cfg["catalog"], day, ranked_languages=ranked_languages)
     except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
         raise Fault("ranking", "今日榜单暂不可读取，请稍后重试", 503) from exc
     check(preferred, "ranking", "今天暂无可匹配的榜单剧目", 503)
     ids = list(preferred)
     choices, used = [], set()
-    lookup = "resource" if cfg["catalog"] == "moboreels" else "drama"
+    lookup = "resource" if cfg["catalog"] == "moboreels" else "ranked_free"
     # Prioritize new stories without excluding an eligible repeat from manual selection.
     with store.db() as db:
         recent = {r[0] for r in db.execute("""SELECT DISTINCT json_extract(t.target,'$.input_id')
@@ -93,21 +99,29 @@ def preview(store, cfg, day):
             WHERE json_extract(b.config,'$.id')=? AND b.created>=? AND (t.done=0 OR EXISTS
             (SELECT 1 FROM outputs o WHERE o.target=t.id AND json_extract(o.output,'$.status')='ready'))""",
             (cfg["id"], (day - timedelta(days=7)).isoformat()))}
-    for pos in range(0, len(ids), 40):
-        keys = ids[pos:pos+40]
-        rows = store.sources._lookup(cfg["catalog"], lookup, keys, ["en"])
+    count = min(cfg["recut"]["daily"], cfg.get("max_materials", 100))
+    if scheduled:
+        ids.sort(key=lambda key: key in recent)
+    width = 20 if scheduled else 320
+    for pos in range(0, len(ids), width):
+        if scheduled and len(choices) >= count:
+            break
+        keys = ids[pos:pos+width]
+        rows = store.sources._lookup(cfg["catalog"], lookup, keys)
         for key in keys:
             variants = store.sources._versions(cfg, rows.get(key, []))
             available = [v for v in variants if not v["error"] and v["content_id"] not in used
-                         and v["language"] == "en" and v["episodes"]]
+                         and v["language"] in PROFILES and v["episodes"]
+                         and (key not in ranked_languages or v["language"] == ranked_languages[key])]
             if not available:
                 continue
-            best = min(available, key=lambda v: (v["content_id"] not in preferred[key], -len(v["episodes"])))
+            order = {cid: i for i, cid in enumerate(preferred[key])}
+            best = min(available, key=lambda v: (v["content_id"] not in order, -len(v["episodes"]),
+                                                 order.get(v["content_id"], len(order))))
             used.add(best["content_id"])
             store.sources._allocate([best], key, 0, False)
             best.update(rank=ranks.get(key), recent=key in recent)
             choices.append(best)
-    count = min(cfg["recut"]["daily"], cfg.get("max_materials", 100))
     for v in sorted(choices, key=lambda x: x["recent"])[:count]:
         v["count"] = 1
     return choices, dict(day=day.isoformat(), fetched_at=stamp, total=len(ids), available=len(choices),
@@ -117,7 +131,7 @@ def preview(store, cfg, day):
 def scheduled(store, actor, cfg, day, slot, at):
     view = store.preview(actor, {"template_id": cfg["id"], "version": cfg["version"]}, scheduled=True)
     items = [dict(key=v["key"], count=1) for v in view["items"] if v["count"]]
-    check(items and view["board_summary"]["day"] == day.isoformat(), "ranking", "今日暂无符合条件的英语免费剧", 503)
+    check(items and view["board_summary"]["day"] == day.isoformat(), "ranking", "今日暂无符合条件的免费剧", 503)
     info = dict(day=day.isoformat(), slot=slot, scheduled_at=at)
     return store.create(actor, dict(operation_id=recut_schedule.operation_id(cfg["id"], info),
                                     token=view["token"], items=items), recut=info)
