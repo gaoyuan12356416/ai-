@@ -217,6 +217,10 @@ def make_selector(native, store, spec, channel, seed, blocked=(), slot_key="", e
             ]
 
     class Selector(TwoStageSelector):
+        def select_and_reserve(self, request):
+            from .supply import select_catalog
+            return select_catalog(super().select_and_reserve, request)
+
         def _eligible_dramas(self, request, rows, *args):
             if excluded:
                 rows = [r for r in rows if r.content_id not in excluded]
@@ -266,7 +270,8 @@ def make_selector(native, store, spec, channel, seed, blocked=(), slot_key="", e
                     )
                 }
                 rows = [r for r in rows if r.material_id in recent]
-            candidates = super()._eligible_materials(request, drama, rows, *args)
+            from .supply import video_rows
+            candidates = super()._eligible_materials(request, drama, list(video_rows(rows, args[-1])), *args)
             if effects is not None:
                 candidates = effects.apply("material", candidates, args[-1], drama.content_id)
             return candidates
@@ -725,8 +730,9 @@ def promotion_executor(native, path):
                 choice = load(row["choice"])
                 at = row["scheduled_at"]
                 if choice.get("release_deferred"):
+                    from .supply import release_language
                     release = pub_launch.current_release(
-                        native.selector.source, task.content_id, task.drama_language
+                        native.selector.source, task.content_id, release_language(task)
                     )
                     if not release:
                         raise AutoPostExecutionError(
