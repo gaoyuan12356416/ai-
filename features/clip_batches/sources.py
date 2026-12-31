@@ -225,14 +225,14 @@ class Sources:
             )
         return sorted(versions, key=lambda v: (v["language"], v["content_id"]))
 
-    def _dw_materials(self, actor, ids, languages):
-        """Official video material ID -> original DramaWave series, never the edited upload."""
+    def _materials(self, actor, catalog, ids, languages):
+        """Match only authorized materials and original series in the selected catalog."""
         result = defaultdict(list)
         numeric = [i for i in ids if re.fullmatch("[1-9][0-9]{0,18}", i)]
         if not numeric:
             return result
         check(actor, "actor", "请登录后匹配素材", 403)
-        names = [literal(p["name"]) for p in self.products(actor) if p["catalog"] == "dramawave"]
+        names = [literal(p["name"]) for p in self.products(actor) if p["catalog"] == catalog]
         if not names:
             return result
         # In translated cuts from source 102 the data_source_id belongs to
@@ -245,10 +245,11 @@ class Sources:
         )
         cids = {r["cid"] for r in rows if re.fullmatch("[A-Za-z0-9_-]{1,128}", r["cid"] or "")}
         if cids:
-            originals = self._lookup("dramawave", "drama", sorted(cids), languages)
+            originals = self._lookup(catalog, "drama", sorted(cids), languages)
             for r in rows:
                 for version in originals.get(r["cid"], []):
-                    if not r["language"] or code(r["language"]) == code(version["language"]):
+                    language = version.get("language") or LANGUAGES.get(version.get("lang"))
+                    if not r["language"] or code(r["language"]) == code(language):
                         result[r["id"]].append(version)
         return result
 
@@ -315,7 +316,7 @@ class Sources:
             materials, problem = {}, ""
             if highlight and (auto or material):
                 try:
-                    materials = self._dw_materials(actor, ids, config["languages"])
+                    materials = self._materials(actor, config["catalog"], ids, config["languages"])
                 except Fault as exc:
                     problem = exc.message
             for i in ids:

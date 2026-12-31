@@ -1,4 +1,4 @@
-"""DramaWave highlights. A flash-forward must belong to the uninterrupted story that follows."""
+"""A highlight must belong to the uninterrupted story that follows."""
 
 from bisect import bisect_left, bisect_right
 from itertools import groupby
@@ -20,9 +20,11 @@ score 为整数，95到100表示第一眼即懂的强反转或高风险悬念，
 
 
 def screen(rt, actor, source):
-    if (source.get("identity") or ("",))[0] == "netshort":
-        return social.inspect_episode(rt, actor, source, "netshort_highlight",
-                                      PROMPT.replace("DramaWave", "NetShort"), highlights)
+    catalog = (source.get("identity") or ("",))[0]
+    brand = {"netshort": "NetShort", "moboreels": "MoboReels"}.get(catalog)
+    if brand:
+        return social.inspect_episode(rt, actor, source, catalog + "_highlight",
+                                      PROMPT.replace("DramaWave", brand), highlights)
     return social.inspect_episode(rt, actor, source, STYLE, PROMPT, highlights)
 
 

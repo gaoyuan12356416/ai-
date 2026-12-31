@@ -19,6 +19,7 @@
   const styleNames = {dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
   const isHighlight = t => t?.style === 'dw_highlight';
   const social = t => t?.style === 'dw_romance' || isHighlight(t);
+  const highlightProducts = () => state.options.products.filter(p => p.id === 3214 || p.id === 3642);
   const statuses = {
     running: ['制作中', 'blue'], pending: ['等待中', ''], ready: ['已完成', 'green'],
     partial: ['部分完成', 'amber'], failed: ['失败', 'red'], review: ['待审核', 'amber']
@@ -339,35 +340,41 @@
   function duration(t) {
     const longer = $('style').value === 'long';
     const highlight = $('style').value === 'dw_highlight';
-    const dw = social({style: $('style').value});
-    for (const field of ['episodes','distribution']) $(field).disabled = highlight;
+    const isSocial = social({style: $('style').value});
+    $('distribution').disabled = highlight;
     if (highlight) {
       $('episodes').value = 'all';
       $('distribution').value = 'total';
     }
-    $('countField').hidden = !dw;
-    $('defaultCount').disabled = !dw;
+    $('countField').hidden = !isSocial;
+    $('defaultCount').disabled = !isSocial;
     $('defaultCount').value = t?.default_count ?? 5;
-    for (const key of ['mode', 'intake', 'product', 'catalog']) $(key).disabled = dw;
-    if (dw) {
-      $('product').value = '3214';
-      $('catalog').value = 'dramawave';
+    $('mode').disabled = isSocial;
+    if (isSocial) {
       $('mode').value = 'independent';
       $('intake').value = 'review';
       if (!t) {
+        if (highlight) {
+          selectHighlightProduct();
+        } else {
+          $('product').value = '3214';
+          $('catalog').value = 'dramawave';
+        }
         $('episodes').value = 'all';
-        $('languages').querySelectorAll('[data-lang]').forEach(b =>
-          b.setAttribute('aria-pressed', String(highlight ? ['en','ja','ko'].includes(b.dataset.lang) : b.dataset.lang === 'en')));
+        if (!$('languages').querySelector('[aria-pressed=true]')) {
+          $('languages').querySelectorAll('[data-lang]').forEach(b =>
+            b.setAttribute('aria-pressed', String(highlight ? ['en','ja','ko'].includes(b.dataset.lang) : b.dataset.lang === 'en')));
+        }
         languageHint();
       }
       refreshMode();
     }
     for (const key of ['minSeconds','maxSeconds']) {
-      $(key).min = highlight || longer ? 600 : dw ? 60 : 10;
-      $(key).max = dw ? 1800 : longer ? 1200 : 600;
+      $(key).min = highlight || longer ? 600 : isSocial ? 60 : 10;
+      $(key).max = isSocial ? 1800 : longer ? 1200 : 600;
     }
-    $('minSeconds').value = t?.min_seconds ?? (longer || dw ? 600 : 60);
-    $('maxSeconds').value = t?.max_seconds ?? (dw ? 1800 : longer ? 1200 : 180);
+    $('minSeconds').value = t?.min_seconds ?? (longer || isSocial ? 600 : 60);
+    $('maxSeconds').value = t?.max_seconds ?? (isSocial ? 1800 : longer ? 1200 : 180);
   }
   function languageHint() {
     const count = $('languages').querySelectorAll('[aria-pressed=true]').length;
@@ -420,17 +427,34 @@
     }).join('');
     return `<div class="stack chart-stats"><strong>合并后 ${esc(info.unique)} 部在架 · 去重 ${esc(info.duplicates)} 次 · 跳过未入库或下架 ${esc(info.unavailable)} 项</strong>${lines}</div>`;
   }
-  function syncNetShort() {
+  function selectHighlightProduct() {
+    const pairs = highlightProducts();
+    const match = pairs.find(p => p.catalog === $('catalog').value) ||
+      (!$('product').value && pairs.length === 1 ? pairs[0] : null);
+    $('product').value = match?.id ?? '';
+    if (match) $('catalog').value = match.catalog;
+  }
+  function syncProductOptions() {
     const ns = $('product').value === '3731';
-    const dw = social({style:$('style').value});
+    const highlight = $('style').value === 'dw_highlight';
+    const romance = $('style').value === 'dw_romance';
+    const pairs = highlightProducts();
+    $('highlightProductHint').hidden = !highlight;
+    $('product').disabled = romance;
+    $('catalog').disabled = ns || romance;
+    for (const opt of $('product').options) {
+      opt.disabled = highlight && !!opt.value && !pairs.some(p => p.id === Number(opt.value));
+    }
+    for (const opt of $('catalog').options) {
+      opt.disabled = opt.value === 'netshort' || (highlight && !pairs.some(p => p.catalog === opt.value));
+    }
     $('nsHint').hidden = $('templateBoards').hidden = !ns;
     $('templateBoards').querySelector('input[type=number]').disabled = !ns || $('templateBoards').querySelector('[data-settings]').hidden;
-    for (const key of ['episodes','catalog','intake']) {
-      if (ns) $(key).disabled = true;
-      else if (!dw) $(key).disabled = false;
-    }
+    $('episodes').disabled = ns || highlight;
+    $('intake').disabled = ns || highlight || romance;
     for (const opt of $('style').options) {
-      if (social({style:opt.value})) opt.disabled = ns || !state.options.products.some(p=>p.id===3214);
+      if (opt.value === 'dw_highlight') opt.disabled = ns || !pairs.length;
+      if (opt.value === 'dw_romance') opt.disabled = ns || $('catalog').value === 'moboreels' || !pairs.some(p => p.id === 3214);
     }
     if (ns) {
       $('episodes').value = 'free';
@@ -441,7 +465,7 @@
   function setProduct() {
     const p = state.options.products.find(item => item.id === Number($('product').value));
     if (p) $('catalog').value = p.catalog;
-    syncNetShort();
+    syncProductOptions();
   }
   async function loadOptions() {
     if (state.options) return state.options;
@@ -457,9 +481,6 @@
   async function editTemplate(t, copy) {
     const {products, languages} = await loadOptions();
     $('templateForm').reset();
-    for (const option of $('style').options) {
-      if (social({style: option.value})) option.disabled = !products.some(p=>p.id === 3214);
-    }
     $('editorTitle').textContent = copy ? '复制剪辑任务模板' : t ? '编辑剪辑任务模板' : '新建剪辑任务模板';
     state.edit = t && !copy ? t : null;
     $('product').innerHTML = choices([['', products.length ? '选择成片入库产品' : '暂无可用产品'],
@@ -476,7 +497,7 @@
     }
     duration(t);
     chartPicker($('templateBoards'), t);
-    syncNetShort();
+    syncProductOptions();
     refreshMode(!t);
     languageHint();
     message('editorError', products.length ? '' : '当前账号没有可用素材产品，请核对产品权限。');
@@ -513,8 +534,10 @@
     if (state.order?.catalog === 'netshort') {
       $('rows').placeholder = $('kind').value === 'drama' ? '1808055875428081665  1' : 'N003  1';
     } else if (isHighlight(state.order) && $('kind').value !== 'resource') {
-      $('rows').placeholder = ({drama: 'Znt43J3CkD  3', material: '9320574  2'})[$('kind').value] ||
-        'Znt43J3CkD  3\n9320574  2';
+      const mobo = state.order.catalog === 'moboreels';
+      const drama = mobo ? '240667419  3' : 'Znt43J3CkD  3';
+      const material = mobo ? '9425671  2' : '9320574  2';
+      $('rows').placeholder = ({drama, material})[$('kind').value] || drama + '\n' + material;
     } else if (social(state.order)) {
       $('rows').placeholder = $('kind').value === 'drama' ? 'Znt43J3CkD' : '38296';
     } else {
@@ -980,8 +1003,12 @@
       });
     };
     $('product').onchange = setProduct;
+    $('catalog').onchange = () => {
+      if ($('style').value === 'dw_highlight') selectHighlightProduct();
+      syncProductOptions();
+    };
     $('mode').onchange = refreshMode;
-    $('style').onchange = () => { duration(); syncNetShort(); };
+    $('style').onchange = () => { duration(); syncProductOptions(); };
     $('languages').onclick = e => {
       const btn = e.target.closest('button[data-lang]');
       if (btn) btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));

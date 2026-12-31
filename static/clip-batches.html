@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-charts"></script>
+  <script defer src="/clip-batches.js?v=20261231-mobo-highlight"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -210,6 +210,7 @@
             <option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option><option value="netshort" disabled>麦芽 NetShort</option>
           </select></label>
           <small class="full" id="nsHint" hidden>麦芽仅导入免费集。成片通过检查后自动存入【麦芽社媒素材】，不会发帖。</small>
+          <small class="full" id="highlightProductHint" hidden>剧情高光前置使用社媒产品。切换产品或剧库时，另一项会同步切换。</small>
           <div class="chart-picker full" id="templateBoards" hidden></div>
           <label class="field">剧集范围<select id="episodes">
             <option value="free">仅免费集</option><option value="all">全部可用集</option>
@@ -233,7 +234,7 @@
           <label class="field">剪辑策略<select id="style">
             <option value="hook">爆点引流</option><option value="long">连贯剧情</option>
             <option value="dw_romance">DramaWave · 亲密戏前置</option>
-            <option value="dw_highlight">DramaWave · 剧情高光前置（3–5 秒）</option>
+            <option value="dw_highlight">剧情高光前置（3–5 秒）</option>
           </select></label>
           <div class="field">
             <span>目标时长（秒）</span>

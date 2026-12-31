@@ -124,6 +124,41 @@ class Batches(unittest.TestCase):
         with self.assertRaises(Fault):
             self.call("/preview", request, self.other)
 
+    def test_mobo_highlight_keeps_product_and_resolves_only_its_own_materials(self):
+        products = [dict(id=3642, name="社媒moboreel", catalog="moboreels")]
+        self.src.products = lambda actor: products
+        spec = dict(self.cfg, product_id=3642, catalog="moboreels", style="dw_highlight",
+                    min_seconds=600, max_seconds=1800, languages=["zh-tw", "en"], free_only=False)
+        saved = self.call("/templates", spec)
+        paused = self.call("/templates", dict(saved, enabled=False))
+        self.assertEqual(paused, self.call("/templates")["items"][0])
+        self.assertEqual((3642, "moboreels", "社媒moboreel", False, ["zh-tw", "en"]),
+                         tuple(paused[k] for k in ("product_id", "catalog", "product_name", "enabled", "languages")))
+        products.append(dict(id=3214, name="Drama-社媒专用素材", catalog="dramawave"))
+        for change in (dict(catalog="dramawave"), dict(product_id=3214), dict(style="dw_romance")):
+            with self.assertRaises(Fault):
+                self.call("/templates", dict(spec, **change))
+        template = self.call("/templates", dict(paused, enabled=True))
+        self.src.cat.query = Mock(return_value=[
+            dict(id="12", cid="1001", language="en"), dict(id="13", cid="1001", language="ko")])
+        self.src.cat.episodes = Mock(return_value=dict(items=[dict(number=i) for i in range(1, 4)]))
+
+        def originals(catalog, kind, ids, languages=()):
+            self.assertEqual(("moboreels", "drama"), (catalog, kind))
+            return {"1001": [dict(cid="1001", lang=3, title="Series", free=1)]} if "1001" in ids else {}
+
+        self.src._lookup = originals
+        draft = self.call("/preview", dict(template_id=template["id"], version=template["version"], kind="auto",
+                           rows=[dict(id=i, count=2) for i in ("1001", "12", "13")]))
+        main, same, other = draft["items"]
+        self.assertEqual(("moboreels", "1001", 4, 3),
+                         tuple(main[k] for k in ("catalog", "content_id", "count", "episodes")))
+        self.assertIn("合并", same["error"])
+        self.assertTrue(other["error"])
+        sql = self.src.cat.query.call_args.args[0]
+        self.assertIn(products[0]["name"].encode().hex(), sql)
+        self.assertNotIn(products[1]["name"].encode().hex(), sql)
+
     def test_highlight_resolves_materials_and_freezes_per_drama_totals(self):
         self.src.products = lambda actor: [dict(id=3214, name="DW", catalog="dramawave")]
         spec = dict(self.cfg, product_id=3214, free_only=False, style="dw_highlight",

@@ -295,10 +295,11 @@ class Coordinator:
             with self.store.db() as db:
                 rows = db.execute("""SELECT t.state FROM targets t JOIN batches b ON b.id=t.batch
                     WHERE b.owner=(SELECT owner FROM batches WHERE id=?) AND t.id<>?
+                    AND json_extract(t.target,'$.catalog')=?
                     AND json_extract(t.target,'$.content_id')=? AND json_extract(t.target,'$.language')=?
                     AND json_extract(b.config,'$.style') IN ('dw_highlight','dw_recut')
                     ORDER BY t.rowid DESC LIMIT 40""",
-                    (row["batch"],row["id"],target["content_id"],target["language"])).fetchall()
+                    (row["batch"],row["id"],target["catalog"],target["content_id"],target["language"])).fetchall()
             target["history"] = [dict(opening_hash=v["opening_hash"], body_frames=v["body_frames"])
                                  for r in rows for v in json.loads(r[0]).get("items",[])
                                  if v.get("opening_hash") and v.get("body_frames")]

@@ -95,9 +95,11 @@ def normalize(data):
     if config["style"] in ("dw_romance", "dw_highlight"):
         highlight = config["style"] == "dw_highlight"
         name = "剧情高光前置" if highlight else "亲密戏前置"
+        pair = (config["product_id"], config["catalog"])
         check(
-            config["catalog"] == "dramawave" and config["product_id"] == 3214,
-            "product", f"{name}仅支持 DramaWave 社媒产品",
+            pair == (3214, "dramawave") or (highlight and pair == (3642, "moboreels")),
+            "product", "剧情高光前置请选择对应剧库的 DramaWave 或 MoboReels 社媒产品"
+            if highlight else "亲密戏前置仅支持 DramaWave 社媒产品",
         )
         check(
             config["mode"] == "independent" and config["intake"] == "review",
