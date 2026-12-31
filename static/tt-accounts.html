@@ -101,6 +101,12 @@
             <div style="display:flex;gap:10px;flex-wrap:wrap"><button id="reloadAccounts" class="button">刷新列表</button><button id="authorizeAccount" class="button primary" disabled>登录 / 重新授权 TikTok 账号</button></div>
           </div>
           <div id="configChips" class="config"></div>
+          <div class="section-head" id="comment-auth">
+            <div><h2>评论巡检授权</h2>
+              <p>请用原后台用户登录，核对 TikTok 账号，保留发布权限并勾选公开视频、评论读取和管理。只巡检 AI 后台发布的帖子。</p>
+              <p id="commentStatus" role="status"></p></div>
+            <button id="authorizeComments" class="button" disabled>授权发布和评论</button>
+          </div>
           <div class="table-wrap"><table><thead><tr><th>TikTok 账号</th><th>连接状态</th><th>已授权权限</th><th>首次 / 最近授权</th><th>访问凭据 / 续期</th><th>最近校验</th><th>操作</th></tr></thead><tbody id="accountRows"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody></table></div>
         </section>
         <section class="panel" style="margin-top:20px" id="directPost">
@@ -122,6 +128,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/ui-topbar.js"></script>
   <script src="/quick-nav.js?v=tt-accounts-20261207"></script>
-  <script src="/tt-accounts.js?v=20261210-direct-post"></script>
+  <script src="/tt-accounts.js?v=20261231-comments"></script>
 </body>
 </html>

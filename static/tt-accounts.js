@@ -2,6 +2,8 @@
   "use strict";
   const el = id => document.getElementById(id);
   const state = { auth:null, config:null, accounts:[], busy:false };
+  const commentScopes = ["comment.list", "comment.list.manage"];
+  const hasComments = item => commentScopes.every(scope => item.scopes?.includes(scope));
   const escapeHtml = value => String(value == null ? "" : value).replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
   const formatTime = value => value ? new Date(Number(value) * 1000).toLocaleString("zh-CN", {hour12:false}) : "—";
   const statuses = {active:["已连接","active"], expired:["待续期","expired"], scope_missing:["需要补充权限","scope_missing"], error:["校验待处理","error"], disconnected:["已解除授权","disconnected"]};
@@ -43,12 +45,16 @@
     const config = state.config || {};
     el("configChips").innerHTML = `<span class="chip">应用：${escapeHtml(config.oauth_app_name || "盈量ai后台")}</span><span class="chip">OAuth：${config.configured ? "已配置" : "未配置"}</span><span class="chip">授权归属：当前后台用户</span>`;
     el("authorizeAccount").disabled = !config.configured || state.busy;
+    el("authorizeComments").disabled = !config.configured || state.busy;
     el("directAuthorize").disabled = !config.direct_post_configured || state.busy;
     el("directStatus").textContent = config.direct_post_configured
       ? "授权后会自动查询一次，也可手动获取最新上限。"
       : "待配置 TikTok for Developers 应用。管理员需在应用中启用 Direct Post 并配置开发者凭据。";
   }
   function renderStats() {
+    const connected = state.accounts.filter(item => item.status !== "disconnected");
+    el("commentStatus").textContent = "我的账号中有 " + connected.filter(hasComments).length + " / " + connected.length +
+      " 个已授予评论权限。授权后可在评论巡检页查看实际读取结果。";
     el("totalCount").textContent = state.accounts.filter(item => item.status !== "disconnected").length;
     el("activeCount").textContent = state.accounts.filter(item => item.status === "active").length;
     el("attentionCount").textContent = state.accounts.filter(item => !["active", "disconnected"].includes(item.status)).length;
@@ -62,12 +68,14 @@
       const status = statuses[item.status] || ["待校验", "error"];
       const username = item.username ? "@" + item.username.replace(/^@/, "") : "TikTok 账号";
       const scopes = (item.scopes || []).map(scope => `<span class="chip scope">${escapeHtml(scope)}</span>`).join("") || "—";
+      const comments = item.status === "disconnected" ? "" :
+        `<div class="subtle">${hasComments(item) ? "已授予评论权限" : "未完整授权评论巡检"}</div>`;
       const tokenState = item.status === "disconnected" ? "已清除" : item.access_expires_at > Date.now()/1000 ? "有效" : "已到期";
       const renewal = item.refresh_available ? "校验时自动续期" : "需要重新登录授权才能续期";
       const check = item.last_error ? `<div class="error-text">${escapeHtml(errors[item.last_error] || "校验失败，请重试")}</div>${item.request_id ? `<div class="subtle">请求编号：${escapeHtml(item.request_id)}</div>` : ""}` : "";
       const actions = item.status === "disconnected" ? '' : `<button class="button small" data-verify-id="${escapeHtml(item.id)}">校验状态</button><button class="button small danger" data-disconnect-id="${escapeHtml(item.id)}">解除授权</button>`;
       return `<tr><td><div class="account"><div class="account-avatar">TT</div><div><strong>${escapeHtml(item.display_name)}</strong><span>${escapeHtml(username)}</span></div></div></td>
-        <td><span class="status ${status[1]}">${status[0]}</span></td><td><div class="scope-list">${scopes}</div></td>
+        <td><span class="status ${status[1]}">${status[0]}</span>${comments}</td><td><div class="scope-list">${scopes}</div></td>
         <td>首次：${escapeHtml(formatTime(item.first_authorized_at))}<div class="subtle">最近：${escapeHtml(formatTime(item.last_authorized_at))}</div></td>
         <td>${tokenState}<div class="subtle">到期：${escapeHtml(formatTime(item.access_expires_at))}</div><div class="subtle">${renewal}</div></td>
         <td>${escapeHtml(formatTime(item.last_verified_at))}${check}</td>
@@ -91,13 +99,21 @@
       toast(error.message);
     }
   }
-  async function authorize(direct = false) {
+  async function authorize(mode = "publish") {
     if (state.busy) return;
     state.busy = true; renderConfig();
     try {
-      const result = await api(direct ? "/api/tt-accounts/direct-post/authorize" : "/api/tt-accounts/authorize", {method:"POST", body:"{}"});
+      const result = await api(mode === "direct" ? "/api/tt-accounts/direct-post/authorize" : "/api/tt-accounts/authorize", {method:"POST", body:"{}"});
       const url = new URL(result.authorization_url);
       if (url.protocol !== "https:" || url.hostname !== "www.tiktok.com" || url.pathname.replace(/\/$/, "") !== "/v2/auth/authorize") throw new Error("授权地址不正确");
+      if (mode === "comments") {
+        // Preserve the server-issued one-time state, account binding and normal publishing scopes.
+        const requested = (url.searchParams.get("scope") || "").split(",");
+        if (!requested.includes("video.publish") || !url.searchParams.get("state") ||
+            url.searchParams.get("client_key") !== String(state.config.client_id) ||
+            url.searchParams.get("redirect_uri") !== state.config.callback_url) throw new Error("请刷新页面核对 TikTok 授权配置。");
+        url.searchParams.set("scope", [...new Set([...requested, "video.list", ...commentScopes])].join(","));
+      }
       location.assign(url.href);
     } catch (error) { state.busy = false; renderConfig(); toast(error.message); }
   }
@@ -120,9 +136,11 @@
     if (!(state.auth.authenticated && user)) { el("loginGate").classList.remove("hidden"); return; }
     if (!(user.is_admin || user.permissions && user.permissions.tt_accounts)) { el("permissionGate").classList.remove("hidden"); return; }
     el("pageRoot").classList.remove("hidden"); showOauthNotice(); await loadData();
+    if (location.hash === "#comment-auth") el("comment-auth").scrollIntoView({block:"center"});
   }
   el("authorizeAccount").addEventListener("click", () => authorize());
-  el("directAuthorize").addEventListener("click", () => authorize(true));
+  el("authorizeComments").addEventListener("click", () => authorize("comments"));
+  el("directAuthorize").addEventListener("click", () => authorize("direct"));
   el("directRows").addEventListener("click", async event => {
     const button = event.target.closest("[data-direct]");
     if (!button) return;
