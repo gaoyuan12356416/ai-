@@ -2913,12 +2913,16 @@ class XAutoPostStore:
                     raise
                 # Concurrent selectors may rank the same first title. Re-read before
                 # requesting the broker grant, never after a material has been bound.
-                if clean_content_id in coverage['missing'] and conn.execute(
+                if 'shared_slots' in coverage:
+                    from .prelaunch_accounts import still_available
+                    if not still_available(conn, task, coverage, clean_content_id, int(self._now().timestamp())):
+                        raise XAutoPostStoreError('x_dw_coverage_changed','跨批次预留名额已变化，重新选片',503)
+                elif clean_content_id in coverage['missing'] and conn.execute(
                         "SELECT 1 FROM x_auto_task WHERE run_id=? AND content_id=? "
                         "AND status NOT IN ('failed','canceled','skipped','no_candidate') LIMIT 1",
                         (task['run_id'], clean_content_id)).fetchone():
                     raise XAutoPostStoreError('x_dw_coverage_changed','其他账号已覆盖该剧，重新选片',503)
-                if clean_content_id in coverage['new_today'] and conn.execute("""
+                elif clean_content_id in coverage['new_today'] and conn.execute("""
                         SELECT 1 FROM x_auto_run cur JOIN x_auto_run r ON r.template_id=cur.template_id
                             AND r.shanghai_date=cur.shanghai_date JOIN x_auto_task t ON t.run_id=r.id
                         WHERE cur.id=? AND r.id<>cur.id AND r.trigger_type='auto' AND t.content_id=?
