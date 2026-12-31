@@ -21,9 +21,18 @@ def execution(batch):
             ("rejected", "复核未通过"), ("shortage", "缺口"), ("closed_before_start", "已关闭"),
         ) if batch.get(k)
     ]
-    delivery_issues = [d["state"] for d in orders if d["state"] in
-                       ("提交被拒", "发布失败", "无成功帖", "部分发布", "已跳过")]
-    issues.extend(dict.fromkeys(delivery_issues))
+    # One destination can fail while other orders are still being reconciled.
+    failed = sum(d["state"] in ("提交被拒", "发布失败", "无成功帖") for d in orders)
+    active = sum(d["state"] in ("已提交", "发布处理中") for d in orders)
+    partial = sum(d["state"] == "部分发布" for d in orders)
+    skipped = sum(d["state"] == "已跳过" for d in orders)
+    delivery_issues = failed or skipped or partial
+    posts = [d["published"] for d in orders if d.get("published") is not None]
+    confirmed = f"已确认 {sum(posts)} 帖" if posts else ""
+    if delivery_issues:
+        issues.extend(f"{n} 单{label}" for n, label in (
+            (failed, "失败"), (active, "处理中"), (partial, "部分发布"), (skipped, "跳过")
+        ) if n)
     progress = ""
     if batch.get("total") is not None:
         progress = f"入库 {batch.get('stored', 0)}/{batch['total']}"
@@ -54,17 +63,17 @@ def execution(batch):
         return report("review", "待审核")
     if batch.get("intake_failed") and not batch.get("stored"):
         return report("failed", "入库失败")
-    if stage in ("部分发布", "部分未入库", "未取得有效入库回执") or delivery_issues:
-        return report("partial", stage if stage.startswith("部分") else "交接异常",
-                      auto.get("error") or (" · ".join(issues) if delivery_issues else stage))
+    if delivery_issues:
+        detail = " · ".join(filter(None, [*issues, confirmed, auto.get("error")]))
+        return report("partial", "发布有异常" if failed or skipped else "部分发布", detail)
+    if stage in ("部分发布", "部分未入库", "未取得有效入库回执"):
+        return report("partial", stage if stage.startswith("部分") else "交接异常", auto.get("error") or stage)
     if issues or batch["status"] == "partial":
         return report("partial", "部分完成", "" if issues else batch["stage"])
     if batch["status"] == "pending":
         problem = "失败" in batch["stage"] or "待核对" in batch["stage"]
         return report("unknown" if problem else "pending", "待核对" if problem else "等待中", batch["stage"])
-    posts = sum(d.get("published") or 0 for d in orders)
-    confirmed = f"已确认 {posts} 帖" if orders else ""
-    if stage in ("发布处理中", "发布已提交", "已提交") or states & {"已提交","发布处理中"}:
+    if stage in ("发布处理中", "发布已提交", "已提交") or active:
         return report("running", "发布处理中", confirmed)
     if stage == "已发布":
         return report("ready", "已发布", confirmed)

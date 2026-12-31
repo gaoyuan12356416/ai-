@@ -95,6 +95,10 @@ class TemplateRuns(unittest.TestCase):
             deliveries = [dict(state="已发布", published=1), dict(state=state)]
             result = template_runs.execution(dict(batch, automation=dict(stage="已发布", deliveries=deliveries)))
             self.assertEqual(result["status"], expected)
+        orders = [dict(state="发布失败"), dict(state="发布处理中", published=2)]
+        mixed = template_runs.execution(dict(batch, automation=dict(stage="发布处理中", deliveries=orders)))
+        self.assertTrue(mixed["attention"])
+        self.assertEqual(mixed["detail"], "1 单失败 · 1 单处理中 · 已确认 2 帖")
         self.assertTrue(template_runs.execution(dict(batch, unknown=1))["attention"])
         self.assertEqual(template_runs.execution(dict(batch, status="failed", failed=2))["status"], "failed")
 
