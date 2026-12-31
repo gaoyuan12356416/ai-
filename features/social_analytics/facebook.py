@@ -217,7 +217,16 @@ def _read_old(conn, ids=None):
         if raw and raw != "{}":
             try:
                 saved = obj(raw)
-                if saved:
+                if saved.get("provider") == "netshort":
+                    # The FB publisher stores several products in moboreels_json.
+                    # Freeze only NetShort's own receipt fields. Never change the
+                    # evidence hash of a prior Mobo or DramaWave publication.
+                    evidence["netshort"] = {
+                        key: take(obj(saved.get(key)), fields) for key, fields in (
+                            ("creator", "user_id tenant_key"),
+                            ("material", "material_id content_id resource_type_v2"),
+                            ("link", "link_id short_url target_url page_id"))}
+                elif saved:
                     evidence["moboreels"] = {
                         key: take(obj(saved.get(key)), fields) for key, fields in (
                             ("creator", "user_id tenant_key"),
@@ -436,6 +445,8 @@ def identity_old(record, users):
         raise AttributionError("task_id_invalid")
     creator = same(template["created_by"], version["created_by"])
     same(template["created_at_utc"], version["created_at_utc"])
+    if "netshort" in evidence:
+        raise AttributionError("netshort_identity_unverified")
     if "moboreels" in evidence:
         return identity_moboreels(record, users, creator)
     fields = parse_link(task["long_url"], "2049", task["id"])
@@ -997,9 +1008,9 @@ def read_facebook(app):
                             continue
                         if identity["site_id"] != site or identity["platform"] != "facebook":
                             raise AttributionError("ledger_identity_invalid")
-                        if identity.get("product") == "moboreels":
-                            # Its frozen owner and confirmed publication remain
-                            # in the ledger. Never join a Mobo key to DW billing.
+                        if identity.get("product") in ("moboreels", "netshort"):
+                            # Other products retain their owners and receipts in
+                            # the ledger but have no DramaWave campaign to join.
                             metadata[key]["outside_scope_count"] = metadata[key].get("outside_scope_count", 0) + 1
                             continue
                         identity["publications"] = json.loads(record["publications_json"])
