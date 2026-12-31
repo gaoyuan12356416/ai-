@@ -102,6 +102,72 @@ class MaterialTest(unittest.TestCase):
             with self.assertRaises(RepositoryError):
                 maiya_fb.validate(dict(cfg, hit_drama_publish=bad))
 
+    def plan_drama(self, kind, ids, rows, refreshed=None):
+        self.request['candidate_pool'] = dict(kind='drama', id_type=kind, ids=ids)
+        first = self.submit()
+        with patch.object(api, 'call', side_effect=[rows, rows if refreshed is None else refreshed]) as catalog:
+            due = self.store.claim_due_slot('isolated')
+            result = cp.plan(self.runtime, due)
+            self.assertTrue(cp.plan(self.runtime, due)['idempotent'])
+            for args, kwargs in catalog.call_args_list:
+                self.assertEqual((args, kwargs), (('fb', 'catalog'), {'uid': 'creator'}))
+        self.assertEqual(first['due_slot_id'], self.submit()['due_slot_id'])
+        with self.store.connect() as db:
+            cfg = json.loads(db.execute("SELECT config_json FROM fb_auto_run WHERE id=?",
+                                        (result['run_id'],)).fetchone()[0])
+            tasks = [dict(r) for r in db.execute("SELECT * FROM fb_auto_task WHERE status='ready'")]
+        self.assertTrue(all(json.loads(t['moboreels_json'])['provider'] == 'netshort' for t in tasks))
+        return cfg['hit_drama_publish']['candidate_pool'], tasks
+
+    def test_exact_long_id_and_duplicate_input(self):
+        value = '1808055875428081665'
+        rows = [dict(item('11', value), series_code='N003'),
+                dict(item('12', '1808055875428081666', 'es'), series_code='N003')]
+        pool, tasks = self.plan_drama('content_id', [value, value], rows)
+        self.assertEqual(pool['pool']['ids'], [value])
+        self.assertEqual(len(tasks), 2)
+        self.assertTrue(all(r['material_id']=='11' and r['content_id']==value for r in tasks))
+
+    def test_resource_languages_limit_and_partial_match(self):
+        rows = [dict(item('11', '901'), series_code='N003'),
+                dict(item('12', '902', 'es'), series_code='N003'),
+                dict(item('13', '903'), series_code='N004')]
+        pool, tasks = self.plan_drama('resource_id', ['N003', 'n003', 'N003'], rows)
+        self.assertEqual(pool['targets'][0]['by_language'], {'en': ['901'], 'es': ['902']})
+        self.assertEqual([v['id'] for v in pool['skipped_candidates']], ['n003'])
+        self.assertCountEqual([r['material_id'] for r in tasks], ['11', '11', '12'])
+        self.assertEqual([r['page_id'] for r in tasks if r['content_id']=='902'], ['4'])
+
+    def test_multiple_edits_and_resources_share_one_batch(self):
+        rows = [dict(item('11', '901'), series_code='N003'),
+                dict(item('12', '901'), series_code='N003'),
+                dict(item('13', '903'), series_code='N004')]
+        pool, tasks = self.plan_drama('resource_id', ['N003', 'N004'], rows)
+        self.assertEqual(len(pool['targets']), 2)
+        self.assertCountEqual([r['material_id'] for r in tasks], ['11', '12', '13'])
+
+    def test_no_expansion_after_catalog_changes(self):
+        rows = [dict(item('11', '901'), series_code='N003'),
+                dict(item('12', '902', 'es'), series_code='N003')]
+        updated = [dict(rows[0], series_code='N004'), dict(rows[1], language='en'),
+                   dict(item('13', '903'), series_code='N003')]
+        _, tasks = self.plan_drama('resource_id', ['N003'], rows, updated)
+        self.assertFalse(tasks)
+
+    def test_no_accessible_drama_and_catalog_outage(self):
+        self.request['candidate_pool'] = dict(kind='drama', id_type='resource_id', ids=['N003'])
+        self.submit()
+        with patch.object(api, 'call', return_value=[dict(item('11','901'), series_code='N004')]):
+            res = cp.process(self.runtime, self.store.claim_due_slot('isolated'))
+        self.assertEqual(res['error'], 'candidate_pool_invalid')
+        self.request['operation_id'] = 'offline_02'
+        self.submit()
+        with patch.object(api, 'call', side_effect=api.Unavailable('offline')):
+            res = cp.process(self.runtime, self.store.claim_due_slot('isolated'))
+        self.assertEqual((res['status'], res['error']), ('deferred', 'netshort_source'))
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM fb_auto_run').fetchone()[0], 0)
+
     def test_no_binding(self):
         self.submit()
         with patch.object(api, 'call', return_value=[]):

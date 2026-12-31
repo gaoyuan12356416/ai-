@@ -1,0 +1,78 @@
+--- a/features/fb_auto_posts/maiya_fb.py
++++ b/features/fb_auto_posts/maiya_fb.py
+@@ -31,20 +31,57 @@
+                                     for mid in matches if mid not in bindings])
+
+
++def drama_pool(pool, uid):
++    """Resolve only versions with a verified finished video visible to this creator."""
++    from features.hit_drama_target import present_target
++    from features.publish_candidate_pool import POLICY
++    key = 'series_code' if pool['id_type'] == 'resource_id' else 'cid'
++    matches = {value: set() for value in pool['ids']}
++    for row in catalog_rows(uid):
++        value = row[key]
++        if value in matches:
++            matches[value].add((row['cid'], row['language']))
++    targets, skipped = [], []
++    for value, versions in matches.items():
++        if not versions:
++            skipped.append(dict(id=value, reason='没有当前模板可用的麦芽成片'))
++            continue
++        target = present_target([dict(content_id=cid, language=lang) for cid, lang in versions],
++                                dict(id_type=pool['id_type'], drama_id=value))
++        targets.append(dict(target, catalog='netshort'))
++    if not targets:
++        raise ValueError('未找到可用的麦芽成片，请核对剧 ID 或资源 ID、成片关联和剧目上架状态')
++    if len({cid for t in targets for cid in t['content_ids']}) > 5000:
++        raise ValueError('候选剧目版本超过 5000 个，请缩小本次范围')
++    return dict(policy=POLICY, pool=pool, targets=targets, skipped_candidates=skipped)
++
++
++def drama_bindings(pool, rows):
++    """Recheck the frozen language and library number without storing every edit per Page."""
++    from features.hit_drama_target import target_language
++    resource = pool['pool']['id_type'] == 'resource_id'
++    allowed = {(t['series_code'], lang, cid) for t in pool['targets']
++               for lang, ids in t['by_language'].items() for cid in ids}
++    return {r['material_id']: r['cid'] for r in rows
++            if (r['series_code'] if resource else '', target_language(r['language']), r['cid']) in allowed}
++
++
+ def validate(config):
+     from .repositories import RepositoryError
+     hit = config.get('hit_drama_publish') or {}
+     pool = hit.get('candidate_pool') or {}
+-    bindings = pool.get('maiya_bindings')
+-    material_hit = (hit.get('catalog') == 'netshort' and pool.get('pool', {}).get('kind') == 'material'
+-                    and bool(bindings))
++    request = pool.get('pool', {})
++    material_hit = request.get('kind') == 'material' and bool(pool.get('maiya_bindings'))
++    drama_hit = (request.get('kind') == 'drama' and request.get('id_type') in ('content_id', 'resource_id')
++                 and bool(pool.get('targets')))
+     if (config['drama_rule'].get('resource_type_v2') or config.get('feedback_selection',{}).get('enabled')
+-            or (hit and not material_hit) or config.get('hit_material_publish')):
+-        raise RepositoryError('netshort_rules','麦芽不支持其他产品的剧目分类、爆剧或旧帖效果选材',409)
++            or (hit and (hit.get('catalog') != 'netshort' or not (material_hit or drama_hit)))
++            or config.get('hit_material_publish')):
++        raise RepositoryError('netshort_rules','麦芽不支持其他产品的剧目分类、非麦芽候选池或旧帖效果选材',409)
+     from .mobo_paid_metrics import requested
+     if requested(config):
+         raise RepositoryError('netshort_metrics','麦芽尚无投放指标，请清空消耗和 ROAS 条件',409)
+-    return bindings
++    return pool
+
+
+ def snapshots(config,pages,repo):
+@@ -52,8 +89,10 @@
+     from .languages import page_language
+     from features.social_material_effects.selection import facebook_rules
+     from .drama_limit import PagePercentiles
+-    bindings = validate(config)
++    pool = validate(config)
+     rows = catalog_rows(config['_template_uid'])
++    bindings = (drama_bindings(pool, rows) if pool.get('pool', {}).get('kind') == 'drama'
++                else pool.get('maiya_bindings'))
+     current=repo.now_fn()
+     window=config.get('drama_launch_window_days',0)
+     start,end=bounds(window,int(current.timestamp()))

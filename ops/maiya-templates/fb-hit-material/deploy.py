@@ -10,7 +10,9 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2]
 TOOLS = Path('/mnt/data-disk/fb-revenue-readiness-20261208/source')
 TOOL_VERSION = '90c7b8d4851eb8148ac92383d8ae58e33dc9c702'
-FILES = json.loads((HERE / 'files.json').read_text())
+# Incremental overlay on the verified FB material-pool release.
+PATCHES = HERE / 'drama'
+FILES = json.loads((PATCHES / 'files.json').read_text())
 
 
 def git(folder, *args):
@@ -39,7 +41,7 @@ def stage(folder):
         backup = folder / 'backup' / rel
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(old / rel, backup)
-        run('git', '-C', new, 'apply', '--whitespace=error', HERE / (Path(rel).name + '.patch'))
+        run('git', '-C', new, 'apply', '--whitespace=error', PATCHES / (Path(rel).name + '.patch'))
         compile((new / rel).read_bytes(), rel, 'exec')
     verify(new, 1)
     verify(folder / 'backup', 0)

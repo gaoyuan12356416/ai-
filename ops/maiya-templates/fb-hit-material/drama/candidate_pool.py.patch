@@ -1,0 +1,17 @@
+--- a/features/fb_auto_posts/candidate_pool.py
++++ b/features/fb_auto_posts/candidate_pool.py
+@@ -107,10 +107,11 @@
+         if pairs and (pool['kind'] != 'material' or is_mobo or 'Dramawave' not in selected(config)):
+             raise ValueError('二剪仅限 DramaWave 成片')
+         from features.maiya_client import PRODUCT as MAIYA
+-        if pool['kind'] == 'material' and selected(config) == (MAIYA,):
+-            from .maiya_fb import material_pool
++        if selected(config) == (MAIYA,):
++            from .maiya_fb import drama_pool, material_pool
+             catalog = 'netshort'
+-            frozen = material_pool(pool, template['created_by'])
++            resolve = drama_pool if pool['kind'] == 'drama' else material_pool
++            frozen = resolve(pool, template['created_by'])
+         else:
+             catalog = 'moboreels' if is_mobo else 'dramawave'
+             frozen = pools.resolve(pool, resolve_one, mysql.select, mysql.schema,
