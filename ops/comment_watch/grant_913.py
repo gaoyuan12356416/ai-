@@ -2,6 +2,7 @@
 import hashlib,json,os,sys,time,subprocess
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 import requests
 from engine import BASE,env,source,atomic
 from facebook import FIELDS,inventory
@@ -79,8 +80,14 @@ class Graph:
             if method=='POST' and response.status_code>=500:raise Failure('unknown_http')
             failure=Failure('graph_%s_%s_%s'%(response.status_code,code,sub))
             failure.origin=getattr(self,'origin',None)
-            delay=response.headers.get('Retry-After','')
+            delay=response.headers.get('Retry-After','').strip()
             if delay.isdecimal():failure.retry_after=int(delay)
+            elif delay:
+                try:
+                    when=parsedate_to_datetime(delay)
+                    if when.tzinfo is not None:failure.retry_after=max(0,int(when.timestamp())-ts())
+                except (ValueError,TypeError,OverflowError,OSError):
+                    pass  # A malformed header must not obscure the Graph refusal.
             raise failure
         return j
 

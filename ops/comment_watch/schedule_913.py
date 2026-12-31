@@ -39,6 +39,25 @@ def is_limit(reason):
     a=reason.split('_')
     return len(a)>2 and a[0]=='graph' and (a[1]=='429' or a[2] in ('368','4','32','17','613','80001'))
 
+def app_probe(s):
+    return s['phase']=='cooldown' and writers.shared(s.get('reason',''))
+
+def restriction_delay(reason,delay=0):
+    return max(INTERVAL if writers.shared(reason) else COLD,delay)
+
+def restriction_due(mark):
+    due=mark['at']+restriction_delay(mark['reason'],mark.get('after',0))
+    return due if writers.shared(mark['reason']) else slot(due)
+
+def wait_for_app_probe():
+    # A refusal at :05:24 is due at :35:24, just after the :35 timer.
+    # Wait without either lock. tick() rereads the queue and all gates afterwards.
+    if PAUSE.exists() or not MARKER.exists() or not STATE.exists():return
+    s=g.read(STATE)
+    if app_probe(s):
+        delay=s['next']-g.ts()
+        if 0<delay<INTERVAL:time.sleep(delay)
+
 def retryable(result):
     # Only a definite refusal or proof the previous request was never sent.
     return result=='not_submitted' or (is_limit(result) and result.startswith(('graph_400_', 'graph_403_', 'graph_429_')))
@@ -61,7 +80,7 @@ def seed(allowed):
               and not set(kinds).intersection(plan['outside']),'plan_changed')
     mark=g.read(MARKER)
     g.require(is_limit(mark['reason']),'unknown_restriction')
-    state=dict(scope=g.SNAPSHOT,phase='cooldown',next=slot(mark['at']+COLD),last_write=0,
+    state=dict(scope=g.SNAPSHOT,phase='cooldown',next=restriction_due(mark),last_write=0,
                blocked_at=mark['at'],reason=mark['reason'],completed_probe=0,rounds=0,jobs={})
     for p in sorted(allowed):
         kind=kinds.get(p,'')
@@ -92,9 +111,9 @@ def save(state):
 
 def stop_for(s,reason,delay=0):
     now=g.ts()
-    mark=dict(at=now,reason=reason,after=max(COLD,delay))
+    mark=dict(at=now,reason=reason,after=restriction_delay(reason,delay))
     atomic(MARKER,mark)
-    s.update(phase='cooldown',blocked_at=now,next=slot(now+mark['after']),reason=reason)
+    s.update(phase='cooldown',blocked_at=now,next=restriction_due(mark),reason=reason)
     log('restricted',**mark)
     save(s)
 
@@ -107,7 +126,7 @@ def gates(s):
             s['phase']='cooldown'
             s['blocked_at']=m['at']
             s['reason']=m['reason']
-            s['next']=max(s['next'],slot(m['at']+max(COLD,m.get('after',0))))
+            s['next']=max(s['next'],restriction_due(m))
     return s['phase']
 
 def kind_for(gs,p,preferred):
@@ -146,6 +165,7 @@ def check_result(gs,p,r,job,ids=None,ad=False):
 
 def release(s,p):
     now=g.ts()
+    if app_probe(s):s['next']=slot(now+1)
     s.update(phase='active',reason='',completed_probe=now)
     log('probe_verified',page=p)
     save(s)
@@ -245,11 +265,12 @@ def process(s,gs,d,live,disabled,p,can_write):
     if MARKER.exists():
         m=g.read(MARKER)
         g.require(pilot and s['blocked_at']==m['at'] and
-                  g.ts()>=m['at']+max(COLD,m.get('after',0)),'new_restriction')
+                  g.ts()>=restriction_due(m),'new_restriction')
     g.require(g.ts()-s['last_write']>=GAP,'spacing')
     entry.update(result='intent',recovery_probe=pilot,at=g.ts())
     update(job,'pending',REVIEW_DELAY,'intent')
     s['last_write']=g.ts()
+    if app_probe(s):s['next']=s['last_write']+INTERVAL
     if rotating:s['cursor']=next_cursor
     if rotating:entry['writer']=writer
     if pooled:
@@ -278,8 +299,9 @@ def process(s,gs,d,live,disabled,p,can_write):
                 else:update(job,'pending',REVIEW_DELAY,str(e))
                 save(s)
                 return True
-            if retryable(str(e)):update(job,'ready',COLD,str(e))
-            stop_for(s,str(e),getattr(e,'retry_after',0))
+            delay=getattr(e,'retry_after',0)
+            if retryable(str(e)):update(job,'ready',restriction_delay(str(e),delay),str(e))
+            stop_for(s,str(e),delay)
             return True
         if str(e).startswith(('graph_400_','graph_403_')):
             update(job,'review',REVIEW_DELAY,str(e))
@@ -346,7 +368,7 @@ def tick():
         return
     # Reserve the next slot durably before attempting any network writes.
     initial_pair=rotating and (s['rounds']==0 or s.pop('team_intro',False)) and s['phase']=='active'
-    s['next']=slot(now+(INTERVAL if initial_pair else 1))
+    s['next']=now+INTERVAL if app_probe(s) else slot(now+(INTERVAL if initial_pair else 1))
     s['rounds']+=1
     if s['phase']=='active':s['reason']=''
     save(s)
@@ -389,27 +411,31 @@ def tick():
                 finally:
                     if s['last_write']!=sent_before:
                         slots-=1
-                        s['next']=max(s['next'],slot(s['last_write']+900))
+                        if app_probe(s):
+                            # Reconcile an uncertain probe by reading its original
+                            # receipt next round, without resending the assignment.
+                            if job['status']=='pending':job['due']=s['next']
+                        else:s['next']=max(s['next'],slot(s['last_write']+900))
                     save(s)
                     if pooled and job['status']=='granted':ads.queue_rescan(p,log)
                 # A pending receipt stays on its original member. Independent Pages
                 # can continue in the multi-administrator queue.
                 if rotating and (not pooled or is_probe) and s['last_write']!=sent_before and job['status'] in ('pending','review'):
-                    if is_probe:s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
+                    if is_probe and not app_probe(s):s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
                     log('batch_stopped',page=p,reason=job.get('error') or 'check_assignment')
                     break
-                if s.get('team') and s['phase']=='cooldown' and not is_probe:break
-                if s['phase']=='cooldown' and s['next']>slot(g.ts()+1):break
+                if s['phase']=='cooldown' and not is_probe:break
                 if is_probe and (s['last_write']!=sent_before or s['phase']=='active'):
-                    if s['phase']=='cooldown' and job['status']=='pending':
+                    if s['phase']=='cooldown' and not app_probe(s) and job['status']=='pending':
                         s['next']=max(s['next'],slot(g.ts()+REVIEW_DELAY))
                     break
     except Exception as e:
         error=str(e) if isinstance(e,g.Failure) else type(e).__name__
         if is_limit(error):stop_for(s,error,getattr(e,'retry_after',0))
         else:
-            s['reason']=error
-            s['next']=max(s['next'],slot(g.ts()+(INTERVAL if pooled else REVIEW_DELAY)))
+            if not app_probe(s):
+                s['reason']=error
+                s['next']=max(s['next'],slot(g.ts()+(INTERVAL if pooled else REVIEW_DELAY)))
             log('check_error',reason=error)
     finally:
         for c in gs.values():c.c.close()
@@ -418,6 +444,7 @@ def tick():
 if __name__=='__main__':
     import fcntl
     os.umask(0o077)
+    if '--ai' in sys.argv:wait_for_app_probe()
     with (g.ROOT/'schedule.lock').open('a') as handle:
         fcntl.flock(handle,fcntl.LOCK_NB|fcntl.LOCK_EX)
         if '--activate-ai' in sys.argv:rotation.activate(sys.modules[__name__])

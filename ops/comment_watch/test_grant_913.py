@@ -7,6 +7,17 @@ import facebook as fb
 import json,requests
 
 class Test913(TestCase):
+    def test_retry_after_seconds_date_and_invalid_value(self):
+        client=g.Graph('test')
+        self.addCleanup(client.c.close)
+        response=Mock(ok=False,status_code=403)
+        response.json.return_value={'error':{'code':4}}
+        with patch.object(client.c,'request',return_value=response),patch.object(g,'ts',return_value=3600):
+            for raw,expected in [(' 7200 ',7200),('Thu, 01 Jan 1970 02:30:00 GMT',5400),('invalid',0)]:
+                response.headers={'Retry-After':raw}
+                with self.assertRaisesRegex(g.Failure,'graph_403_4_0') as caught:client.api('me')
+                self.assertEqual(getattr(caught.exception,'retry_after',0),expected)
+
     def test_only_verified_same_page(self):
         with tempfile.TemporaryDirectory() as td,patch.object(fb,'RECEIPTS',Path(td)):
             good=dict(page='1234',system_user=g.USER,business=g.BM,confirmed=True,observed=['MODERATE'],

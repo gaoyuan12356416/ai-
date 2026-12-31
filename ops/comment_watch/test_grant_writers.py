@@ -14,7 +14,7 @@ from fb_targets import TARGETS
 class Writers(unittest.TestCase):
     def setUp(self):
         old.Team.setUp(self)
-        self.queue.update(issuers=list(w.ORDER),writer_holds={},writer_errors={},writer_cursor=0,
+        self.queue.update(issuers=list(w.ORDER),writer_holds={},writer_errors={},writer_cursor=0,completed_probe=0,
                           former_writers={},write_times=[])
         self.gs.writers=set(w.ORDER)
         self.gs.graphs={a:'id'+a for a in w.RECORD}
@@ -44,10 +44,10 @@ class Writers(unittest.TestCase):
     def run_one(self,p,disabled=()):
         return old.Team.run_one(self,p,disabled)
 
-    def tick(self):
+    def tick(self,connect_error=None):
         q.save(self.queue)
         def advance(seconds):self.now+=seconds
-        with patch.object(g,'lock'),patch.object(w,'connect',return_value=self.gs),patch.object(q,'source',return_value=self.db), \
+        with patch.object(g,'lock'),patch.object(w,'connect',return_value=self.gs,side_effect=connect_error),patch.object(q,'source',return_value=self.db), \
              patch.object(q.time,'sleep',side_effect=advance),patch.object(ads,'queue_rescan',
              side_effect=lambda p,log:self.rescans.append(p)):
             q.tick()
@@ -135,6 +135,107 @@ class Writers(unittest.TestCase):
         self.assertTrue(q.MARKER.exists())
         self.assertEqual(len(self.writes),1)
         self.assertEqual(self.queue['phase'],'cooldown')
+
+    def test_app_limit_off_slot_repeats_one_then_restores_batch(self):
+        self.now=q.slot(self.now)+24
+        for attempt in (1,2):
+            start=self.now
+            self.failures['241']='graph_403_4_0'
+            self.tick()
+            self.assertEqual(self.writes,[('241','1','1000')]*attempt)
+            self.assertEqual(self.queue['next'],start+1800)
+            self.assertEqual(self.queue['jobs']['1000']['due'],start+1800)
+            self.assertEqual(g.read(q.PUBLIC)['phase'],'cooldown')
+            self.now=start+1800-24
+            with patch.object(q.time,'sleep') as sleep:
+                q.wait_for_app_probe()
+                sleep.assert_called_once_with(24)
+            self.now=start+1799
+            self.tick()
+            self.assertEqual(len(self.writes),attempt)
+            self.now+=1
+        self.tick()
+        self.assertEqual(self.writes,[('241','1','1000')]*3)
+        self.assertTrue(q.verified(q.previous('1000')))
+        self.assertFalse(q.MARKER.exists())
+        self.assertEqual(self.queue['phase'],'active')
+        self.assertEqual(self.queue['next'],q.slot(self.now))
+        self.now=self.queue['next']
+        self.tick()
+        self.assertEqual(len(self.rescans),9)
+        self.assertEqual(len(set(self.rescans)),9)
+
+    def test_app_limit_waits_for_longer_retry_after(self):
+        exc=g.Failure('graph_429_4_0')
+        exc.retry_after=4315
+        self.assign.side_effect=exc
+        self.tick()
+        due=self.now+4315
+        self.assertEqual(g.read(q.MARKER)['after'],4315)
+        self.assertEqual(self.queue['jobs']['1000']['due'],due)
+        self.queue['next']=0
+        self.now=due-1
+        self.tick()
+        self.assertEqual(self.assign.call_count,1)
+        self.assertEqual(self.queue['next'],due)
+        self.now=due
+        self.assign.side_effect=self.post
+        self.tick()
+        self.assertEqual(len(self.writes),1)
+        self.assertEqual(self.queue['phase'],'active')
+
+    def test_preflight_app_limit_and_transient_failure_stay_single_page(self):
+        self.tick(g.Failure('graph_403_4_0'))
+        self.assertEqual(self.queue['next'],self.now+1800)
+        self.now=self.queue['next']
+        self.tick(g.Failure('transport_ReadTimeout'))
+        self.assertEqual(self.queue['next'],self.now+1800)
+        self.assertEqual(self.queue['reason'],'graph_403_4_0')
+        self.assertFalse(self.writes)
+        self.now=self.queue['next']
+        self.tick()
+        self.assertEqual(self.writes,[('241','1','1000')])
+        self.assertEqual(self.queue['phase'],'active')
+
+    def test_app_probe_read_failure_requires_verified_readback(self):
+        self.failures['241']='graph_403_4_0'
+        self.tick()
+        self.now=self.queue['next']
+        with patch.object(g,'comments',side_effect=g.Failure('transport_ReadTimeout')):
+            self.tick()
+        self.assertEqual(self.queue['next'],self.queue['last_write']+1800)
+        self.assertEqual(self.queue['phase'],'cooldown')
+        self.assertEqual(q.previous('1000')['result'],'accepted')
+        self.assertFalse(q.verified(q.previous('1000')))
+        self.now=self.queue['next']
+        self.tick()
+        self.assertEqual(len(self.writes),2)
+        self.assertEqual(self.queue['phase'],'active')
+        self.assertEqual(self.rescans,['1000'])
+
+    def test_uncertain_app_probe_never_resent_and_next_page_can_probe(self):
+        self.failures['241']='graph_403_4_0'
+        self.tick()
+        self.now=self.queue['next']
+        self.failures['241']='transport_ReadTimeout'
+        self.tick()
+        self.assertEqual(self.queue['phase'],'cooldown')
+        self.assertEqual(self.queue['next'],self.queue['last_write']+1800)
+        self.now=self.queue['next']
+        self.tick()
+        self.assertEqual([p for _,_,p in self.writes],['1000','1000','1001'])
+        self.assertEqual(self.queue['jobs']['1000']['status'],'pending')
+        self.assertEqual(self.rescans,['1001'])
+
+    def test_parallel_app_limits_keep_longest_wait(self):
+        def limited(a,rows):
+            exc=g.Failure('graph_403_4_0')
+            exc.retry_after=7200 if a=='397' else 120
+            raise exc
+        with patch.object(g,'fetch',return_value={}),patch.object(w,'admin_client',side_effect=limited), \
+             patch.object(w,'member_client',side_effect=g.Failure('operator_missing')):
+            with self.assertRaises(g.Failure) as caught:w.connect(self.queue,set(),set())
+        self.assertEqual(caught.exception.retry_after,7200)
 
     def test_failed_confirmation_does_not_restart_held_writer(self):
         self.failures['241']='graph_400_368_1390008'

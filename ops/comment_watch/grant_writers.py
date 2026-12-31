@@ -128,7 +128,7 @@ def connect(s, disabled, reviewers):
                 gs.actors.add(a)
     if errors:
         for client in gs.values():client.c.close()
-        raise errors[0]
+        raise max(errors,key=lambda exc:getattr(exc,'retry_after',0))
     return gs
 
 
