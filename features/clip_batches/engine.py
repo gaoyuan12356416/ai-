@@ -25,10 +25,10 @@ from ai_video_editing import (
     story_scenes,
 )
 from ai_video_editing.smart_common import SmartError
-from . import dw_highlight, dw_romance
+from . import dw_highlight, dw_romance, recap
 
 KIND = "clip-batch-render"
-FULL_SERIES = {dw_romance.STYLE: dw_romance, dw_highlight.STYLE: dw_highlight, "dw_recut": dw_highlight}
+FULL_SERIES = {dw_romance.STYLE: dw_romance, dw_highlight.STYLE: dw_highlight, "dw_recut": dw_highlight, recap.STYLE: recap}
 LOG = logging.getLogger(__name__)
 
 
@@ -180,6 +180,10 @@ def _plan(rt, actor, group, target, config, state):
     if not group or (not strategy and sum(s["duration_ms"] for s in group) < config["min_seconds"] * 1000):
         return []
     hashes = {s["source_id"]: s["asset"]["sha256"] for s in group}
+    if strategy is recap:
+        unit, ref = recap.plan(rt, actor, group, target, config, state["screens"])
+        ref.update(script=_fingerprint(unit["clips"], hashes), segments=_describe(unit["clips"]))
+        return [(unit, ref)]
     used = {item["script"] for item in state["items"]}
     candidates = _long_options if config["style"] == "long" else _hook_options
     options = (
@@ -500,7 +504,7 @@ class Engine:
                             state["skipped"][key] = f"第{ep}集：" + getattr(exc, "message", "画面筛选失败")[:100]
                 if retry:
                     return f"AI 选段 · 第{retry}集筛选重试"
-                label = "剧情高光" if strategy is dw_highlight else "亲密戏"
+                label = "剧情解说" if strategy is recap else "剧情高光" if strategy is dw_highlight else "亲密戏"
                 return f"AI 选段 · {label}筛选 {len(screens) + len(state['skipped'])}/{len(episodes)}"
             if end < len(episodes):
                 state["offset"] = end
@@ -512,6 +516,9 @@ class Engine:
                 all(screens[str(s["episode"])]["stamp"] == s["asset"]["sha256"] for s in group),
                 "source_changed", "开场筛选后原片发生变更，请核对片源", 409,
             )
+        if strategy is recap and group and state.get("writing") != ticket["operation_id"]:
+            state["writing"] = ticket["operation_id"]
+            return "AI 选段 · 串联剧情、复核解说与同步配音"
         planned = _plan(rt, actor, group, target, config, state)
         receipt = _render(rt, actor, ticket, planned, page, state)
         state["items"].extend(receipt["items"])

@@ -47,7 +47,7 @@ def public_actor(a):
     return {k:a.get(k,'') for k in ('user_id','tenant_key','name','email','admin')}
 
 
-def templates(platform, who, lane):
+def templates(platform, who, lane, *, mobo=False):
     check(lane in DB,'recut_channel','请选择 FB、TT 或 X')
     a=actor_for(platform,who,lane)
     args=()
@@ -70,9 +70,11 @@ def templates(platform, who, lane):
         from {lane}_auto_template t join {lane}_auto_template_version v
         on t.id=v.template_id and t.current_version=v.version where {where} order by t.id""",args):
         cfg=json.loads(r.pop('config_json'))
-        if 'dramawave' not in [str(p).casefold() for p in cfg.get('material_products',['Dramawave'])]:
+        products = {str(p).casefold() for p in cfg.get('material_products', ['Dramawave'])}
+        if ('社媒moboreel' if mobo else 'dramawave') not in products or (mobo and lane=='tt'):
             continue
-        if any('{{m_url}}' in str(cfg.get(k,'')) for k in ('message_template','body_template','caption_template')):
+        incompatible = '{{url}}' if mobo else '{{m_url}}'
+        if any(incompatible in str(cfg.get(k,'')) for k in ('message_template','body_template','caption_template')):
             continue
         rule=cfg.get('material_rule') or {}
         limits=[]
@@ -96,7 +98,8 @@ def templates(platform, who, lane):
 
 def resolve(platform, who, cfg):
     p=cfg['recut']
-    t=next((t for t in templates(platform,who,p['channel']) if t['id']==p['template']),None)
+    options = {'mobo': True} if cfg.get('product_id') == 3642 else {}
+    t=next((t for t in templates(platform,who,p['channel'], **options) if t['id']==p['template']),None)
     check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
     check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and
           (not t['maximum'] or int(t['maximum'])>=cfg['min_seconds']),
@@ -167,7 +170,10 @@ print(sum(remember(mid,url,seconds,sha=sha,receipt=rid) for mid,url,seconds,sha,
 
 def submit(platform, actor, lane, tid, version, key, pairs):
     ids=[v[0] for v in pairs]
-    authorize(lane, tid, actor['user_id'], version, key, pairs)
+    # DramaWave uses a signed association with product 3214. The Mobo
+    # publisher natively resolves exact material IDs under product 3642.
+    if key.startswith('dwcut_'):
+        authorize(lane, tid, actor['user_id'], version, key, pairs)
     payload=dict(expected_version=version,candidate_pool={'kind':'material','ids':ids})
     if lane=='fb':
         from features.fb_auto_posts.client import FB_AUTO_ADMIN_PREFIX, request_admin

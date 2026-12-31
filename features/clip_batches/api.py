@@ -11,6 +11,9 @@ from .store import access, TZ
 def api(store, actor, verb, path, body):
     admin = actor["admin"]
     if verb == "GET":
+        if path.startswith("/mobo-publish-targets/"):
+            return dict(items=recut_publish.templates(store.sources.cat.platform, owner(actor),
+                                                      path[len("/mobo-publish-targets/"):], mobo=True))
         if path.startswith("/publish-targets/"):
             return dict(items=recut_publish.templates(store.sources.cat.platform, owner(actor), path[len("/publish-targets/"):]))
         if path == "/options":
@@ -23,7 +26,7 @@ def api(store, actor, verb, path, body):
             values = store.templates(actor)
             with store.db() as db:
                 for t in values:
-                    if t['style'] == recut_rank.STYLE:
+                    if t['style'] in (recut_rank.STYLE, 'story_recap'):
                         if t['enabled'] and t['recut'].get('schedule_mode')=='random':
                             t['schedule_today']=recut_schedule.overview(db,t,datetime.now(TZ).date())
                         t.update(latest=recut.latest(db, t['id']), can_edit=owner(actor)==db.execute(

@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 
 from ai_video_editing.runtime import check,owner,packed
-from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule
+from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule, recap_board
 from .store import TZ, normalize
 
 LOG=logging.getLogger('dw-clip-daily')
@@ -57,7 +57,7 @@ def preview(store,actor,data):
 
 def latest(db,tid):
     row=db.execute("""select day,slot,bid,stage,error,info from recut_run where template=?
-                       order by day desc,slot desc limit 1""",(tid,)).fetchone()
+                       order by day desc,updated desc,slot desc limit 1""",(tid,)).fetchone()
     if not row:return {}
     info=json.loads(row['info'])
     latest=dict(day=row['day'],batch=row['bid'],stage=row['stage'],error=row['error'],
@@ -133,6 +133,8 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None,slot=1,scheduled_at='
     if p['channel']:
         check(pub.resolve(platform,who,cfg)['version']==cfg['destination']['version'],
               'changed','目标模板版本已变更，请编辑后保存',409)
+    if cfg['style']==recap_board.STYLE:
+        return recap_board.scheduled(store,actor,cfg,day,slot,scheduled_at)
     if p['source']==recut_rank.PAID:
         return recut_channels.start(store,actor,who,cfg,day,*history(store,who,cfg,day,supersedes),
                                     manual=manual,supersedes=supersedes,slot=slot,scheduled_at=scheduled_at)
@@ -167,7 +169,8 @@ def due(store,now):
     ready=[]
     with store.db() as db:
         settings=db.execute("""select t.owner,t.config from templates t
-           where json_extract(t.config,'$.style')='dw_recut' and json_extract(t.config,'$.enabled')=1
+           where json_extract(t.config,'$.enabled')=1 and (json_extract(t.config,'$.style')='dw_recut'
+              or (json_extract(t.config,'$.style')='story_recap' and json_extract(t.config,'$.recut.scheduled')=1))
            order by t.rowid""")
         for row in settings:
             cfg=json.loads(row['config'])
@@ -185,7 +188,8 @@ def due(store,now):
                                     '选材待重试',reason(exc))
 
 
-def eligible(store,bid,assignments=None):
+def eligible(store,bid,assignments=None,*,product=3214):
+    catalog = 'moboreels' if product == 3642 else 'dramawave'
     with store.db() as db:
         rows=db.execute("""select t.target,t.done,t.error,o.id,o.output,o.intake,m.state,m.snapshot,
                m.material_id,m.receipt_id,m.sha256,m.version from targets t left join outputs o on o.target=t.id
@@ -199,8 +203,8 @@ def eligible(store,bid,assignments=None):
             drama=snap['drama']
             target=json.loads(r['target'])
             mid=str(r['material_id'] or '')
-            if (r['receipt_id'] and r['sha256'] and str(drama['product_id'])=='3214' and
-                    str(snap['request']['app_id'])=='3214' and drama['product']=='dramawave' and
+            if (r['receipt_id'] and r['sha256'] and str(drama['product_id'])==str(product) and
+                    str(snap['request']['app_id'])==str(product) and drama['product']==catalog and
                     drama['content_id']==target['content_id']==snap['request']['content_id'] and
                     drama['language']==target['language'] and mid.isdigit() and int(mid)>0
                     and mid!=target['input_id'] and json.loads(r['output'])['status']=='ready'):
@@ -241,7 +245,8 @@ def handoff(store,row):
     lane,tid=p['channel'],p['template']
     paid=p['source']==recut_rank.PAID
     assignments={v['mid']:v for v in json.loads(row['info'])['picks']} if paid else None
-    pairs,pending,bad=eligible(store,bid,assignments)
+    recap=cfg.get('style')==recap_board.STYLE
+    pairs,pending,bad=eligible(store,bid,assignments,product=cfg['product_id']) if recap else eligible(store,bid,assignments)
     if not lane:
         stage(store,bid,'制作中' if pending else ('入库完成' if not bad else '部分未入库'))
         return
@@ -263,7 +268,7 @@ def handoff(store,row):
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
-    if not paid and pending and time.time()-row['updated']<3600:return
+    if not paid and not recap and pending and time.time()-row['updated']<3600:return
     a=pub.actor_for(platform,who,lane)
     version=cfg['destination']['version']
     check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
@@ -273,10 +278,15 @@ def handoff(store,row):
                 LOG.warning('Some X durations need native media probing for batch %s',bid)
         except Exception as exc:
             LOG.warning('X duration fallback for batch %s: %s',bid,type(exc).__name__)
-    key='dwcut_'+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
+    prefix = 'moborecap_' if recap and cfg['product_id']==3642 else 'dwcut_'
+    key=prefix+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
     with store.db(True) as db:
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
         if (not live['enabled'] and not once) or live['version']!=cfg['version']:return
+        if recap:
+            booked = {q[0] for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])}
+            if any(q[0] in booked for q in ready):
+                return
         if paid:
             # Recheck in the same transaction even when the ready subset has changed.
             prior=[q for r in db.execute('select pairs from recut_delivery where bid=?',(bid,)) for q in json.loads(r[0])]
