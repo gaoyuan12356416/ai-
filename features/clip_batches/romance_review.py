@@ -48,7 +48,8 @@ def inspect_task(store, rt, tid, item, config):
     check(data, 'state', '当前成片未排队',409)
     output=json.loads(data['output'])
     live=json.loads(data['config'])
-    check(live['enabled'] and live['version']==config['version'],'changed','计划已停用或变更，不自动入库',409)
+    from .romance_daily import matches
+    check(live['enabled'] and matches(live,config),'changed','计划已停用或变更，不自动入库',409)
     opening=output.get('opening_ms',0)
     duration=item['duration_ms']
     check(output.get('action') in ('shift','draw') and 2400<=opening<=20000

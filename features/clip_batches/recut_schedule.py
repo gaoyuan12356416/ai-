@@ -50,8 +50,11 @@ def save_offset(db, cfg):
     if cfg.get('recut', {}).get('schedule_mode') == 'random' and cfg['enabled']:
         # A new version can change the frequency. Budget only the as-yet
         # unstarted slots, without moving completed work to new identities.
+        # Replacements share a scheduled time; only real executions count toward the frequency.
+        counter = ("count(distinct json_extract(info,'$.scheduled_at'))"
+                   if cfg['recut'].get('source')=='romance_catalog' else 'coalesce(max(slot),0)')
         cfg['recut_offset'] = db.execute(
-            'SELECT coalesce(max(slot),0) FROM recut_run WHERE template=? AND day=? AND slot>0',
+            f'SELECT {counter} FROM recut_run WHERE template=? AND day=? AND slot>0',
             (cfg['id'], cfg['updated_at'][:10])).fetchone()[0]
 
 

@@ -1,6 +1,6 @@
 """End-to-end isolated schedule, intake review and two independent delivery ledgers."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import sys
 import tempfile
@@ -39,16 +39,104 @@ class TestDaily(TestCase):
             self.addCleanup(patcher.stop)
 
     def test_automatic_scope(self):
-        for invalid in [dict(plan(),recut={}),dict(plan(2373),free_only=False),dict(plan(),max_materials=5),
-                        dict(plan(),intake="review"),dict(plan(),recut=dict(plan()['recut'],targets=[]))]:
+        for invalid in [dict(plan(),recut={}),dict(plan(2373),free_only=False),dict(plan(),max_materials=0),
+                        dict(plan(),intake="review"),dict(plan(),recut=dict(plan()['recut'],copies=-1))]:
             with self.assertRaises(runtime.Fault):
                 normalize(invalid)
         cfg = self.store.save(self.actor,plan())
         with self.assertRaises(runtime.Fault):
             self.store.preview(self.actor,dict(template_id=cfg["id"],version=1))
-        with mock.patch.object(pub,'templates',return_value=[dict(id='55',capacity=2)]):
-            with self.assertRaises(runtime.Fault):
-                self.store.save(self.actor,plan())
+        with self.assertRaises(runtime.Fault):
+            self.store.save(dict(self.actor,user_id='other',admin=True),dict(cfg,destination_versions=dict(x=2,fb=2)))
+        with self.assertRaises(runtime.Fault):
+            self.store.save(self.actor,dict(cfg,destination_versions=dict(x=1,fb=2)))
+        with self.assertRaises(runtime.Fault):
+            self.store.save(self.actor,dict(plan(2373),recut=dict(plan(2373)['recut'],targets=[dict(channel='tt',template='55')])))
+
+    def edit(self, old, **changes):
+        req = dict(old, destination_versions=dict(x=2,fb=2,tt=2))
+        req['recut'] = dict(old['recut'],**changes)
+        if 'targets' in changes:
+            req['recut'].update(channel='',template='')
+        return self.store.save(self.actor,req)
+
+    def test_two_times_separate_budgets_and_replacement(self):
+        data = dict(plan(), max_materials=5)
+        data['recut'].update(times=['11:20','16:00'], copies=2,weekdays=[self.today.isoweekday()])
+        with mock.patch('clip_batches.store.now',return_value=self.today.isoformat()+' 00:00:00'):
+            cfg = self.store.save(self.actor,data)
+        self.assertEqual((cfg['recut']['daily'],cfg['default_count']),(5,2))
+        rows=[dict(cid=str(i),rid=str(200+i),title='Forbidden love',lang='en') for i in range(20)]
+        self.store.sources._lookup=lambda *args:{r['cid']:[dict(cid=r['cid'],title='t',app='a',country='us',
+            language=r['lang'],episodes="1,2,3",free=3)] for r in rows}
+        at = lambda hour: datetime.combine(self.today,datetime.min.time(),tzinfo=TZ).replace(hour=hour)
+        with mock.patch.object(daily,'counts',return_value=({'en':4},{})), mock.patch.object(daily,'catalog_rows',return_value=rows):
+            recut.due(self.store,at(10))
+            with self.store.db() as db:
+                self.assertEqual([t for i,t in daily.slot(db,cfg,self.today)],['11:20','16:00'])
+                self.assertFalse(daily.slot(db,cfg,self.today+timedelta(days=1)))
+            recut.due(self.store,at(12))
+            with self.store.db(True) as db:
+                tasks=daily.inventory(db,cfg['id'],self.today.isoformat(),'11:20')
+                self.assertEqual([r['requested'] for r in tasks],[2,2,1])
+                db.execute("update targets set done=1 where id=?",(tasks[0]['id'],))
+                db.execute("insert into outputs(id,target,output,intake) values('m',?,'{}','sent')",(tasks[0]['id'],))
+                self.assertEqual([t for i,t in daily.slot(db,cfg,self.today)],['11:20','16:00'])
+            recut.due(self.store,at(13))
+            recut.due(self.store,at(17))
+            recut.due(self.store,at(18))
+            with self.store.db() as db:
+                for clock in ('11:20','16:00'):
+                    actual=daily.inventory(db,cfg['id'],self.today.isoformat(),clock)
+                    self.assertEqual(sum(t['reserved'] for t in actual),5)
+                self.assertEqual(db.execute("select count(*) from recut_run").fetchone()[0],3)
+                self.assertFalse(daily.slot(db,cfg,self.today))
+            random=self.edit(cfg,schedule_mode='random',runs_per_day=5)
+            self.assertEqual(random['recut_offset'],2)
+
+    def test_platform_edits_and_inflight_bindings(self):
+        cfg=self.store.save(self.actor,plan())
+        fb,x = dict(channel='fb',template='55'),dict(channel='x',template='55')
+        single=self.edit(cfg,targets=[x],time='15:45')
+        self.assertEqual(single['recut']['channel'],'x')
+        self.assertTrue(daily.matches(single,cfg,x))
+        self.assertFalse(daily.matches(single,cfg,fb))
+        self.assertTrue(daily.matches(single,cfg))
+        with mock.patch.object(pub,'read',return_value=[dict(config_json='{"account_ids":["a"]}')]),mock.patch.object(
+                daily.romance_languages,'distribution',return_value=[dict(ja=2,en=1)]) as read:
+            self.assertEqual(daily.counts(single)[0],dict(ja=2,en=1))
+            read.assert_called_once_with('x',[['a']])
+        both=self.edit(single,targets=[fb,x])
+        self.assertFalse(daily.matches(both,cfg,fb))
+        self.assertTrue(daily.matches(both,cfg,x))
+        only=self.edit(both,targets=[],scheduled=False)
+        self.assertFalse(only.get('destinations') or only.get('destination'))
+        self.assertTrue(daily.counts(only)[0])
+        with self.store.db() as db:
+            self.assertFalse(daily.slot(db,only,self.today))
+        with self.assertRaises(runtime.Fault):
+            self.edit(cfg,targets=[x])
+        fb_only=self.edit(only,targets=[fb],scheduled=True)
+        self.assertEqual(fb_only['recut']['channel'],'fb')
+        stopped=self.store.control(self.actor,dict(id=fb_only['id'],version=fb_only['version'],enabled=False))
+        started=self.store.control(self.actor,dict(id=stopped['id'],version=stopped['version'],enabled=True))
+        self.assertFalse(daily.matches(started,fb_only))
+
+    def test_same_platform_multiple_and_tt(self):
+        req=plan()
+        req.update(languages=['en','ja'],destination_versions={'fb:55':2,'fb:56':2,'tt:55':2})
+        req['recut']['targets']=[dict(channel='fb',template='55'),dict(channel='fb',template='56'),
+                                 dict(channel='tt',template='55')]
+        with mock.patch.object(pub,'templates',return_value=[dict(id=k,version=2,capacity=5,minimum=1,maximum=130)
+                                                            for k in ('55','56')]):
+            cfg=self.store.save(self.actor,req)
+        data=dict(config_json=json.dumps(dict(account_ids=['a'],group_ids=['b'])),admin=True,uid='u')
+        with mock.patch.object(pub,'read',return_value=[data]),mock.patch.object(
+             daily.romance_languages,'distribution',side_effect=lambda lane,groups:
+                [dict(ja=4),dict(en=3,es=7)] if lane=='fb' else [dict(en=8,es=2)]):
+            shared,snaps=daily.counts(cfg)
+            self.assertEqual(shared,{'en':3})
+            self.assertEqual(snaps['fb'],{'ja':4,'en':3})
 
     def test_verdict(self):
         valid = dict(adult=True,mutual=True,safe=True,coherent=True,covered=True,reason='主动拉近并回应',movement='draw')
@@ -77,7 +165,8 @@ class TestDaily(TestCase):
                 self.assertLessEqual(len(images),12)
 
     def test_language_intersection_and_inventory(self):
-        cfg = self.store.save(self.actor,plan())
+        with mock.patch('clip_batches.store.now',return_value=self.today.isoformat()+' 00:00:00'):
+            cfg = self.store.save(self.actor,plan())
         rows = [dict(cid=str(i),rid=str(100+i),title="Forbidden love",lang=lang)
                 for i,lang in enumerate(['en','ja','es','en','en','ja','es'])]
         rows.append(dict(cid="9",rid="109",title="Underage teen forbidden love",lang="en"))
@@ -103,10 +192,30 @@ class TestDaily(TestCase):
             recut.due(self.store,datetime.now(TZ))
             with self.store.db() as db:
                 cur=daily.inventory(db,cfg['id'],self.today.isoformat())
-                self.assertEqual((len(cur),len({v["rid"] for v in cur}),daily.remaining(cur)),(4,4,0))
+                self.assertEqual((len(cur),len({v["rid"] for v in cur}),daily.remaining(cur,cfg['recut']['daily'])),(4,4,0))
                 self.assertFalse(daily.slot(db,cfg,self.today))
             recut.history(self.store,runtime.owner(self.actor),dict(languages=[],recut=dict(
                 resource_days=5,parent_days=5)),self.today)
+
+    def test_changed_targets_do_not_redirect_queued_cuts(self):
+        cfg=self.store.save(self.actor,plan())
+        pick=dict(key='one',id='123',language='en',content_id='345',title='Drama',episodes=[1,2],
+                  count=1,catalog=cfg["catalog"],source_key="src",error="")
+        with mock.patch.object(daily,'choose',return_value=([pick],dict(day=self.today.isoformat()))):
+            bid=daily.scheduled(self.store,self.actor,cfg,self.today,1,'00:00')['id']
+        edited=self.edit(cfg,targets=[dict(channel='x',template='55'),dict(channel='tt',template='55')])
+        with self.store.db() as db:
+            row=db.execute("""select r.*,b.config,b.owner,t.config as current from recut_run r join batches b
+                            on b.id=r.bid join templates t on t.id=r.template where r.bid=?""",(bid,)).fetchone()
+        with mock.patch.object(recut,'eligible',return_value=([['808','345']],0,0)),mock.patch.object(
+                pub,'submit',return_value=dict(run_id='one')) as send:
+            recut.handoff(self.store,row)
+            recut.handoff(self.store,row)
+            self.assertEqual([c.args[2] for c in send.call_args_list],['x'])
+        with self.store.db() as db:
+            self.assertEqual([(v['channel'],v['state']) for v in recut.deliveries(db,bid)],
+                             [('x','已提交'),('fb','已跳过')])
+        self.assertEqual(edited['version'],2)
 
     def test_each_lane_once_and_no_replay_on_unknown(self):
         for product,prefix in ((2373,"clipauto_"),(3214,"dwcut_")):

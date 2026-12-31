@@ -117,8 +117,6 @@ def resolve(platform, who, cfg):
     options = product_options(cfg.get('product_id',3214))
     t=next((t for t in templates(platform,who,p['channel'], **options) if t['id']==p['template']),None)
     check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
-    if p.get('source')=='romance_catalog':
-        check(t.get('capacity')==1, 'capacity', '自动亲密戏单条素材在各平台限一个账号', 409)
     check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or cfg['max_seconds'] is None
            or int(t['minimum'])<=cfg['max_seconds']) and
           (not t['maximum'] or int(t['maximum'])>=(cfg['min_seconds'] or 0)),

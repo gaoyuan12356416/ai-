@@ -129,7 +129,8 @@
   const templateStyle = t => t.daily ? '原计划' : isHighlight(t) ? '剧情高光前置' : styleNames[t.style] || t.style;
   const autoRomance = t => t.recut?.source === 'romance_catalog';
   const intakeName = t => autoRomance(t) ? '自动复核' : t.intake === 'review' ? '人工审核' : '自动入库';
-  const languageText = t => autoRomance(t) ? '按账号语言选剧' : t.recut?.source === 'paid_top' ? '跟随频道语言' :
+  const languageText = t => autoRomance(t) ?
+    (t.languages?.length ? t.languages.map(language).join('、') : recapBindings(t.recut).length ? '按账号语言选剧' : '全部支持语言') : t.recut?.source === 'paid_top' ? '跟随频道语言' :
     t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
   const templateTasks = id => '#tasks/' + encodeURIComponent(id);
 
@@ -140,7 +141,7 @@
     const latest = t.latest_id || t.latest?.batch;
     const recent = latest ? `<a href="${link(latest)}">最近批次</a>` : '';
     if (t.daily) return (recent || `<a href="${templateTasks(t.id)}">制作记录</a>`) + button('copy','另存为自动模板');
-    if (autoRomance(t)) return recent + (t.can_edit ? button('delete','删除') : '');
+    if (autoRomance(t)) return t.can_edit ? button('edit','编辑') + button('copy','复制') + button('delete','删除') : recent;
     const copy = button('copy','复制');
     if (t.can_edit === false) return copy + recent;
     const remove = button('delete','删除');
@@ -157,7 +158,7 @@
       ${esc(at.slice(0,10))}<small>${esc(at.slice(11))}${hint?' · '+hint:''}</small></time>`;
     const last = run?.at ? stamp(run.at) : muted(run?'时间未知':'暂无记录');
     const next = t.enabled == null ? badge('待核对','amber') : !t.enabled ? muted('已停用') :
-      !scheduled(t) ? muted('仅手动') : !plan?.next_at ? badge('待核对','amber') :
+      !scheduled(t) ? muted(autoRomance(t)?'定时关闭':'仅手动') : !plan?.next_at ? badge('待核对','amber') :
       stamp(plan.next_at,plan.due?'待调度':plan.retry?'重试':plan.estimated?'预计':'');
     let outcome = muted('未执行');
     if (run) {
@@ -177,8 +178,8 @@
 
   function templateDetails(t, button) {
     if (autoRomance(t)) return `
-      <dt>自动选剧</dt><dd>按 X 和 Facebook 账号语言选剧，7 天内去重</dd>
-      <dt>制作目标</dt><dd>每天 ${esc(t.recut.daily)} 条，每剧 1 条 · 每条在两个平台各发 1 次</dd>
+      <dt>自动选剧</dt><dd>${recapBindings(t.recut).length?'按所选平台的账号语言选剧':'按模板语言选剧'}，7 天内去重</dd>
+      <dt>制作目标</dt><dd>每次 ${esc(t.max_materials??t.recut.daily)} 条，每剧最多 ${esc(t.recut.copies??t.default_count??1)} 条</dd>
       <dt>剪辑规则</dt><dd>亲密动作前置 · ${esc(timeRange(t))} · 不用普通亲吻补量 · 成片复核通过后自动入库</dd>
       ${autoDetails(t,button)}`;
     if (t.style === 'dw_recut') return recutDetails(t);
@@ -204,7 +205,7 @@
         title="${t.enabled?'停用':'启用'}此模板" data-index="${index}" data-action="toggle">${t.enabled?'已启用':'已停用'}</button>`;
     const timed = scheduled(t);
     const when = timed ? (t.daily ? t.schedule : planSummary(t)).replace(/（北京(时间)?）$/,'') :
-      t.enabled == null ? '' : (t.daily || t.style === 'dw_recut' || !t.enabled) ? '定时关闭' : '手动发起';
+      t.enabled == null ? '' : (t.daily || t.style === 'dw_recut' || autoRomance(t) || !t.enabled) ? '定时关闭' : '手动发起';
     const duration = t.edit_mode === 'parent_v1' ? '跟随母片' : timeRange(t);
     const lang = languageText(t);
     const destinations = [...new Set(recapBindings(t.recut).map(x=>platformNames[x.channel]))].join('、');
@@ -239,7 +240,7 @@
         <div class="detail-meta"><span>模板 ID <code>${esc(t.id)}</code></span>
           <span>${[t.owner,t.updated_at].filter(Boolean).map(esc).join(' · ')}</span>
           <a href="${templateTasks(t.id)}">制作记录</a>
-          ${t.execution?.batch && !t.daily && !autoRomance(t) && t.style!=='dw_recut' ? '<a href="'+link(t.execution.batch)+'">最近批次</a>' : ''}</div>
+          ${t.execution?.batch && !t.daily && t.style!=='dw_recut' ? '<a href="'+link(t.execution.batch)+'">最近批次</a>' : ''}</div>
       </div></article>`;
   }
 
@@ -284,7 +285,7 @@
       case 'on': if (!t.enabled) return false; break;
       case 'off': if (t.enabled!==false) return false; break;
       case 'daily': if (!scheduled(t)) return false; break;
-      case 'manual': if (!t.enabled || scheduled(t) || t.daily || t.style==='dw_recut') return false; break;
+      case 'manual': if (!t.enabled || scheduled(t) || t.daily || autoRomance(t) || t.style==='dw_recut') return false; break;
       case 'readonly': if (!t.daily && t.can_edit!==false) return false; break;
       case 'edit': if (t.daily || t.can_edit===false) return false; break;
     }
@@ -1269,7 +1270,7 @@
     const source=p?.source==='catalog' && p.scheduled && p.kind!=='boards' ?
       (p.kind==='rank' ? (t.catalog==='moboreels'?'Mobo 推荐榜':'DramaWave 付费 TOP100')+' · 最多 '+p.daily+' 部' :
        '指定 '+(p.rows||[]).length+' 个 ID') : '';
-    return `<dt>自动执行</dt><dd><span>${esc(planSummary(t))}</span> ${t.can_edit!==false&&!autoRomance(t)?button('plan','设置','link'):''}</dd>
+    return `<dt>自动执行</dt><dd><span>${esc(planSummary(t))}</span> ${t.can_edit!==false?button('plan','设置','link'):''}</dd>
       ${source?'<dt>自动选剧</dt><dd>'+esc(source)+'</dd>':''}
       ${next?'<dt>下次执行</dt><dd>'+esc(next)+(t.schedule_today.remaining.length>1?
         '<details><summary>今天剩余 '+t.schedule_today.remaining.length+' 次</summary>'+esc(t.schedule_today.remaining.join('、'))+'</details>':'')+'</dd>':''}
@@ -1322,6 +1323,11 @@
       const n=random?Number(runs.value):times.children.length;
       $(prefix+'Next').textContent=off ? (cut?'定时已关闭。':'不会定时发起剪辑，手动制作仍按下方设置处理。') :
         '每个执行日制作 '+n+' 次，按任务完成和入库进度交给关联的发布模板。';
+      if (prefix==='romance') {
+        const qty=$('romanceTotal').valueAsNumber;
+        $(prefix+'Next').textContent=off ? '定时已关闭，保留自动选剧和复核设置。' :
+          '每个执行日运行 '+n+' 次'+(qty>0?'，共计划制作 '+(qty*n)+' 条':'')+'。未找到合格片段时允许少发。';
+      }
       if (cut) cutHint();
       if (prefix==='auto') sourceFields();
     };
@@ -1336,6 +1342,7 @@
       refresh();
     };
     box.oninput=box.onchange=refresh;
+    if(prefix==='romance') $('romanceTotal').oninput=refresh;
     refresh();
   }
   function timingValues(prefix) {
@@ -1393,9 +1400,66 @@
       keep:!!state.edit?.recut||p.scheduled};
   }
   const isMoboRecap = () => $('rcProduct').value === '3642';
-  const boardLabel = t => autoRomance(t) ? '按账号语言自动选剧' : t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
+  const boardLabel = t => autoRomance(t) ? '亲密戏自动选剧' : t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
   const recapDestination = t => recapBindings(t.recut).map(x=>
     platformNames[x.channel]+' · '+destName(t,x)).join('、') || '仅入库';
+
+  let romanceEdit;
+  function romanceLanguageHint(){
+    const count=$('romanceLanguages').querySelectorAll('[aria-pressed=true]').length;
+    const publish=$('romancePublish').querySelector('input:checked');
+    $('romanceLocale').textContent=(count?'已选 '+count+' 种语言。':'')+
+      (publish?'按所选平台账号语言自动选剧，优先匹配共同语种。':'仅入库时按所选语言自动选剧，留空匹配所有支持的语言。');
+  }
+  function romanceNotice(){
+    const changed=[...$('romancePublish').querySelectorAll('[data-prior]:checked')];
+    $('romanceChanges').hidden=!changed.length;
+    $('romanceChanges').textContent=changed.map(el=>platformNames[el.dataset.target]+' #'+el.value+
+      ' 从 v'+el.dataset.prior+' 更新到 v'+el.dataset.version).join('、')+
+      (changed.length?'。保存会使用新版账号范围和规则。':'');
+    $('romanceSave').textContent=changed.length?'保存并更新关联':'保存模板';
+    romanceLanguageHint();
+  }
+  async function editRomance(t,copy=false,plan=false){
+    const opts=await loadOptions(), p=t.recut;
+    romanceEdit=copy ? {...t,id:null,version:null,destinations:null,destination:null} : t;
+    $('romanceForm').reset();
+    $('romanceTitle').textContent=copy?'复制剪辑任务模板':'编辑剪辑任务模板';
+    $('romanceName').value=t.name+(copy?' 副本':'');
+    $('romanceProduct').textContent=(t.product_name||t.product_id)+' · '+catalogNames[t.catalog];
+    $('romanceEpisodes').value=t.free_only?'free':'all';
+    $('romanceEpisodes').disabled=t.product_id===2373;
+    $('romanceTotal').value=t.max_materials??p.daily;
+    $('romanceCopies').value=p.copies??t.default_count??1;
+    $('romanceMin').value=t.min_seconds;
+    $('romanceMax').value=t.max_seconds;
+    $('romanceEnabled').checked=t.enabled;
+    $('romanceLanguages').innerHTML=opts.languages.filter(l=>opts.romance_languages?.includes(l.id))
+      .map(l=>`<button type="button" data-lang="${esc(l.id)}" aria-pressed="${!!t.languages?.includes(l.id)}">${esc(l.name)}</button>`).join('');
+    message('romanceEditorError','');
+    timing('romance',p,!copy&&p.scheduled);
+    publishPicker('romance',t.product_id,copy?[]:recapBindings(p));
+    $('romanceEditor').showModal();
+    $('romanceEditor').scrollTop=0;
+    if(plan) $('romanceTiming').scrollIntoView({block:'center'});
+    else $('romanceName').focus();
+  }
+  function romancePayload(){
+    const t=romanceEdit,total=materialLimit('romanceTotal'),copies=materialLimit('romanceCopies');
+    const name=$('romanceName').value.trim(),low=$('romanceMin').valueAsNumber,high=$('romanceMax').valueAsNumber;
+    if (!name) throw new Error('请输入模板名称。');
+    if (!total||!copies) throw new Error('请填写每次制作条数和每剧最多条数。');
+    if (low>high) throw new Error('最短时长不能超过最长时长。');
+    const {targets,destination_versions}=publishValues('romance');
+    return {
+      ...(t.id?{id:t.id,version:t.version}:{}), name,product_id:t.product_id,catalog:t.catalog,
+      style:t.style,mode:t.mode,intake:t.intake,distribution:t.distribution,variants:t.variants,
+      free_only:$('romanceEpisodes').value==='free',enabled:$('romanceEnabled').checked,
+      min_seconds:low,max_seconds:high,default_count:copies,max_materials:total,
+      languages:[...$('romanceLanguages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
+      recut:{...timingValues('romance'),source:t.recut.source,daily:total,copies,targets},destination_versions
+    };
+  }
 
   function publishPicker(prefix,product,selected=[]) {
     const panel=$(prefix+'Publish');
@@ -1411,9 +1475,11 @@
       </div>
       <div class="stack full" id="${prefix}DestFields">${lanes.map(lane=>`<div class="stack" id="${prefix}Field-${lane}" hidden></div>`).join('')}</div>
       <small class="full">${extra?'首个模板按上方设置执行，追加模板按各自的账号和规则选用同一批成片。':
+        prefix==='romance'?'可选一个或多个平台，清空后仅入库。新目标从下次制作生效，旧批次不会改投。':
         '手动和定时制作都按此设置执行，人工审核的成片在确认入库后交接。'}每个模板单独提交，仍受账号、语种、时长和频控限制。</small>`;
     const picked=()=>[...panel.querySelectorAll('[data-target]:checked')];
     function hint(){
+      if (prefix==='romance') romanceNotice();
       const count=picked().length, open=panel.querySelectorAll('#'+prefix+'Lanes input:checked').length;
       $(prefix+'Clear').hidden=$(prefix+'DestFields').hidden=!open;
       $(prefix+'PublishHint').textContent=!product?'先选择成片入库产品':!open?
@@ -1438,10 +1504,16 @@
           ${missing.map(x=>`<label class="check error"><input type="checkbox" data-target="${lane}" value="${esc(x.template)}" checked>原关联 #${esc(x.template)} 已不可用，请取消勾选</label>`).join('')}
           <div class="stack" style="max-height:240px;overflow:auto">${items.map(v=>{
             const found=saved.find(x=>x.template===v.id);
+            const prior=prefix==='romance' && found && (romanceEdit.destinations?.[targetKey(found)] ||
+              romanceEdit.destinations?.[lane] || romanceEdit.destination)?.version;
+            const changed=prior && prior!==v.version;
             const text=[(v.minimum||0)+'–'+(v.maximum||'不限')+' 秒',...(v.limits||[]),
+              prefix==='romance' && lane!=='tt' ? (v.capacity?'每条最多 '+v.capacity+' 个'+(lane==='fb'?'主页':'账号'):'按模板的发布范围执行'):'',
+              changed?'原关联 v'+prior+'，保存后采用 v'+v.version:'',
               v.active?'':'自身定时关闭，关联后仍发起单次发布'].filter(Boolean).join(' · ');
             return `<label class="check" style="align-items:flex-start;padding:6px 4px">
               <input type="checkbox" data-target="${lane}" value="${esc(v.id)}" data-version="${esc(v.version)}"
+                ${changed?'data-prior="'+esc(prior)+'"':''}
                 id="${prefix}Dest-${lane}-${esc(v.id)}" ${found?'checked':''}>
               <span style="min-width:0;overflow-wrap:anywhere">${esc(v.name)} · #${esc(v.id)} · v${esc(v.version)}
               <small style="display:block">${esc(text)}</small></span></label>`;
@@ -1721,6 +1793,8 @@
           throw err;
         }
       });
+      if (autoRomance(t) && ['edit','copy','plan'].includes(action))
+        return run(button,()=>editRomance(t,action==='copy',action==='plan'));
       if (action==='plan') return run(button,async()=>{
         const recap=t.style==='story_recap';
         if(recap) await editRecap(t);
@@ -1735,6 +1809,24 @@
         else if(t.daily) await editTemplate({...t,max_seconds:1200,enabled:true,recut:{kind:'rank',time:'08:25',daily:1,copies:2}},true);
         else await editTemplate(t, action === 'copy');
       });
+    };
+    $('romanceLanguages').onclick=e=>{
+      const btn=e.target.closest('[data-lang]');
+      if(btn) btn.setAttribute('aria-pressed',String(btn.getAttribute('aria-pressed')!=='true'));
+      romanceLanguageHint();
+    };
+    $('romanceAll').onclick=()=>{
+      $('romanceLanguages').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed','false'));
+      romanceLanguageHint();
+    };
+    $('romanceForm').onsubmit=e=>{
+      e.preventDefault();
+      run($('romanceSave'),async()=>{
+        const saved=await api('/templates',romancePayload());
+        $('romanceEditor').close();
+        await savedTemplate(saved);
+        toast('模板已保存。');
+      }).finally(romanceNotice);
     };
     $('autoKindSelect').onchange=()=>sourceFields();
     $('templateForm').addEventListener('change',e=>{

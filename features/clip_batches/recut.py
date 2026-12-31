@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from ai_video_editing.runtime import Fault,check,owner,packed
 from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule, recap_board, automation
 from .store import TZ, normalize
+from . import romance_daily
 
 LOG=logging.getLogger('dw-clip-daily')
 
@@ -140,7 +141,6 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None,slot=1,scheduled_at='
     a=pub.actor_for(platform,who,'' if auto else p['channel'])
     actor=pub.public_actor(a)
     if p['source']=='romance_catalog':
-        from . import romance_daily
         return romance_daily.scheduled(store,actor,cfg,day,slot,scheduled_at)
     if auto:
         if cfg['catalog']=='netshort':
@@ -292,7 +292,7 @@ def handoff(store,row):
     pairs,pending,bad=eligible(store,bid,assignments,product=cfg['product_id'])
     if not p.get('targets'):
         return handoff_target(store,row,cfg,current,pairs,pending,bad)
-    if (not current['enabled'] and not cfg.get('recut_once')) or current['version'] != cfg['version']:
+    if (not current['enabled'] and not cfg.get('recut_once')) or not romance_daily.matches(current,cfg):
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     if not pairs:
@@ -351,7 +351,7 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
         return
     # A manual run is authorized only for its own immutable batch and version.
     once=cfg.get('recut_once') is True
-    if (not current['enabled'] and not once) or current['version']!=cfg['version']:
+    if (not current['enabled'] and not once) or not romance_daily.matches(current,cfg):
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
@@ -359,10 +359,11 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
     version=cfg['destination']['version']
     skipped = ''
     try:
+        check(romance_daily.matches(current,cfg,p),'changed','发布目标已取消或更换，旧批次不改投',409)
         a=pub.actor_for(platform,who,lane)
         check(pub.resolve(platform,who,cfg)['version']==version,'changed','目标模板已经变更，已保留成片',409)
     except Fault as exc:
-        if not multi or exc.status not in (403,404,409):
+        if (not multi and not romance_daily.active(cfg)) or exc.status not in (403,404,409):
             raise
         skipped = reason(exc)
     if not skipped and paid and cfg.get('edit_mode')=='parent_v1' and lane=='x':
@@ -375,7 +376,9 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
     key=prefix+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
     with store.db(True) as db:
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
-        if (not live['enabled'] and not once) or live['version']!=cfg['version']:return
+        if (not live['enabled'] and not once) or not romance_daily.matches(live,cfg):return
+        if not romance_daily.matches(live,cfg,p):
+            skipped = '发布目标已取消或更换，旧批次不改投'
         if immediate or multi:
             booked = {q[0] for q in previous(db)}
             if any(q[0] in booked for q in ready):
@@ -393,6 +396,7 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
                 values(?,?,?,?,?,?)""",(key,bid,packed(ready),'已跳过' if skipped else '核对中',
                                        packed(intent),time.time())).rowcount:return
     if skipped:
+        if not multi:stage(store,bid,'停止交接',skipped)
         return
     channel = lane if multi else None
     try:

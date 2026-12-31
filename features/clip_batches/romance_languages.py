@@ -39,6 +39,18 @@ print(json.dumps(result))
 
 
 def distribution(lane, groups):
+    if lane == 'tt':
+        from collections import Counter
+        from features.tt_auto_posts.client import TT_AUTO_ADMIN_PREFIX, request_admin, TTAutoPostAdminClientError
+        from .recut_publish import transport
+        from .sources import code
+        try:
+            accounts = request_admin("GET", TT_AUTO_ADMIN_PREFIX+"/accounts", environ=transport(lane))['accounts']
+        except TTAutoPostAdminClientError as exc:
+            raise RuntimeError('TikTok account languages unavailable') from exc
+        languages = {str(a.get('source_account_id') or a.get('account_id')):code(a.get('drama_language'))
+                     for a in accounts if a.get('publish_eligible') and a.get('settings_ready')}
+        return [dict(Counter(languages[k] for k in set(map(str,ids)) if languages.get(k))) for ids in groups]
     service = {'fb':'fb-auto-post-service', 'x':'x-tag-auto'}[lane]
     pid = subprocess.check_output(['systemctl','show',service,'-p','MainPID','--value'],text=True,timeout=8).strip()
     process = Path('/proc') / pid

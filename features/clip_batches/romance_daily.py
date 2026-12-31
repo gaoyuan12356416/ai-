@@ -1,6 +1,7 @@
 """Scheduled adult romance openings. The existing manual template still requires review."""
 from collections import Counter, defaultdict
 from datetime import timedelta
+import sqlite3
 import hashlib
 import json
 import re
@@ -21,46 +22,88 @@ def active(cfg):
 
 def normalize(data, cfg):
     raw = data['recut']
-    picks = raw.get('targets')
     check(PRODUCTS.get(cfg['product_id']) == cfg['catalog'] and
           (cfg['product_id'] != 2373 or cfg['free_only']), 'product', 'MoboShort 仅限免费集，DramaWave 使用社媒产品')
     check(cfg['intake'] == 'auto' and cfg['mode'] == 'independent' and cfg['distribution'] == 'total'
-          and cfg['max_seconds'] in range(60, 181) and cfg.get('max_materials') == 3,
-          'config', '自动亲密戏每天最多三条，独立剪辑，成片复核后入库')
-    check(isinstance(picks,list) and len(picks)==2 and all(isinstance(t,dict) for t in picks)
-          and sorted(str(t.get('channel')) for t in picks)==['fb','x'],
-          'destination','须关联各自的 X 和 Facebook 发布模板')
-    check(raw.get('scheduled') is True and raw.get('schedule_mode','fixed')=='fixed'
-          and not raw.get('times') and not raw.get('weekdays'), 'time', '请选择每日固定时间')
-    cfg['recut']=dict(source=SOURCE,daily=3)
+          and cfg['max_seconds'] in range(60, 181),
+          'config', '自动亲密戏使用独立剪辑，成片 60–180 秒，自动复核后入库')
+    # The editor has one total per execution. Keep the stored cap and old daily field in sync.
+    goal = cfg.get('max_materials', raw.get('daily'))
+    copies = raw.get('copies', data.get('default_count', 1))
+    check(all(type(n) is int and 0 < n <= 9007199254740991 for n in (goal, copies)),
+          'count', '每次制作条数和每剧最多条数请填写正整数')
+    check(all(lang in SUPPORTED for lang in cfg['languages']), 'language', '请选择自动选剧支持的语言')
+    cfg.update(max_materials=goal, recut=dict(source=SOURCE, daily=goal, copies=copies))
+
+
+def destination(cfg, target):
+    bindings = cfg.get('destinations', {})
+    return bindings.get(automation.key(target)) or bindings.get(target['channel']) or cfg.get('destination', {})
+
+
+def preserve_runs(cfg, prior):
+    """An edit never adds a destination to an existing batch or resurrects a revoked one."""
+    if not (prior and active(cfg) and prior['enabled'] and cfg['enabled']
+            and cfg['product_id'] == prior['product_id']):
+        return
+    cfg['review_since'] = prior.get('review_since', prior['version'])
+    old = {automation.key(t): destination(prior,t)['version'] for t in automation.bindings(prior['recut'])}
+    cfg['binding_since'] = {
+        automation.key(t): prior.get('binding_since', {}).get(automation.key(t), prior['version'])
+        for t in automation.bindings(cfg['recut'])
+        if old.get(automation.key(t)) == destination(cfg,t)['version']
+    }
+
+
+def matches(current, frozen, target=None):
+    if current['version'] == frozen['version']:
+        return True
+    if not (active(frozen) and active(current) and current['enabled']
+            and current.get('review_since',current['version']) <= frozen['version'] < current['version']):
+        return False
+    if not target:
+        return True
+    return current.get('binding_since',{}).get(automation.key(target),current['version']) <= frozen['version']
 
 
 def counts(cfg):
-    """Resolve current inventory, not historic posting counts or the owner's display language."""
+    """Aggregate same-platform accounts, then prefer languages shared by the selected platforms."""
+    allowed = set(cfg.get('languages') or SUPPORTED) & SUPPORTED
+    targets = automation.bindings(cfg['recut'])
+    if not targets:
+        return Counter({k:1 for k in sorted(allowed)}), {}
+    groups = defaultdict(list)
     snapshots = {}
-    for t in cfg['recut']['targets']:
+    for t in targets:
         lane = t['channel']
         extra = 't.scope_is_admin admin,t.owner_user_id uid,' if lane == 'fb' else ''
-        row = pub.read(pub.DB[lane], f"""SELECT {extra}v.config_json FROM {lane}_auto_template t
-            JOIN {lane}_auto_template_version v ON t.id=v.template_id AND t.current_version=v.version
-            WHERE t.id=? AND t.current_version=?""", (t['template'],cfg['destinations'][automation.key(t)]['version']))
-        if not row:
-            continue
-        row = row[0]
-        values = json.loads(row['config_json'])
-        group = values['account_ids'] if lane == 'x' else [values['group_ids'],bool(row['admin']),str(row['uid'])]
         try:
-            current = romance_languages.distribution(lane,[group])[0]
-        except (OSError,RuntimeError,ValueError,KeyError,subprocess.SubprocessError):
+            rows = pub.read(pub.DB[lane], f"""SELECT {extra}v.config_json FROM {lane}_auto_template t
+                JOIN {lane}_auto_template_version v ON t.id=v.template_id AND t.current_version=v.version
+                WHERE t.id=? AND t.current_version=?""", (t['template'], destination(cfg,t)['version']))
+            if not rows:
+                continue
+            row = rows[0]
+            values = json.loads(row['config_json'])
+            groups[lane].append([values['group_ids'],bool(row['admin']),str(row['uid'])]
+                                if lane=='fb' else values['account_ids'])
+        except (OSError,sqlite3.Error,ValueError,KeyError):
             continue
-        snapshots[lane] = Counter({k:v for k,v in current.items() if k in SUPPORTED and v > 0})
-    check(any(snapshots.values()),'languages','暂未读到可发布的频道语种',503)
-    if len(snapshots) == 2:
-        common = snapshots['x'] & snapshots['fb']
-        check(common,'languages','两端暂无共同可发布语种',503)
-    else:
-        common = next(iter(snapshots.values()))
-    return common, snapshots
+    for lane, selected in groups.items():
+        try:
+            pools = romance_languages.distribution(lane, selected)
+        except (OSError,RuntimeError,ValueError,KeyError,subprocess.SubprocessError,Fault):
+            continue
+        counts = Counter()
+        for pool in pools:
+            counts.update({k:v for k,v in pool.items() if k in allowed and v > 0})
+        if counts:
+            snapshots[lane] = counts
+    check(snapshots,'languages','暂未读到所选发布模板的可用语种',503)
+    common = next(iter(snapshots.values())).copy()
+    for c in snapshots.values():
+        common &= c
+    return common or sum(snapshots.values(),Counter()), snapshots
 
 
 # Text only builds a shortlist. It can never authorize an opening or a post.
@@ -117,42 +160,55 @@ def catalog_rows(sources, cfg, languages):
         WHERE r.sub_url<>'' LIMIT 1800""")
 
 
-def inventory(db, tid, day):
-    # One accepted cut, one reserved slot. Never free a slot for a slow, unknown or failed upload.
+def inventory(db, tid, day, at=None):
+    # A pending render and any unresolved intake or post still reserve their places.
     return db.execute("""SELECT json_extract(t.target,'$.input_id') rid,json_extract(t.target,'$.language') lang,
-        t.done,t.id,t.error,EXISTS(SELECT 1 FROM outputs o WHERE o.target=t.id AND o.intake!='rejected') reserved
-        FROM recut_run r JOIN targets t ON t.batch=r.bid WHERE r.template=? AND r.day=?""",(tid,day)).fetchall()
+        t.done,t.id,t.error, json_extract(t.target,'$.count') requested,
+        CASE WHEN NOT t.done THEN json_extract(t.target,'$.count') ELSE
+        (SELECT count(*) FROM outputs o WHERE o.target=t.id AND o.intake!='rejected'
+           AND NOT (o.intake='' AND json_extract(o.output,'$.status')='failed')) END reserved
+        FROM recut_run r JOIN targets t ON t.batch=r.bid WHERE r.template=? AND r.day=?
+        AND (? IS NULL OR json_extract(r.info,'$.scheduled_at')=?)""",(tid,day,at,at)).fetchall()
 
 
-def remaining(rows):
-    return max(0, min(9-len(rows), 3-sum(1 for r in rows if not r['done'] or r['reserved'])))
+def remaining(rows, goal):
+    # Bound replacements to the same three attempts per requested cut as before.
+    return max(0, min(3*goal-sum(r['requested'] for r in rows), goal-sum(r['reserved'] for r in rows)))
 
 
 def slot(db,cfg,day):
+    from .recut_schedule import times
+    # Each Beijing clock time owns its budget. Slot remains a unique ledger number,
+    # including when a replacement runs between two of the day's regular executions.
+    p=cfg['recut']
+    if not cfg['enabled'] or not p.get('scheduled') or day.isoweekday() not in p.get('weekdays',range(1,8)):
+        return []
     date=day.isoformat()
-    runs=db.execute('SELECT slot,bid,stage FROM recut_run WHERE template=? AND day=? ORDER BY slot',
-                    (cfg['id'],date)).fetchall()
-    if not cfg['enabled'] or cfg['updated_at'][:10] > date:
-        return []
-    if not runs:
-        return [(1,cfg['recut']['time'])]
-    if not runs[-1]['bid'] or runs[-1]['slot']>=9:
-        return []
-    rows=inventory(db,cfg['id'],date)
-    if not remaining(rows):
-        return []
-    return [(runs[-1]['slot']+1,cfg['recut']['time'])]
+    runs=db.execute("""SELECT slot,bid,version,json_extract(info,'$.scheduled_at') at
+        FROM recut_run WHERE template=? AND day=? AND slot>0 ORDER BY slot""",(cfg['id'],date)).fetchall()
+    latest={r['at']:r for r in runs}
+    waiting=[at for _,at in times(cfg,day) if at not in latest]
+    for at, run in latest.items():
+        if at and run['bid'] and run['version']==cfg['version'] and remaining(inventory(db,cfg['id'],date,at),p['daily']):
+            waiting.append(at)
+    start=runs[-1]['slot']+1 if runs else 1
+    return list(enumerate(sorted(waiting), start))
 
 
-def choose(store, cfg, day):
+def choose(store, cfg, day, at):
     coverage,snapshots = counts(cfg)
     langs = set(coverage)
     with store.db() as db:
-        current=inventory(db,cfg['id'],day.isoformat())
+        current=inventory(db,cfg['id'],day.isoformat(),at)
         blocked={v[0] for v in db.execute("""SELECT DISTINCT json_extract(t.target,'$.input_id')
             FROM recut_run r JOIN targets t ON t.batch=r.bid WHERE r.template=? AND r.day>=?""",
             (cfg['id'],(day-timedelta(days=7)).isoformat()))}
-    taken=Counter(r['lang'] for r in current if not r['done'] or r['reserved'])
+    left = remaining(current,cfg['recut']['daily'])
+    copies = cfg['recut'].get('copies',1)
+    needed = (left+copies-1)//copies
+    taken=Counter()
+    for r in current:
+        taken[r['lang']] += r['reserved']
     pool=ranked(catalog_rows(store.sources,cfg,langs),day,blocked if cfg['catalog']=='dramawave' else set())
     choices=[]
     for lang in langs:
@@ -161,7 +217,7 @@ def choose(store, cfg, day):
             if row['rid'] not in seen:
                 choices.append(row)
                 seen.add(row['rid'])
-            if len(seen)>=(min(35, 8+len(blocked)) if cfg['catalog']=='moboreels' else 6):break
+            if len(seen)>=max(needed+3,6)+(len(blocked) if cfg['catalog']=='moboreels' else 0):break
     ids=list(dict.fromkeys(r['cid'] for r in choices))
     info=dict(day=day.isoformat(),languages=snapshots,shortlist=len(ids),available=0)
     if not ids:
@@ -175,7 +231,7 @@ def choose(store, cfg, day):
         choices=[dict(r,rid=resources[r['cid']]) for r in choices if r['cid'] in resources]
     data=store.sources._lookup(cfg['catalog'],'drama',ids)
     items=[]
-    while choices and len(items)<remaining(current):
+    while choices and left:
         choices.sort(key=lambda r:(taken[r['lang']],-coverage[r['lang']],r['lang']))
         r=choices.pop(0)
         if r['rid'] in blocked:continue
@@ -183,18 +239,20 @@ def choose(store, cfg, day):
         pick=next((v for v in versions if not v['error'] and len(v['episodes'])>=2),None)
         if not pick or pick['language']!=r['lang']:continue
         pick['episodes']=pick['episodes'][:12]
-        store.sources._allocate([pick],r['rid'],1,False)
+        count=min(left,copies)
+        store.sources._allocate([pick],r['rid'],count,False)
         items.append(pick)
         blocked.add(r['rid'])
-        taken[r['lang']]+=1
+        taken[r['lang']]+=count
+        left-=count
     info['available']=len(items)
     return items, info
 
 
 def scheduled(store, actor, cfg, day, slot, at):
     from . import recut_schedule
-    view = store.preview(actor, {"template_id": cfg["id"], "version": cfg["version"]}, scheduled=True)
-    items = [dict(key=v["key"], count=1) for v in view["items"] if v["count"]]
+    view = store.preview(actor, {"template_id": cfg["id"], "version": cfg["version"], "scheduled_at": at}, scheduled=True)
+    items = [dict(key=v["key"], count=v["count"]) for v in view["items"] if v["count"]]
     check(view["board_summary"]["day"] == day.isoformat(), "day", "选剧日期已变更", 503)
     info = dict(day=day.isoformat(), slot=slot, scheduled_at=at)
     if not items:

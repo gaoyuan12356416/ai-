@@ -124,7 +124,8 @@ def normalize(data):
             else:
                 check(config["mode"] == "independent" and config["intake"] == "review",
                       "config", "亲密戏前置使用独立剪辑，成片需人工审核")
-        config["default_count"] = data.get("default_count", 5)
+        config["default_count"] = (config["recut"]["copies"] if romance_daily.active(config)
+                                   else data.get("default_count", 5))
         check(
             type(config["default_count"]) is int and config["default_count"] > 0,
             "count", "默认制作条数须为正整数",
@@ -330,6 +331,7 @@ class Store:
                 daily=False,
                 can_edit=True,
             )
+            romance_daily.preserve_runs(config, prior if data.get("id") else None)
             recut_schedule.save_offset(db, config)
             db.execute(
                 "INSERT INTO templates VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config",
@@ -393,7 +395,9 @@ class Store:
         kind = data.get("kind")
         if romance_daily.active(config):
             check(scheduled, "scheduled", "自动亲密戏按计划选剧，请使用独立手动模板试剪")
-            items, config["board_summary"] = romance_daily.choose(self, config, datetime.now(TZ).date())
+            at = data.get("scheduled_at") or config["recut"]["time"]
+            items, config["board_summary"] = romance_daily.choose(self, config, datetime.now(TZ).date(), at)
+            config["board_summary"]["scheduled_at"] = at
             if not items:
                 return dict(token="", items=[], board_summary=config["board_summary"])
         elif config["style"] == recap_board.STYLE:
@@ -470,8 +474,10 @@ class Store:
                 if romance_daily.active(config):
                     check(recut and recut["day"] == config["board_summary"]["day"] == board_day,
                           "scheduled", "选剧日期发生变化，请重新选剧", 409)
-                    rows = romance_daily.inventory(db, config["id"], recut["day"])
-                    check(len(items) <= romance_daily.remaining(rows), "daily", "当日剪辑名额不足", 409)
+                    at = config["board_summary"]["scheduled_at"]
+                    check(at == recut.get("scheduled_at"), "scheduled", "执行时间已变更", 409)
+                    rows = romance_daily.inventory(db, config["id"], recut["day"], at)
+                    available = romance_daily.remaining(rows,config["recut"]["daily"])
                 if not recut:
                     # The automatic run uses slot 1. Manual orders never consume it.
                     number = db.execute("SELECT min(slot) FROM recut_run WHERE template=? AND day=?",
@@ -519,7 +525,9 @@ class Store:
                 target = dict(
                     row, input_id=row["id"], key=row["source_key"], id=ident("t_"), count=v["count"]
                 )
-                if config["style"] == recap_board.STYLE or romance_daily.active(config):
+                if romance_daily.active(config):
+                    check(total <= available and v["count"] <= row["count"], "count", "超出本次剩余制作数量", 409)
+                if config["style"] == recap_board.STYLE:
                     check(v["count"] == 1, "count", "每剧仅制作一条，可另选剧目")
                 if recut and config["style"]!=recut_rank.STYLE:
                     recut["picks"].append(dict(cid=row["content_id"], title=row["title"], rank=row.get("rank"),
