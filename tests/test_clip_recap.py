@@ -35,7 +35,7 @@ class Recaps(TestCase):
         self.store = Store(Path(tmp.name)/"b", src)
         youtube_material.setup(self.store)
         self.date = datetime.now(TZ).date()
-        def entries(cat, day):
+        def entries(cat, day, **kwargs):
             return ("today", {"A":["zA"],"B":["zB"],"none":["none"]}, {"A":2,"B":80} if cat=="dramawave" else {})
         for mod, name, fn in [(boards, "board", entries), (pub, "actor_for", lambda *args: self.actor),
                               (pub, "templates", lambda platform,who,lane,**kw: [dict(id="55",
@@ -229,15 +229,153 @@ class Recaps(TestCase):
         self.delivery("dramawave","fb")
 
 
+    def test_bounds_and_legacy_client(self):
+        for a, b in ((300,1200), (None,None), (45,None), (None, 7200), (80,80)):
+            cfg = self.call("/templates", dict(template(), min_seconds=a, max_seconds=b))
+            self.assertEqual((cfg["min_seconds"],cfg["max_seconds"],cfg["languages"]), (a,b,[]))
+            view = self.call("/preview", dict(template_id=cfg["id"], version=1))
+            self.assertEqual(view["board_summary"]["selected"], 1)
+        for a, b in ((0,None), (None,-1), (True,300), (301,300), (1.2,421)):
+            with self.assertRaises(runtime.Fault):
+                self.call("/templates", dict(template(), min_seconds=a, max_seconds=b))
+        cfg = self.call("/templates", dict(self.multiple(), min_seconds=None, max_seconds=None))
+        view = self.call("/preview", dict(template_id=cfg["id"],version=1))
+        bid = self.call("/batches", dict(operation_id="cap", token=view["token"],
+                        items=[dict(key=view["items"][0]["key"],count=1)]))["id"]
+        saved = self.call("/batches/"+bid)["template"]
+        self.assertEqual((saved["min_seconds"], saved["max_seconds"]), (300,314))
+
+    def test_recommended_version_and_language_persist(self):
+        lookup = self.store.sources._lookup
+        def localized(cat, kind, ids, languages=()):
+            raw = lookup(cat, kind, ids)
+            for rows in raw.values():
+                rows[-1]["language"] = "zh-TW"
+            return raw
+        self.store.sources._lookup = localized
+        cfg = self.call("/templates", dict(template(), languages=[], min_seconds=None, max_seconds=None))
+        view = self.call("/preview",dict(template_id=cfg["id"],version=1))
+        self.assertEqual([r["language"] for r in view["items"]], ["zh-tw","zh-tw"])
+        bid = self.call("/batches",dict(operation_id="t", token=view["token"],
+                         items=[dict(key=view["items"][0]["key"],count=1)]))["id"]
+        with self.store.db() as db:
+            target = json.loads(db.execute("select target from targets where batch=?", (bid,)).fetchone()[0])
+            self.assertEqual((target["language"],target["content_id"]), ("zh-tw","zA"))
+
+    def test_paid_rank_never_swaps_for_a_different_language(self):
+        def entries(cat, day, ranked_languages):
+            ranked_languages.update(A="es",B="ja")
+            return "today", {"A":["A"],"B":["B"]}, {"A":1,"B":2}
+        lookup = self.store.sources._lookup
+        def localized(cat, kind, ids):
+            raw = lookup(cat,kind,ids)
+            raw["B"].append(dict(raw["B"][0],language="ja"))
+            return raw
+        self.store.sources._lookup = localized
+        with mock.patch.object(boards,"board",entries):
+            cfg = self.call("/templates", dict(template("dramawave"), languages=[]))
+            for scheduled in [False,True]:
+                view = self.store.preview(self.actor,dict(template_id=cfg["id"], version=1),scheduled=scheduled)
+                self.assertEqual([(r["language"],r["count"]) for r in view["items"]], [("ja",1)])
+
+
+class Narration(TestCase):
+    def test_voices_and_unicode_captions(self):
+        from clip_batches.sources import LANGUAGE_NAMES
+        from clip_batches.recap_voice import PROFILES, valid_line, units, voice_name
+        self.assertEqual(set(LANGUAGE_NAMES),set(PROFILES))
+        for lang in PROFILES:
+            self.assertNotEqual(voice_name(lang,"male"),voice_name(lang,"female"))
+        self.assertEqual(voice_name("es","female"),"es-ES-ElviraNeural")
+        self.assertEqual(voice_name("ja","male"),"ja-JP-KeitaNeural")
+        with self.assertRaises(recap.SmartError):
+            voice_name("unknown","male")
+        for lang, line in [("zh-tw","她終於知道，那封信藏著什麼秘密。"), ("ja","あの日、彼は玄関の前で何を見たのか？"),
+                           ("th","เธอเปิดจดหมายลับที่พบอยู่ในห้อง"), ("ko","그녀는 진실을 알았다."),
+                           ("ar","هل اكتشفت السر؟"), ("hi","उसने दरवाज़ा खोला।")]:
+            self.assertTrue(valid_line(line,lang))
+            self.assertFalse(valid_line("English words.",lang))
+            text = line*3
+            self.assertGreater(units(text,lang),2)
+            words = [dict(start=0,end=1700,text=line),dict(start=1800,end=3500,text=line),
+                     dict(start=3700,end=5400,text=line)]
+            captions = recap.captions(text,words,0,5500,1,0,lang)
+            self.assertEqual("".join(c["text"].replace(" ","") for c in captions),text.replace(" ",""))
+            self.assertTrue(all(c["start"]<c["end"]<=5500 for c in captions))
+            if lang in ("zh-tw","ja","th"):
+                self.assertGreater(len(captions),1)
+
+    def test_localized_speech_and_dialogue(self):
+        from ai_video_editing import language_media
+        data = [dict(text="こんにちは",start=50,end=1050)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(recap.speech,"executable",return_value="exe"), \
+             mock.patch.object(recap.subprocess,"run",return_value=SimpleNamespace(stdout=json.dumps(data))) as run, \
+             mock.patch.object(recap,"command",return_value=b"x"*48000):
+            recap.voice("こんにちは。",0,30,Path(tmp),"ja","ja-JP-NanamiNeural")
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["voice"],"ja-JP-NanamiNeural")
+            with mock.patch.dict("os.environ",AI_VIDEO_EDITING_WHISPER_MODEL=__file__), \
+                 mock.patch.object(language_media,"transcribe",return_value=dict(cues=data)) as transcribe:
+                recap.spoken_lines("x",dict(sound=[30,60],line="対話"),tmp,8000,"ja")
+                self.assertEqual(transcribe.call_args.args[1],"ja")
+
+    def test_long_multilingual_cut_reaches_the_renderer(self):
+        from ai_video_editing import composition
+        import wave
+        # Simulate scene analysis, script and speech. Exercise the actual timing, WAV store and renderer contract.
+        actor = dict(user_id="creator")
+        events = [dict(start=i*15000,end=(i+1)*15000,story="她決定親自送信。") for i in range(80)]
+        group = [dict(source_id="a",series_code="s",episode=1,asset={})]
+        narrator_calls, sections = [], []
+        def model(prompt):
+            self.assertIn("zh-TW",prompt)
+            context = json.loads(prompt.split("Facts:\n")[1].split("\n")[0])
+            self.assertEqual(context["narrator"], "female" if not context["first"] else None)
+            if "Independently" in prompt:
+                return {"lines":[]}
+            sections.append(len(context["timeline"]))
+            return dict(narrator="female", lines=[dict(id=v["id"],text="她"*v["target"]+"。") for v in context["timeline"]])
+        def fake(text, at, frames, folder, language, narrator):
+            narrator_calls.append((language,narrator))
+            return b"\x00\x00"*(frames*800),[dict(start=recap.ms(at),end=recap.ms(at+frames),text=text)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(recap,"voice",side_effect=fake), \
+             mock.patch.object(recap.story_scenes,"infer",side_effect=model):
+            rt = runtime.Runtime(tmp)
+            cfg = dict(voice_rate=1.15,min_seconds=1200,max_seconds=1200)
+            unit, ref = recap.plan(rt,actor,group,dict(language="zh-tw",title="信"),cfg,{"1":dict(events=events)})
+            self.assertEqual(ref["duration_ms"],1200000)
+            self.assertEqual(set(narrator_calls),{("zh-tw","zh-TW-HsiaoChenNeural")})
+            self.assertGreater(len(sections),1)
+            with mock.patch.object(rt,"asset",return_value=dict(duration_ms=1200000)):
+                normalized = rt.normalize([unit],actor)[0]["composition"]
+            path,_ = composition.audio(rt,normalized["speech_id"],runtime.owner(actor))
+            self.assertGreater(path.stat().st_size,32*1024**2)
+            with wave.open(str(path),"rb") as track:
+                self.assertEqual(track.getnframes(), 1200*24000)
+            with self.assertRaises(runtime.Fault):
+                composition.audio(rt,normalized["speech_id"],"stranger")
+            self.assertEqual(normalized["cues"][-1]["end"],1200000)
+
+    def test_open_ended_timeline_compacts_without_dropping_end(self):
+        parts = [dict(id=i, frames=450, voice=[(dict(source_id="a",episode=1),i*660,(i+1)*660)], live=None)
+                 for i in range(85)]
+        lines = {i:"word "*57 for i in range(85)}
+        frames = recap.fit_pace(parts,lines,dict(min_seconds=None,max_seconds=None,voice_rate=1.15),"en")
+        self.assertGreater(frames,1200*30)
+        self.assertGreater(len(recap.timeline(parts)),300)
+        compact = recap.timeline(parts, compact=True)
+        self.assertEqual(len(compact),85)
+        self.assertEqual(sum(round(c["end_ms"]*.03)-round(c["start_ms"]*.03) for c in compact),frames)
+
+
 class Timeline(TestCase):
     def test_chronology_audio_and_duration(self):
         events = [dict(a=i*450,b=(i+1)*450,episode=1,source_id="a",story="action",id=i+1,
                        sound=[i*450+320,i*450+420],line="Ok.") for i in range(50)]
         parts = recap.chapters(events,9300)
-        def fake(text,at,frames,folder):
+        def fake(text,at,frames,folder,language,narrator):
             return b"01"*(frames*800),[dict(start=recap.ms(at),end=recap.ms(at+frames),text=text)]
-        with mock.patch.object(recap,"voice",side_effect=fake):
-            clips,cues,_,frames=recap.assemble(parts,{p["id"]:"VO" for p in parts},None)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(recap,"voice",side_effect=fake):
+            clips,cues,_,frames=recap.assemble(parts,{p["id"]:"VO" for p in parts},Path(tmp),"en","test")
         self.assertEqual(frames,9300)
         self.assertTrue(any(not c["mute"] for c in clips))
         self.assertEqual(cues[-1]["end"],310000)
@@ -250,7 +388,7 @@ class Timeline(TestCase):
         # Old batch snapshots retain their original rate.
         for rate, words, wpm in [(boards.VOICE_RATE, 37, 226.5), (1.30, 42, 256.1)]:
             lines = {i:"word "*words for i in range(22)}
-            total = recap.fit_pace(parts,lines,dict(voice_rate=rate,min_seconds=300,max_seconds=320))
+            total = recap.fit_pace(parts,lines,dict(voice_rate=rate,min_seconds=300,max_seconds=320),"en")
             self.assertTrue(9000<=total<=9600)
             self.assertAlmostEqual(words*22*1800/(total-22*120),wpm,places=1)
             self.assertTrue(all(p["live"][1:]==(500,620) for p in parts))
@@ -262,7 +400,7 @@ class Timeline(TestCase):
         with self.assertRaises(recap.SmartError):
             recap.chapters([dict(a=0,b=300)],9300)
 
-    def test_rank_is_current_exact_and_english(self):
+    def test_rank_is_current_and_keeps_each_language(self):
         from datetime import date
         import sqlite3
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,6 +413,10 @@ class Timeline(TestCase):
             c.commit()
             c.close()
             with mock.patch.object(boards,"DRAMA",path):
-                self.assertEqual(list(boards.board("dramawave",date(2026,12,31))[1]),["2","100"])
+                languages = {}
+                ids = boards.board("dramawave",date(2026,12,31),ranked_languages=languages)[1]
+                self.assertEqual(list(ids), ["1","2","100"])
+                self.assertEqual(languages, {"1":"ja","2":"en","100":"en"})
+                self.assertEqual(list(boards.board("dramawave",date(2026,12,31),["en"])[1]),["2","100"])
                 with self.assertRaises(runtime.Fault):
                     boards.board("dramawave",date(2027,1,1))

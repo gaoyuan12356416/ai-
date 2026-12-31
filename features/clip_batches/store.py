@@ -40,7 +40,7 @@ def highlight_template(cfg):
     return cfg
 
 
-def highlight_duration(low, high):
+def optional_duration(low, high):
     check(all(n is None or (type(n) is int and n > 0) for n in (low, high))
           and (low is None or high is None or low <= high),
           "duration", "时长可留空或填正整数秒，最短时长不能超过最长时长")
@@ -140,10 +140,9 @@ def normalize(data):
                   "duration", "请设置不超过 20 分钟的时长上限")
     if config["style"] == recap_board.STYLE:
         recap_board.normalize(data, config)
-        low, high = 180, 420
     a, b = config["min_seconds"], config["max_seconds"]
-    if config["style"] == "dw_highlight":
-        highlight_duration(a, b)
+    if config["style"] in ("dw_highlight", recap_board.STYLE):
+        optional_duration(a, b)
     else:
         check(type(a) is int and type(b) is int and low <= a <= b <= high,
               "duration", f"请填写 {low} 到 {high} 秒内的时长范围")
@@ -370,7 +369,7 @@ class Store:
                   "highlight", "请使用麦芽独立连贯剧情模板")
             low = data.get("min_seconds", config["min_seconds"])
             high = data.get("max_seconds", config["max_seconds"])
-            highlight_duration(low, high)
+            optional_duration(low, high)
             config.update(highlight_opening=True, min_seconds=low, max_seconds=high,
                           name=config["name"] + " · 剧情高光前置")
         if config["style"] in ("dw_romance", "dw_highlight"):
@@ -389,7 +388,7 @@ class Store:
             if config.get("destinations") or config.get("destination"):
                 config["min_seconds"], config["max_seconds"] = recap_board.shared_duration(config)
                 if config.get("highlight_opening"):
-                    highlight_duration(config["min_seconds"], config["max_seconds"])
+                    optional_duration(config["min_seconds"], config["max_seconds"])
                 else:
                     normalize(config)
         kind = data.get("kind")
@@ -401,7 +400,7 @@ class Store:
             if not items:
                 return dict(token="", items=[], board_summary=config["board_summary"])
         elif config["style"] == recap_board.STYLE:
-            items, config["board_summary"] = recap_board.preview(self, config, datetime.now(TZ).date())
+            items, config["board_summary"] = recap_board.preview(self, config, datetime.now(TZ).date(), scheduled=scheduled)
             if not items:
                 return dict(token="", items=[], board_summary=config["board_summary"])
         elif kind=="rank" and scheduled and config.get("recut",{}).get("source")==automation.CATALOG:

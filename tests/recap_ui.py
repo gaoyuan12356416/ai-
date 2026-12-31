@@ -60,6 +60,11 @@ def run(browser, width):
         page.goto("https://test.invalid/clip-batches.html#templates")
         page.click('[data-action="edit"]')
         assert '旁白语速提高 15%' in page.inner_text('#recap')
+        assert '按剧情视角选择男声或女声' in page.inner_text('#recap')
+        assert '英语' not in page.inner_text('#recapTitle')
+        page.fill('#rcMin','300')
+        page.fill('#rcMax','1200')
+        assert page.locator('#recapForm').evaluate('f=>f.checkValidity()')
         assert not page.locator('#rcLane-tt').count()
         assert '仅入库' in page.inner_text('#rcPublishHint')
         choose('x')
@@ -73,6 +78,9 @@ def run(browser, width):
         page.get_by_text("X · Mobo X",exact=True).wait_for()
         page.click('[data-action="copy"]')
         assert not page.locator('#rcLanes :checked').count() and page.input_value('#rcMaxMaterials')=='5'
+        assert page.input_value('#rcMin')=='300' and page.input_value('#rcMax')=='1200'
+        page.fill('#rcMin','')
+        page.fill('#rcMax','')
         choose('x')
         page.select_option('#rcProduct','3214')
         assert not page.locator('#rcLanes :checked').count()
@@ -92,8 +100,11 @@ def run(browser, width):
         card.get_by_text("Facebook · DW FB、X · DW X、TikTok · DW TT",exact=True).wait_for()
         assert '旁白 1.15× · 画面原速' in card.inner_text()
         assert '随机 3 次' in card.inner_text()
+        assert '时长不限' in card.inner_text()
         card.locator('[data-action="edit"]').click()
         assert page.input_value('#rcRuns')=='3'
+        assert page.input_value('#rcMin')==page.input_value('#rcMax')==''
+        assert '各语种' in page.inner_text('#rcSource')
         assert not page.is_checked('#rcTiming [data-day][value="7"]')
         for lane in ('fb','x','tt'):
             page.locator('#rcDest-'+lane+'-55:checked').wait_for(state='attached')
@@ -178,6 +189,9 @@ def run(browser, width):
         page.locator('#cutDest-x-66:checked').wait_for(state='attached')
         assert page.is_checked('#cutDest-fb-55') and page.input_value('#cutDest')=='55'
         assert page.locator('#cutTiming [data-times] input').count()==2
+        page.click('#recut .dialog-head [data-close]')
+        page.click('#newRecap')
+        assert not page.input_value('#rcMin') and not page.input_value('#rcMax')
         assert not errors,errors
         print("Passed",width)
     finally:

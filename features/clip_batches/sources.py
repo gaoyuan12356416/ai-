@@ -116,11 +116,35 @@ class Sources:
             versions.sort(key=lambda row: (-row["episodes"].count(","), row["app"], row["country"]))
         return result
 
+    def _ranked_free_episodes(self, ids):
+        """Look up a multilingual paid board without scanning each title's paid episodes."""
+        values = ",".join("'" + i + "'" if re.fullmatch("[A-Za-z0-9_-]+", i) else literal(i) for i in ids)
+        rows = self.cat.query(f"""
+            SELECT HEX(JSON_OBJECT('cid',i.content_id,'title',MAX(r.name),'language',i.language,
+                'app',i.app,'country',i.country,
+                'free',MIN(LEAST(i.unlocked_episodes_count,COALESCE(r.unlocked_episodes_count,0))),
+                'episodes',GROUP_CONCAT(DISTINCT r.sub_number ORDER BY r.sub_number)))
+            FROM {self.db.database}.ads_drama_info i FORCE INDEX(ac)
+            STRAIGHT_JOIN {self.cat.dw_table} r FORCE INDEX(actcld) ON r.app=i.app
+                AND r.content_id=i.content_id AND BINARY r.content_id=BINARY i.content_id
+                AND r.type=2 AND r.country=i.country AND r.language=i.language
+            WHERE i.app_id=1479 AND i.content_id IN ({values}) AND r.app_id=1479
+                AND r.sub_number BETWEEN 1 AND i.unlocked_episodes_count AND r.sub_url<>''
+            GROUP BY i.content_id,i.language,i.app,i.country
+            ORDER BY COUNT(DISTINCT r.sub_number) DESC,i.app,i.country""")
+        result = defaultdict(list)
+        for row in rows:
+            if row["cid"] in ids:
+                result[row["cid"]].append(row)
+        return result
+
     def _lookup(self, catalog, kind, ids, languages=()):
         # Use the indexed business code to resolve IDs first, then load exact
         # source metadata by content ID in bounded queries. Never expose URLs.
         if catalog == "netshort":
             return netshort.library().lookup(kind, ids)
+        if catalog == "dramawave" and kind == "ranked_free":
+            return self._ranked_free_episodes(ids)
         if catalog == "dramawave" and kind == "resource":
             return self._dw_resources(ids, languages)
         resources = defaultdict(set)

@@ -77,7 +77,7 @@
     return state.options?.languages.find(l => l.id === code)?.name || code || '语言未知';
   }
   function timeRange(t) {
-    if (isHighlight(t)) {
+    if (isHighlight(t) || t.style === 'story_recap') {
       if (t.min_seconds == null) return t.max_seconds == null ? '时长不限' : '最长 '+t.max_seconds+' 秒';
       if (t.max_seconds == null) return '最短 '+t.min_seconds+' 秒';
     }
@@ -185,7 +185,7 @@
     if (t.style === 'dw_recut') return recutDetails(t);
     if (t.style === 'story_recap') return `
       <dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(t.recut.daily,t.max_materials??Infinity)} 部</dd>
-      <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(timeRange(t))} · 每剧 1 条</dd>
+      <dt>剪辑规则</dt><dd>${esc(styleName(t))} · 跟随剧集语言，按剧情选声 · ${esc(timeRange(t))} · 每剧 1 条</dd>
       ${autoDetails(t,button)}`;
     const byBoard=t.recut?.scheduled && t.recut.kind==='boards';
     const byId=t.recut?.scheduled && t.recut.source==='catalog' && !byBoard;
@@ -390,7 +390,8 @@
     const stateText = o.status === 'ready' ? badge('已剪辑', 'green') : o.status === 'failed' ? badge('剪辑失败', 'red') : badge('制作中', 'blue');
     return `<div class="output">
       <div class="stack"><label class="${canReview ? 'check' : ''}">${check}成片 ${k+1}</label>
-      <small>剪法 ${scriptNumber}${o.duration_ms > 0 ? ' · ' + Math.round(o.duration_ms / 1000) + ' 秒' : ''}</small></div>
+      <small>剪法 ${scriptNumber}${o.duration_ms > 0 ? ' · ' + Math.round(o.duration_ms / 1000) + ' 秒' : ''}</small>
+      ${o.narrator ? '<small>旁白 · '+esc(language(o.language))+' · '+(o.narrator==='female'?'女声':'男声')+'</small>' : ''}</div>
       <div class="stack"><div class="tags">${stateText}</div>${note(o.error)}</div>
       <div class="stack"><div class="tags">${receipts[o.intake] ? badge(...receipts[o.intake]) : '—'}</div>
         ${o.material_id ? `<small>素材 ID ${esc(o.material_id)}</small>` : ''}${note(o.intake_error)}</div>
@@ -590,7 +591,7 @@
     $('minSeconds').value = t?.min_seconds ?? (highlight ? '' : 600);
     $('maxSeconds').value = t?.max_seconds ?? (highlight ? '' : longer ? 1200 : 1800);
   }
-  function highlightSeconds(minField,maxField) {
+  function optionalSeconds(minField,maxField) {
     const values = [minField,maxField].map(key => {
       const el=$(key);
       if (el.validity.badInput || (el.value && (!Number.isSafeInteger(el.valueAsNumber) || el.valueAsNumber < 1)))
@@ -770,7 +771,7 @@
       languages: [...$('languages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
       mode: $('mode').value, variants: $('variants').valueAsNumber, style: $('style').value,
       ...(social({style: $('style').value}) ? {default_count: $('defaultCount').valueAsNumber} : {}),
-      ...($('style').value==='dw_highlight' ? highlightSeconds('minSeconds','maxSeconds') :
+      ...($('style').value==='dw_highlight' ? optionalSeconds('minSeconds','maxSeconds') :
         {min_seconds: $('minSeconds').valueAsNumber, max_seconds: $('maxSeconds').valueAsNumber}),
       intake: $('intake').value, enabled: $('enabled').checked, recut:{...sourceValues(),targets}, destination_versions
     };
@@ -910,7 +911,7 @@
     const kind = charts ? 'boards' : $('kind').value;
     const timing = {};
     if (isHighlight(state.order)) {
-      Object.assign(timing,highlightSeconds('orderMin','orderMax'));
+      Object.assign(timing,optionalSeconds('orderMin','orderMax'));
     } else if (social(state.order)) {
       const a = $('orderMin').valueAsNumber, b = $('orderMax').valueAsNumber;
       const min = 1;
@@ -1400,7 +1401,7 @@
       keep:!!state.edit?.recut||p.scheduled};
   }
   const isMoboRecap = () => $('rcProduct').value === '3642';
-  const boardLabel = t => autoRomance(t) ? '亲密戏自动选剧' : t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
+  const boardLabel = t => autoRomance(t) ? '亲密戏自动选剧' : t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 各语种付费 TOP100';
   const recapDestination = t => recapBindings(t.recut).map(x=>
     platformNames[x.channel]+' · '+destName(t,x)).join('、') || '仅入库';
 
@@ -1572,7 +1573,7 @@
     return {targets,destination_versions};
   }
   function recapProduct(p={}) {
-    $('rcSource').textContent=(isMoboRecap()?'当天推荐资源去重，优先榜上的英文版本。':'按当天付费名次匹配英文剧集。')+
+    $('rcSource').textContent=(isMoboRecap()?'当天推荐资源去重，优先使用上榜版本。':'按当天各语种付费名次匹配对应语言版本。')+
       '优先近 7 天本模板未制作的剧。每剧 1 条，手动和定时制作均受单次上限约束。';
     message('recapError','');
     publishPicker('rc',Number($('rcProduct').value),recapBindings(p));
@@ -1584,14 +1585,14 @@
     if (!options.length) throw new Error('没有可用的 MoboReels 或 DramaWave 社媒产品权限。');
     recapEdit=copy?null:t;
     const p=t?.recut||{};
-    $('recapTitle').textContent=(recapEdit?'编辑':'新建')+'英语剧情解说';
+    $('recapTitle').textContent=(recapEdit?'编辑':'新建')+'剧情解说';
     $('rcName').value=t?t.name+(copy?' · 副本':''):'';
     $('rcProduct').innerHTML=options.map(o=>`<option value="${o.id}">${boardLabel(o)}</option>`).join('');
     $('rcProduct').value=String(t?.product_id||options[0].id);
     $('rcLimit').value=p.daily||1;
     $('rcMaxMaterials').value=t?.max_materials??'';
-    $('rcMin').value=t?.min_seconds||300;
-    $('rcMax').value=t?.max_seconds||320;
+    $('rcMin').value=t?.min_seconds??'';
+    $('rcMax').value=t?.max_seconds??'';
     $('rcEnabled').checked=t?.enabled??true;
     timing('rc',p,!copy&&!!p.scheduled);
     $('recap').showModal();
@@ -1630,8 +1631,8 @@
       $('rqList').innerHTML=res.items.map((v,i)=>`<label class="check">
         <input type="checkbox" data-i="${i}" ${v.count?'checked':''}>
         <span>${v.rank?badge('第 '+v.rank+' 名','blue'):''} ${esc(v.title)}
-        <small>${esc(v.content_id)} · 免费 ${v.episodes} 集${v.recent?' · 近期已选':''}</small></span>
-        </label>`).join('')||empty('暂无可用英文剧目','请在榜单或片源更新后再试。');
+        <small>${esc(language(v.language))} · ${esc(v.content_id)} · 免费 ${v.episodes} 集${v.recent?' · 近期已选':''}</small></span>
+        </label>`).join('')||empty('暂无可用的免费剧目','请在榜单或片源更新后再试。');
       recapCount();
     } catch(e) {
       $('rqMeta').textContent='选剧未完成';
@@ -1648,8 +1649,8 @@
         const {destination_versions,targets}=publishValues('rc');
         const t=await api('/templates',{id:recapEdit?.id, version:recapEdit?.version, name:$('rcName').value.trim(),
           style:'story_recap', catalog:isMoboRecap()?'moboreels':'dramawave', product_id:Number($('rcProduct').value),
-          free_only:true,distribution:'total',mode:'independent',languages:['en'],intake:'auto',enabled:$('rcEnabled').checked,
-          min_seconds:Number($('rcMin').value),max_seconds:Number($('rcMax').value),
+          free_only:true,distribution:'total',mode:'independent',languages:[],intake:'auto',enabled:$('rcEnabled').checked,
+          ...optionalSeconds('rcMin','rcMax'),
           max_materials:materialLimit('rcMaxMaterials'),destination_versions,
           recut:{daily:Number($('rcLimit').value),...timingValues('rc'),targets}});
         $('recap').close();
