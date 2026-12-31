@@ -2481,6 +2481,7 @@ class XAutoPostStore:
         lease_expires = (current_dt + timedelta(seconds=seconds)).isoformat(timespec="seconds")
         active_placeholders = ",".join("?" for _ in ACTIVE_ACCOUNT_TASK_STATUSES)
         with self._transaction() as conn:
+            fresh_turn = ()
             if reconcile_only:
                 candidates = conn.execute(
                     """
@@ -2520,6 +2521,7 @@ class XAutoPostStore:
                 )
             else:
                 fairness_order = ""
+                turn_args = ()
                 if publish_delegated:
                     # Persist the turn through existing audit events, inside the
                     # claim transaction. Concurrent callers and service restarts
@@ -2544,6 +2546,10 @@ class XAutoPostStore:
                         % (observation, 0 if observe_first else 1,
                            1 if observe_first else 0, observation)
                     )
+                    from . import prelaunch_turns
+                    fresh_turn = prelaunch_turns.preferred(conn, current_dt)
+                    turn_order, turn_args = prelaunch_turns.order(fresh_turn)
+                    fairness_order += turn_order
                 candidates = conn.execute(
                     """
                 SELECT * FROM x_auto_task
@@ -2585,7 +2591,7 @@ class XAutoPostStore:
                     template_id ASC,
                     id ASC
                 """.format(fairness_order=fairness_order),
-                    (current, target_daily.utc_at((date.fromisoformat(target_daily.local_day(current_dt)) + timedelta(days=1)).isoformat()).replace("Z", "+00:00"), _utc_iso(current_dt + CAPTION_LOOKAHEAD), current, current, current, current, current, current, current, current, current, current),
+                    (current, target_daily.utc_at((date.fromisoformat(target_daily.local_day(current_dt)) + timedelta(days=1)).isoformat()).replace("Z", "+00:00"), _utc_iso(current_dt + CAPTION_LOOKAHEAD), current, current, current, current, current, current, current, current, current, *turn_args, current),
                 )
             selected: Optional[sqlite3.Row] = None
             for candidate in candidates:
@@ -2710,6 +2716,8 @@ class XAutoPostStore:
                     "claim_phase": phase,
                     "lease_expires_at_utc": lease_expires,
                     "recovered": previous_status not in {"pending", "reserved", "ready", "retry_wait"},
+                    **({"prelaunch_first_turn": True} if fresh_turn and previous_status == "pending"
+                       and selected["run_id"] in fresh_turn[0] else {}),
                 },
             )
             claimed = conn.execute("SELECT * FROM x_auto_task WHERE id=?", (task_id,)).fetchone()
