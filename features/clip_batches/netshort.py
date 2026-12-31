@@ -15,6 +15,7 @@ from netshort.provider import Provider, ProviderError
 
 PRODUCT = 3731
 NAME = '麦芽社媒素材'
+BOARDS = {'trending': '趋势榜', 'recommended': '推荐榜', 'new': '新剧榜'}
 LOCALES = {
     'en_US': ('en', 'US'), 'es_ES': ('es', 'ES'), 'pt_PT': ('pt', 'PT'),
     'ja_JP': ('ja', 'JP'), 'th_TH': ('th', 'TH'), 'fr_FR': ('fr', 'FR'),
@@ -22,6 +23,13 @@ LOCALES = {
     'ar_AE': ('ar', 'AE'), 'tr_TR': ('tr', 'TR'), 'ms_MY': ('ms', 'MY'),
     'de_DE': ('de', 'DE'), 'hi_IN': ('hi', 'IN'), 'it_IT': ('it', 'IT'), 'ko_KR': ('ko', 'KR'),
 }
+
+
+def chart_settings(boards, count):
+    check(isinstance(boards, list) and boards and all(isinstance(x, str) and x in BOARDS for x in boards),
+          'boards', '请至少选择一个麦芽官网榜单')
+    check(type(count) is int and count > 0, 'count', '请填写每剧制作条数，须为正整数')
+    return dict(boards=[k for k in BOARDS if k in boards], board_count=count)
 
 
 def binding_matches(item):
@@ -82,6 +90,46 @@ def project(data):
 class Library:
     def __init__(self, path, provider):
         self.path, self.provider = path, provider
+
+    def chart_pool(self, boards, languages):
+        """Take one read snapshot. A named series can be on several charts, never sum its quota."""
+        pool, snapshots = {}, []
+        try:
+            with closing(sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True, timeout=4)) as db:
+                db.execute('BEGIN')
+                for board in boards:
+                    latest = db.execute("""SELECT error FROM toplist_snapshots WHERE board=?
+                                           ORDER BY day DESC LIMIT 1""", (board,)).fetchone()
+                    good = db.execute("""SELECT attempted_at,items FROM toplist_snapshots
+                                         WHERE board=? AND items IS NOT NULL ORDER BY day DESC LIMIT 1""",
+                                      (board,)).fetchone()
+                    rows = json.loads(good[1]) if good else []
+                    info = dict(board=board, total=len(rows), matched=0, updated=good[0] if good else '',
+                                error=latest[0] if latest else '暂无同步记录')
+                    snapshots.append(info)
+                    for item in rows:
+                        sid = item['id']
+                        match = db.execute("""SELECT data FROM catalog WHERE story_id=?
+                                              AND language='en_US' AND status=1""", (sid,)).fetchone()
+                        original = project(json.loads(match[0])) if match else None
+                        if not original or original['cid'] != sid or original['locale'] != 'en_US':
+                            continue
+                        info['matched'] += 1
+                        group = pool.setdefault(original['series_code'], dict(versions=[original], ranks={}))
+                        group['ranks'].setdefault(board, item['position'])
+                # Keep the exact ranked English edition. Only its own library code may supply translations.
+                if not languages or any(lang != 'en' for lang in languages):
+                    for number, group in pool.items():
+                        for record in db.execute("""SELECT data FROM catalog WHERE status=1 AND language<>'en_US'
+                                                   AND json_extract(data,'$.shortPlayLibraryRemark')=?""", (number,)):
+                            version = project(json.loads(record[0]))
+                            if version and version['series_code'] == number:
+                                group['versions'].append(version)
+        except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
+            raise Fault('netshort_charts', '麦芽榜单快照暂不可用，请稍后重试或手动填写 ID', 503) from None
+        matched = sum(s['matched'] for s in snapshots)
+        return pool, dict(snapshots=snapshots, unique=len(pool), duplicates=matched-len(pool),
+                          unavailable=sum(s['total'] for s in snapshots)-matched)
 
     def lookup(self, kind, ids):
         result = defaultdict(list)

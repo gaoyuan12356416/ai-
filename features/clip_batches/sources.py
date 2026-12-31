@@ -252,6 +252,32 @@ class Sources:
                         result[r["id"]].append(version)
         return result
 
+    @staticmethod
+    def _allocate(versions, input_id, count, per_language):
+        by_lang = defaultdict(list)
+        for v in versions:
+            if not v["error"]:
+                by_lang[v["language"]].append(v)
+            v.update(id=input_id, key=uuid.uuid4().hex, count=0)
+        for j, lang_versions in enumerate(by_lang.values()):
+            n = count if per_language else split_count(count, len(by_lang), j)
+            for k, v in enumerate(lang_versions):
+                v["count"] = split_count(n, len(lang_versions), k)
+
+    def preview_boards(self, config):
+        pool, summary = netshort.library().chart_pool(config["boards"], config["languages"])
+        items = []
+        for number, group in pool.items():
+            versions = self._versions(config, group["versions"])
+            versions.sort(key=lambda v: v["language"] != "en")
+            if not versions:
+                items.append(dict(id=number, ranks=group["ranks"], title=group["versions"][0]["title"],
+                                  error="所选语种暂无在架版本", count=0))
+                continue
+            self._allocate(versions, number, config["board_count"], config["distribution"] == "each")
+            items.extend(dict(v, ranks=group["ranks"]) for v in versions)
+        return items, summary
+
     def preview(self, config, kind, rows, *, actor=None):
         highlight = config.get("style") in ("dw_highlight", "dw_recut")
         auto = kind == "auto" and (highlight or config.get("style") == "dw_romance")
@@ -313,17 +339,7 @@ class Sources:
                         msg = "未找到可用原剧，请核对素材 ID、产品权限和语言，或改填剧 ID"
                     out.append(dict(id=i, error=msg, count=0))
                     continue
-                by_lang = defaultdict(list)
-                for v in versions:
-                    if not v["error"]:
-                        by_lang[v["language"]].append(v)
-                    v.update(id=i, key=uuid.uuid4().hex, count=0)
-                for j, lang_versions in enumerate(by_lang.values()):
-                    n = entries[i]
-                    if is_drama or config["distribution"] == "total":
-                        n = split_count(n, len(by_lang), j)
-                    for k, v in enumerate(lang_versions):
-                        v["count"] = split_count(n, len(lang_versions), k)
+                self._allocate(versions, i, entries[i], not is_drama and config["distribution"] == "each")
                 out.extend(versions)
 
         ids = list(entries)

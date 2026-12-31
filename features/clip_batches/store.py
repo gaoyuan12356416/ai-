@@ -12,7 +12,7 @@ from pathlib import Path
 from ai_video_editing import youtube_material
 from ai_video_editing.runtime import check, packed, owner
 from .sources import LANGUAGE_NAMES
-from . import recut_rank, recut_schedule
+from . import netshort, recut_rank, recut_schedule
 
 TZ = timezone(timedelta(hours=8))
 
@@ -74,6 +74,9 @@ def normalize(data):
               "product", "麦芽剧库必须对应麦芽社媒素材产品 3731")
         check(config["free_only"] and config["intake"] == "auto" and config["style"] in ("hook", "long"),
               "config", "麦芽只取免费集，成片通过检查后自动入库")
+    if "boards" in data and data["boards"] != []:
+        check(config["catalog"] == "netshort", "boards", "官网榜单仅适用于麦芽剧库")
+        config.update(netshort.chart_settings(data["boards"], data.get("board_count", 1)))
     langs = config["languages"]
     check(
         isinstance(langs, list) and all(isinstance(x, str) and x in LANGUAGE_NAMES for x in langs),
@@ -292,8 +295,22 @@ class Store:
                 if field in data:
                     config[field] = data[field]
             normalize(config)
-        kwargs = {"actor": actor} if config["style"] in ("dw_highlight", recut_rank.STYLE) else {}
-        items = self.sources.preview(config, data.get("kind"), data.get("rows"), **kwargs)
+        kind = data.get("kind")
+        if kind == "boards" or (kind is None and config.get("boards") and not data.get("rows")):
+            check(config["catalog"] == "netshort" and config["product_id"] == netshort.PRODUCT,
+                  "boards", "官网榜单仅适用于麦芽剧库")
+            check(not data.get("rows"), "boards", "按榜单选剧时无需提交手填 ID")
+            config.update(netshort.chart_settings(data.get("boards", config.get("boards")),
+                                                 data.get("board_count", config.get("board_count", 1))))
+            items, config["board_summary"] = self.sources.preview_boards(config)
+            if not items:
+                return dict(token="", items=[], board_summary=config["board_summary"])
+        else:
+            # A one-off manual run must not inherit the template's default chart selection.
+            config.pop("boards", None)
+            config.pop("board_count", None)
+            kwargs = {"actor": actor} if config["style"] in ("dw_highlight", recut_rank.STYLE) else {}
+            items = self.sources.preview(config, kind, data.get("rows"), **kwargs)
         token = ident("pre_")
         with self.db(True) as db:
             db.execute("DELETE FROM drafts WHERE expires<?", (time.time(),))
@@ -303,6 +320,7 @@ class Store:
             )
         return dict(
             token=token,
+            **({"board_summary": config["board_summary"]} if "board_summary" in config else {}),
             items=[
                 dict(
                     {k: v for k, v in item.items() if k != "source_key"},

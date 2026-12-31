@@ -6,10 +6,10 @@
   <meta name="referrer" content="same-origin">
   <title>AI 投放素材剪辑 · AI 后台</title>
   <link rel="stylesheet" href="/ui-topbar.css">
-  <link rel="stylesheet" href="/clip-batches.css?v=20261218-1">
+  <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261230-ns4"></script>
+  <script defer src="/clip-batches.js?v=20261231-charts"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -210,6 +210,7 @@
             <option value="dramawave">DramaWave</option><option value="moboreels">MoboReels</option><option value="netshort" disabled>麦芽 NetShort</option>
           </select></label>
           <small class="full" id="nsHint" hidden>麦芽仅导入免费集。成片通过检查后自动存入【麦芽社媒素材】，不会发帖。</small>
+          <div class="chart-picker full" id="templateBoards" hidden></div>
           <label class="field">剧集范围<select id="episodes">
             <option value="free">仅免费集</option><option value="all">全部可用集</option>
           </select></label>
@@ -263,6 +264,7 @@
     </div>
     <div class="dialog-body">
       <div id="orderConfig"></div>
+      <div class="chart-picker" id="orderBoards" hidden></div>
       <fieldset id="dwOrder" class="grid" hidden>
         <legend>本次制作</legend>
         <div class="field"><span>每条时长（分钟）</span>

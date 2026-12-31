@@ -144,6 +144,8 @@ def batch_dto(db, batch, detail=True):
             active.append("渲染队列")
         if detail:
             info = {k: t[k] for k in ("id", "content_id", "input_id", "title", "language", "count")}
+            if t.get("ranks"):
+                info["ranks"] = t["ranks"]
             state = json.loads(row["state"])
             targets.append(
                 dict(

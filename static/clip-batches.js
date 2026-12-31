@@ -12,6 +12,9 @@
   const link = id => '#task/' + encodeURIComponent(id);
   const urlFor = id => '/batches/' + encodeURIComponent(id);
   const catalogNames = {dramawave: 'DramaWave', moboreels: 'MoboReels', netshort: '麦芽 NetShort'};
+  const boardNames = {trending:'趋势榜', recommended:'推荐榜', new:'新剧榜'};
+  const rankBadges = ranks => Object.entries(ranks || {}).filter(([key])=>boardNames[key])
+    .map(([key,pos])=>badge(boardNames[key]+' 第 '+pos+' 名','blue')).join(' ');
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
   const styleNames = {dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
   const isHighlight = t => t?.style === 'dw_highlight';
@@ -117,6 +120,7 @@
       <div class="tags">${badge('产品 ' + (t.product_name || t.product_id), 'blue')}${badge('剧库 ' + catalogNames[t.catalog])}
         ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}</div>
       <dl>
+        ${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
         <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
         <dt>语言范围</dt><dd>${esc(lang)}</dd>
         <dt>剪辑规则</dt><dd>${esc(styleNames[t.style])} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
@@ -167,6 +171,7 @@
       <div class="bar"><h2>${esc(b.name)}</h2>${b.daily ? badge('每日自动 · 只读') : ''}${status(b)}</div>
       ${cutProgress(b)}
       <div>${rules(b.template)}<div class="meta">${[b.created_at, b.owner, '批次 '+b.id].filter(Boolean).map(esc).join(' · ')}</div></div>
+      ${b.template?.boards?.length ? '<div class="meta">按榜单选剧 · '+esc(b.template.boards.map(k=>boardNames[k]).join('、'))+'</div>' : ''}
       <div class="stats">${stats.map(([label,n,tone]) => `<div class="stat"><small>${label}</small><strong class="${n && tone || ''}">${b.unavailable ? '—' : esc(n ?? '—')}</strong></div>`).join('')}</div>
       <p>${esc(b.stage)}</p>
       ${b.daily && !b.unavailable && (b.rejected || b.no_video) ? `<small>退回 ${esc(b.rejected)} 个候选版本，另有 ${esc(b.no_video)} 个版本缺少片源。按版本统计，不计入剪辑失败。</small>` : ''}
@@ -203,6 +208,7 @@
     return `<details class="target" data-key="t:${esc(t.id)}" ${open ? 'open' : ''}>
       <summary>
         <div class="stack"><strong>${esc(t.title || t.content_id)}</strong>
+        ${t.ranks ? '<div class="tags">'+rankBadges(t.ranks)+'</div>' : ''}
         <small>${esc(language(t.language))} · 剧 ID ${esc(t.content_id || '—')}${resource}</small></div>
         ${meter(t.finished, t.count, t.progress == null ? '' : `阶段进度约 ${t.progress}%`)}
         <div class="stack"><span>${esc(t.stage)}</span>
@@ -367,10 +373,58 @@
     const count = $('languages').querySelectorAll('[aria-pressed=true]').length;
     $('languageHint').textContent = count ? `已选 ${count} 种语言` : '未指定语言，将匹配所有可用语言。';
   }
+  function chartPicker(el, template) {
+    const order = el.id === 'orderBoards';
+    const selected = template?.boards || [];
+    el.innerHTML = `<div class="row"><strong>${order?'本次选剧':'默认选剧'}</strong>
+        <div role="group" class="languages" aria-label="选剧方式">
+          <button type="button" data-source="manual">手动填 ID</button>
+          <button type="button" data-source="boards">按榜单选剧</button>
+        </div></div>
+      <div class="stack" data-settings>
+        <div class="row" role="group" aria-label="麦芽官网榜单，可多选">
+          ${Object.entries(boardNames).map(([key,name])=>`<label class="check"><input type="checkbox"
+            value="${key}" ${selected.includes(key)?'checked':''}>${name}</label>`).join('')}
+          <label class="chart-quantity">每剧制作<input type="number" step="1" min="1" value="${esc(template?.board_count || 1)}">条</label>
+        </div>
+        <small>可多选，同剧跨榜只算一次。按英文榜单选剧，再按剧目编号匹配目标语言。${order?'预览后可逐剧调整。':'发起时可临时更换榜单。'}</small>
+      </div>`;
+    const choose = useBoards => {
+      el.querySelector('[data-settings]').hidden = !useBoards;
+      el.querySelector('input[type=number]').disabled = !useBoards;
+      for (const b of el.querySelectorAll('[data-source]'))
+        b.setAttribute('aria-pressed', String((b.dataset.source==='boards')===useBoards));
+      if (order) {
+        $('kind').parentElement.hidden = $('rows').parentElement.hidden = useBoards;
+        resetPreview();
+      }
+    };
+    for (const b of el.querySelectorAll('[data-source]')) b.onclick=()=>choose(b.dataset.source==='boards');
+    if (order) el.oninput=resetPreview;
+    choose(selected.length > 0);
+  }
+  function chartValues(el) {
+    if (el.hidden || el.querySelector('[data-settings]').hidden) return null;
+    const boards = Array.from(el.querySelectorAll('input:checked'),x=>x.value);
+    const count = el.querySelector('input[type=number]').valueAsNumber;
+    if (!boards.length) throw new Error('请至少选择一个麦芽官网榜单。');
+    if (!Number.isSafeInteger(count) || count<1) throw new Error('每剧制作条数应为正整数。');
+    return {boards,board_count:count};
+  }
+  function chartSummary(info) {
+    if (!info) return '';
+    const lines = info.snapshots.map(s=>{
+      const date = s.updated ? new Date(s.updated).toLocaleString('zh-CN',{hour12:false}) : '';
+      const source = s.updated ? `${s.matched}/${s.total} 部在架 · ${s.error?'沿用 ':''}${date}` : '暂无可用快照';
+      return `<small>${esc(boardNames[s.board])}　${esc(source)}${s.error?' · '+esc(s.error):''}</small>`;
+    }).join('');
+    return `<div class="stack chart-stats"><strong>合并后 ${esc(info.unique)} 部在架 · 去重 ${esc(info.duplicates)} 次 · 跳过未入库或下架 ${esc(info.unavailable)} 项</strong>${lines}</div>`;
+  }
   function syncNetShort() {
     const ns = $('product').value === '3731';
     const dw = social({style:$('style').value});
-    $('nsHint').hidden = !ns;
+    $('nsHint').hidden = $('templateBoards').hidden = !ns;
+    $('templateBoards').querySelector('input[type=number]').disabled = !ns || $('templateBoards').querySelector('[data-settings]').hidden;
     for (const key of ['episodes','catalog','intake']) {
       if (ns) $(key).disabled = true;
       else if (!dw) $(key).disabled = false;
@@ -421,6 +475,7 @@
       $('enabled').checked = t.enabled;
     }
     duration(t);
+    chartPicker($('templateBoards'), t);
     syncNetShort();
     refreshMode(!t);
     languageHint();
@@ -437,6 +492,7 @@
     return {
       ...(state.edit ? {id: state.edit.id, version: state.edit.version} : {}),
       name: $('name').value.trim(), product_id: p.id, catalog: $('catalog').value,
+      ...(p.id===3731 ? chartValues($('templateBoards')) : {}),
       free_only: $('episodes').value === 'free', distribution: $('distribution').value,
       languages: [...$('languages').querySelectorAll('[aria-pressed=true]')].map(el=>el.dataset.lang),
       mode: $('mode').value, variants: $('variants').valueAsNumber, style: $('style').value,
@@ -483,6 +539,9 @@
       '每行一个 ID，空格后填该剧条数，省略则用上方默认值。可混填剧 ID 和素材 ID。素材会追溯到原剧，同一剧目版本的条数会合并。' : dw ? '每行填一个 ID。单独指定条数时，在 ID 后加空格和数字，例如 38296 3。' :
       '每行一个 ID 和对应条数，支持用空格、逗号或制表符分隔。可直接粘贴表格中的两列。';
     const ns = t.catalog === 'netshort';
+    $('orderBoards').hidden = !ns;
+    $('kind').parentElement.hidden = $('rows').parentElement.hidden = false;
+    if (ns) chartPicker($('orderBoards'), t);
     $('kind').querySelector('[value=resource]').textContent = ns ? '麦芽剧目编号 · 匹配语言版本' : '资源 ID · 关联语言版本';
     if (ns) {
       $('rowsLabel').textContent = '麦芽短剧 ID 或剧目编号和条数';
@@ -494,7 +553,8 @@
     resetPreview();
     $('order').showModal();
     $('order').scrollTop = 0;
-    $('rows').focus();
+    if ($('rows').parentElement.hidden) $('orderBoards').querySelector('input').focus();
+    else $('rows').focus();
   }
   function parseRows() {
     const rows = [], warnings = [], seen = new Set(), dupes = new Set();
@@ -542,9 +602,10 @@
   async function preview() {
     resetPreview();
     const request = state.resolving = Symbol();
-    const {rows, warnings} = parseRows();
+    const charts = chartValues($('orderBoards'));
+    const {rows, warnings} = charts ? {warnings:[]} : parseRows();
     const {id: template_id, version} = state.order;
-    const kind = $('kind').value;
+    const kind = charts ? 'boards' : $('kind').value;
     const timing = {};
     if (social(state.order)) {
       const a = $('orderMin').valueAsNumber, b = $('orderMax').valueAsNumber;
@@ -554,7 +615,7 @@
       timing.max_seconds = Math.round(b*60);
     }
     $('preview').innerHTML = '<p class="meta" role="status">正在核对各语言版本和候选集数。多资源、多语言预览可能需要几分钟。</p>';
-    const result = await api('/preview', {template_id, version, kind, rows, ...timing})
+    const result = await api('/preview', {template_id, version, kind, rows, ...charts, ...timing})
       .finally(() => { if (state.resolving === request) $('preview').replaceChildren(); });
     if (state.resolving !== request) return;
     const valid = result.items.filter(t=>!t.error && t.key);
@@ -566,22 +627,25 @@
       if (!unavailable) byLanguage.add(group);
       const episodeCount = Array.isArray(t.episodes) ? t.episodes.length : t.episodes;
       return `<tr>
-        <td data-label="输入 ID">${esc(t.id)}</td>
+        ${charts ? `<td class="rank-column" data-label="来源榜单">${rankBadges(t.ranks)}<small>${esc(t.id)}</small></td>` :
+          `<td data-label="输入 ID">${esc(t.id)}</td>`}
         <td data-label="剧名与剧 ID">${esc(t.title || '—')}<small>${esc(t.content_id)}</small>${note(t.error)}</td>
         <td data-label="语言">${t.language ? esc(language(t.language)) : '—'}${duplicate ? '<small class="amber">同语言多版本</small>' : ''}</td>
         <td data-label="候选集数">${esc(episodeCount ?? '—')}</td>
         <td data-label="制作条数">${unavailable ? '跳过' : `<input type="number" aria-label="${esc(t.content_id)} 制作条数" data-count="${esc(t.key)}" min="0" step="1" value="${esc(t.count)}">`}</td>
       </tr>`;
     }).join('');
-    state.preview = {token:result.token, initial:valid.reduce((sum,t)=>sum+t.count,0)};
+    state.preview = valid.length && result.token ? {token:result.token, initial:valid.reduce((sum,t)=>sum+t.count,0)} : null;
     $('preview').innerHTML = `<div class="stack"><h3>核对制作数量${social(state.order) ? ' · 每条 ' + timeRange({...state.order, ...timing}) : ''}</h3>
       <small>可调整各版本条数，填 0 则跳过。${isHighlight(state.order) ? '请核对原剧和语言，制作前会复核全部可用集。' : '制作前会复核每集片源和免费范围。'}</small>
       ${note(warnings.join('\n'))}
-      <table><thead><tr><th>输入 ID</th><th>剧名与剧 ID</th><th>语言</th><th>候选集数</th><th>制作条数</th></tr></thead>
+      ${chartSummary(result.board_summary)}
+      <table><thead><tr><th>${charts?'来源榜单':'输入 ID'}</th><th>剧名与剧 ID</th><th>语言</th><th>候选集数</th><th>制作条数</th></tr></thead>
       <tbody>${body}</tbody></table></div>`;
     $('resolve').classList.remove('primary');
-    $('submit').hidden = !valid.length || !result.token;
-    updateQuantity();
+    $('submit').hidden = !state.preview;
+    if (state.preview) updateQuantity();
+    else $('quantity').textContent = '暂无可制作版本，请调整选剧条件。';
     $('preview').scrollIntoView({block:'nearest'});
   }
 
