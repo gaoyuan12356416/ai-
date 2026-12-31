@@ -59,7 +59,9 @@ class Recaps(TestCase):
         req = dict(operation_id="one", token=snap["token"], items=[dict(key=opts[0]["key"], count=1)])
         bid = self.call("/batches", req)["id"]
         self.assertEqual(bid, self.call("/batches", req)["id"])
-        self.assertEqual(self.call("/batches/"+bid)["template"]["max_seconds"],314 if lane else 320)
+        frozen = self.call("/batches/"+bid)["template"]
+        self.assertEqual(frozen["max_seconds"],314 if lane else 320)
+        self.assertEqual((cfg["voice_rate"], frozen["voice_rate"]), (1.15, 1.15))
         return cfg, bid
 
     def test_prefer_new_and_manual_slot(self):
@@ -241,16 +243,17 @@ class Timeline(TestCase):
         self.assertEqual(cues[-1]["end"],310000)
         self.assertTrue(all(a["end_ms"]<=b["start_ms"] for a,b in zip(clips,clips[1:])))
         self.assertEqual(sum(round(c["end_ms"]*.03)-round(c["start_ms"]*.03) for c in clips),9300)
-        self.assertEqual(round(recap.BASE_WPM*1.3),256)
 
     def test_measured_pace_and_dialogue(self):
         # A short final draft should not be stretched to fill the original budget.
         parts = [dict(id=i, frames=300, voice=[({},0,500)], live=({},500,620)) for i in range(22)]
-        lines = {i:"word "*42 for i in range(22)}
-        total = recap.fit_pace(parts,lines,dict(voice_rate=1.30,min_seconds=300,max_seconds=320))
-        self.assertTrue(9000<=total<=9600)
-        self.assertAlmostEqual(924*1800/(total-22*120),256.1,places=1)
-        self.assertTrue(all(p["live"][1:]==(500,620) for p in parts))
+        # Old batch snapshots retain their original rate.
+        for rate, words, wpm in [(boards.VOICE_RATE, 37, 226.5), (1.30, 42, 256.1)]:
+            lines = {i:"word "*words for i in range(22)}
+            total = recap.fit_pace(parts,lines,dict(voice_rate=rate,min_seconds=300,max_seconds=320))
+            self.assertTrue(9000<=total<=9600)
+            self.assertAlmostEqual(words*22*1800/(total-22*120),wpm,places=1)
+            self.assertTrue(all(p["live"][1:]==(500,620) for p in parts))
         pauses,words=recap.tighten([dict(start=0,end=200),dict(start=950,end=1200)])
         self.assertEqual(pauses,[(340,835)])
         self.assertEqual(words[-1]["start"],455)

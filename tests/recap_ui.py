@@ -48,6 +48,7 @@ def run(browser, width):
         page.route("**/*",route)
         page.goto("https://test.invalid/clip-batches.html#templates")
         page.click('[data-action="edit"]')
+        assert '旁白语速提高 15%' in page.inner_text('#recap')
         assert not page.locator('#rcLane-tt').count()
         assert '仅入库' in page.inner_text('#rcHint')
         choose('x')
@@ -73,6 +74,7 @@ def run(browser, width):
         page.click('#rcSave')
         card=page.locator('.card').filter(has_text='DramaWave 测试')
         card.get_by_text("Facebook · DW FB、X · DW X、TikTok · DW TT",exact=True).wait_for()
+        assert '旁白 1.15× · 画面原速' in card.inner_text()
         card.locator('[data-action="edit"]').click()
         for lane in ('fb','x','tt'):
             page.locator('#rcDest-'+lane+' option:checked[value="55"]').wait_for(state='attached')

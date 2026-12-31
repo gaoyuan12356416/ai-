@@ -10,6 +10,7 @@ from ai_video_editing.runtime import Fault, check
 from . import recut_schedule
 
 STYLE = "story_recap"
+VOICE_RATE = 1.15
 PRODUCTS = {"moboreels": (3642, "mobo_recommended"), "dramawave": (3214, "dw_top100")}
 TZ = timezone(timedelta(hours=8))
 MOBO = Path("/mnt/data-disk/mobo-ai-cut/days")
@@ -48,7 +49,7 @@ def normalize(data, cfg):
         p["channel"], p["template"] = next(iter(selected.items()))
     elif selected:
         p["targets"] = [dict(channel=k, template=v) for k, v in selected.items()]
-    cfg.update(recut=p, voice_rate=1.30, default_count=1)
+    cfg.update(recut=p, voice_rate=VOICE_RATE, default_count=1)
 
 
 def for_target(cfg, target):

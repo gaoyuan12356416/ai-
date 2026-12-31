@@ -16,7 +16,9 @@
   const rankBadges = ranks => Object.entries(ranks || {}).filter(([key])=>boardNames[key])
     .map(([key,pos])=>badge(boardNames[key]+' 第 '+pos+' 名','blue')).join(' ');
   const modeNames = {independent: '独立剪辑', variant: '裂变剪辑', mixed: '混合剪辑'};
-  const styleNames = {story_recap:'剧情解说 · 1.3×', dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
+  const styleNames = {story_recap:'剧情解说', dw_recut: '每日二剪', hook: '爆点引流', long: '连贯剧情', dw_romance: '亲密戏前置', dw_highlight: '剧情高光前置 3–5 秒'};
+  const styleName = t => t.style === 'story_recap' && t.voice_rate
+    ? '剧情解说 · 旁白 ' + t.voice_rate + '× · 画面原速' : styleNames[t.style];
   const isHighlight = t => t?.style === 'dw_highlight';
   const social = t => t?.style === 'dw_romance' || isHighlight(t);
   const highlightProducts = () => state.options.products.filter(p => p.id === 3214 || p.id === 3642);
@@ -86,7 +88,7 @@
     if (!t) return '';
     const values = [
       '产品 ' + (t.product_name || t.product_id), '剧库 ' + catalogNames[t.catalog], t.free_only ? '仅免费集' : '全部可用集',
-      styleNames[t.style], modeNames[t.mode], showTime && timeRange(t), t.intake === 'review' ? '人工审核' : '自动入库'
+      styleName(t), modeNames[t.mode], showTime && timeRange(t), t.intake === 'review' ? '人工审核' : '自动入库'
     ];
     return '<div class="config">' + values.filter(Boolean).map(v => `<span>${esc(v)}</span>`).join('') + '</div>';
   }
@@ -133,7 +135,7 @@
         ${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
         <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
         <dt>语言范围</dt><dd>${esc(lang)}</dd>
-        <dt>剪辑规则</dt><dd>${esc(styleNames[t.style])} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
+        <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
         ${t.daily ? `<dt>自动运行</dt><dd>${esc(t.schedule)}</dd>` : ''}
       </dl>
       <small>${[t.owner, version, t.updated_at].filter(Boolean).map(esc).join(' · ')}</small>
@@ -1028,7 +1030,7 @@
     const p=t.recut, last=t.latest;
     return `<article class="card">
       <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
-      <div class="tags">${badge('英语剧情解说 · 1.3×','blue')}${badge('免费集')}${badge('自动入库')}${limitBadge(t)}</div>
+      <div class="tags">${badge('英语'+styleName(t),'blue')}${badge('免费集')}${badge('自动入库')}${limitBadge(t)}</div>
       <dl><dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(p.daily,t.max_materials??Infinity)} 部</dd>
         <dt>时长</dt><dd>${t.min_seconds}–${t.max_seconds} 秒 · 每剧 1 条</dd>
         <dt>定时制作</dt><dd>${p.scheduled ? '每天 '+esc(p.time)+'（北京）'+(t.enabled?'':' · 暂停') : '关闭'}</dd>
