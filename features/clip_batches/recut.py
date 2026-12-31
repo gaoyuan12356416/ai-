@@ -58,11 +58,15 @@ def preview(store,actor,data):
 
 
 def latest(db,tid):
-    row=db.execute("""select day,slot,bid,stage,error,info from recut_run where template=?
-                       order by day desc,updated desc,slot desc limit 1""",(tid,)).fetchone()
+    # A later receipt for yesterday's batch must not reorder actual executions.
+    row=db.execute("""select r.*, b.created from recut_run r left join batches b on b.id=r.bid
+                       where r.template=? order by coalesce(b.created,
+                       datetime(r.updated,'unixepoch','+8 hours')) desc,b.rowid desc,r.rowid desc limit 1""",
+                   (tid,)).fetchone()
     if not row:return {}
     info=json.loads(row['info'])
     latest=dict(day=row['day'],batch=row['bid'],stage=row['stage'],error=row['error'],
+                at=row['created'] or datetime.fromtimestamp(row['updated'],TZ).strftime('%Y-%m-%d %H:%M:%S'),
                 slot=row['slot'],scheduled_at=info.get('scheduled_at',''),picks=len(info.get('picks',[])))
     if info.get('channels') and row['bid']:
         summarize_delivery(latest,info,deliveries(db,row['bid']))

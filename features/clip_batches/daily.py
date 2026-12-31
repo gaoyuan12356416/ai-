@@ -313,6 +313,7 @@ def _read(d, now, full):
         goal, prior = _plan(day, meta)
         total = goal + prior
         base["created_at"] = _when(dt.datetime.fromisoformat(meta["created"]))
+        base["started_at"] = base["created_at"]
         board = "board_day" in meta
         if not total:
             if meta.get("board_error"):
@@ -419,6 +420,17 @@ def _read(d, now, full):
         )
     except READ_ERRORS:
         return dict(base, unavailable=True, status="partial", stage="原任务记录暂不可读")
+
+
+def latest_batch():
+    """Skip the synthetic waiting row before the timer makes today's ledger."""
+    now = _now()
+    for offset in range(7):
+        day = _date_key(now - dt.timedelta(days=offset))
+        item = _read(ROOT / "days" / day, now, False)
+        if item and (item.get("started_at") or item.get("unavailable") or item["status"] == "failed"):
+            return item
+    return None
 
 
 def batches():

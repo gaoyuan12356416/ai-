@@ -116,7 +116,7 @@
   }
   const limitBadge = t => t.max_materials ? badge('单次最多 '+t.max_materials+' 条','blue') : '';
   const library = {
-    scope: '', favorites: false, stars: new Set(), expanded: new Set(), page: 1,
+    scope: '', favorites: false, attention: false, stars: new Set(), expanded: new Set(), page: 1,
     search: '', status: '', saved: '', taskScope: '', returnTo: ''
   };
   const pageSize = 25;
@@ -129,19 +129,46 @@
     t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
   const templateTasks = id => '#tasks/' + encodeURIComponent(id);
 
+  const needsAttention = t => t.enabled == null || t.execution?.attention || t.schedule_today?.due ||
+    (scheduled(t) && !t.schedule_today?.next_at) || (!t.execution && t.latest?.error);
+
   function templateActions(t, button) {
     const latest = t.latest_id || t.latest?.batch;
     const recent = latest ? `<a href="${link(latest)}">最近批次</a>` : '';
     if (t.daily) return (recent || `<a href="${templateTasks(t.id)}">制作记录</a>`) + button('copy','另存为自动模板');
-    if (autoRomance(t)) return (t.can_edit ? button('toggle',t.enabled ? '停用' : '启用') : '') + recent;
+    if (autoRomance(t)) return recent + (t.can_edit ? button('delete','删除') : '');
     const copy = button('copy','复制');
-    if (t.style === 'story_recap') return (t.can_edit ? button('edit','编辑计划') : '') + copy + recent +
-      (t.enabled && t.can_edit ? button('selectRecap','预览选剧','primary') : '');
-    if (t.style === 'dw_recut') return (t.can_edit ? button('edit','编辑计划') : '') + copy +
-      (t.can_edit && t.enabled ? button('toggle','关闭定时') : '') + recent;
     if (t.can_edit === false) return copy + recent;
-    return button('edit','编辑') + copy + button('toggle',t.enabled ? '停用' : '启用') +
-      (t.enabled ? button('order','发起剪辑','primary') : '');
+    const remove = button('delete','删除');
+    if (t.style === 'story_recap') return button('edit','编辑计划') + copy + remove +
+      (t.enabled ? button('selectRecap','预览选剧','primary') : '');
+    if (t.style === 'dw_recut') return button('edit','编辑计划') + copy + remove + recent;
+    return button('edit','编辑') + copy + remove + (t.enabled ? button('order','发起剪辑','primary') : '');
+  }
+
+  function executionCells(t) {
+    const run = t.execution, plan = t.schedule_today;
+    const muted = text => `<span class="run-muted">${esc(text)}</span>`;
+    const stamp = (at, hint='') => `<time datetime="${esc(at.replace(' ','T'))}+08:00" title="${esc(at)} 北京时间">
+      ${esc(at.slice(0,10))}<small>${esc(at.slice(11))}${hint?' · '+hint:''}</small></time>`;
+    const last = run?.at ? stamp(run.at) : muted(run?'时间未知':'暂无记录');
+    const next = t.enabled == null ? badge('待核对','amber') : !t.enabled ? muted('已停用') :
+      !scheduled(t) ? muted('仅手动') : !plan?.next_at ? badge('待核对','amber') :
+      stamp(plan.next_at,plan.due?'待调度':plan.retry?'重试':plan.estimated?'预计':'');
+    let outcome = muted('未执行');
+    if (run) {
+      const tone = run.status==='failed' ? 'red' : run.attention ? 'amber' :
+        run.status==='ready' ? 'green' : run.status==='review' ? 'amber' : 'blue';
+      const description = [run.label,run.detail,run.stage].filter(Boolean).join(' · ');
+      const content = badge(run.label,tone)+(run.detail?`<small>${esc(run.detail)}</small>`:'');
+      outcome = run.batch ? `<a href="${link(run.batch)}" title="${esc(description)} · 查看该批次">${content}</a>` :
+        `<div title="${esc(description)}">${content}</div>`;
+    }
+    return `<div class="run-cells">
+      <div class="run-last" data-label="上次执行">${last}</div>
+      <div class="run-result" data-label="执行结果">${outcome}</div>
+      <div class="run-next ${plan?.due?'amber':''}" data-label="下次执行">${next}</div>
+    </div>`;
   }
 
   function templateDetails(t, button) {
@@ -166,7 +193,9 @@
       `<button type="button" data-action="${action}" data-index="${index}" class="${cls}">${label}</button>`;
     const starred = library.stars.has(t.id), open = library.expanded.has(t.id);
     const readOnly = t.daily || t.can_edit === false;
-    const active = t.enabled == null ? badge('调度待核对','amber') : t.enabled ? badge('已启用','green') : badge('已停用');
+    const active = t.enabled == null ? badge('待核对','amber') : readOnly ? badge(t.enabled?'已启用':'已停用', t.enabled?'green':'') :
+      `<button type="button" role="switch" aria-checked="${t.enabled}" aria-label="${esc(t.name)} 启用状态"
+        title="${t.enabled?'停用':'启用'}此模板" data-index="${index}" data-action="toggle">${t.enabled?'已启用':'已停用'}</button>`;
     const timed = scheduled(t);
     const when = timed ? (t.daily ? t.schedule : planSummary(t)).replace(/（北京(时间)?）$/,'') :
       t.enabled == null ? '' : (t.daily || t.style === 'dw_recut' || !t.enabled) ? '定时关闭' : '手动发起';
@@ -182,14 +211,15 @@
           <button type="button" class="disclosure" aria-controls="config-${index}" aria-expanded="${open}" title="${esc(t.name)} · ${open?'收起':'展开'}详情">
             <span class="template-name">${esc(t.name)}</span>
             <span class="template-meta"><span title="${esc(t.id)}">${t.daily?'原计划':'v'+esc(t.version)+' · #'+esc(shortId)}</span>
-              ${readOnly ? badge('只读') : ''}${limitBadge(t)}${t.latest?.error ? badge('最近执行有异常','amber') : ''}</span>
+              ${readOnly ? badge('只读') : ''}${limitBadge(t)}<span class="compact-owner">${esc(t.owner)}</span></span>
           </button>
         </div>
-        <div class="catalog-cell" data-catalog="${esc(t.catalog)}"><strong>${esc(catalogNames[t.catalog] || t.catalog)}</strong><small title="${esc(product)}">${esc(t.product_name || t.product_id)}</small></div>
+        <div class="catalog-cell" data-catalog="${esc(t.catalog)}"><strong>${esc(catalogNames[t.catalog] || t.catalog)}</strong><small title="${esc(product)}"><span class="product-label">${esc(t.product_name || t.product_id)}</span><span class="compact-style">${esc(templateStyle(t))}</span></small></div>
         <div class="rule-cell"><span>${esc(templateStyle(t))}</span><small>${esc(duration)}</small></div>
         <div class="intake-cell"><span title="${esc(lang)}">${t.languages?.length>2 && t.recut?.source!=='paid_top' ? esc(language(t.languages[0]))+'等 '+t.languages.length+' 种' : esc(lang)}</span>
           <small>${intakeName(t)}${destinations ? ' · '+esc(destinations) : ''}</small></div>
         <div class="status-cell">${active}<small class="${timed?'blue':''}" title="${esc(timed ? (t.schedule_today?.next_at ? '下次 '+t.schedule_today.next_at+'（北京）' : when+'（北京）') : when)}">${esc(when)}</small></div>
+        ${executionCells(t)}
         <div class="owner-cell"><span>${esc(t.owner || '—')}</span><small title="${esc(t.updated_at)}">${esc(t.updated_at?.slice(0,16) || '—')}</small></div>
         <footer>${templateActions(t,button)}</footer>
       </div>
@@ -198,11 +228,12 @@
           <dt>入库产品</dt><dd>${esc(product)} · ${intakeName(t)}</dd>
           <dt>语言范围</dt><dd>${esc(lang)} · ${t.free_only?'仅免费集':'全部可用集'}</dd>
           ${templateDetails(t,button)}
+          ${t.execution ? `<dt>执行结果</dt><dd>${[...new Set([t.execution.label,t.execution.detail,t.execution.stage].filter(Boolean))].map(esc).join(' · ')}</dd>` : ''}
         </dl>
         <div class="detail-meta"><span>模板 ID <code>${esc(t.id)}</code></span>
           <span>${[t.owner,t.updated_at].filter(Boolean).map(esc).join(' · ')}</span>
           <a href="${templateTasks(t.id)}">制作记录</a>
-          ${t.latest?.batch && t.style!=='story_recap' && t.style!=='dw_recut' ? '<a href="'+link(t.latest.batch)+'">最近批次</a>' : ''}</div>
+          ${t.execution?.batch && !t.daily && !autoRomance(t) && t.style!=='dw_recut' ? '<a href="'+link(t.execution.batch)+'">最近批次</a>' : ''}</div>
       </div></article>`;
   }
 
@@ -238,6 +269,7 @@
   }
 
   function templateMatches(t, terms) {
+    if (library.attention && !needsAttention(t)) return false;
     if ((library.scope && library.scope!==t.catalog) || (library.favorites && !library.stars.has(t.id))) return false;
     if ($('styleFilter').value && $('styleFilter').value!==(t.daily?'daily':t.style)) return false;
     if ($('productFilter').value && $('productFilter').value!==String(t.product_id)) return false;
@@ -254,7 +286,7 @@
     const fields = [t.name, t.owner, t.id, t.id.replace(/^tpl_/,'#'), 'v'+t.version, t.product_name, t.product_id, t.updated_at, catalogNames[t.catalog],
       templateStyle(t), styleName(t), modeNames[t.mode], languageText(t), intakeName(t), (t.languages||[]).join(' '),
       t.free_only?'仅免费集':'全部可用集', (t.boards||[]).map(k=>boardNames[k]).join(' '), recapDestination(t),
-      t.daily?t.schedule:planSummary(t)].join(' ').toLowerCase();
+      t.daily?t.schedule:planSummary(t), t.execution?.label, t.execution?.detail].join(' ').toLowerCase();
     return terms.every(term=>fields.includes(term));
   }
 
@@ -262,13 +294,17 @@
     const terms = $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
     const filters = ['filter','styleFilter','productFilter','ownerFilter'].filter(id=>$(id).value);
     $('toggleFilters').textContent = filters.length ? '筛选 '+filters.length : '筛选';
-    $('resetFilters').hidden = !terms.length && !filters.length && !library.scope && !library.favorites;
+    $('resetFilters').hidden = !terms.length && !filters.length && !library.scope && !library.favorites && !library.attention;
+    $('attentionOnly').querySelector('span').textContent = state.items.filter(needsAttention).length;
+    $('attentionOnly').setAttribute('aria-pressed', String(library.attention));
     const sort = $('templateSort').value;
     // Keep the API index for actions, including after filters, sorting and pagination.
     const selected = state.items.map((t,index)=>({t,index})).filter(({t})=>templateMatches(t,terms));
     selected.sort(({t:a},{t:b})=>{
       const pin = Number(library.stars.has(b.id))-Number(library.stars.has(a.id));
-      const by = sort==='updated' ? 0 : String(a[sort]??'').localeCompare(String(b[sort]??''),'zh-CN',{numeric:true});
+      const by = sort==='lastRun' ? (b.execution?.at || '').localeCompare(a.execution?.at || '') :
+        sort==='nextRun' ? (a.schedule_today?.next_at || '9999').localeCompare(b.schedule_today?.next_at || '9999') :
+        sort==='updated' ? 0 : String(a[sort]??'').localeCompare(String(b[sort]??''),'zh-CN',{numeric:true});
       return pin || by || (b.updated_at || '').localeCompare(a.updated_at || '');
     });
     for (const b of $('catalogs').children) b.setAttribute('aria-pressed',String(b.dataset.scope===library.scope));
@@ -297,7 +333,7 @@
     }
     $('entries').innerHTML = `<div class="template-grid library-head" aria-hidden="true">
       <span>模板名称</span><span>剧库 / 产品</span><span>类型 / 时长</span><span>语言 / 入库</span>
-      <span>状态 / 执行</span><span>创建人 / 更新</span><span>操作</span></div>` +
+      <span>状态 / 执行</span><span>上次执行</span><span>执行结果</span><span>下次执行</span><span>创建人 / 更新</span><span>操作</span></div>` +
       selected.slice(start,start+pageSize).map(({t,index})=>templateCard(t,index)).join('');
     if (focusIndex>=0) {
       const row = $('entries').querySelector(`article[data-index="${selected[focusIndex].index}"]`);
@@ -438,8 +474,8 @@
         if (templates) prepareLibrary();
         showList();
       }
-      const time = new Date().toLocaleTimeString('zh-CN', {hour12:false});
-      $('updated').textContent = `每 5 秒刷新 · ${time} 更新`;
+      const time = new Date().toLocaleTimeString('zh-CN', {hour12:false, timeZone:'Asia/Shanghai'});
+      $('updated').textContent = templates ? `北京时间 · 每分钟刷新 · ${time} 更新` : `每 5 秒刷新 · ${time} 更新`;
       message('notice', data.warning || (templates && state.optionsError));
     } catch (err) {
       if (seq !== state.seq) return;
@@ -492,7 +528,8 @@
     $('templatePages').hidden = $('taskScope').hidden = $('savedOutside').hidden = $('resetFilters').hidden = true;
     $('entries').className = isTemplates ? 'templates' : 'batches';
     $('resultCount').textContent = '';
-    $('live').hidden = isTemplates;
+    $('live').hidden = false;
+    $('attentionOnly').hidden = !isTemplates;
     $('updated').textContent = '正在读取…';
     $('create').hidden = $('newRecap').hidden = $('createRecut').hidden = !isTemplates;
     $('returnTemplates').hidden = isTemplates;
@@ -1525,6 +1562,7 @@
     function reset(locate) {
       library.scope = '';
       library.favorites = false;
+      library.attention = false;
       for (const id of ['search','filter','styleFilter','productFilter','ownerFilter']) $(id).value = '';
       if (locate) showList();
       else filterList();
@@ -1539,6 +1577,10 @@
     };
     $('favorites').onclick = ()=>{
       library.favorites = !library.favorites;
+      filterList();
+    };
+    $('attentionOnly').onclick = ()=>{
+      library.attention = !library.attention;
       filterList();
     };
     $('resetFilters').onclick = ()=>reset(false);
@@ -1582,12 +1624,60 @@
     bindRecap();
     bindCuts();
     $('create').onclick = e => run(e.currentTarget, ()=>editTemplate(null, false));
+    let deleting;
+    $('confirmDelete').onclick = e=>run(e.currentTarget,async()=>{
+      const {id, version} = deleting;
+      try {
+        await api('/templates/delete',{id, version});
+      } catch (err) {
+        if (state.view==='templates') await loadData();
+        if (err.status===409 || err.status===404 || !state.items.some(t=>t.id===id)) $('deleteTemplate').close();
+        throw err;
+      }
+      $('deleteTemplate').close();
+      library.expanded.delete(id);
+      if (library.stars.delete(id)) {
+        try { localStorage.setItem(pendingKey()+':stars', JSON.stringify([...library.stars])); }
+        catch (_) { /* Deleted IDs are ignored on the next load. */ }
+      }
+      if (state.view==='templates') {
+        state.items = state.items.filter(t=>t.id!==id);
+        prepareLibrary();
+        showTemplates();
+        await loadData();
+      }
+      toast('模板已删除，历史批次已保留。');
+    });
     $('entries').onclick = e => {
       const button = e.target.closest('button[data-action]');
       if (!button) return;
       const t = state.items[+button.dataset.index];
       if (!t || (t.daily && button.dataset.action!=='copy')) return;
       const action = button.dataset.action;
+      if (action==='delete') {
+        if (state.busy || t.can_edit===false) return;
+        deleting = t;
+        $('deleteName').textContent = t.name;
+        $('deleteIdentity').textContent = [t.owner,'版本 '+t.version,t.id].filter(Boolean).join(' · ');
+        $('deletePublish').hidden = !recapBindings(t.recut).length;
+        message('deleteTemplateError','');
+        $('deleteTemplate').showModal();
+        return;
+      }
+      if (action==='toggle') return run(button, async ()=>{
+        const {id,version} = t;
+        try {
+          const saved = await api('/templates/toggle',{id,version,enabled:!t.enabled});
+          if (state.view==='templates') await savedTemplate(saved, false);
+          toast(t.enabled ? (recapBindings(t.recut).length ? '已停用，已提交的剪辑继续制作，未交接的成片停止自动发布。' :
+            '模板已停用，已提交的剪辑继续制作。') :
+            scheduled(saved) ? '模板已启用，按原计划执行。' : '模板已启用，可手动发起。');
+        } catch (err) {
+          if (state.view==='templates') await loadData();
+          toast(err.message);
+          throw err;
+        }
+      });
       if (action==='plan') return run(button,async()=>{
         const recap=t.style==='story_recap';
         if(recap) await editRecap(t);
@@ -1598,13 +1688,7 @@
       if (t.style === 'story_recap') return run(button, () => action === 'selectRecap' ?
         selectRecap(t) : editRecap(t, action === 'copy'));
       run(button, async () => {
-        if (action === 'toggle') {
-          const versions=Object.fromEntries(recapBindings(t.recut).map(x=>[targetKey(x),
-            (t.destinations?.[targetKey(x)]||t.destinations?.[x.channel]||t.destination)?.version]));
-          const saved = await api('/templates', {...t, enabled: !t.enabled, destination_versions:versions});
-          await savedTemplate(saved, false);
-          toast(t.enabled ? '模板已停用。已提交的任务继续制作。' : '模板已启用。');
-        } else if (t.style === 'dw_recut') await editCut(t, action === 'copy');
+        if (t.style === 'dw_recut') await editCut(t, action === 'copy');
         else if(t.daily) await editTemplate({...t,max_seconds:1200,enabled:true,recut:{kind:'rank',time:'08:25',daily:1,copies:2}},true);
         else await editTemplate(t, action === 'copy');
       });
@@ -1943,6 +2027,10 @@
       if (!state.busy && !document.hidden && !$('workspace').hidden && state.view === 'tasks' && !state.loading) loadData();
     }
     setInterval(poll,5000);
+    setInterval(()=>{
+      if (state.view==='templates' && !state.busy && !state.loading && !document.hidden &&
+          !$('workspace').hidden && !document.querySelector('dialog[open]')) loadData();
+    },60000);
     document.addEventListener('visibilitychange', poll);
   }
   init();

@@ -213,13 +213,60 @@ class Store:
         finally:
             db.close()
 
-    def templates(self, actor):
-        with self.db() as db:
-            rows = db.execute(
-                "SELECT config FROM templates WHERE (owner=? OR ?) ORDER BY rowid DESC",
-                (owner(actor), actor["admin"]),
-            )
-            return [json.loads(r[0]) for r in rows]
+    def templates(self, actor, db=None):
+        if db is None:
+            with self.db() as db:
+                return self.templates(actor, db)
+        rows = db.execute(
+            """SELECT owner,config FROM templates WHERE (owner=? OR ?)
+               AND json_extract(config,'$.deleted_at') IS NULL ORDER BY rowid DESC""",
+            (owner(actor), actor["admin"]),
+        )
+        result = []
+        for row in rows:
+            cfg = json.loads(row["config"])
+            if "recut" in cfg:
+                cfg["can_edit"] = owner(actor) == row["owner"]
+            result.append(cfg)
+        return result
+
+    def control(self, actor, data, *, delete=False):
+        """Change only the selected revision. Never delete the row used by handoff and receipts."""
+        tid, version = data.get("id"), data.get("version")
+        check(isinstance(tid, str) and type(version) is int, "template", "请选择有效模板和版本")
+        enabled = False if delete else data.get("enabled")
+        check(type(enabled) is bool, "switch", "请选择开启或关闭")
+        with self.db(write=not enabled) as db:
+            row = access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())
+            cfg = json.loads(row["config"])
+            check(not cfg.get("daily") and cfg.get("can_edit", True) and
+                  ("recut" not in cfg or row["owner"] == owner(actor)), "owner", "当前模板只读", 403)
+            check(not cfg.get("deleted_at"), "not_found", "模板已删除", 404)
+            check(version == cfg["version"], "version", "模板已更新，请刷新后再操作", 409)
+            if not delete and cfg["enabled"] == enabled:
+                return cfg
+            if not enabled:
+                # Keep the original schedule and bindings. The existing version checks stop
+                # new submissions, while accepted work and reconciliation keep their ledgers.
+                stamp = now()
+                cfg.update(enabled=False, version=version+1, updated_at=stamp)
+                if delete:
+                    cfg.update(deleted_at=stamp, deleted_by=owner(actor))
+                db.execute("UPDATE templates SET config=? WHERE id=?", (packed(cfg),tid))
+                return dict(id=tid, deleted=True) if delete else cfg
+
+        # Re-enabling uses the ordinary product, destination and final version checks.
+        # A recut's enable switch is its timer. A manual template stays manual.
+        cfg["enabled"] = True
+        if cfg["style"] == recut_rank.STYLE:
+            cfg["recut"]["scheduled"] = True
+        destinations = cfg.get("destinations", {})
+        cfg["destination_versions"] = {
+            automation.key(t): (destinations.get(automation.key(t)) or destinations.get(t["channel"])
+                                or cfg.get("destination", {})).get("version")
+            for t in automation.bindings(cfg.get("recut", {}))
+        }
+        return self.save(actor, cfg)
 
     def save(self, actor, data):
         config = normalize(data)
@@ -232,6 +279,7 @@ class Store:
                     ]
                 )
             # A page opened before the upgrade must not silently drop a saved cap or extra platforms.
+            check(not prior.get("deleted_at"), "not_found", "模板已删除", 404)
             if "max_materials" not in data and "max_materials" in prior:
                 config["max_materials"] = prior["max_materials"]
             check("recut" not in prior or isinstance(data.get("recut"),dict),
@@ -258,6 +306,7 @@ class Store:
             if tid:
                 old = access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())
                 prior = json.loads(old["config"])
+                check(not prior.get("deleted_at"), "not_found", "模板已删除", 404)
                 check(data.get("version") == prior["version"], "version", "模板已更新，请刷新后再编辑", 409)
                 who, name, version = old["owner"], prior["owner"], prior["version"] + 1
             else:
@@ -283,7 +332,7 @@ class Store:
             access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())["config"]
         )
         check(
-            config["version"] == version and (config["enabled"] or (
+            not config.get("deleted_at") and config["version"] == version and (config["enabled"] or (
                 manual_recut and config["style"] == recut_rank.STYLE
                 and config["recut"]["source"] == recut_rank.PAID
                 and owner(actor) == db.execute("SELECT owner FROM templates WHERE id=?", (tid,)).fetchone()[0]

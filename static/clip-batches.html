@@ -6,10 +6,10 @@
   <meta name="referrer" content="same-origin">
   <title>AI 投放素材剪辑 · AI 后台</title>
   <link rel="stylesheet" href="/ui-topbar.css">
-  <link rel="stylesheet" href="/clip-batches.css?v=20261231-library">
+  <link rel="stylesheet" href="/clip-batches.css?v=20261231-execution">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-romance-daily2"></script>
+  <script defer src="/clip-batches.js?v=20261231-execution"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -74,10 +74,13 @@
             </div>
           </div>
           <div class="actions">
+            <button id="attentionOnly" type="button" aria-pressed="false" hidden>需关注 <span>0</span></button>
             <span class="meta" id="resultCount" role="status"></span>
             <button type="button" id="resetFilters" class="link" hidden>重置</button>
             <select id="templateSort" aria-label="模板排序" hidden>
               <option value="updated">最近更新</option>
+              <option value="lastRun">最近执行</option>
+              <option value="nextRun">即将执行</option>
               <option value="name">名称排序</option>
               <option value="owner">按创建人</option>
               <option value="catalog">按剧库</option>
@@ -123,6 +126,18 @@
     </div>
   </main>
 
+  <dialog id="deleteTemplate" aria-labelledby="deleteTitle" aria-describedby="deleteImpact">
+    <div class="dialog-head"><h2 id="deleteTitle">删除剪辑模板？</h2>
+      <button type="button" class="close" data-close aria-label="关闭">×</button></div>
+    <div class="dialog-body">
+      <div class="stack"><strong id="deleteName"></strong><small id="deleteIdentity"></small></div>
+      <p id="deleteImpact">删除后模板将从列表移除，不能再发起剪辑或定时制作。已提交的剪辑会继续，历史批次和回执保留。</p>
+      <p id="deletePublish" class="amber" hidden>尚未交给发布平台的成片将停止自动交接。已提交的发布不会撤回。</p>
+      <div class="error" id="deleteTemplateError" role="alert"></div>
+    </div>
+    <div class="dialog-foot"><button type="button" data-close autofocus>取消</button>
+      <button type="button" id="confirmDelete">确认删除</button></div>
+  </dialog>
   <dialog id="nsSocial" aria-labelledby="nsTitle">
     <div class="dialog-head">
       <h2 id="nsTitle">麦芽社媒准备</h2>

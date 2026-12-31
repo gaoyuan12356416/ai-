@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from ai_video_editing.runtime import Fault, check, owner
-from . import daily, recut, recut_publish, recut_rank, recut_schedule, automation
+from . import daily, recut, recut_publish, recut_rank, automation, template_runs
 from .processing import batch_dto
 from .sources import LANGUAGE_NAMES
 from .store import access, TZ
@@ -32,19 +32,12 @@ def api(store, actor, verb, path, body):
                 languages=[dict(id=k, name=v) for k, v in LANGUAGE_NAMES.items()],
             )
         if path == "/templates":
-            values = store.templates(actor)
             with store.db() as db:
-                for t in values:
-                    if 'recut' in t:
-                        if t['enabled'] and t['recut'].get('scheduled',t['style']==recut_rank.STYLE):
-                            t['schedule_today']=recut_schedule.overview(db,t,datetime.now(TZ).date())
-                        t.update(latest=recut.latest(db, t['id']), can_edit=owner(actor)==db.execute(
-                            'SELECT owner FROM templates WHERE id=?',(t['id'],)).fetchone()[0])
-            if admin:
-                with store.db() as db:
-                    attached = db.execute("SELECT 1 FROM schedules WHERE id='daily-mobo'").fetchone()
-                if attached:
-                    values.insert(0, dict(daily.template(), can_edit=False))
+                values = store.templates(actor, db)
+                template_runs.annotate(db, actor, values, datetime.now(TZ))
+                attached = admin and db.execute("SELECT 1 FROM schedules WHERE id='daily-mobo'").fetchone()
+            if attached:
+                values.insert(0, template_runs.independent())
             return dict(items=values)
         if path == "/batches":
             with store.db() as db:
@@ -71,6 +64,8 @@ def api(store, actor, verb, path, body):
     if verb == "POST":
         if path == "/templates":
             return store.save(actor, body)
+        if path in ("/templates/toggle", "/templates/delete"):
+            return store.control(actor, body, delete=path == "/templates/delete")
         if path == "/recut-preview":
             return recut.preview(store, actor, body)
         if path == "/preview":
