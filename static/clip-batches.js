@@ -115,31 +115,88 @@
     return n;
   }
   const limitBadge = t => t.max_materials ? badge('单次最多 '+t.max_materials+' 条','blue') : '';
+  const library = {
+    scope: '', favorites: false, stars: new Set(), expanded: new Set(), page: 1,
+    search: '', status: '', saved: '', taskScope: '', returnTo: ''
+  };
+  const pageSize = 25;
+  const starIcon = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="m12 2 3 6.4 7 1-5 5 1.1 7-6.1-3.3-6.1 3.3 1.1-7-5-5 7-1Z"/></svg>';
+  const scheduled = t => !!(t.enabled && (t.daily || (t.recut?.scheduled ?? t.style === 'dw_recut')));
+  const templateStyle = t => t.daily ? '原计划' : isHighlight(t) ? '剧情高光前置' : styleNames[t.style] || t.style;
+  const intakeName = t => t.intake === 'review' ? '人工审核' : '自动入库';
+  const languageText = t => t.recut?.source === 'paid_top' ? '跟随频道语言' :
+    t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
+  const templateTasks = id => '#tasks/' + encodeURIComponent(id);
+
+  function templateActions(t, button) {
+    const latest = t.latest_id || t.latest?.batch;
+    const recent = latest ? `<a href="${link(latest)}">最近批次</a>` : '';
+    if (t.daily) return (recent || `<a href="${templateTasks(t.id)}">制作记录</a>`) + button('copy','另存为自动模板');
+    const copy = button('copy','复制');
+    if (t.style === 'story_recap') return (t.can_edit ? button('edit','编辑计划') : '') + copy + recent +
+      (t.enabled && t.can_edit ? button('selectRecap','预览选剧','primary') : '');
+    if (t.style === 'dw_recut') return (t.can_edit ? button('edit','编辑计划') : '') + copy +
+      (t.can_edit && t.enabled ? button('toggle','关闭定时') : '') + recent;
+    if (t.can_edit === false) return copy + recent;
+    return button('edit','编辑') + copy + button('toggle',t.enabled ? '停用' : '启用') +
+      (t.enabled ? button('order','发起剪辑','primary') : '');
+  }
+
+  function templateDetails(t, button) {
+    if (t.style === 'dw_recut') return recutDetails(t);
+    if (t.style === 'story_recap') return `
+      <dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(t.recut.daily,t.max_materials??Infinity)} 部</dd>
+      <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(timeRange(t))} · 每剧 1 条</dd>
+      ${autoDetails(t,button)}`;
+    return `${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
+      <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
+      <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
+      ${t.daily ? `<dt>独立计划</dt><dd>${esc(t.schedule)}</dd>` : autoDetails(t,button)}`;
+  }
+
   function templateCard(t, index) {
-    const active = t.enabled == null ? badge('调度待核对', 'amber') : t.enabled ? badge('已启用', 'green') : badge('已停用');
-    const version = t.daily ? '原计划 · 只读' : `版本 ${t.version}`;
-    const lang = t.languages?.length ? t.languages.map(language).join('、') : '全部语言';
     const button = (action, label, cls = '') =>
       `<button type="button" data-action="${action}" data-index="${index}" class="${cls}">${label}</button>`;
-    if (t.style === 'story_recap') return recapCard(t, button, active);
-    if (t.style === 'dw_recut') return recutCard(t, button);
-    const dailyLink = t.latest_id ? `<a href="${link(t.latest_id)}" class="button">查看最近批次</a>` : '<a href="#tasks">查看制作任务</a>';
-    const actions = t.daily ? dailyLink + button('copy','另存为自动模板') : t.can_edit === false ? button('copy','复制') :
-      button('edit', '编辑') + button('copy', '复制') + button('toggle', t.enabled ? '停用' : '启用') +
-      (t.enabled ? button('order', '发起剪辑', 'primary') : '');
-    return `<article class="card ${t.daily ? 'daily' : ''}">
-      <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
-      <div class="tags">${badge('产品 ' + (t.product_name || t.product_id), 'blue')}${badge('剧库 ' + catalogNames[t.catalog])}
-        ${badge(t.free_only ? '仅免费集' : '全部可用集')}${badge(t.intake === 'review' ? '人工审核' : '自动入库')}${limitBadge(t)}</div>
-      <dl>
-        ${t.boards?.length ? `<dt>按榜单选剧</dt><dd>${esc(t.boards.map(k=>boardNames[k]).join('、'))} · 每剧 ${esc(t.board_count)} 条</dd>` : ''}
-        <dt>制作数量</dt><dd>${t.daily ? '按当日推荐榜，每部剧 2–3 条' : isHighlight(t) ? `每剧默认 ${esc(t.default_count)} 条，发起时可逐剧指定` : social(t) ? `默认 ${esc(t.default_count)} 条，发起时可改时长和条数` : (t.distribution === 'each' ? '每种语言各做指定数量' : '按资源总量分配')}</dd>
-        <dt>语言范围</dt><dd>${esc(lang)}</dd>
-        <dt>剪辑规则</dt><dd>${esc(styleName(t))} · ${esc(modeNames[t.mode])}${t.variants > 1 ? `（每套 ${esc(t.variants)} 版）` : ''} · ${esc(timeRange(t))}</dd>
-        ${t.daily ? `<dt>独立计划</dt><dd>${esc(t.schedule)}</dd>` : autoDetails(t,button)}
-      </dl>
-      <small>${[t.owner, version, t.updated_at].filter(Boolean).map(esc).join(' · ')}</small>
-      <footer>${actions}${t.latest?.batch?'<a href="'+link(t.latest.batch)+'">最近批次</a>':''}</footer></article>`;
+    const starred = library.stars.has(t.id), open = library.expanded.has(t.id);
+    const readOnly = t.daily || t.can_edit === false;
+    const active = t.enabled == null ? badge('调度待核对','amber') : t.enabled ? badge('已启用','green') : badge('已停用');
+    const timed = scheduled(t);
+    const when = timed ? (t.daily ? t.schedule : planSummary(t)).replace(/（北京(时间)?）$/,'') :
+      t.enabled == null ? '' : (t.daily || t.style === 'dw_recut' || !t.enabled) ? '定时关闭' : '手动发起';
+    const duration = t.edit_mode === 'parent_v1' ? '跟随母片' : timeRange(t);
+    const lang = languageText(t);
+    const destinations = [...new Set(recapBindings(t.recut).map(x=>platformNames[x.channel]))].join('、');
+    const shortId = t.id.replace(/^tpl_/,'').slice(0,8);
+    const product = [t.product_name,t.product_id].filter(Boolean).join(' · ');
+    return `<article class="card ${t.daily || t.style === 'dw_recut' ? 'daily' : ''}" data-index="${index}">
+      <div class="template-grid">
+        <div class="identity">
+          <button type="button" class="star" data-star aria-pressed="${starred}" aria-label="${starred?'取消常用':'设为常用'} · ${esc(t.name)}" title="${starred?'取消常用':'设为常用并置顶'}">${starIcon}</button>
+          <button type="button" class="disclosure" aria-controls="config-${index}" aria-expanded="${open}" title="${esc(t.name)} · ${open?'收起':'展开'}详情">
+            <span class="template-name">${esc(t.name)}</span>
+            <span class="template-meta"><span title="${esc(t.id)}">${t.daily?'原计划':'v'+esc(t.version)+' · #'+esc(shortId)}</span>
+              ${readOnly ? badge('只读') : ''}${limitBadge(t)}${t.latest?.error ? badge('最近执行有异常','amber') : ''}</span>
+          </button>
+        </div>
+        <div class="catalog-cell" data-catalog="${esc(t.catalog)}"><strong>${esc(catalogNames[t.catalog] || t.catalog)}</strong><small title="${esc(product)}">${esc(t.product_name || t.product_id)}</small></div>
+        <div class="rule-cell"><span>${esc(templateStyle(t))}</span><small>${esc(duration)}</small></div>
+        <div class="intake-cell"><span title="${esc(lang)}">${t.languages?.length>2 && t.recut?.source!=='paid_top' ? esc(language(t.languages[0]))+'等 '+t.languages.length+' 种' : esc(lang)}</span>
+          <small>${intakeName(t)}${destinations ? ' · '+esc(destinations) : ''}</small></div>
+        <div class="status-cell">${active}<small class="${timed?'blue':''}" title="${esc(timed ? (t.schedule_today?.next_at ? '下次 '+t.schedule_today.next_at+'（北京）' : when+'（北京）') : when)}">${esc(when)}</small></div>
+        <div class="owner-cell"><span>${esc(t.owner || '—')}</span><small title="${esc(t.updated_at)}">${esc(t.updated_at?.slice(0,16) || '—')}</small></div>
+        <footer>${templateActions(t,button)}</footer>
+      </div>
+      <div class="template-details" id="config-${index}" ${open?'':'hidden'}>
+        <dl>
+          <dt>入库产品</dt><dd>${esc(product)} · ${intakeName(t)}</dd>
+          <dt>语言范围</dt><dd>${esc(lang)} · ${t.free_only?'仅免费集':'全部可用集'}</dd>
+          ${templateDetails(t,button)}
+        </dl>
+        <div class="detail-meta"><span>模板 ID <code>${esc(t.id)}</code></span>
+          <span>${[t.owner,t.updated_at].filter(Boolean).map(esc).join(' · ')}</span>
+          <a href="${templateTasks(t.id)}">制作记录</a>
+          ${t.latest?.batch && t.style!=='story_recap' && t.style!=='dw_recut' ? '<a href="'+link(t.latest.batch)+'">最近批次</a>' : ''}</div>
+      </div></article>`;
   }
 
   function batchCard(b) {
@@ -156,20 +213,105 @@
   function matches(query, fields) {
     return !query || fields.some(v => String(v ?? '').toLowerCase().includes(query));
   }
+  function filterOptions(id, title, key, label) {
+    const select = $(id), value = select.value;
+    const values = new Map(state.items.filter(t=>key(t)).map(t=>[String(key(t)), label(t)]));
+    select.innerHTML = choices([['', title], ...[...values].sort((a,b)=>a[1].localeCompare(b[1],'zh-CN'))]);
+    select.value = values.has(value) ? value : '';
+  }
+
+  function prepareLibrary() {
+    filterOptions('styleFilter','全部类型', t=>t.daily?'daily':t.style, templateStyle);
+    filterOptions('productFilter','全部产品', t=>t.product_id, t=>(t.product_name || '产品')+' · '+t.product_id);
+    filterOptions('ownerFilter','全部创建人', t=>t.owner, t=>t.owner);
+    const catalogs = Object.keys(catalogNames).filter(k=>state.items.some(t=>t.catalog===k));
+    if (!catalogs.includes(library.scope)) library.scope = '';
+    $('catalogs').innerHTML = ['',...catalogs].map(key=>`<button type="button" data-scope="${key}">
+      ${catalogNames[key] || '全部'} <span>${key?state.items.filter(t=>t.catalog===key).length:state.items.length}</span></button>`).join('');
+  }
+
+  function templateMatches(t, terms) {
+    if ((library.scope && library.scope!==t.catalog) || (library.favorites && !library.stars.has(t.id))) return false;
+    if ($('styleFilter').value && $('styleFilter').value!==(t.daily?'daily':t.style)) return false;
+    if ($('productFilter').value && $('productFilter').value!==String(t.product_id)) return false;
+    if ($('ownerFilter').value && $('ownerFilter').value!==t.owner) return false;
+    switch ($('filter').value) {
+      case 'on': if (!t.enabled) return false; break;
+      case 'off': if (t.enabled!==false) return false; break;
+      case 'daily': if (!scheduled(t)) return false; break;
+      case 'manual': if (!t.enabled || scheduled(t) || t.daily || t.style==='dw_recut') return false; break;
+      case 'readonly': if (!t.daily && t.can_edit!==false) return false; break;
+      case 'edit': if (t.daily || t.can_edit===false) return false; break;
+    }
+    if (!terms.length) return true;
+    const fields = [t.name, t.owner, t.id, t.id.replace(/^tpl_/,'#'), 'v'+t.version, t.product_name, t.product_id, t.updated_at, catalogNames[t.catalog],
+      templateStyle(t), styleName(t), modeNames[t.mode], languageText(t), intakeName(t), (t.languages||[]).join(' '),
+      t.free_only?'仅免费集':'全部可用集', (t.boards||[]).map(k=>boardNames[k]).join(' '), recapDestination(t),
+      t.daily?t.schedule:planSummary(t)].join(' ').toLowerCase();
+    return terms.every(term=>fields.includes(term));
+  }
+
+  function showTemplates() {
+    const terms = $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const filters = ['filter','styleFilter','productFilter','ownerFilter'].filter(id=>$(id).value);
+    $('toggleFilters').textContent = filters.length ? '筛选 '+filters.length : '筛选';
+    $('resetFilters').hidden = !terms.length && !filters.length && !library.scope && !library.favorites;
+    const sort = $('templateSort').value;
+    // Keep the API index for actions, including after filters, sorting and pagination.
+    const selected = state.items.map((t,index)=>({t,index})).filter(({t})=>templateMatches(t,terms));
+    selected.sort(({t:a},{t:b})=>{
+      const pin = Number(library.stars.has(b.id))-Number(library.stars.has(a.id));
+      const by = sort==='updated' ? 0 : String(a[sort]??'').localeCompare(String(b[sort]??''),'zh-CN',{numeric:true});
+      return pin || by || (b.updated_at || '').localeCompare(a.updated_at || '');
+    });
+    for (const b of $('catalogs').children) b.setAttribute('aria-pressed',String(b.dataset.scope===library.scope));
+    $('favorites').setAttribute('aria-pressed', String(library.favorites));
+    $('favorites').querySelector('span').textContent = state.items.filter(t=>library.stars.has(t.id)).length;
+    const count = selected.length, pages = Math.max(1,Math.ceil(count/pageSize));
+    const savedIndex = library.saved ? selected.findIndex(({t})=>t.id===library.saved) : -1;
+    const saved = library.saved && state.items.find(t=>t.id===library.saved);
+    $('savedOutside').hidden = !saved || savedIndex>=0;
+    if (saved && savedIndex<0) $('savedOutside').querySelector('span').textContent = '「'+saved.name+'」已保存，当前筛选未包含此模板。';
+    const focusIndex = library.returnTo ? selected.findIndex(({t})=>t.id===library.returnTo) : savedIndex;
+    library.returnTo = '';
+    if (focusIndex>=0) library.page = Math.floor(focusIndex/pageSize)+1;
+    library.page = Math.max(1, Math.min(library.page,pages));
+    const start = (library.page-1)*pageSize;
+    $('resultCount').textContent = count===state.items.length ? `共 ${count} 个模板` : `${count} / ${state.items.length} 个模板`;
+    $('templatePages').hidden = pages<=1;
+    $('templatePages').querySelector('span').textContent = `第 ${library.page} / ${pages} 页`;
+    $('prevPage').disabled = library.page===1;
+    $('nextPage').disabled = library.page===pages;
+    if (!count) {
+      $('entries').innerHTML = !state.items.length ? empty('还没有剪辑模板','新建模板，保存后即可发起剪辑。') :
+        library.favorites && !state.items.some(t=>library.stars.has(t.id)) ? empty('还没有常用模板','点击模板名称左侧的星标，即可置顶常用模板。') :
+        empty('没有符合条件的模板','请调整关键词，或重置筛选。');
+      return;
+    }
+    $('entries').innerHTML = `<div class="template-grid library-head" aria-hidden="true">
+      <span>模板名称</span><span>剧库 / 产品</span><span>类型 / 时长</span><span>语言 / 入库</span>
+      <span>状态 / 执行</span><span>创建人 / 更新</span><span>操作</span></div>` +
+      selected.slice(start,start+pageSize).map(({t,index})=>templateCard(t,index)).join('');
+    if (focusIndex>=0) {
+      const row = $('entries').querySelector(`article[data-index="${selected[focusIndex].index}"]`);
+      if (savedIndex>=0) row.classList.add('saved');
+      row.scrollIntoView({block:'nearest'});
+      library.saved = '';
+    }
+  }
+
   function showList() {
-    const isTemplates = state.view === 'templates';
+    if (state.view==='templates') return showTemplates();
     const filter = $('filter').value, word = $('search').value.trim().toLowerCase();
-    const entries = state.items.map((item, index) => {
-      const key = isTemplates ? (item.enabled ? 'on' : item.enabled === false ? 'off' : '') : item.status;
-      if (filter && (filter === 'daily' ? !item.daily && !item.recut && !item.template?.recut : filter !== key)) return '';
-      if (!matches(word, [item.name, item.owner, item.id, item.product_name, item.created_at])) return '';
-      return isTemplates ? templateCard(item, index) : batchCard(item);
-    }).filter(Boolean);
-    $('resultCount').textContent = `共 ${entries.length} ${isTemplates ? '个模板' : '个批次'}`;
-    $('entries').className = isTemplates ? 'cards' : 'batches';
-    $('entries').innerHTML = entries.join('') || (filter || word ? empty('没有符合条件的结果', '换个关键词或筛选条件试试。')
-      : isTemplates ? empty('还没有剪辑模板', '新建模板，保存后可以按剧 ID 或资源 ID 批量发起剪辑。')
-        : empty('还没有制作任务', '选择一个剪辑任务模板，填入 ID 和制作条数。'));
+    const scoped = library.taskScope;
+    const entries = state.items.filter(b=>(!scoped || (b.template?.id || b.template_id)===scoped));
+    $('taskScope').hidden = !scoped;
+    if (scoped) $('taskScope').querySelector('span').textContent = ['制作记录',entries[0]?.name,scoped.replace(/^tpl_/,'#').slice(0,9)].filter(Boolean).join(' · ');
+    const visible = entries.filter(b=>(!filter || (filter==='daily' ? b.daily || b.template?.recut : b.status===filter)) &&
+      matches(word,[b.name, b.owner, b.id, b.product_name, b.created_at]));
+    $('resultCount').textContent = `共 ${visible.length} 个批次`;
+    $('entries').innerHTML = visible.map(batchCard).join('') || (filter || word ? empty('没有符合条件的结果', '换个关键词或筛选条件试试。')
+      : scoped ? empty('该模板暂无制作记录') : empty('还没有制作任务', '选择一个剪辑任务模板，填入 ID 和制作条数。'));
   }
 
   function batchSummary(b) {
@@ -286,6 +428,7 @@
       if (state.batchId) showBatch(data);
       else {
         state.items = data.items || [];
+        if (templates) prepareLibrary();
         showList();
       }
       const time = new Date().toLocaleTimeString('zh-CN', {hour12:false});
@@ -308,6 +451,15 @@
   function route() {
     const hash = location.hash.slice(1);
     const isTemplates = !hash || hash === 'templates';
+    if (state.view === 'templates') {
+      library.search = $('search').value;
+      library.status = $('filter').value;
+      library.returnTo = hash.startsWith('tasks/') ? hash.slice(6) : '';
+    }
+    const back = document.querySelector('#detail .back');
+    back.href = hash.startsWith('task/') && library.taskScope ? templateTasks(library.taskScope) : '#tasks';
+    library.taskScope = hash.startsWith('tasks/') ? hash.slice(6) : '';
+    library.saved = '';
     state.view = isTemplates ? 'templates' : 'tasks';
     state.batchId = hash.startsWith('task/') ? decodeURIComponent(hash.slice(5)) : '';
     state.items = [];
@@ -320,10 +472,18 @@
     $('templatesTab').removeAttribute('aria-current');
     $('tasksTab').removeAttribute('aria-current');
     $(state.view+'Tab').setAttribute('aria-current','page');
-    $('search').value = $('targetSearch').value = $('targetFilter').value = '';
-    $('search').placeholder = isTemplates ? '搜索模板名、产品或创建人' : '搜索批次、模板名、日期或创建人';
-    $('filter').innerHTML = choices([['', '全部状态'], ['daily','每日自动'], ...(isTemplates ?
-      [['on','已启用'], ['off','已停用']] : Object.entries(statuses).map(([k,v])=>[k,v[0]]))]);
+    $('targetSearch').value = $('targetFilter').value = '';
+    $('search').value = isTemplates ? library.search : '';
+    $('search').placeholder = isTemplates ? '搜模板、ID、语言' : '搜索批次、模板名、日期或创建人';
+    $('search').title = isTemplates ? '可用空格分隔多个关键词，如「英语 高光」' : '';
+    $('filter').innerHTML = choices([['', '全部状态'], ...(isTemplates ?
+      [['on','已启用'], ['off','已停用'], ['daily','定时中'], ['manual','手动发起'], ['edit','可编辑'], ['readonly','只读']] :
+      [['daily','每日自动'], ...Object.entries(statuses).map(([k,v])=>[k,v[0]])])]);
+    if (isTemplates) $('filter').value = library.status;
+    $('list').classList.toggle('library',isTemplates);
+    $('libraryHeader').hidden = $('libraryFilters').hidden = $('templateSort').hidden = !isTemplates;
+    $('templatePages').hidden = $('taskScope').hidden = $('savedOutside').hidden = $('resetFilters').hidden = true;
+    $('entries').className = isTemplates ? 'templates' : 'batches';
     $('resultCount').textContent = '';
     $('live').hidden = isTemplates;
     $('updated').textContent = '正在读取…';
@@ -792,22 +952,15 @@
     hook_score:'AI 开场最低分', overlap:'与历史正文重合低于（%）'
   };
   let editingCut, destinations = [], cutFetch = 0;
-  function recutCard(t, button) {
+  function recutDetails(t) {
     const p = t.recut, last = t.latest, paid = p.source === 'paid_top';
     const plan = t.schedule_today;
     const when = planSummary(t);
-    return `<article class="card daily">
-      <div class="bar"><h3>${esc(t.name)}</h3>${t.enabled ? badge('定时已开启','green') : badge('定时已关闭')}</div>
-      <div class="tags">${badge('每日二剪','blue')}${badge('3214 · 社媒专用')}${badge(paid?'跟随频道语言':language(t.languages[0]))}${limitBadge(t)}</div>
-      <dl><dt>自动制作</dt><dd>${esc(when)} · 每次${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+Math.min(p.daily,t.max_materials??Infinity)+' 条'} · ${esc(timeRange(t))}</dd>
+    return `<dt>自动制作</dt><dd>${esc(when)} · 每次${paid?'每频道 '+(p.per_channel??1)+' 条':'最多 '+Math.min(p.daily,t.max_materials??Infinity)+' 条'} · ${esc(timeRange(t))}</dd>
       ${plan?.next_at ? `<dt>下次计划</dt><dd>${esc(plan.next_at)}${plan.remaining.length>1?`<details><summary>今天剩余 ${plan.remaining.length} 次</summary>${esc(plan.remaining.join('、'))}</details>`:''}</dd>`:''}
       <dt>选材条件</dt><dd>${paid?'近 3 天投放 D0 总收入 TOP · 同收入看 X 播放量':(p.source === 'facebook' ? 'FB' : 'X')+' 近 '+p.window+' 天 · 至少 '+p.paid+' 个有收入账号 · 主选覆盖 ≥ '+p.pages+' 个账号'}</dd>
       <dt>入库后</dt><dd>${esc(recapDestination(t))}</dd>
-      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)}${last.scheduled_at?' '+esc(last.scheduled_at)+' · 第 '+last.slot+' 次':''} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+(last.totals.requested??last.totals.channels)+' 帖':''}${note(last.error)}</dd>` : ''}
-      </dl><small>${esc(t.owner)} · 版本 ${t.version} · ${esc(t.updated_at)}</small>
-      <footer>${t.can_edit ? button('edit','编辑计划','primary') : ''}${button('copy','复制')}
-      ${t.can_edit && t.enabled ? button('toggle','关闭定时') : ''}
-      ${last?.batch ? `<a href="${link(last.batch)}">查看最近批次</a>` : ''}</footer></article>`;
+      ${last?.day ? `<dt>最近执行</dt><dd>${esc(last.day)}${last.scheduled_at?' '+esc(last.scheduled_at)+' · 第 '+last.slot+' 次':''} · ${esc(last.stage)} · 入选 ${last.picks} 条${last.totals?' · 已确认 '+last.totals.posts+' / '+(last.totals.requested??last.totals.channels)+' 帖':''}${note(last.error)}</dd>` : ''}`;
   }
 
   function cutProgress(b) {
@@ -1013,8 +1166,7 @@
       run($('cutSave'),async()=>{
         const saved=await api('/templates',cutPayload());
         $('recut').close();
-        $('search').value = $('filter').value = '';
-        await loadData();
+        await savedTemplate(saved);
         toast(saved.enabled?'每日计划已开启。':'模板已保存，定时关闭。');
       });
     };
@@ -1027,8 +1179,8 @@
   const destName = (t,x) => (t.destinations?.[targetKey(x)] || t.destinations?.[x.channel] || t.destination)?.name || '#'+x.template;
   const week = ['一','二','三','四','五','六','日'];
   function planSummary(t) {
-    const p=t.recut||{}, active=t.enabled && (p.scheduled ?? t.style==='dw_recut');
-    if (!active) return '关闭';
+    const p=t.recut||{};
+    if (!scheduled(t)) return '关闭';
     const days=p.weekdays?.length && p.weekdays.length<7 ? '周'+p.weekdays.map(d=>week[d-1]).join('、') : '每天';
     const when=p.schedule_mode==='random'?'随机 '+p.runs_per_day+' 次':(p.times||[p.time]).join('、');
     return days+' '+when+'（北京）';
@@ -1157,21 +1309,6 @@
   const boardLabel = t => t.catalog === 'moboreels' ? 'MoboReels 社媒推荐榜' : 'DramaWave 付费 TOP100 · 英语榜';
   const recapDestination = t => recapBindings(t.recut).map(x=>
     platformNames[x.channel]+' · '+destName(t,x)).join('、') || '仅入库';
-  function recapCard(t, button, active) {
-    const p=t.recut, last=t.latest;
-    return `<article class="card">
-      <div class="bar"><h3>${esc(t.name)}</h3>${active}</div>
-      <div class="tags">${badge('英语'+styleName(t),'blue')}${badge('免费集')}${badge('自动入库')}${limitBadge(t)}</div>
-      <dl><dt>自动选剧</dt><dd>${boardLabel(t)} · 每次 ${Math.min(p.daily,t.max_materials??Infinity)} 部</dd>
-        <dt>时长</dt><dd>${t.min_seconds}–${t.max_seconds} 秒 · 每剧 1 条</dd>
-        ${autoDetails(t,button)}
-        <dt>创建人</dt><dd>${esc(t.owner)}</dd></dl>
-
-      <footer>${t.can_edit ? button('edit','编辑计划') : ''}${button('copy','复制')}
-        ${last?.batch ? '<a href="'+link(last.batch)+'">最近批次</a>' : ''}
-        ${t.enabled && t.can_edit ? button('selectRecap','预览选剧','primary') : ''}</footer>
-      </article>`;
-  }
 
   function publishPicker(prefix,product,selected=[]) {
     const panel=$(prefix+'Publish');
@@ -1336,7 +1473,7 @@
           max_materials:materialLimit('rcMaxMaterials'),destination_versions,
           recut:{daily:Number($('rcLimit').value),...timingValues('rc'),targets}});
         $('recap').close();
-        await loadData();
+        await savedTemplate(t);
         toast('解说模板已保存。入库后 · '+recapDestination(t));
       });
     };
@@ -1354,6 +1491,83 @@
       const items=[...$('rqList').querySelectorAll('input:checked')].map(v=>({key:res.items[v.dataset.i].key,count:1}));
       if (!items.length) throw new Error('请勾选至少一部剧。');
       await submit({name:t.name,request:{token:res.token,operation_id:crypto.randomUUID(),items}});
+    });
+  }
+
+  function savedTemplate(t, expand = true) {
+    library.saved = t.id;
+    if (expand) library.expanded.add(t.id);
+    return loadData();
+  }
+
+  function bindLibrary() {
+    $('favorites').innerHTML = starIcon+'常用 <span>0</span>';
+    const storageKey = state.auth.user.user_id && pendingKey()+':stars';
+    try {
+      const ids = storageKey && JSON.parse(localStorage.getItem(storageKey));
+      if (Array.isArray(ids)) library.stars = new Set(ids);
+    } catch (_) { /* The list works with in-memory stars in private browsing. */ }
+
+    function filterList() {
+      if (state.view==='templates') {
+        library.page = 1;
+        library.saved = '';
+      }
+      showList();
+    }
+    function reset(locate) {
+      library.scope = '';
+      library.favorites = false;
+      for (const id of ['search','filter','styleFilter','productFilter','ownerFilter']) $(id).value = '';
+      if (locate) showList();
+      else filterList();
+    }
+    $('filter').onchange = $('search').oninput = filterList;
+    for (const id of ['styleFilter','productFilter','ownerFilter','templateSort']) $(id).onchange = filterList;
+    $('catalogs').onclick = e=>{
+      const b = e.target.closest('[data-scope]');
+      if (!b) return;
+      library.scope = b.dataset.scope;
+      filterList();
+    };
+    $('favorites').onclick = ()=>{
+      library.favorites = !library.favorites;
+      filterList();
+    };
+    $('resetFilters').onclick = ()=>reset(false);
+    $('toggleFilters').onclick = e=>{
+      const toggle = e.currentTarget;
+      toggle.setAttribute('aria-expanded',String(toggle.getAttribute('aria-expanded')!=='true'));
+    };
+    $('savedOutside').querySelector('button').onclick = ()=>reset(true);
+    function turnPage(step) {
+      library.page += step;
+      showTemplates();
+      $('listToolbar').scrollIntoView({block:'start'});
+    }
+    $('prevPage').onclick = ()=>turnPage(-1);
+    $('nextPage').onclick = ()=>turnPage(1);
+    $('entries').addEventListener('click',e=>{
+      const toggle = e.target.closest('[data-star],.disclosure');
+      if (!toggle) return;
+      const card = toggle.closest('article'), id = state.items[+card.dataset.index].id;
+      if (toggle.matches('[data-star]')) {
+        if (library.stars.has(id)) library.stars.delete(id);
+        else library.stars.add(id);
+        try {
+          if (storageKey) localStorage.setItem(storageKey,JSON.stringify([...library.stars]));
+          if (library.stars.has(id)) toast('已加入常用，置顶显示。');
+        } catch (_) { toast('浏览器无法保存，星标仅本次有效。'); }
+        showTemplates();
+        $('entries').querySelector('article[data-index="'+card.dataset.index+'"] .star')?.focus({preventScroll:true});
+        return;
+      }
+      const open = !library.expanded.has(id);
+      if (open) library.expanded.add(id);
+      else library.expanded.delete(id);
+      toggle.setAttribute('aria-expanded',String(open));
+      toggle.title = state.items[+card.dataset.index].name+' · '+(open?'收起':'展开')+'详情';
+      $(toggle.getAttribute('aria-controls')).hidden = !open;
     });
   }
 
@@ -1380,8 +1594,8 @@
         if (action === 'toggle') {
           const versions=Object.fromEntries(recapBindings(t.recut).map(x=>[targetKey(x),
             (t.destinations?.[targetKey(x)]||t.destinations?.[x.channel]||t.destination)?.version]));
-          await api('/templates', {...t, enabled: !t.enabled, destination_versions:versions});
-          await loadData();
+          const saved = await api('/templates', {...t, enabled: !t.enabled, destination_versions:versions});
+          await savedTemplate(saved, false);
           toast(t.enabled ? '模板已停用。已提交的任务继续制作。' : '模板已启用。');
         } else if (t.style === 'dw_recut') await editCut(t, action === 'copy');
         else if(t.daily) await editTemplate({...t,max_seconds:1200,enabled:true,recut:{kind:'rank',time:'08:25',daily:1,copies:2}},true);
@@ -1416,10 +1630,9 @@
     $('templateForm').onsubmit = e => {
       e.preventDefault();
       run($('save'), async () => {
-        await api('/templates', templatePayload());
+        const saved = await api('/templates', templatePayload());
         $('editor').close();
-        $('search').value = $('filter').value = '';
-        await loadData();
+        await savedTemplate(saved);
         toast('模板已保存。');
       });
     };
@@ -1711,7 +1924,7 @@
     } catch (_) { /* No recoverable draft in this session. */ }
     document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
     document.querySelectorAll('dialog').forEach(d=>d.oncancel=e=>{if(state.busy||ns.busy)e.preventDefault();});
-    $('filter').onchange = $('search').oninput = showList;
+    bindLibrary();
     $('refreshData').onclick = () => run($('refreshData'),loadData);
     window.addEventListener('hashchange', route);
     route();

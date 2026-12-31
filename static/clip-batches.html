@@ -6,10 +6,10 @@
   <meta name="referrer" content="same-origin">
   <title>AI 投放素材剪辑 · AI 后台</title>
   <link rel="stylesheet" href="/ui-topbar.css">
-  <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
+  <link rel="stylesheet" href="/clip-batches.css?v=20261231-library">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-all-auto1"></script>
+  <script defer src="/clip-batches.js?v=20261231-library"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -48,20 +48,51 @@
         <button type="button" id="recover">按原请求重试</button>
       </div>
       <section id="list">
-        <div class="bar">
-          <div class="actions">
-            <input id="search" type="search" autocomplete="off" aria-label="搜索">
-            <select id="filter" aria-label="筛选状态"></select>
+        <div class="bar" id="libraryHeader" hidden>
+          <div class="scopes" role="group" aria-label="按剧库筛选">
+            <div id="catalogs"></div>
+            <button type="button" id="favorites" aria-pressed="false" title="只看标星的模板"></button>
           </div>
           <div class="actions">
-            <span class="meta" id="resultCount"></span>
             <button id="newRecap" type="button" hidden>＋ 剧情解说</button>
             <button id="createRecut" type="button" hidden>＋ 每日二剪</button>
             <button class="primary" id="create" type="button">＋ 新建模板</button>
+          </div>
+        </div>
+        <div class="bar" id="listToolbar">
+          <div class="actions">
+            <label class="search-box">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+              <input id="search" type="search" autocomplete="off" aria-label="搜索">
+            </label>
+            <button type="button" id="toggleFilters" aria-expanded="false" aria-controls="filter libraryFilters">筛选</button>
+            <select id="filter" aria-label="筛选状态"></select>
+            <div id="libraryFilters" hidden>
+              <select id="styleFilter" aria-label="剪辑类型"></select>
+              <select id="productFilter" aria-label="产品"></select>
+              <select id="ownerFilter" aria-label="创建人"></select>
+            </div>
+          </div>
+          <div class="actions">
+            <span class="meta" id="resultCount" role="status"></span>
+            <button type="button" id="resetFilters" class="link" hidden>重置</button>
+            <select id="templateSort" aria-label="模板排序" hidden>
+              <option value="updated">最近更新</option>
+              <option value="name">名称排序</option>
+              <option value="owner">按创建人</option>
+              <option value="catalog">按剧库</option>
+            </select>
             <a class="button" href="#templates" id="returnTemplates" hidden>从模板发起剪辑</a>
           </div>
         </div>
+        <div id="taskScope" class="actions" hidden><span></span><a href="#tasks">查看全部任务</a></div>
+        <div id="savedOutside" class="actions" hidden role="status"><span></span><button class="link" type="button">定位模板</button></div>
         <div id="entries"></div>
+        <nav id="templatePages" class="actions" aria-label="模板分页" hidden>
+          <button id="prevPage" type="button">上一页</button>
+          <span class="meta"></span>
+          <button id="nextPage" type="button">下一页</button>
+        </nav>
       </section>
       <section id="detail" hidden>
         <a href="#tasks" class="back">‹ 返回制作任务</a>
