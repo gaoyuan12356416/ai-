@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 
 from ai_video_editing.runtime import Fault,check,owner,packed
-from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule, recap_board
+from . import recut_publish as pub, recut_rank, recut_channels, recut_schedule, recap_board, automation
 from .store import TZ, normalize
 
 LOG=logging.getLogger('dw-clip-daily')
@@ -22,13 +22,14 @@ def history(store,who,cfg,day,exclude=None):
     cooling={'mid':set(),'rid':set()}
     with store.db() as db:
         for r in db.execute("""select r.bid,r.day,r.info,json_extract(b.config,'$.languages[0]') lang from recut_run r join batches b on b.id=r.bid
-                where b.owner=? and r.day>=? and r.day<=?""",
+                where b.owner=? and r.day>=? and r.day<=? and json_extract(b.config,'$.style')='dw_recut'""",
                 (who,(day-timedelta(days=max(p['resource_days'],p['parent_days']))).isoformat(),
                  day.isoformat())):
             if r['bid']==exclude:continue
             age=(day-datetime.fromisoformat(r['day']).date()).days
             history_info=json.loads(r['info'])
-            for v in history_info['picks']+history_info.get('rejected',[]):
+            for v in history_info.get('picks',[])+history_info.get('rejected',[]):
+                if 'mid' not in v:continue
                 lang=v.get('language') or r['lang']
                 if cfg['languages'] and lang not in cfg['languages']:continue
                 if age<p['resource_days']:
@@ -77,6 +78,8 @@ def summarize_delivery(view, info, orders):
     """Sum posted cuts once and count distinct channels across all their orders."""
     if not info.get('channels'):
         return
+    if info.get('primary'):
+        orders=[d for d in orders if d.get('template')==info['primary'] and d.get('channel')=='x']
     total=len(info['channels'])
     limit=info.get('per_channel',1)
     by_account=Counter(aid for d in orders for aid in d.get('published_accounts',[]))
@@ -104,7 +107,7 @@ def summarize_delivery(view, info, orders):
     if limit>1:
         view['totals'].update(requested=total*limit,covered=len(by_account),
                               filled=sum(n==limit for n in by_account.values()))
-    if not orders or view['stage'] in ('停止交接','制作中','制作入库中','交接待重试'):
+    if info.get('primary') or not orders or view['stage'] in ('停止交接','制作中','制作入库中','交接待重试'):
         return
     if unknown or any(d['state']=='发布待核对' for d in orders):
         view['stage']='发布待核对'
@@ -129,8 +132,14 @@ def start(store,who,cfg,day,*,manual=False,supersedes=None,slot=1,scheduled_at='
                              (cfg['id'],day.isoformat())).fetchone()
             if prior and prior['bid']!=supersedes:
                 return dict(id=prior['bid'],stage=prior['stage'],existing=True)
-    a=pub.actor_for(platform,who,p['channel'])
+    auto=p['source']==automation.CATALOG
+    a=pub.actor_for(platform,who,'' if auto else p['channel'])
     actor=pub.public_actor(a)
+    if auto:
+        if cfg['catalog']=='netshort':
+            from .netshort import authorize
+            actor=authorize(store.sources,actor)
+        return automation.scheduled(store,actor,cfg,day,slot,scheduled_at)
     if p['channel']:
         check(pub.resolve(platform,who,cfg)['version']==cfg['destination']['version'],
               'changed','目标模板版本已变更，请编辑后保存',409)
@@ -170,8 +179,8 @@ def due(store,now):
     ready=[]
     with store.db() as db:
         settings=db.execute("""select t.owner,t.config from templates t
-           where json_extract(t.config,'$.enabled')=1 and (json_extract(t.config,'$.style')='dw_recut'
-              or (json_extract(t.config,'$.style')='story_recap' and json_extract(t.config,'$.recut.scheduled')=1))
+           where json_extract(t.config,'$.enabled')=1 and coalesce(json_extract(t.config,'$.recut.scheduled'),
+              json_extract(t.config,'$.style')='dw_recut')=1
            order by t.rowid""")
         for row in settings:
             cfg=json.loads(row['config'])
@@ -190,7 +199,8 @@ def due(store,now):
 
 
 def eligible(store,bid,assignments=None,*,product=3214):
-    catalog = 'moboreels' if product == 3642 else 'dramawave'
+    from .sources import PRODUCTS
+    catalog = PRODUCTS[product]
     with store.db() as db:
         rows=db.execute("""select t.target,t.done,t.error,o.id,o.output,o.intake,m.state,m.snapshot,
                m.material_id,m.receipt_id,m.sha256,m.version from targets t left join outputs o on o.target=t.id
@@ -218,7 +228,7 @@ def eligible(store,bid,assignments=None,*,product=3214):
                     pair.append(recut_channels.commission(item))
                 if pair not in pairs:pairs.append(pair)
             else:bad+=1
-        elif not r['done'] or r['intake']=='pending' or (r['intake']=='sent' and r['state'] not in ('failed','unknown')):
+        elif not r['done'] or r['intake'] in ('pending','review') or (r['intake']=='sent' and r['state'] not in ('failed','unknown')):
             pending+=1
         else:bad+=1
     return pairs,pending,bad
@@ -230,9 +240,11 @@ def stage(store,bid,label,error=''):
                    (label,error,time.time(),bid,label,error))
 
 
-def record(store,key,state,result,channel=None):
+def record(store,key,state,result,channel=None,template=None):
     if channel:
         result['channel'] = channel
+    if template:
+        result['template'] = template
     with store.db(True) as db:
         db.execute("update recut_delivery set state=?,result=?,updated=? where op=?",
                    (state,packed(result),time.time(),key))
@@ -259,7 +271,7 @@ def recap_stage(store, bid, *, from_receipt=False):
         label = '部分发布'
     else:
         label = '无成功帖'
-    errors = dict.fromkeys(d['channel'].upper() + ' · ' + d['error'] for d in orders if d.get('error'))
+    errors = dict.fromkeys(d['channel'].upper() + ' #'+d.get('template','')+' · ' + d['error'] for d in orders if d.get('error'))
     stage(store, bid, label, '；'.join(errors))
 
 
@@ -270,11 +282,10 @@ def handoff(store,row):
     p=cfg['recut']
     paid=p['source']==recut_rank.PAID
     assignments={v['mid']:v for v in json.loads(row['info'])['picks']} if paid else None
-    recap=cfg.get('style')==recap_board.STYLE
-    pairs,pending,bad=eligible(store,bid,assignments,product=cfg['product_id']) if recap else eligible(store,bid,assignments)
+    pairs,pending,bad=eligible(store,bid,assignments,product=cfg['product_id'])
     if not p.get('targets'):
         return handoff_target(store,row,cfg,current,pairs,pending,bad)
-    if not current['enabled'] or current['version'] != cfg['version']:
+    if (not current['enabled'] and not cfg.get('recut_once')) or current['version'] != cfg['version']:
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     if not pairs:
@@ -283,9 +294,16 @@ def handoff(store,row):
     errors = []
     for target in p['targets']:
         try:
-            handoff_target(store,row,recap_board.for_target(cfg,target),current,pairs,pending,bad)
+            projected=recap_board.for_target(cfg,target)
+            chosen=pairs
+            if paid and automation.key(target)!=automation.key(p):
+                # Only the primary X profile owns channel-specific commissions.
+                # Other bindings consume ordinary exact 3214 material IDs.
+                projected['recut']['source']='extra'
+                chosen=[q[:2] for q in pairs]
+            handoff_target(store,row,projected,current,chosen,pending,bad)
         except Exception as exc:
-            errors.append(target['channel'].upper()+' · '+reason(exc))
+            errors.append(automation.key(target).upper()+' · '+reason(exc))
     if errors:
         stage(store,bid,'交接待重试','；'.join(errors))
     elif pending:
@@ -300,7 +318,7 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
     platform=store.sources.cat.platform
     lane,tid=p['channel'],p['template']
     paid=p['source']==recut_rank.PAID
-    recap=cfg.get('style')==recap_board.STYLE
+    immediate=cfg.get('style')!=recut_rank.STYLE
     multi = bool(p.get('targets'))
     if not lane:
         stage(store,bid,'制作中' if pending else ('入库完成' if not bad else '部分未入库'))
@@ -309,8 +327,9 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
         sql = 'select pairs from recut_delivery where bid=?'
         args = (bid,)
         if multi:
-            sql += " and json_extract(result,'$.channel')=?"
-            args = (bid,lane)
+            # Earlier snapshots had at most one destination per platform.
+            sql += " and json_extract(result,'$.channel')=? and coalesce(json_extract(result,'$.template'),?)=?"
+            args = (bid,lane,tid,tid)
         return [q for r in db.execute(sql,args) for q in json.loads(r[0])]
     with store.db() as db:
         prior=previous(db)
@@ -324,12 +343,12 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
         elif not sent: stage(store,bid,'未取得有效入库回执')
         return
     # A manual run is authorized only for its own immutable batch and version.
-    once=paid and cfg.get('recut_once') is True
+    once=cfg.get('recut_once') is True
     if (not current['enabled'] and not once) or current['version']!=cfg['version']:
         stage(store,bid,'停止交接','模板已停用或变更，未提交的成片保留在素材库')
         return
     # Prefer one native run. A slow sibling must not hold usable outputs indefinitely.
-    if not paid and not recap and pending and time.time()-row['updated']<3600:return
+    if not multi and not paid and not immediate and pending and time.time()-row['updated']<3600:return
     version=cfg['destination']['version']
     skipped = ''
     try:
@@ -339,18 +358,18 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
         if not multi or exc.status not in (403,404,409):
             raise
         skipped = reason(exc)
-    if cfg.get('edit_mode')=='parent_v1' and lane=='x':
+    if not skipped and paid and cfg.get('edit_mode')=='parent_v1' and lane=='x':
         try:
             if pub.register_durations(store,bid,ready)!=len(ready):
                 LOG.warning('Some X durations need native media probing for batch %s',bid)
         except Exception as exc:
             LOG.warning('X duration fallback for batch %s: %s',bid,type(exc).__name__)
-    prefix = 'moborecap_' if recap and cfg['product_id']==3642 else 'dwcut_'
+    prefix = {3214:'dwcut_',3642:'moborecap_'}.get(cfg['product_id'],'clipauto_')
     key=prefix+hashlib.sha256(packed([bid,lane,tid,version,ready]).encode()).hexdigest()[:48]
     with store.db(True) as db:
         live=json.loads(db.execute('select config from templates where id=?',(cfg['id'],)).fetchone()[0])
         if (not live['enabled'] and not once) or live['version']!=cfg['version']:return
-        if recap:
+        if immediate or multi:
             booked = {q[0] for q in previous(db)}
             if any(q[0] in booked for q in ready):
                 return
@@ -360,7 +379,7 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
             if db.execute('select info from recut_run where bid=?',(bid,)).fetchone()[0]!=row['info']:return
             if recut_channels.unclaimed(ready,prior,per_channel)!=ready:return
         # Persist the exact intent before any network call. No time-based unlock, including after a crash.
-        intent = dict(channel=lane) if multi else {}
+        intent = dict(channel=lane,template=tid) if multi else {}
         if skipped:
             intent['error'] = skipped
         if not db.execute("""insert or ignore into recut_delivery(op,bid,pairs,state,result,updated)
@@ -372,11 +391,11 @@ def handoff_target(store,row,cfg,current,pairs,pending,bad):
     try:
         result=pub.submit(platform,a,lane,tid,version,key,ready)
         record(store,key,'已提交',dict(plan=result.get('due_slot_id') or result.get('submission_id') or result.get('run_id'),
-                    run=result.get('run_id') or '',published=0),channel)
+                    run=result.get('run_id') or '',published=0),channel,tid if multi else None)
         if not multi:stage(store,bid,'发布已提交')
     except Exception as exc:
         certain=getattr(exc,'status',None) in (400,401,403,404,409,422)
-        record(store,key,'提交被拒' if certain else '核对中',dict(error=reason(exc)),channel)
+        record(store,key,'提交被拒' if certain else '核对中',dict(error=reason(exc)),channel,tid if multi else None)
         if not multi:stage(store,bid,'提交被拒' if certain else '发布待核对',reason(exc))
 
 
@@ -385,8 +404,12 @@ def reconcile(store,row):
     p=cfg['recut']
     channel = None
     if p.get('targets'):
-        channel = json.loads(row['result'])['channel']
-        p = next(v for v in p['targets'] if v['channel']==channel)
+        metadata=json.loads(row['result'])
+        channel=metadata['channel']
+        matches=[v for v in p['targets'] if v['channel']==channel and
+                 v['template']==metadata.get('template',v['template'])]
+        check(len(matches)==1,'receipt','发布回执的目标模板不明确',409)
+        p=matches[0]
     rec=pub.receipt(p['channel'],p['template'],row['op'],json.loads(row['pairs']),row['owner'])
     if not rec:return
     state=rec.pop('state')
@@ -401,7 +424,7 @@ def reconcile(store,row):
         label='发布失败'
     else:
         label='无成功帖'
-    record(store,row['op'],label,dict(rec,native=state),channel)
+    record(store,row['op'],label,dict(rec,native=state),channel,p['template'] if channel else None)
     if channel:
         recap_stage(store,row['bid'],from_receipt=True)
     else:
@@ -430,7 +453,7 @@ def run(store,stop):
                       and json_extract(r.info,'$.reserves') is not null) or exists (
                       select 1 from targets g join outputs o on g.id=o.target join ai_youtube_final_material m on m.task_id=o.id
                       where g.batch=r.bid and m.state='ready' and
-                      (select count(distinct coalesce(json_extract(d.result,'$.channel'),''))
+                      (select count(distinct coalesce(json_extract(d.result,'$.channel'),'')||':'||coalesce(json_extract(d.result,'$.template'),''))
                        from recut_delivery d,json_each(d.pairs) j where d.bid=r.bid
                        and json_extract(j.value,'$[0]')=cast(m.material_id as text))
                       < coalesce(json_array_length(b.config,'$.recut.targets'),1)))""").fetchall()

@@ -12,6 +12,17 @@ from test_clip_recap import Recaps, template
 def run(browser, width):
     fixture = Recaps()
     fixture.setUp()
+    # Two distinct templates under the same platform as well as across platforms.
+    from clip_batches import recut_publish
+    from unittest.mock import patch
+    original=recut_publish.templates
+    def choices(*args,**kwargs):
+        option=original(*args,**kwargs)[0]
+        option.update(minimum=1,maximum=1200,accounts=3,capacity=2)
+        return [option,dict(option,id='66',version=6,name=option['name']+' B')]
+    picker=patch.object(recut_publish,'templates',side_effect=choices)
+    picker.start()
+    fixture.addCleanup(picker.stop)
     fixture.call("/templates", template())
     page = browser.new_page(viewport={"width": width, "height": 935})
     errors = []
@@ -42,7 +53,7 @@ def run(browser, width):
 
     def choose(lane):
         page.check('#rcLane-'+lane)
-        page.select_option('#rcDest-'+lane, '55')
+        page.check('#rcDest-'+lane+'-55')
 
     try:
         page.route("**/*",route)
@@ -50,11 +61,11 @@ def run(browser, width):
         page.click('[data-action="edit"]')
         assert '旁白语速提高 15%' in page.inner_text('#recap')
         assert not page.locator('#rcLane-tt').count()
-        assert '仅入库' in page.inner_text('#rcHint')
+        assert '仅入库' in page.inner_text('#rcPublishHint')
         choose('x')
         choose('fb')
         page.uncheck('#rcLane-fb')
-        assert page.input_value('#rcDest-x')=='55'
+        assert page.is_checked('#rcDest-x-55')
         page.fill('#rcMaxMaterials','5')
         page.locator('#rcEnabled').scroll_into_view_if_needed()
         check_panel("recap")
@@ -70,14 +81,22 @@ def run(browser, width):
         page.fill('#rcMaxMaterials','1')
         page.fill('#rcLimit','2')
         page.check('#rcSchedule')
+        page.select_option('#rcScheduleMode','random')
+        page.fill('#rcRuns','3')
+        page.uncheck('#rcTiming [data-day][value="7"]')
+        page.locator('#rcTiming').scroll_into_view_if_needed()
+        check_panel('rcTiming')
         page.fill('#rcName','DramaWave 测试')
         page.click('#rcSave')
         card=page.locator('.card').filter(has_text='DramaWave 测试')
         card.get_by_text("Facebook · DW FB、X · DW X、TikTok · DW TT",exact=True).wait_for()
         assert '旁白 1.15× · 画面原速' in card.inner_text()
+        assert '随机 3 次' in card.inner_text()
         card.locator('[data-action="edit"]').click()
+        assert page.input_value('#rcRuns')=='3'
+        assert not page.is_checked('#rcTiming [data-day][value="7"]')
         for lane in ('fb','x','tt'):
-            page.locator('#rcDest-'+lane+' option:checked[value="55"]').wait_for(state='attached')
+            page.locator('#rcDest-'+lane+'-55:checked').wait_for(state='attached')
         page.locator('#rcEnabled').scroll_into_view_if_needed()
         check_panel('recap')
         page.click('#rcClear')
@@ -102,9 +121,33 @@ def run(browser, width):
         page.fill('#name','普通模板测试')
         page.select_option('#product','3214')
         page.fill('#maxMaterials','5')
+        page.check('#autoSchedule')
+        page.fill('#autoTime','08:30')
+        page.click('#autoTiming [data-plus]')
+        page.locator('#autoTiming [data-times] input').last.fill('21:15')
+        page.select_option('#autoKindSelect','drama')
+        page.fill('#autoRows','A 2\nB 2')
+        page.check('#autoLane-fb')
+        page.check('#autoDest-fb-55')
+        page.check('#autoDest-fb-66')
+        page.locator('#autoPublish').scroll_into_view_if_needed()
+        check_panel('autoPublish')
         page.click('#save')
         regular=page.locator('.card').filter(has_text='普通模板测试')
         regular.get_by_text('单次最多 5 条').wait_for()
+        assert '08:30、21:15' in regular.inner_text()
+        assert 'Facebook · DW FB、Facebook · DW FB B' in regular.inner_text()
+        regular.locator('[data-action="plan"]').click()
+        page.locator('#autoDest-fb-66:checked').wait_for(state='attached')
+        assert page.is_checked('#autoDest-fb-55')
+        assert page.locator('#autoTiming [data-times] input').last.input_value()=='21:15'
+        page.uncheck('#autoSchedule')
+        page.click('#save')
+        page.locator('#editor').wait_for(state='hidden')
+        regular.get_by_text('关闭',exact=True).wait_for()
+        regular.locator('[data-action="copy"]').click()
+        assert not page.is_checked('#autoSchedule') and not page.is_checked('#autoLane-fb')
+        page.click('#editor .dialog-head [data-close]')
         regular.locator('[data-action="order"]').click()
         page.fill('#rows','A 3\nB 3')
         page.click('#resolve')
@@ -121,11 +164,20 @@ def run(browser, width):
         page.click('#createRecut')
         page.fill('#cutMaxMaterials','5')
         page.select_option('#cutDest','55')
+        page.check('#cutEnabled')
+        page.click('#cutTiming [data-plus]')
+        page.check('#cutLane-x')
+        page.check('#cutDest-x-66')
+        page.check('#cutLane-fb')
+        page.check('#cutDest-fb-55')
         page.click('#cutSave')
         daily=page.locator('.card.daily')
         daily.get_by_text('单次最多 5 条').wait_for()
         daily.locator('[data-action="edit"]').click()
         assert page.input_value('#cutMaxMaterials')=='5'
+        page.locator('#cutDest-x-66:checked').wait_for(state='attached')
+        assert page.is_checked('#cutDest-fb-55') and page.input_value('#cutDest')=='55'
+        assert page.locator('#cutTiming [data-times] input').count()==2
         assert not errors,errors
         print("Passed",width)
     finally:

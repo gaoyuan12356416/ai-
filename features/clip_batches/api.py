@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from ai_video_editing.runtime import Fault, check, owner
-from . import daily, recut, recut_publish, recut_rank, recut_schedule
+from . import daily, recut, recut_publish, recut_rank, recut_schedule, automation
 from .processing import batch_dto
 from .sources import LANGUAGE_NAMES
 from .store import access, TZ
@@ -11,6 +11,15 @@ from .store import access, TZ
 def api(store, actor, verb, path, body):
     admin = actor["admin"]
     if verb == "GET":
+        if path.startswith("/product-targets/"):
+            parts=path.split("/")
+            check(len(parts)==4 and parts[2].isdigit(), "product","请选择素材产品")
+            product=int(parts[2])
+            check(product in automation.PRODUCTS and parts[3] in automation.lanes(product),
+                  "product","当前产品不支持此平台")
+            store.sources.product(actor,product)
+            return dict(items=recut_publish.templates(store.sources.cat.platform,owner(actor),parts[3],
+                                                       **recut_publish.product_options(product)))
         if path.startswith("/mobo-publish-targets/"):
             return dict(items=recut_publish.templates(store.sources.cat.platform, owner(actor),
                                                       path[len("/mobo-publish-targets/"):], mobo=True))
@@ -26,8 +35,8 @@ def api(store, actor, verb, path, body):
             values = store.templates(actor)
             with store.db() as db:
                 for t in values:
-                    if t['style'] in (recut_rank.STYLE, 'story_recap'):
-                        if t['enabled'] and t['recut'].get('schedule_mode')=='random':
+                    if 'recut' in t:
+                        if t['enabled'] and t['recut'].get('scheduled',t['style']==recut_rank.STYLE):
                             t['schedule_today']=recut_schedule.overview(db,t,datetime.now(TZ).date())
                         t.update(latest=recut.latest(db, t['id']), can_edit=owner(actor)==db.execute(
                             'SELECT owner FROM templates WHERE id=?',(t['id'],)).fetchone()[0])

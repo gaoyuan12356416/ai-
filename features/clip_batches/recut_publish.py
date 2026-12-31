@@ -47,7 +47,18 @@ def public_actor(a):
     return {k:a.get(k,'') for k in ('user_id','tenant_key','name','email','admin')}
 
 
-def templates(platform, who, lane, *, mobo=False):
+def product_options(product):
+    if product==3214:
+        return {}
+    return {'mobo':True} if product==3642 else {'product':product}
+
+
+def templates(platform, who, lane, *, mobo=False, product=3214):
+    from .automation import PRODUCTS, lanes
+    if mobo:
+        product=3642
+    check(product in PRODUCTS and lane in lanes(product),'recut_channel','此产品不支持所选发布平台')
+    mobo=product in (2373,3360,3642)
     check(lane in DB,'recut_channel','请选择 FB、TT 或 X')
     a=actor_for(platform,who,lane)
     args=()
@@ -70,8 +81,9 @@ def templates(platform, who, lane, *, mobo=False):
         from {lane}_auto_template t join {lane}_auto_template_version v
         on t.id=v.template_id and t.current_version=v.version where {where} order by t.id""",args):
         cfg=json.loads(r.pop('config_json'))
-        products = {str(p).casefold() for p in cfg.get('material_products', ['Dramawave'])}
-        if ('社媒moboreel' if mobo else 'dramawave') not in products or (mobo and lane=='tt'):
+        products = {str(p).casefold() for p in cfg.get('material_products',
+                    [cfg.get('material_product') or cfg.get('product') or 'Dramawave'])}
+        if PRODUCTS[product].casefold() not in products:
             continue
         # X resolves {{url}} from the material product. Only Facebook uses
         # a dedicated Mobo macro. Do not treat the X link as a DramaWave URL.
@@ -100,7 +112,7 @@ def templates(platform, who, lane, *, mobo=False):
 
 def resolve(platform, who, cfg):
     p=cfg['recut']
-    options = {'mobo': True} if cfg.get('product_id') == 3642 else {}
+    options = product_options(cfg.get('product_id',3214))
     t=next((t for t in templates(platform,who,p['channel'], **options) if t['id']==p['template']),None)
     check(t,'destination','当前发布模板已删除、产品不符或无权使用',409)
     check((cfg.get('edit_mode')=='parent_v1' or not t['minimum'] or int(t['minimum'])<=cfg['max_seconds']) and

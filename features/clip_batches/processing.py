@@ -183,7 +183,7 @@ def batch_dto(db, batch, detail=True):
         else:
             status, stage = "partial", note
     automation = {}
-    if config.get('style') in ('dw_recut', 'story_recap'):
+    if 'recut' in config:
         from . import recut
         run = db.execute('SELECT stage,error,info FROM recut_run WHERE bid=?',(bid,)).fetchone()
         if run:

@@ -50,7 +50,7 @@ def refill(store, row):
             AND NOT EXISTS (SELECT 1 FROM outputs o WHERE o.target=t.id)""",(bid,REJECTED)).fetchall()
         if not blocked:
             return False
-        prior = [q for r in db.execute("SELECT pairs FROM recut_delivery WHERE bid=?",(bid,)) for q in json.loads(r[0])]
+        prior = [q for r in db.execute("SELECT pairs FROM recut_delivery WHERE bid=?",(bid,)) for q in json.loads(r[0]) if len(q)==3]
     info = json.loads(row['info'])
     current = json.loads(row['current'])
     if (not info.get('reserves') or current['version']!=cfg['version'] or
@@ -116,9 +116,9 @@ def refill(store, row):
                                WHERE r.bid=?""",(bid,)).fetchone()
         if (not fresh or fresh['info']!=row['info'] or fresh['stage']=='停止交接'
             or json.loads(fresh['config'])['version']!=cfg['version']
-            or any(item['mid'] in {p['mid'] for p in nxt['picks']}
+            or any(len(q)==3 and q[2]['mid'] in {p['mid'] for p in nxt['picks']}
                    for r in db.execute("SELECT pairs FROM recut_delivery WHERE bid=?",(bid,))
-                   for _,_,item in json.loads(r[0]))):
+                   for q in json.loads(r[0]))):
             return False
         for t in blocked:
             target=dict(json.loads(t['target']),count=0,excluded=REJECTED)

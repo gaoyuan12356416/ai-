@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/clip-batches.css?v=20261231-charts">
   <script defer src="/quick-nav.js?v=7cd662bd4333"></script>
   <script defer src="/ui-topbar.js"></script>
-  <script defer src="/clip-batches.js?v=20261231-recap-voice115"></script>
+  <script defer src="/clip-batches.js?v=20261231-all-auto1"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -155,23 +155,14 @@
           <label class="field">每次选剧数<input id="rcLimit" type="number" min="1" max="100" required></label>
           <label class="field full">单次剪辑素材上限（条）<input id="rcMaxMaterials" type="number" min="1" step="1" inputmode="numeric" placeholder="留空不限制"></label>
           <div class="meta full" id="rcSource"></div>
-          <label class="check"><input id="rcSchedule" type="checkbox">每天自动制作</label>
-          <label class="field">制作时间（北京时间）<input id="rcTime" type="time" required></label>
         </fieldset>
+        <fieldset class="grid" id="rcTiming"></fieldset>
         <fieldset class="grid"><legend>英文男声 · 旁白语速提高 15%</legend>
           <label class="field">最短时长（秒）<input id="rcMin" type="number" min="180" max="420" required></label>
           <label class="field">最长时长（秒）<input id="rcMax" type="number" min="180" max="420" required></label>
           <div class="meta full">从免费集串联一条主线，画面和原声对白保持原速，英文字幕跟随旁白。每剧 1 条，检查通过后自动入库。</div>
         </fieldset>
-        <fieldset class="grid"><legend>成片入库后</legend>
-          <div class="chart-picker stack full">
-            <span id="rcLaneLabel">发布平台（可多选）</span>
-            <div class="row" id="rcLanes" role="group" aria-labelledby="rcLaneLabel"></div>
-          </div>
-          <div class="actions full"><span id="rcHint" role="status" class="meta"></span>
-            <button class="link" type="button" id="rcClear" hidden>改为仅入库</button></div>
-          <div class="grid full" id="rcDestFields" hidden></div>
-        </fieldset>
+        <fieldset class="grid" id="rcPublish"></fieldset>
         <label class="check"><input id="rcEnabled" type="checkbox">启用剪辑模板</label>
       </div>
       <div class="dialog-foot"><div class="error" role="alert" id="recapError"></div>
@@ -199,17 +190,12 @@
       <div class="dialog-body">
         <div class="field"><label for="cutName">模板名称</label><input id="cutName" maxlength="100" required></div>
         <fieldset class="grid"><legend>每日计划</legend>
-          <label class="field">执行方式<select id="cutScheduleMode"><option value="fixed">每天固定时间</option><option value="random">每天随机时间</option></select></label>
-          <label class="field">制作时间（北京时间）<input id="cutTime" type="time" required></label>
-          <label class="field" hidden>每天执行次数<input id="cutRuns" type="number" required disabled min="1" max="1440" step="1" value="1" inputmode="numeric"></label>
-          <div class="meta full" id="cutRandomHint" hidden>按北京时间均分全天，每段随机执行一次。今天只在剩余时间安排未执行的次数，每分钟最多一次。保存开启后可在模板卡片查看时间。</div>
-          <label class="check full"><input type="checkbox" id="cutEnabled">开启每日定时制作</label>
+          <div class="grid full" id="cutTiming"></div>
           <label class="field full">单次剪辑素材上限（条）<input id="cutMaxMaterials" type="number" min="1" step="1" inputmode="numeric" placeholder="留空不限制">
             <small>每次执行单独计算。同一成片分配到多个频道只计 1 条。</small></label>
           <label class="field">选材方式<select id="cutSource"><option value="paid_top">投放收入 TOP · 按频道选材</option><option value="facebook">FB 自动模板</option><option value="x">X 画像模板</option></select></label>
           <label class="field" id="cutLangField">素材语言<select id="cutLang" required></select></label>
           <div class="field" id="cutAutoLang" hidden>素材语言<strong>跟随各频道设置</strong></div>
-          <div class="meta full" id="cutNext"></div>
         </fieldset>
         <fieldset class="grid" id="cutRules"></fieldset>
         <div class="meta" id="cutLegacy">按 UTC 发帖日及随后 N 个自然日统计收入。剔除最高收入账号后，剩余每帖均收须达到下限并超过所设倍数的全样本均收。设为 0 可取消该项限制。覆盖不足的合格素材仅占探索名额，探索不足时由主选补齐。</div>
@@ -228,12 +214,13 @@
           <div class="field" id="cutParentLength" hidden>成片时长<strong>跟随母片，不补长</strong></div>
           <div class="meta full" id="cutParentNote" hidden>只剪入选母片，保留原开头、原声和叙事顺序，精简重复镜头和停顿，适当调整构图。每条母片制作一版，自动入库 3214「Drama-社媒专用素材」。</div>
           <div class="meta full" id="cutHighlightNote">按母素材定位原剧，AI 重新选择 3–5 秒高光开场及连续正文。每剧一版，仅自动入库 3214「Drama-社媒专用素材」。</div>
-          <label class="field">爆款素材发布<select id="cutLane">
-            <option value="">仅制作入库</option><option value="fb">Facebook（FB）</option>
+          <label class="field">首个发布平台<select id="cutLane">
+            <option value="">不指定</option><option value="fb">Facebook（FB）</option>
             <option value="tt">TikTok（TT）</option><option value="x">X</option></select></label>
-          <label class="field">目标发布模板<select id="cutDest"></select></label>
+          <label class="field">首个发布模板<select id="cutDest"></select></label>
           <div class="meta full" id="cutHint"></div>
         </fieldset>
+        <fieldset class="grid" id="cutPublish"></fieldset>
         <div id="cutEstimate" aria-live="polite" class="stack"></div>
       </div>
       <div class="dialog-foot">
@@ -300,6 +287,16 @@
             <option value="review">人工审核 · 预览并勾选后批量入库</option>
           </select></label>
         </fieldset>
+        <fieldset class="grid" id="autoTiming"></fieldset>
+        <fieldset class="grid" id="autoSource" hidden>
+          <legend>自动选剧</legend>
+          <label class="field full">选剧方式<select id="autoKindSelect"></select></label>
+          <label class="field">每次最多选几部<input id="autoLimit" type="number" min="1" step="1" value="1" required></label>
+          <label class="field">每剧默认条数<input id="autoCopies" type="number" min="1" step="1" value="1" required></label>
+          <label class="field full" hidden>指定 ID 和条数<textarea id="autoRows" rows="4" placeholder="每行一个 ID，可在空格后填条数"></textarea></label>
+          <small class="full" id="autoSourceHint"></small>
+        </fieldset>
+        <fieldset class="grid" id="autoPublish"></fieldset>
         <label class="check"><input type="checkbox" id="enabled" checked>启用模板</label>
       </div>
       <div class="dialog-foot">

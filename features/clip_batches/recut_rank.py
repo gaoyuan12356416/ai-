@@ -26,11 +26,6 @@ def normalize(data, config):
     incoming = data.get('recut')
     check(isinstance(incoming, dict), 'recut_params', '请填写每日二剪参数')
     p = {k: incoming.get(k, v) for k, v in DEFAULT.items()}
-    check(p['schedule_mode'] in ('fixed','random'), 'recut_time', '请选择执行方式')
-    check(type(p['runs_per_day']) is int and 1 <= p['runs_per_day'] <= 1440,
-          'recut_time', '每天执行次数请填写 1–1440 的整数')
-    if p['schedule_mode']=='fixed':
-        p['runs_per_day']=1
     paid = p['source'] == PAID
     if not paid:
         p['per_channel'] = 1
@@ -48,8 +43,6 @@ def normalize(data, config):
     for k, (low, high) in LIMITS.items():
         types = (int, float) if k in ('floor', 'multiple', 'revenue') else (int,)
         check(type(p[k]) in types and low <= p[k] <= high, 'recut_params', f'{k} 范围为 {low}–{high}')
-    check(isinstance(p['time'], str) and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', p['time']),
-          'recut_time', '请设置北京时间 HH:MM')
     check(p['source'] in ('facebook','x',PAID) and p['trials'] <= p['daily'],
           'recut_range', '请选择效果来源，探索数不得大于每日条数')
     check(p['channel'] in ('', 'fb','x','tt') and isinstance(p['template'], str) and

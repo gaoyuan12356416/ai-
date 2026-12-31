@@ -192,6 +192,8 @@ def start(store,actor,who,cfg,day,cooling,generated,*,manual=False,supersedes=No
         info = allocate(data,cooling,generated,omitted,per_channel=cfg['recut'].get('per_channel',1),
                         max_materials=cfg.get('max_materials'))
         info.update(day=day.isoformat(),skipped=sorted(omitted),slot=slot,scheduled_at=scheduled_at)
+        if cfg['recut'].get('targets'):
+            info['primary']=cfg['recut']['template']
         if cfg.get('edit_mode')=='parent_v1':
             info['edit_mode']='parent_v1'
             for pick in info['picks']:

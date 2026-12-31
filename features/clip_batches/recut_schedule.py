@@ -1,9 +1,10 @@
 """Minute schedules in Beijing time. A day and ordinal identify a run across edits."""
 from datetime import timedelta
 import random
+import re
 import time
 
-from ai_video_editing.runtime import packed
+from ai_video_editing.runtime import packed, check
 
 
 def setup(db):
@@ -24,12 +25,33 @@ def setup(db):
         db.execute('DROP TABLE recut_run_daily')
 
 
+def normalize(p, raw):
+    mode=raw.get("schedule_mode","fixed")
+    check(mode in ("fixed","random"), "recut_time","请选择执行方式")
+    clock=raw.get("time","11:30")
+    slots=raw.get("times",[clock]) if mode=="fixed" else [clock]
+    check(isinstance(slots,list) and slots and all(isinstance(t,str) and
+          re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",t) for t in slots),
+          "recut_time","请设置北京时间，格式为 HH:MM")
+    slots=sorted(set(slots))
+    count=raw.get("runs_per_day",1)
+    check(type(count) is int and 1<=count<=1440,"recut_time","每天执行次数请填写 1–1440 的整数")
+    days=raw.get("weekdays",list(range(1,8)))
+    check(isinstance(days,list) and days and all(type(x) is int and 1<=x<=7 for x in days),
+          "recut_time","请至少选择一个执行日")
+    p.update(time=slots[0],schedule_mode=mode,runs_per_day=len(slots) if mode=="fixed" else count)
+    if len(slots)>1:
+        p['times']=slots
+    if len(set(days))<7:
+        p['weekdays']=sorted(set(days))
+
+
 def save_offset(db, cfg):
     if cfg.get('recut', {}).get('schedule_mode') == 'random' and cfg['enabled']:
         # A new version can change the frequency. Budget only the as-yet
         # unstarted slots, without moving completed work to new identities.
         cfg['recut_offset'] = db.execute(
-            'SELECT coalesce(max(slot),0) FROM recut_run WHERE template=? AND day=?',
+            'SELECT coalesce(max(slot),0) FROM recut_run WHERE template=? AND day=? AND slot>0',
             (cfg['id'], cfg['updated_at'][:10])).fetchone()[0]
 
 
@@ -38,8 +60,11 @@ def times(cfg, day):
     date = day.isoformat()
     if not cfg['enabled'] or cfg['updated_at'][:10] > date:
         return []
+    if not p.get('scheduled', True) or day.isoweekday() not in p.get('weekdays',range(1,8)):
+        return []
     if p.get('schedule_mode') != 'random':
-        return [(1, p['time'])] if cfg['updated_at'][:16] <= date+' '+p['time'] else []
+        return [(i,t) for i,t in enumerate(p.get('times',[p['time']]),1)
+                if cfg['updated_at'][:16] <= date+' '+t]
     start = used = 0
     if cfg['updated_at'][:10] == date:
         h, m = map(int, cfg['updated_at'][11:16].split(':'))
@@ -65,9 +90,14 @@ def pending(db, cfg, day):
 
 def overview(db, cfg, day):
     left = pending(db, cfg, day)
-    tomorrow = day + timedelta(days=1)
-    following = left or times(cfg, tomorrow)
-    next_at = (day if left else tomorrow).isoformat()+' '+following[0][1] if following else ''
+    following = left
+    date = day
+    for offset in range(1,8):
+        if following:
+            break
+        date = day + timedelta(days=offset)
+        following = times(cfg,date)
+    next_at = date.isoformat()+' '+following[0][1] if following else ''
     return dict(day=day.isoformat(), remaining=[t for _,t in left], next_at=next_at)
 
 

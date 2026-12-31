@@ -3,7 +3,6 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-import re
 import sqlite3
 
 from ai_video_editing.runtime import Fault, check
@@ -26,48 +25,30 @@ def normalize(data, cfg):
           "config", "英语剧情解说使用免费集，每剧独立制作，检查通过后自动入库")
     raw = data.get("recut", {})
     check(isinstance(raw, dict), "config", "请检查选剧与发布设置")
-    p = dict(source=PRODUCTS[catalog][1], daily=raw.get("daily", 1), time=raw.get("time", "11:30"),
-             scheduled=raw.get("scheduled", False), channel=raw.get("channel", ""), template=raw.get("template", ""))
+    p = dict(source=PRODUCTS[catalog][1], daily=raw.get("daily", 1))
     check(type(p["daily"]) is int and 1 <= p["daily"] <= 100, "count", "每次选剧数为 1–100 部")
-    check(type(p["scheduled"]) is bool and isinstance(p["time"], str)
-          and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", p["time"]), "time", "请设置北京时间")
-    channels = ("fb", "x") if catalog == "moboreels" else ("fb", "x", "tt")
-    # Keep the original storage-only and single-platform snapshots readable.
-    targets = raw.get("targets", [])
-    check(isinstance(targets, list) and len(targets) <= len(channels), "destination", "请检查发布平台")
-    if p["channel"] != "" or p["template"] != "":
-        check("targets" not in raw, "destination", "请勿同时提交两套发布平台设置")
-        targets = [p.copy()]
-    selected = {}
-    for item in targets:
-        check(isinstance(item, dict) and item.get("channel") in channels and
-              isinstance(item.get("template"), str) and re.fullmatch(r"[1-9][0-9]{0,17}", item["template"]),
-              "destination", "请选择对应产品的发布模板")
-        check(item["channel"] not in selected, "destination", "每个平台只能关联一个发布模板")
-        selected[item["channel"]] = item["template"]
-    if len(selected) == 1:
-        p["channel"], p["template"] = next(iter(selected.items()))
-    elif selected:
-        p["targets"] = [dict(channel=k, template=v) for k, v in selected.items()]
     cfg.update(recut=p, voice_rate=VOICE_RATE, default_count=1)
 
 
 def for_target(cfg, target):
     """Project one frozen binding into the same contract as a single-platform order."""
+    dests=cfg.get("destinations", {})
+    lane=target["channel"]
     return dict(cfg, recut=dict(cfg["recut"], **target),
-                destination=cfg.get("destinations", {}).get(target["channel"]))
+                destination=dests.get(lane+":"+target["template"],dests.get(lane)))
 
 
 def shared_duration(cfg):
     low, high = cfg["min_seconds"], cfg["max_seconds"]
     for dest in cfg["destinations"].values():
-        low = max(low, int(dest.get("minimum") or 0))
+        if cfg.get("edit_mode")!="parent_v1":
+            low = max(low, int(dest.get("minimum") or 0))
         high = min(high, int(dest.get("maximum") or 1800))
     check(low <= high, "duration", "所选平台没有共同可用的成片时长，请调整时长或发布模板", 409)
     return low, high
 
 
-def board(catalog, day):
+def board(catalog, day, languages=("en",)):
     date = day.isoformat()
     if catalog == "moboreels":
         # The existing project-2 producer verifies pagination, freshness and resource IDs.
@@ -84,8 +65,10 @@ def board(catalog, day):
         row = db.execute("SELECT fetched_at,payload FROM snapshots WHERE date=?", (date,)).fetchone()
     check(row, "ranking", "今日 DramaWave 付费 TOP100 尚未更新", 503)
     ranks = {}
+    from .sources import code
+    wanted = {code(v) for v in languages}
     for item in sorted(json.loads(row[1])["list"], key=lambda x: x["rank"]):
-        if item["date"] == date and item["language_code"] == "en" and 1 <= item["rank"] <= 100:
+        if item["date"] == date and (not wanted or code(item["language_code"]) in wanted) and 1 <= item["rank"] <= 100:
             ranks.setdefault(item["series_key"], item["rank"])
     return row[0], {key: [key] for key in ranks}, ranks
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from ai_video_editing import youtube_material
 from ai_video_editing.runtime import Fault, check, packed, owner
 from .sources import LANGUAGE_NAMES, PRODUCTS
-from . import netshort, recut_rank, recut_schedule, recap_board
+from . import netshort, recut_rank, recut_schedule, recap_board, automation
 
 TZ = timezone(timedelta(hours=8))
 
@@ -140,6 +140,7 @@ def normalize(data):
         "duration",
         f"请填写 {low} 到 {high} 秒内的时长范围",
     )
+    automation.normalize(config, data)
     return config
 
 
@@ -230,8 +231,10 @@ class Store:
             # A page opened before the upgrade must not silently drop a saved cap or extra platforms.
             if "max_materials" not in data and "max_materials" in prior:
                 config["max_materials"] = prior["max_materials"]
+            check("recut" not in prior or isinstance(data.get("recut"),dict),
+                  "config", "此模板已保存自动执行设置，请刷新后编辑", 409)
             if prior.get("recut", {}).get("targets"):
-                check("targets" in data.get("recut", {}), "destination", "模板已关联多个平台，请刷新页面后再编辑", 409)
+                check("targets" in data.get("recut", {}), "destination", "模板已关联多个发布模板，请刷新页面后再编辑", 409)
             if not config["enabled"] and all(prior.get(k) == v for k, v in config.items() if k != "enabled"):
                 product = dict(name=prior["product_name"])
             else:
@@ -239,36 +242,13 @@ class Store:
         else:
             product = self.sources.product(actor, config["product_id"])
         if tid and ("recut" in config or "recut" in prior):
-            check(config["style"] == prior["style"], "style", "请新建独立的剪辑计划")
+            if {config["style"],prior["style"]} & {recap_board.STYLE,recut_rank.STYLE}:
+                check(config["style"] == prior["style"], "style", "请新建独立的剪辑计划")
             with self.db() as db:
                 check(db.execute("select owner from templates where id=?",(tid,)).fetchone()[0] == owner(actor),
                       "owner","请复制到本账号后设置自动发布",403)
         if "recut" in config:
-            p=config["recut"]
-            if p.get("targets") or p["channel"]:
-                from . import recut_publish
-                versions = data.get("destination_versions", {})
-                check(isinstance(versions, dict), "destination_changed", "请检查发布模板版本")
-                if tid and not config["enabled"] and p=={k:prior["recut"].get(k,recut_rank.DEFAULT.get(k)) for k in p}:
-                    key = "destinations" if p.get("targets") else "destination"
-                    config[key] = prior[key]
-                elif p.get("targets"):
-                    config["destinations"] = {}
-                    for target in p["targets"]:
-                        lane = target["channel"]
-                        try:
-                            dest = recut_publish.resolve(self.sources.cat.platform, owner(actor),
-                                                         recap_board.for_target(config, target))
-                        except Fault as exc:
-                            raise Fault(exc.code, f"{lane.upper()} · {exc.message}", exc.status) from exc
-                        check(type(versions.get(lane)) is int and versions[lane] == dest["version"], "destination_changed",
-                              f"{lane.upper()} 发布模板版本已更新，请重新选择后保存", 409)
-                        config["destinations"][lane] = dest
-                    recap_board.shared_duration(config)
-                else:
-                    config["destination"]=recut_publish.resolve(self.sources.cat.platform,owner(actor),config)
-                    check(versions.get(p["channel"], data.get("destination_version"))==config["destination"]["version"],
-                          "destination_changed","发布模板版本已更新，请重新选择后保存",409)
+            automation.freeze(self.sources.cat.platform, owner(actor), config, data, prior if tid else None)
         with self.db(True) as db:
             if tid:
                 old = access(actor, db.execute("SELECT * FROM templates WHERE id=?", (tid,)).fetchone())
@@ -328,37 +308,35 @@ class Store:
                   "duration", "请填写 300 到 1200 秒内的时长范围")
             config.update(highlight_opening=True, min_seconds=low, max_seconds=high,
                           name=config["name"] + " · 爆点前置")
-        if config["style"] == recap_board.STYLE:
-            with self.db() as db:
-                check(db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0]
-                      == owner(actor), "owner", "请复制到本人账号后发起解说", 403)
-            if config.get("destination"):
-                from .recut_publish import resolve
-                check(resolve(self.sources.cat.platform, owner(actor), config)["version"] == config["destination"]["version"],
-                      "destination_changed", "发布模板已更新，请重新关联", 409)
-            elif config.get("destinations"):
-                # Render once for the saved intersection. Each platform is revalidated
-                # independently at handoff so one stale binding cannot stop the others.
-                config["min_seconds"], config["max_seconds"] = recap_board.shared_duration(config)
-        if "recut" in config and config.get("destination"):
-            # Match the version selected on the schedule; leave the editable duration untouched.
-            dest = config["destination"]
-            if config.get("edit_mode") != "parent_v1":
-                config["min_seconds"] = max(config["min_seconds"], int(dest.get("minimum") or 0))
-            config["max_seconds"] = min(config["max_seconds"], int(dest.get("maximum") or 1800))
-            normalize(config)
         if config["style"] in ("dw_romance", "dw_highlight"):
-            # Freeze this order's timing in the draft. Later edits on the page
-            # cannot silently change a submitted timeline or the saved defaults.
             for field in ("min_seconds", "max_seconds"):
                 if field in data:
                     config[field] = data[field]
             normalize(config)
+        if "recut" in config:
+            with self.db() as db:
+                check(db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0]
+                      == owner(actor), "owner", "请复制到本人账号后发起制作", 403)
+            if config.get("destinations"):
+                config["min_seconds"],config["max_seconds"]=recap_board.shared_duration(config)
+                normalize(config)
+            elif config.get("destination"):
+                from .recut_publish import resolve
+                dest=config["destination"]
+                if config["style"]!=recut_rank.STYLE:
+                    check(resolve(self.sources.cat.platform, owner(actor), config)["version"] == dest["version"],
+                          "destination_changed", "发布模板已更新，请重新关联", 409)
+                if config.get("edit_mode") != "parent_v1":
+                    config["min_seconds"] = max(config["min_seconds"], int(dest.get("minimum") or 0))
+                config["max_seconds"] = min(config["max_seconds"], int(dest.get("maximum") or 1800))
+                normalize(config)
         kind = data.get("kind")
         if config["style"] == recap_board.STYLE:
             items, config["board_summary"] = recap_board.preview(self, config, datetime.now(TZ).date())
             if not items:
                 return dict(token="", items=[], board_summary=config["board_summary"])
+        elif kind=="rank" and scheduled and config.get("recut",{}).get("source")==automation.CATALOG:
+            items=automation.ranked_preview(self,config,datetime.now(TZ).date())
         elif kind == "boards" or (kind is None and config.get("boards") and not data.get("rows")):
             check(config["catalog"] == "netshort" and config["product_id"] == netshort.PRODUCT,
                   "boards", "官网榜单仅适用于麦芽剧库")
@@ -422,14 +400,18 @@ class Store:
             self._template(db, actor, config["id"], config["version"], manual_recut=once)
             if once:
                 config['recut_once'] = True
-            if config["style"] == recap_board.STYLE:
-                board_day = config["board_summary"]["day"]
+            if "recut" in config and config["style"] != recut_rank.STYLE:
+                board_day = config["board_summary"]["day"] if config["style"]==recap_board.STYLE else now()[:10]
                 if not recut:
                     # The automatic run uses slot 1. Manual orders never consume it.
                     number = db.execute("SELECT min(slot) FROM recut_run WHERE template=? AND day=?",
                                         (config["id"], board_day)).fetchone()[0]
                     recut = dict(day=board_day, slot=min(0, number or 0) - 1)
-                recut.update(board=config["board_summary"], picks=[])
+                recut.update(picks=[])
+                if config["style"]==recap_board.STYLE:
+                    recut.update(board=config["board_summary"])
+                else:
+                    recut.setdefault("source","manual")
             check(("recut" in config) == bool(recut), "scheduled", "批次来源不匹配")
             if recut:
                 check(owner(actor)==db.execute("SELECT owner FROM templates WHERE id=?", (config["id"],)).fetchone()[0],
@@ -469,6 +451,7 @@ class Store:
                 )
                 if config["style"] == recap_board.STYLE:
                     check(v["count"] == 1, "count", "解说每剧制作一条，可另选剧目")
+                if recut and config["style"]!=recut_rank.STYLE:
                     recut["picks"].append(dict(cid=row["content_id"], title=row["title"], rank=row.get("rank"),
                                                 rid=row["id"], language=row["language"]))
                 if recut and config['recut']['source']==recut_rank.PAID:
