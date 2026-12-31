@@ -58,6 +58,24 @@ class TestDaily(TestCase):
         for move in ('kiss','none',''):
             self.assertFalse(romance_review.approved(dict(valid,movement=move)))
 
+    def test_review_keeps_opening_detail_and_whole_film_within_model_limit(self):
+        def sheet(path,duration,step,count,directory):
+            self.assertTrue((count-1)*step < duration <= count*step)
+            if directory.name=='head':
+                self.assertEqual(250,step)
+            return [directory.name] * ((count+15)//16)
+
+        valid = dict(adult=True,mutual=True,safe=True,coherent=True,covered=True,reason='抱起并回应',movement='shift')
+        with mock.patch.object(romance_review.story_scenes,'sheet_files',sheet),mock.patch.object(
+                romance_review.story_scenes,'infer',return_value=valid) as infer:
+            for length,opening in ((60000,2400),(130000,4200),(130100,20000),(180000,20000)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    decision = romance_review.inspect('movie',length,opening,Path(tmp))
+                self.assertEqual(decision['movement'],'shift')
+                images=infer.call_args.args[1]
+                self.assertEqual((images[0],images[-1]),('head','body'))
+                self.assertLessEqual(len(images),12)
+
     def test_language_intersection_and_inventory(self):
         cfg = self.store.save(self.actor,plan())
         rows = [dict(cid=str(i),rid=str(100+i),title="Forbidden love",lang=lang)
