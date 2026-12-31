@@ -12,7 +12,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 if ROOT not in (Path('/mnt/data-disk/social-repair-20261231-01a2cae2'),
-                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/fair')):
+                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/fair'),
+                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/language')):
     raise RuntimeError('run the verified script from the appropriate evidence directory')
 A = ROOT / 'evidence'
 HEALTH = '/opt/publish-scheduler-health/current/scripts/publish_scheduler_health.py'
@@ -111,6 +112,8 @@ def verify(lane):
         old,new=original(key),ROOT/key
         run('sha256sum','-c',A/(key+'-files'),cwd=new)
         skip=['core.py','prelaunch_turns.py'] if lane=='x' else ['pub_native.py','supply.py','test_ttp_supply.py']
+        if lane=='x' and ROOT.name=='language':
+            skip=['core.py','prelaunch_accounts.py','selection.py','release_coverage.py']
         run('diff','-qr','--exclude=__pycache__',*['--exclude='+k for k in skip],old,new)
     assert (A/('auto-before.sqlite3' if lane=='x' else 'before-release.sqlite3')).stat().st_size>0
 

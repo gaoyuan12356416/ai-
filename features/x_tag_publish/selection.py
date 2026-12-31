@@ -8,7 +8,7 @@ from features.x_auto_posts.x_sidecar import XPostAutoBridgeClient
 from .policy import Decision, ranked_dramas, language
 
 
-def fill_requested_durations(rows):
+def fill_requested_durations(rows, *, deadline=None):
     """Only selected, scoped IDs may request a bounded video metadata probe."""
     from decimal import Decimal
     from time import monotonic
@@ -16,7 +16,7 @@ def fill_requested_durations(rows):
     from features.x_posts.source_duration import probe_source_metadata_duration
     from features.x_posts.selector import normalize_material_url
 
-    stop = monotonic() + 8
+    stop = monotonic() + 8 if deadline is None else deadline
     result = []
     for row in rows:
         if (getattr(row, 'material_type', None) == 2 and row.is_delete == 0
@@ -26,6 +26,27 @@ def fill_requested_durations(rows):
             if n:
                 row = replace(row, video_duration=Decimal(str(n)))
         result.append(row)
+    return result
+
+
+def fill_release_durations(request, drama, rows, context):
+    """Bound MP4 range reads across all titles in this one live selection."""
+    from time import monotonic
+    from features.material_duration import missing
+    from .release_coverage import NEW_ACCOUNT_TEMPLATE_ID
+    if (not request.release_anchor or request.template_id != NEW_ACCOUNT_TEMPLATE_ID
+            or drama.catalog != 'dramawave' or drama.deploy_time <= request.now.timestamp()):
+        return rows
+    result = list(rows)
+    for index, row in enumerate(result):
+        if (not missing(row.video_duration) or row.content_id != drama.content_id
+                or row.product.casefold() != 'dramawave' or row.language != request.language
+                or row.data_source != 6 or row.material_type != 2 or row.is_delete):
+            continue
+        stop = context.setdefault('duration_deadline', monotonic() + 5)
+        if monotonic() >= stop:
+            break
+        result[index] = fill_requested_durations([row], deadline=stop)[0]
     return result
 
 
@@ -171,6 +192,8 @@ class ProfileSelector(TwoStageSelector):
             rows = [row for row in rows if str(row.material_id) == selected]
         if (pool and pool.get('pool', {}).get('kind') == 'material') or hit:
             rows = fill_requested_durations(rows)
+        elif request.release_anchor:
+            rows = fill_release_durations(request, drama, rows, self._profile_context.value)
         return super()._eligible_materials(request, drama, rows, blacklist, metrics, rejection_counts)
 
     def _select(self, request, *, reserve):

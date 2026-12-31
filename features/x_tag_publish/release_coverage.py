@@ -7,6 +7,7 @@ from features.x_auto_posts.selector import NoEligibleMaterial, SelectionError
 POLICY = 'dw_prelaunch_v1'
 DAY = 86400
 RECHECK = 900
+FALLBACK_SECONDS = 3600
 # 画像模板测试-新号专铺新剧. Its identity survives edits, unlike the display name.
 NEW_ACCOUNT_TEMPLATE_ID = 9_000_000_000_003
 
@@ -93,7 +94,8 @@ def ordered(store, request, ranked, rows, blocked, context):
     anchor = request.release_anchor
     now = int(request.now.timestamp())
     from features import social_random_schedule as daily
-    lower = anchor + int(store.get_run(request.run_id).schedule_policy == daily.POLICY)
+    run = store.get_run(request.run_id)
+    lower = anchor + int(run.schedule_policy == daily.POLICY)
     wanted = {d.content_id: d.deploy_time for d in rows if
               d.catalog == 'dramawave' and d.app_id == 1479 and d.release_status == 1
               and canonical_language(d.language) == language and d.content_id not in blocked
@@ -109,6 +111,9 @@ def ordered(store, request, ranked, rows, blocked, context):
             raise NoEligibleMaterial({'x_dw_prelaunch_closed': 1})
         wanted = {cid: at for cid, at in wanted.items() if at > now}
     with store._reader() as conn:
+        if all_slots:
+            from features.x_auto_posts.prelaunch_accounts import preference
+            priority = preference(conn, request, run.shanghai_date)
         peers = conn.execute("""
             SELECT id,language,status,content_id FROM x_auto_task WHERE run_id=?
             ORDER BY id""", (request.run_id,)).fetchall()
@@ -139,12 +144,35 @@ def ordered(store, request, ranked, rows, blocked, context):
     choices = [row for row in ranked if row.content_id in wanted and
                now <= wanted[row.content_id]+DAY]
     choices.sort(key=lambda row: (row.content_id in done, row.content_id in prior))
-    for row in choices:
-        if reserved and row.content_id in done:
-            break
-        if protect_new and row.content_id in prior:
-            continue
-        yield row
+    if all_slots:
+        # Only an imminent protected release can yield its otherwise idle
+        # slot, and only to a title with the same language and release time.
+        protected = new_today if protect_new else active if reserved else ()
+        imminent = {wanted[cid] for cid in protected if wanted[cid] - now <= FALLBACK_SECONDS}
+        primary, spare = [], []
+        for row in choices:
+            cid = row.content_id
+            at = wanted[cid]
+            count, defer = priority(at)
+            if defer:
+                continue
+            if (reserved and cid in done) or (protect_new and cid in prior):
+                if at in imminent:
+                    spare.append((count, row))
+            else:
+                primary.append((count, row))
+        for fallback, group in ((False, primary), (True, spare)):
+            for count, row in sorted(group, key=lambda pair: pair[0]):
+                context['coverage'].update(first_at_release=count == 0,
+                    already_at_release=count, final_hour_fallback=fallback)
+                yield row
+    else:
+        for row in choices:
+            if reserved and row.content_id in done:
+                break
+            if protect_new and row.content_id in prior:
+                continue
+            yield row
     if all_slots:
         # Reached only when NO candidate could be reserved, even if every
         # title already has a different account. Never create a second task.

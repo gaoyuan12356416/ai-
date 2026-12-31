@@ -2546,10 +2546,13 @@ class XAutoPostStore:
                         % (observation, 0 if observe_first else 1,
                            1 if observe_first else 0, observation)
                     )
-                    from . import prelaunch_turns
+                    from . import prelaunch_accounts, prelaunch_turns
                     fresh_turn = prelaunch_turns.preferred(conn, current_dt)
                     turn_order, turn_args = prelaunch_turns.order(fresh_turn)
-                    fairness_order += turn_order
+                    account_order, account_args = prelaunch_accounts.order(
+                        conn, prelaunch_turns.NEW, target_daily.local_day(current_dt), current_dt)
+                    fairness_order += account_order + turn_order
+                    turn_args = account_args + turn_args
                 candidates = conn.execute(
                     """
                 SELECT * FROM x_auto_task
@@ -2897,6 +2900,10 @@ class XAutoPostStore:
                 if coverage.get('before_release') and (
                         not timing.get('release_at_utc') or self._now() >= _utc_datetime(timing['release_at_utc'])):
                     raise XAutoPostStoreError('x_dw_coverage_changed', '该剧已上线，重新检查其他待上线剧目', 503)
+                if coverage.get('first_at_release'):
+                    from .prelaunch_accounts import first_taken
+                    if first_taken(conn, task, timing['release_at_utc']):
+                        raise XAutoPostStoreError('x_dw_coverage_changed', '该账号同一上线时间已有选片，重新排序', 503)
                 effective_at = max(now, str(task['scheduled_at_utc']), timing.get('publish_at_utc') or now)
                 try:
                     self._check_mobo_daily_limit(conn, task, effective_at)
