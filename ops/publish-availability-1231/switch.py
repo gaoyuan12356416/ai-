@@ -10,7 +10,10 @@ import sys
 import time
 import urllib.request
 
-ROOT = Path('/mnt/data-disk/social-repair-20261231-01a2cae2')
+ROOT = Path(__file__).resolve().parent.parent
+if ROOT not in (Path('/mnt/data-disk/social-repair-20261231-01a2cae2'),
+                Path('/mnt/data-disk/social-repair-20261231-01a2cae2/fair')):
+    raise RuntimeError('run the verified script from the appropriate evidence directory')
 A = ROOT / 'evidence'
 HEALTH = '/opt/publish-scheduler-health/current/scripts/publish_scheduler_health.py'
 TTDB = '/mnt/data-disk/tt-promotion/promotion.sqlite3'

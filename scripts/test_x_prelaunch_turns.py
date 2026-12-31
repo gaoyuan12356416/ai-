@@ -13,6 +13,23 @@ from scripts import test_x_auto_post_service as fixtures
 from scripts.test_x_auto_post_validation import valid_payload
 
 
+class Languages(unittest.TestCase):
+    def test_recent_supply_does_not_starve_small_languages(self):
+        snapshot = dict(en=20, ja=22, es=22, ko=20, de=22)
+        choices = [('en',336,289,1),('ja',358,160,2),('es',86,55,3),
+                   ('ko',67,29,4),('de',73,34,5)]
+        recent = ['en'] * 20
+        for _ in range(60):
+            recent.append(turns.next_language(choices,snapshot,recent[-20:]))
+        self.assertNotEqual(recent[20],'en')
+        self.assertEqual(set(recent[20:28]),set(snapshot)-{'en'})
+        self.assertEqual(set(recent[-20:]),set(snapshot))
+
+    def test_missing_inventory_and_inactive_language(self):
+        choices=[('en',10,1,2),('de',10,1,1)]
+        self.assertEqual(turns.next_language(choices, {}, ['en','ja']), 'de')
+
+
 class Turns(unittest.TestCase):
     def setUp(self):
         f = fixtures.XAutoPostServiceTests()

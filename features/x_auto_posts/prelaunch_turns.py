@@ -46,14 +46,31 @@ def preferred(conn, current_dt):
             AND execution_queue_id IS NULL THEN scheduled_at_utc END)
         FROM x_auto_task WHERE run_id IN (""" + q + ") GROUP BY language", runs).fetchall()
     counts = Counter(stories.values())
-    # Use observed supply as well as the initial catalog. Each language retains
-    # a floor even if its catalog arrived late. The score only affects sequence.
-    def rank(row):
-        language, tried, bound, earliest = row
-        supply = max(1, counts[language] + bound)
-        return ((1 + tried) / supply if counts else 0, earliest, language or '')
     choices = [r for r in stats if r[3] is not None]
-    return (tuple(runs), min(choices, key=rank)[0]) if choices else ()
+    if not choices:
+        return ()
+    # Measure recent turns, not all slots earlier in the day. Otherwise a late
+    # increase in supply could give one language a whole backlog of turns.
+    history = conn.execute("""SELECT t.language FROM (
+        SELECT id,task_id,details_json,event_type,from_status FROM x_auto_event
+        ORDER BY id DESC LIMIT 512) e JOIN x_auto_task t ON t.id=e.task_id
+        WHERE e.event_type='task_claimed_selection' AND e.from_status='pending'
+        AND t.run_id IN (""" + q + """) AND e.details_json LIKE '%"prelaunch_first_turn"%'
+        ORDER BY e.id DESC LIMIT 20""", runs)
+    return tuple(runs), next_language(choices, counts, (r[0] for r in history))
+
+
+def next_language(choices, counts, recent):
+    # A high match rate can at most double a catalog's weight. Retain a
+    # floor for languages with newly arrived or missing snapshot metadata.
+    weights = {lang: max(1, counts.get(lang, 0)) * (1 + min(1, bound / max(1, tried)))
+               for lang, tried, bound, _ in choices}
+    seen = Counter(lang for lang in recent if lang in weights)
+    scale = (1 + sum(seen.values())) / sum(weights.values())
+    def rank(row):
+        lang, _, _, earliest = row
+        return seen[lang] - scale * weights[lang], earliest, lang or ''
+    return min(choices, key=rank)[0]
 
 
 def order(turn):
