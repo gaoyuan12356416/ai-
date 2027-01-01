@@ -76,6 +76,18 @@ class Turns(unittest.TestCase):
         self.assertEqual((r.claim_phase,r.task.id),('reconcile', self.ids[0]))
         self.assertEqual(self.claim(candidate_guard=lambda i:i!=self.ids[3]).task.id,self.ids[2])
 
+    def test_due_auto_alternates_with_retries_without_fresh_inventory(self):
+        with self.store._transaction() as c:
+            c.execute("UPDATE x_auto_run SET blacklist_snapshot_json='{}'")
+            c.execute("UPDATE x_auto_task SET scheduled_at_utc=? WHERE status='pending'", (self.now.isoformat(),))
+        a,b,c,d = self.ids
+        self.assertEqual([self.claim().task.id for _ in range(4)], [a,c,b,d])
+
+    def test_future_auto_does_not_displace_retry(self):
+        with self.store._transaction() as c:
+            c.execute("UPDATE x_auto_run SET blacklist_snapshot_json='{}'")
+        self.assertEqual([self.claim().task.id for _ in range(2)],self.ids[:2])
+
     def test_other_runs_keep_normal_order(self):
         with self.store._transaction() as c:
             c.execute("UPDATE x_auto_run SET blacklist_snapshot_json='{}'")

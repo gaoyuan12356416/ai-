@@ -76,29 +76,28 @@ def next_language(choices, counts, recent):
 
 
 def ordinary_order(conn, current):
-    # Automatic rechecks precede all pending work in the original status
-    # ordering. With a continuous retry backlog, share those turns with due
-    # manual requests. Only committed selection claims advance this cursor.
-    if not conn.execute("""SELECT 1 FROM x_auto_task WHERE status='pending'
-            AND trigger_priority=0 AND scheduled_at_utc<=? LIMIT 1""", (current,)).fetchone():
-        return '', ()
-    last = conn.execute("""SELECT t.trigger_priority FROM (
+    # Share retry turns with due first selections, keeping manual precedence.
+    # Without a recent automatic retry keep the original automatic ordering.
+    manual = conn.execute("""SELECT 1 FROM x_auto_task WHERE status='pending'
+            AND trigger_priority=0 AND scheduled_at_utc<=? LIMIT 1""", (current,)).fetchone()
+    priority = 0 if manual else 1
+    last = conn.execute("""SELECT e.from_status FROM (
             SELECT id,task_id,from_status,event_type FROM x_auto_event ORDER BY id DESC LIMIT 256
         ) e JOIN x_auto_task t ON t.id=e.task_id
         WHERE e.event_type='task_claimed_selection' AND (
-            (e.from_status='pending' AND t.trigger_priority=0) OR
+            (e.from_status='pending' AND t.trigger_priority=?) OR
             (e.from_status='retry_wait' AND t.trigger_priority=1))
-        ORDER BY e.id DESC LIMIT 1""").fetchone()
-    if last and last[0] == 0:
+        ORDER BY e.id DESC LIMIT 1""", (priority,)).fetchone()
+    if (last and last[0] == "pending") or (not last and not manual):
         return '', ()
     return ("""CASE
         WHEN status NOT IN ('pending','retry_wait') OR
              (status='retry_wait' AND (claim_phase<>'selection' OR trigger_priority=0
               OR material_id<>'' OR execution_queue_id IS NOT NULL OR unknown_outcome=1)) THEN 0
-        WHEN status='pending' AND trigger_priority=0 AND scheduled_at_utc<=?
+        WHEN status='pending' AND trigger_priority=? AND scheduled_at_utc<=?
              AND selected_at_utc='' AND material_id='' AND execution_queue_id IS NULL
              AND unknown_outcome=0 THEN 1
-        ELSE 2 END, """, (current,))
+        ELSE 2 END, """, (priority, current))
 
 
 def order(turn, conn, current):
