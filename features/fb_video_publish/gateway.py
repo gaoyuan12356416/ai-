@@ -101,6 +101,25 @@ def read_json(handler):
     return payload
 
 
+def picker_query(app, query):
+    from features.mobo_picker_ids import NUMBERS, expand
+    from .runtime_source import GatedReadOnlyMySQL
+    key = "q" if "q" in query else "search"
+    text = query.get(key, "").strip()
+    if query.get("catalog") != "moboreels" or len(text) > 200 or not NUMBERS.fullmatch(text):
+        return query
+    db = GatedReadOnlyMySQL({"FB_AUTO_MYSQL_USER": app["ADMIN_MAPPING_MYSQL_USER"],
+                            "FB_AUTO_MYSQL_PASSWORD": app["ADMIN_MAPPING_MYSQL_PASSWORD"]})
+    numbers = list(dict.fromkeys(re.split(r"[\s,，;；]+", text)))
+    try:
+        expanded = ",".join(expand(db, numbers))
+    except ValueError as exc:
+        raise GatewayError("invalid_query", str(exc), 400) from None
+    if len(expanded) > 200:
+        raise GatewayError("invalid_query", "匹配结果过多，请分批搜索", 400)
+    return {**query, key: expanded}
+
+
 def dispatch(handler, parsed, app):
     send = lambda status, data: app["json_response"](handler, status, data, no_store=True)
     try:
@@ -138,7 +157,10 @@ def dispatch(handler, parsed, app):
             # Admin Page/listed-pool reads have no owner filter or attribution fields.
             # All writes and ordinary-user reads still resolve the current mapping.
             actor["business_owner_id"] = actor["sub_user_id"] = attribution_identity(app, actor)
-        result = request(handler.command, parsed.path, actor=actor, payload=payload, query=query_params(parsed.query))
+        query = query_params(parsed.query)
+        if handler.command == "GET" and parsed.path == "/api/fb-video-publish/materials":
+            query = picker_query(app, query)
+        result = request(handler.command, parsed.path, actor=actor, payload=payload, query=query)
         if handler.command == "GET" and parsed.path == "/api/fb-video-publish/pages":
             from .identity_broker import enrich_creator_names
             result = enrich_creator_names(app, actor["tenant_key"], result)

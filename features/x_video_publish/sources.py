@@ -238,10 +238,11 @@ class SourceRepository:
 
     def listing(self, query):
         q = str(query.get('q') or '').strip()
+        from features.mobo_picker_ids import MOBO_PRODUCTS, NUMBERS, expand
         exact_ids = None
-        if re.fullmatch(r'[0-9,\s]+', q) and re.search(r'[0-9]', q):
+        if NUMBERS.fullmatch(q) or (re.fullmatch(r'[0-9,\s]+', q) and re.search(r'[0-9]', q)):
             exact_ids = ids(list(dict.fromkeys(part.lstrip('0') or '0'
-                for part in re.split(r'[,\s]+', q) if part)))
+                for part in re.split(r'[,，;；\s]+', q) if part)))
         if exact_ids is None and len(q)>80:
             raise PublishingError('invalid_query','搜索内容最多 80 字',400)
         product = str(query.get('product') or DEFAULT_PRODUCT).strip()
@@ -257,9 +258,15 @@ class SourceRepository:
             raise PublishingError('invalid_query','分页或语言筛选无效',400) from None
         clauses, params = ['s.type=2'], []
         exact_id = exact_ids is not None
-        # Browse/name searches stay in one indexed product. Exact IDs retain
-        # the existing cross-product manual publishing policy.
-        if not exact_id and product != 'all':
+        mobo = product.lower() == 'moboreels'
+        if exact_id and (mobo or product == 'all') and all(len(n) <= 19 for n in exact_ids):
+            try:
+                exact_ids = expand(self.mysql, exact_ids, keep_all=not mobo)
+            except ValueError as exc:
+                raise PublishingError('invalid_query', str(exc), 400) from None
+        if mobo:
+            clauses.append(f's.product IN {MOBO_PRODUCTS}')
+        elif not exact_id and product != 'all':
             clauses.append('s.product=%s');params.append(product)
         if cursor:
             clauses.append('s.id<%s');params.append(cursor)
@@ -300,12 +307,16 @@ class SourceRepository:
                     WHERE r.content_id=s.data_source_id AND LOCATE(%s,r.name)>0))''');params.extend([q,q])
         if language:
             aliases = ['pt', 'pt-br'] if language in {'pt', 'pt-br'} else [language,'jp'] if language=='ja' else [language]
-            # Every eligible result also needs a same-language deployment row.
-            # Use its small indexed set for the prefilter; full resource identity
-            # and language validation still runs below before returning a video.
-            clauses.append(f'''EXISTS(SELECT 1 FROM `{self.schema}`.ads_drama_info i FORCE INDEX(ac)
-                WHERE i.content_id=s.data_source_id AND LOWER(REPLACE(TRIM(i.language),'_','-'))
-                IN ({','.join('%s' for _ in aliases)}))''');params.extend(aliases)
+            if mobo:
+                clauses.append(f"LOWER(REPLACE(TRIM(s.language),'_','-')) IN ({','.join('%s' for _ in aliases)})")
+                params.extend(aliases)
+            else:
+                # Every eligible result also needs a same-language deployment row.
+                # Use its small indexed set for the prefilter; full resource identity
+                # and language validation still runs below before returning a video.
+                clauses.append(f'''EXISTS(SELECT 1 FROM `{self.schema}`.ads_drama_info i FORCE INDEX(ac)
+                    WHERE i.content_id=s.data_source_id AND LOWER(REPLACE(TRIM(i.language),'_','-'))
+                    IN ({','.join('%s' for _ in aliases)}))''');params.extend(aliases)
         mappings = None
         if exact_id:
             raw, mappings = self._read_exact_bundle(' AND '.join(clauses), params)
